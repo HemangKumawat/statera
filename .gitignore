@@ -1,0 +1,17 @@
+# Build artifacts & local release binaries (rebuilt reproducibly on ROG)
+/target/
+/ui/rune/target/
+/dist/
+
+# Runtime databases, backups, keys & local secrets
+*.db
+*.db-shm
+*.db-wal
+*.age
+*.agekey
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+Thumbs.db

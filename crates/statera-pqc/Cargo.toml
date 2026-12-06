@@ -1,0 +1,18 @@
+[package]
+name = "statera-pqc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+statera-core = { path = "../statera-core" }
+fips204.workspace = true
+hex.workspace = true
+rustls.workspace = true
+aws-lc-rs.workspace = true
+serde.workspace = true
+sha3.workspace = true
+thiserror.workspace = true

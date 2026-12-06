@@ -1,0 +1,22 @@
+//! `statera-core` — Pure, `#![forbid(unsafe_code)]`, Lean-4-mirrored domain kernel.
+//!
+//! Every transition function in this crate mirrors its corresponding proof module
+//! in `proof/*.lean` 1-to-1 and is differentially verified against `proof/Oracle.lean`.
+
+pub mod agent_gate;
+pub mod commerce;
+pub mod connectors;
+pub mod extensions;
+pub mod idempotency;
+pub mod inventory;
+pub mod ledger;
+pub mod pos;
+pub mod security;
+
+pub type CompanyId = u64;
+pub type AccountId = u64;
+pub type PeriodId = u64;
+pub type LocationId = u64;
+pub type ProductId = u64;
+pub type MinorUnits = u64;
+pub type Qty = u64;

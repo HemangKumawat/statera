@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+set -eu
+DB="${STATERA_DB:-/storage/statera.db}"
+if [ -f "$DB" ]; then
+  /usr/local/bin/statera --db "$DB" verify --json >/dev/null
+fi
