@@ -10,8 +10,12 @@ pub mod extensions;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;
+pub mod operations;
+pub mod pons_inspect;
 pub mod pos;
+pub mod reconcile;
 pub mod security;
+pub mod valuation;
 
 pub type CompanyId = u64;
 pub type AccountId = u64;

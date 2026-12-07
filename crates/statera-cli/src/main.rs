@@ -1,6 +1,7 @@
 //! `statera` — Single-binary formally verified, post-quantum Rust ERP CLI.
 
 mod door;
+mod json2;
 mod mcp;
 mod web;
 
@@ -13,7 +14,10 @@ use serde_json::json;
 use statera_core::connectors::default_dhh_connector_suite;
 use statera_core::idempotency::InvoiceLine;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
+use statera_core::operations::ProductKind;
+use statera_core::pons_inspect::{PonsInspectError, inspect_addon_dir, render_inspect_markdown};
 use statera_core::pos::{PaymentMethod, PosReceiptInput, TseProviderKind, TseStamp};
+use statera_core::reconcile::LockDates;
 use statera_pqc::{compute_hmac_sha256_hex, decrypt_backup_pq, encrypt_backup_pq, generate_age_pq_key};
 use statera_store::db::StateraDb;
 use statera_store::german::{
@@ -131,6 +135,31 @@ enum Commands {
     Auth {
         #[command(subcommand)]
         action: AuthAction,
+    },
+    /// Five-tier monotonic lock-date hierarchy (`ReconcileAndLocks.lean`)
+    Locks {
+        #[command(subcommand)]
+        action: LockAction,
+    },
+    /// Fixed assets & exact straight-line depreciation boards (`ReconcileAndLocks.lean`)
+    Asset {
+        #[command(subcommand)]
+        action: AssetAction,
+    },
+    /// FIFO inventory valuation layers (`SUM(layers) == GL Stock 3980`, `ValuationAndMrp.lean`)
+    Fifo {
+        #[command(subcommand)]
+        action: FifoAction,
+    },
+    /// Recurring subscriptions & idempotent period billing (`SubscriptionsAndRental.lean`)
+    Sub {
+        #[command(subcommand)]
+        action: SubAction,
+    },
+    /// Half-open `[start_ms, end_ms)` non-overlapping venue/asset reservations
+    Reserve {
+        #[command(subcommand)]
+        action: ReserveAction,
     },
     /// Human co-sign approval queue for Paperless-ngx / agent draft bills
     Approvals {
@@ -433,13 +462,131 @@ enum StockAction {
 
 #[derive(Debug, Subcommand)]
 enum PonsAction {
-    /// Tier-1 deterministic compiler: compile a local Odoo 20.0 l10n_* CSV directory into an ML-DSA-65 signed Statera pack
+    /// Tier-1 deterministic compiler: compile a local Odoo 20.0 `l10n_*` CSV directory into an `ML-DSA-65` signed Statera pack
     Pack {
         #[arg(long)]
         source_dir: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
+    /// Pure-Rust static Odoo 19/20 addon analyzer (`statera.pons.inspect/1`; exit 3 on proprietary `OEEL-1`/`OPL-1`)
+    Inspect {
+        /// Path to a local Odoo 19/20 addon directory containing `__manifest__.py`
+        addon_dir: PathBuf,
+        /// Output format: `json` or `md`
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Exit 4 when the inspected module classifies as Tier 3
+        #[arg(long, default_value_t = false)]
+        strict: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LockAction {
+    Show,
+    Set {
+        #[arg(long, default_value_t = 0)]
+        fiscalyear: u64,
+        #[arg(long, default_value_t = 0)]
+        tax: u64,
+        #[arg(long, default_value_t = 0)]
+        sale: u64,
+        #[arg(long, default_value_t = 0)]
+        purchase: u64,
+        #[arg(long, default_value_t = 0)]
+        hard: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AssetAction {
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        acquisition_minor: u64,
+        #[arg(long, default_value_t = 0)]
+        salvage_minor: u64,
+        #[arg(long)]
+        periods: u64,
+    },
+    Depreciate {
+        #[arg(long)]
+        id: u64,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FifoAction {
+    Receive {
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        product: u64,
+        #[arg(long)]
+        qty: u64,
+        #[arg(long)]
+        val_minor: u64,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+    Issue {
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        product: u64,
+        #[arg(long)]
+        qty: u64,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+    Summary {
+        #[arg(long, default_value_t = 1)]
+        product: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SubAction {
+    Create {
+        #[arg(long)]
+        customer: String,
+        #[arg(long)]
+        plan: String,
+        #[arg(long, default_value = "service")]
+        kind: String,
+        #[arg(long)]
+        recurring_minor: u64,
+        #[arg(long, default_value_t = 1900)]
+        vat_bps: u64,
+    },
+    Bill {
+        #[arg(long)]
+        id: u64,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum ReserveAction {
+    Book {
+        #[arg(long)]
+        asset_id: u64,
+        #[arg(long)]
+        asset_name: String,
+        #[arg(long)]
+        customer: String,
+        #[arg(long)]
+        start_ms: u64,
+        #[arg(long)]
+        end_ms: u64,
+    },
+    List,
 }
 
 fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
@@ -452,8 +599,17 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
     };
     use statera_core::inventory::{StockError, StockMove, StockMoveState, TwoLocState, finalize_move};
     use statera_core::ledger::{PostError, post_move};
+    use statera_core::operations::{BookOutcome, Reservation, confirm_reservation};
+    use statera_core::pons_inspect::{Json2AuthDecision, check_json2_auth};
     use statera_core::pos::{
         PaymentMethod, PosOutcome, PosReceiptInput, PosSession, SessionState, record_sale,
+    };
+    use statera_core::reconcile::{
+        JournalKind, LockDates as CoreLockDates, LockDecision, ReconcileOutcome, ReconcileState,
+        apply_partial_match, check_post_date, straight_line_schedule,
+    };
+    use statera_core::valuation::{
+        ValOutcome, ValuationLayer, ValuationState, issue_from_head_layer,
     };
 
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/hemang".to_owned());
@@ -611,6 +767,102 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
             .1
             {
                 PosOutcome::RejectedMissingBsiTse => "rejected_missing_bsi_tse".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "lock|20251231|20261130|20251231|20261115|1".to_owned(),
+            match check_post_date(
+                CoreLockDates {
+                    fiscalyear_lock: 20_251_231,
+                    tax_lock: 20_261_130,
+                    sale_lock: 0,
+                    purchase_lock: 0,
+                    hard_lock: 20_251_231,
+                },
+                20_261_115,
+                JournalKind::General,
+                true,
+            ) {
+                LockDecision::RejectedTaxLock => "rejected_tax_lock".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "reconcile|10000|10000|4000|1".to_owned(),
+            match apply_partial_match(
+                &ReconcileState {
+                    bank_open_minor: 10_000,
+                    invoice_open_minor: 10_000,
+                    partials: Vec::new(),
+                    next_id: 1,
+                },
+                1,
+                1,
+                4_000,
+                true,
+            )
+            .1
+            {
+                ReconcileOutcome::RejectedProviderMustMatchFull => {
+                    "rejected_provider_must_match_full".to_owned()
+                }
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "deprec|100000|3".to_owned(),
+            {
+                let sc = straight_line_schedule(100_000, 3);
+                format!("{},{}", sc[0], sc[sc.len() - 1])
+            },
+        ),
+        (
+            "fifo|10|50000|4".to_owned(),
+            {
+                let st = ValuationState {
+                    layers: vec![ValuationLayer {
+                        layer_id: 1,
+                        company_id: 1,
+                        rem_qty: 10,
+                        rem_val_minor: 50_000,
+                    }],
+                    gl_stock_val_minor: 50_000,
+                };
+                let (next, tv, o) = issue_from_head_layer(&st, 1, 4);
+                if o == ValOutcome::Applied {
+                    format!("applied,{tv},{}", next.gl_stock_val_minor)
+                } else {
+                    "other".to_owned()
+                }
+            },
+        ),
+        (
+            "rental|1000|2000|2000|3000".to_owned(),
+            match confirm_reservation(
+                &[Reservation {
+                    company_id: 1,
+                    asset_id: 1,
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                }],
+                Reservation {
+                    company_id: 1,
+                    asset_id: 1,
+                    start_ms: 2_000,
+                    end_ms: 3_000,
+                },
+            )
+            .1
+            {
+                BookOutcome::Confirmed => "confirmed".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "json2|1|1|1".to_owned(),
+            match check_json2_auth(true, true, true) {
+                Json2AuthDecision::DenyReadonlyScope => "deny_readonly_scope".to_owned(),
                 _ => "other".to_owned(),
             },
         ),
@@ -891,6 +1143,88 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Commands::Locks { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                LockAction::Show => {
+                    println!("{}", serde_json::to_string_pretty(&db.get_lock_dates(1)?)?);
+                }
+                LockAction::Set { fiscalyear, tax, sale, purchase, hard } => {
+                    let saved = db.set_lock_dates(
+                        1,
+                        LockDates {
+                            fiscalyear_lock: fiscalyear,
+                            tax_lock: tax,
+                            sale_lock: sale,
+                            purchase_lock: purchase,
+                            hard_lock: hard,
+                        },
+                    )?;
+                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                }
+            }
+        }
+        Commands::Asset { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                AssetAction::Create { name, acquisition_minor, salvage_minor, periods } => {
+                    let row = db.create_fixed_asset(1, &name, acquisition_minor, salvage_minor, periods)?;
+                    println!("{}", serde_json::to_string_pretty(&row)?);
+                }
+                AssetAction::Depreciate { id, period } => {
+                    let res = db.post_asset_depreciation_step(id, period)?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+            }
+        }
+        Commands::Fifo { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                FifoAction::Receive { key, product, qty, val_minor, period } => {
+                    let (sum, outcome) = db.receive_fifo_layer(&key, 1, product, qty, val_minor, period)?;
+                    println!("{}", serde_json::to_string_pretty(&json!({ "outcome": outcome, "summary": sum }))?);
+                }
+                FifoAction::Issue { key, product, qty, period } => {
+                    let res = db.issue_fifo_layer(&key, 1, product, qty, period)?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                FifoAction::Summary { product } => {
+                    println!("{}", serde_json::to_string_pretty(&db.fifo_valuation_summary(1, product)?)?);
+                }
+            }
+        }
+        Commands::Sub { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                SubAction::Create { customer, plan, kind, recurring_minor, vat_bps } => {
+                    let pk = if kind.eq_ignore_ascii_case("goods") {
+                        ProductKind::Goods
+                    } else {
+                        ProductKind::Service
+                    };
+                    let row = db.create_subscription(1, &customer, &plan, pk, recurring_minor, vat_bps)?;
+                    println!("{}", serde_json::to_string_pretty(&row)?);
+                }
+                SubAction::Bill { id, period } => {
+                    println!("{}", serde_json::to_string_pretty(&db.bill_subscription_period(id, period)?)?);
+                }
+                SubAction::List => {
+                    println!("{}", serde_json::to_string_pretty(&db.list_subscriptions(1)?)?);
+                }
+            }
+        }
+        Commands::Reserve { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                ReserveAction::Book { asset_id, asset_name, customer, start_ms, end_ms } => {
+                    let res = db.book_reservation(1, asset_id, &asset_name, &customer, start_ms, end_ms)?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                ReserveAction::List => {
+                    println!("{}", serde_json::to_string_pretty(&db.list_reservations(1)?)?);
+                }
+            }
+        }
         Commands::Approvals { action } => {
             let mut db = StateraDb::open(&cli.db)?;
             match action {
@@ -1000,7 +1334,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 64,
+                "lean_theorems": 100,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,
@@ -1046,6 +1380,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 );
             }
+            PonsAction::Inspect { addon_dir, format, strict } => match inspect_addon_dir(&addon_dir) {
+                Ok(rep) => {
+                    if format.eq_ignore_ascii_case("md") {
+                        println!("{}", render_inspect_markdown(&rep));
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    }
+                    if strict && rep.module_tier >= 3 {
+                        std::process::exit(4);
+                    }
+                }
+                Err(PonsInspectError::RefusedProprietaryLicense(lic)) => {
+                    eprintln!("REFUSED: proprietary license '{lic}' cannot enter Pons clean-room factory");
+                    std::process::exit(3);
+                }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    std::process::exit(2);
+                }
+            },
         },
         Commands::Mcp { max_auto_commit_minor, allow_live_commit } => {
             mcp::run_mcp_stdio(&cli.db, max_auto_commit_minor, allow_live_commit)?;

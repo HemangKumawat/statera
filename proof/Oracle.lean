@@ -73,6 +73,42 @@ def checkPosTse (sessionOpen deMode hasBsiTse : Bool) (amt : Nat) : String :=
   else if deMode && !hasBsiTse then "rejected_missing_bsi_tse"
   else "recorded"
 
+def checkLockDate (hardLock taxLock fiscalLock postDate : Nat) (hasTax : Bool) : String :=
+  if hardLock > 0 && postDate ≤ hardLock then "rejected_hard_lock"
+  else if hasTax && taxLock > 0 && postDate ≤ taxLock then "rejected_tax_lock"
+  else if fiscalLock > 0 && postDate ≤ fiscalLock then "rejected_fiscal_lock"
+  else "allowed"
+
+def checkReconcile (bankOpen invOpen amt : Nat) (isProvider : Bool) : String :=
+  if amt == 0 then "rejected_zero"
+  else if amt > bankOpen || amt > invOpen then "rejected_exceeds_open"
+  else if isProvider && amt != bankOpen then "rejected_provider_must_match_full"
+  else s!"matched,{bankOpen - amt},{invOpen - amt}"
+
+def checkDeprecLast (base periods : Nat) : String :=
+  if periods == 0 then "0,0"
+  else
+    let q := base / periods
+    let r := base % periods
+    s!"{q},{q + r}"
+
+def checkFifoTake (remQty remVal takeQty : Nat) : String :=
+  if takeQty == 0 then "rejected_zero_qty"
+  else if remQty == 0 || takeQty > remQty then "rejected_insufficient_layer"
+  else
+    let tv := if takeQty == remQty then remVal else (remVal * takeQty) / remQty
+    s!"applied,{tv},{remVal - tv}"
+
+def checkRentalOverlap (s1 e1 s2 e2 : Nat) : String :=
+  if e2 ≤ s2 then "rejected_invalid_range"
+  else if s1 < e2 && e1 > s2 then "rejected_overlap"
+  else "confirmed"
+
+def checkPonsJson2 (tokenValid tokenReadonly methodMutates : Bool) : String :=
+  if !tokenValid then "deny_unauthorized"
+  else if tokenReadonly && methodMutates then "deny_readonly_scope"
+  else "allow"
+
 def parseBool (s : String) : Bool := s == "1" || s == "true"
 
 def evalLine (line : String) : String :=
@@ -99,6 +135,18 @@ def evalLine (line : String) : String :=
       checkCommerceInvoice (parseBool c) (parseBool inv)
   | ["pos", op, de, tse, amt] =>
       checkPosTse (parseBool op) (parseBool de) (parseBool tse) (amt.toNat?.getD 0)
+  | ["lock", hl, tl, fl, pd, ht] =>
+      checkLockDate (hl.toNat?.getD 0) (tl.toNat?.getD 0) (fl.toNat?.getD 0) (pd.toNat?.getD 0) (parseBool ht)
+  | ["reconcile", bo, io, amt, prov] =>
+      checkReconcile (bo.toNat?.getD 0) (io.toNat?.getD 0) (amt.toNat?.getD 0) (parseBool prov)
+  | ["deprec", base, n] =>
+      checkDeprecLast (base.toNat?.getD 0) (n.toNat?.getD 0)
+  | ["fifo", rq, rv, tq] =>
+      checkFifoTake (rq.toNat?.getD 0) (rv.toNat?.getD 0) (tq.toNat?.getD 0)
+  | ["rental", s1, e1, s2, e2] =>
+      checkRentalOverlap (s1.toNat?.getD 0) (e1.toNat?.getD 0) (s2.toNat?.getD 0) (e2.toNat?.getD 0)
+  | ["json2", tv, tro, mm] =>
+      checkPonsJson2 (parseBool tv) (parseBool tro) (parseBool mm)
   | _ => "invalid_query"
 
 end Statera.Oracle

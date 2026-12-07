@@ -16,8 +16,8 @@ use statera_core::connectors::{ThreadWebhookEvent, WebhookOutcome, default_dhh_c
 use statera_store::db::StateraDb;
 
 #[derive(Clone)]
-struct AppState {
-    db_path: Arc<PathBuf>,
+pub(crate) struct AppState {
+    pub(crate) db_path: Arc<PathBuf>,
     webhook_secret: Arc<String>,
 }
 
@@ -53,6 +53,9 @@ async fn api_describe(State(st): State<AppState>) -> impl IntoResponse {
         "mcp_entrypoint": "statera mcp",
         "thread_hook_route": "POST /threads/hooks/{source}",
         "approval_routes": ["GET /api/v1/approvals", "POST /api/v1/approvals/{id}/approve"],
+        "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
+        "web_version_route": "GET /web/version",
+        "lean_theorems": 100,
         "odoo_json_1_routes": [
             "/json/1/account.move",
             "/json/1/account.trial_balance",
@@ -258,7 +261,7 @@ async fn dashboard_html(State(st): State<AppState>) -> impl IntoResponse {
     let (status_badge, moves_n, audit_n, deb_s, cred_s) = match rep {
         Some(r) => (
             if r.ok {
-                "VERIFIED · 64 LEAN 4 THEOREMS · ML-DSA-65 · X25519MLKEM768"
+                "VERIFIED · 100 LEAN 4 THEOREMS · ML-DSA-65 · X25519MLKEM768"
             } else {
                 "DEGRADED — CHECK /api/v1/verify"
             },
@@ -453,6 +456,10 @@ pub(crate) async fn run_server(
         .route("/api/v1/approvals", get(api_approvals))
         .route("/api/v1/approvals/{id}/approve", post(api_approve_proposal))
         .route("/threads/hooks/{source}", post(thread_webhook_ingest))
+        .route("/web/version", get(crate::json2::web_version))
+        .route("/json/2/{model}/{method}", post(crate::json2::json2_dispatch))
+        .route("/xmlrpc", post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc))
+        .route("/jsonrpc", post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc))
         .route("/json/1/account.move", get(odoo_json1_moves))
         .route("/json/1/account.trial_balance", get(odoo_json1_trial_balance))
         .route("/json/1/stock.quant", get(odoo_json1_stock_quant))

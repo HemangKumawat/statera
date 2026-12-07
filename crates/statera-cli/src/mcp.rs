@@ -66,6 +66,33 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "statera_fifo_valuation",
+            "description": "Read FIFO inventory valuation layers and verify SUM(layers) == GL Stock 3980 (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "product_id": { "type": "integer", "default": 1 }
+                }
+            }
+        },
+        {
+            "name": "statera_list_subscriptions",
+            "description": "Read recurring subscription contracts and billed periods (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_list_reservations",
+            "description": "Read confirmed half-open physical asset / venue reservations (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
             "name": "statera_post_move",
             "description": "Simulate or commit a double-entry journal move, strictly bounded by AgentGate.lean (company scope, spend ceiling, human co-sign, idempotency_key).",
             "inputSchema": {
@@ -113,9 +140,11 @@ fn handle_tool_call(
                     "Ledger.lean", "Inventory.lean", "SecurityPqc.lean",
                     "AgentGate.lean", "ExtensionSafety.lean", "BridgeSafety.lean",
                     "Idempotency.lean", "ApprovalAndUstva.lean",
-                    "Commerce.lean", "PosTse.lean"
+                    "Commerce.lean", "PosTse.lean",
+                    "ReconcileAndLocks.lean", "ValuationAndMrp.lean",
+                    "SubscriptionsAndRental.lean", "PonsStaticSafety.lean"
                 ],
-                "lean_theorems": 64,
+                "lean_theorems": 100,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -152,6 +181,37 @@ fn handle_tool_call(
                 return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
             }
             match db.list_pos_sessions(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_fifo_valuation" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            let pid = args.get("product_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.fifo_valuation_summary(cid, pid) {
+                Ok(rep) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rep).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_subscriptions" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_subscriptions(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_reservations" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_reservations(cid) {
                 Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
                 Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
             }
