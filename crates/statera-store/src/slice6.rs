@@ -89,45 +89,146 @@ pub struct SnapshotApplyResult {
     pub signature_hex_prefix: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GhlExportContact {
-    #[serde(default)]
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn parse_ghl_dnd_status(s: &str) -> DndStatus {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "permanent" | "permanent_dnd" | "permanent-dnd" => DndStatus::Permanent,
+        "active" | "true" => DndStatus::Active,
+        _ => DndStatus::Inactive,
+    }
+}
+
+fn major_to_minor(major: f64) -> u64 {
+    if !major.is_finite() || major <= 0.0 {
+        return 0;
+    }
+    let formatted = format!("{major:.2}");
+    formatted.replace('.', "").parse::<u64>().unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlDndChannel {
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub status: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlExportPipelineStage {
+    #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub name: String,
-    #[serde(default)]
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlExportPipeline {
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub stages: Vec<GhlExportPipelineStage>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlExportWorkflow {
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub status: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlExportContact {
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub id: String,
+    #[serde(default, alias = "contactName", deserialize_with = "de_null_default")]
+    pub name: String,
+    #[serde(default, rename = "firstName", deserialize_with = "de_null_default")]
+    pub first_name: String,
+    #[serde(default, rename = "lastName", deserialize_with = "de_null_default")]
+    pub last_name: String,
+    #[serde(default, rename = "companyName", deserialize_with = "de_null_default")]
+    pub company_name: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub email: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub phone: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub dnd: bool,
-    #[serde(default)]
+    #[serde(default, rename = "dndSettings", deserialize_with = "de_null_default")]
+    pub dnd_settings: std::collections::BTreeMap<String, GhlDndChannel>,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub source: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GhlExportOpportunity {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub contact_vendor_id: String,
-    #[serde(default)]
-    pub pipeline: String,
-    #[serde(default)]
-    pub stage: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub monetary_value_minor: u64,
+impl GhlExportContact {
+    #[must_use]
+    pub fn resolved_name(&self) -> String {
+        let direct = self.name.trim();
+        if !direct.is_empty() {
+            return direct.to_owned();
+        }
+        let combined = format!("{} {}", self.first_name.trim(), self.last_name.trim())
+            .trim()
+            .to_owned();
+        if !combined.is_empty() {
+            return combined;
+        }
+        let company = self.company_name.trim();
+        if !company.is_empty() {
+            return company.to_owned();
+        }
+        let email = self.email.trim();
+        if !email.is_empty() {
+            return email.to_owned();
+        }
+        "Unnamed Contact".to_owned()
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhlExportOpportunity {
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub id: String,
+    #[serde(default, alias = "contactId", deserialize_with = "de_null_default")]
+    pub contact_vendor_id: String,
+    #[serde(default, alias = "pipelineId", deserialize_with = "de_null_default")]
+    pub pipeline: String,
+    #[serde(default, alias = "pipelineStageId", deserialize_with = "de_null_default")]
+    pub stage: String,
+    #[serde(default, alias = "name", deserialize_with = "de_null_default")]
+    pub title: String,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub monetary_value_minor: u64,
+    #[serde(default, rename = "monetaryValue")]
+    pub monetary_value: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GhlExportBundle {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub pipelines: Vec<GhlExportPipeline>,
+    #[serde(default, deserialize_with = "de_null_default")]
+    pub workflows: Vec<GhlExportWorkflow>,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub contacts: Vec<GhlExportContact>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub opportunities: Vec<GhlExportOpportunity>,
 }
 
@@ -135,6 +236,7 @@ pub struct GhlExportBundle {
 pub struct GhlImportReport {
     pub contacts_imported: u64,
     pub opportunities_imported: u64,
+    pub workflows_imported: u64,
     pub duplicates_skipped: u64,
 }
 
@@ -973,7 +1075,7 @@ impl StateraDb {
         })
     }
 
-    /// Lossless, idempotent `GoHighLevel` v2 JSON importer (contacts + opportunities).
+    /// Lossless, idempotent `GoHighLevel` v2 JSON importer (pipelines, workflows, contacts + per-channel `dndSettings`, opportunities).
     pub fn import_ghl_bundle(
         &mut self,
         company_id: CompanyId,
@@ -982,21 +1084,104 @@ impl StateraDb {
         self.ensure_slice6_tables()?;
         let mut contacts_imported = 0_u64;
         let mut opportunities_imported = 0_u64;
+        let mut workflows_imported = 0_u64;
         let mut duplicates_skipped = 0_u64;
         let mut vendor_to_local = std::collections::HashMap::new();
 
+        // Build live GHL UUID -> human name maps for pipelines and stages.
+        let mut pipeline_names = std::collections::HashMap::new();
+        let mut stage_names = std::collections::HashMap::new();
+        for pl in &bundle.pipelines {
+            if !pl.id.is_empty() && !pl.name.is_empty() {
+                pipeline_names.insert(pl.id.as_str(), pl.name.as_str());
+            }
+            for st in &pl.stages {
+                if !st.id.is_empty() && !st.name.is_empty() {
+                    stage_names.insert(st.id.as_str(), st.name.as_str());
+                }
+            }
+        }
+
+        // Import workflows idempotently by name (default bounded visit budget = 5).
+        for wf in &bundle.workflows {
+            let wf_name = wf.name.trim();
+            if wf_name.is_empty() {
+                continue;
+            }
+            let exists: Option<i64> = self
+                .conn_ref()
+                .query_row(
+                    "SELECT id FROM crm_workflows WHERE company_id = ?1 AND name = ?2 LIMIT 1",
+                    params![to_i64(company_id)?, wf_name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                duplicates_skipped += 1;
+                continue;
+            }
+            let trigger = format!("ghl_import:{}", wf.status.trim());
+            let _ = self.create_crm_workflow(company_id, wf_name, &trigger, false, true, 5)?;
+            workflows_imported += 1;
+        }
+
         for c in &bundle.contacts {
             let vid = (!c.id.is_empty()).then_some(c.id.as_str());
-            let row = self.upsert_crm_contact(company_id, &c.name, &c.email, &c.phone, &c.source, vid)?;
-            if c.dnd {
+            let display_name = c.resolved_name();
+            let row = self.upsert_crm_contact(
+                company_id,
+                &display_name,
+                &c.email,
+                &c.phone,
+                &c.source,
+                vid,
+            )?;
+
+            // Merge per-channel dndSettings using the formally proved strictest-lattice rule.
+            let mut email_dnd = row.email_dnd;
+            let mut sms_dnd = row.sms_dnd;
+            let mut whatsapp_dnd = row.whatsapp_dnd;
+            for (ch_key, cfg) in &c.dnd_settings {
+                let st = parse_ghl_dnd_status(&cfg.status);
+                match ch_key.to_ascii_lowercase().as_str() {
+                    "email" => email_dnd = merge_dnd(email_dnd, st),
+                    "sms" | "call" => sms_dnd = merge_dnd(sms_dnd, st),
+                    "whatsapp" => whatsapp_dnd = merge_dnd(whatsapp_dnd, st),
+                    _ => {}
+                }
+            }
+            if c.dnd
+                || email_dnd != row.email_dnd
+                || sms_dnd != row.sms_dnd
+                || whatsapp_dnd != row.whatsapp_dnd
+            {
                 let _ = self.set_contact_dnd(
                     row.id,
-                    true,
-                    row.email_dnd,
-                    row.sms_dnd,
-                    row.whatsapp_dnd,
+                    row.global_dnd || c.dnd,
+                    email_dnd,
+                    sms_dnd,
+                    whatsapp_dnd,
                 )?;
             }
+
+            // Persist imported tags as a deduplicated sorted union.
+            if !c.tags.is_empty() {
+                let mut merged_tags: std::collections::BTreeSet<String> =
+                    row.tags.into_iter().collect();
+                for t in &c.tags {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        merged_tags.insert(trimmed.to_owned());
+                    }
+                }
+                let tags_vec: Vec<String> = merged_tags.into_iter().collect();
+                let tags_json = serde_json::to_string(&tags_vec)?;
+                self.conn_ref().execute(
+                    "UPDATE crm_contacts SET tags_json = ?1 WHERE id = ?2",
+                    params![tags_json, to_i64(row.id)?],
+                )?;
+            }
+
             if !c.id.is_empty() {
                 vendor_to_local.insert(c.id.clone(), row.id);
             }
@@ -1021,13 +1206,26 @@ impl StateraDb {
                     continue;
                 }
             }
+            let pipeline_name = pipeline_names
+                .get(o.pipeline.as_str())
+                .copied()
+                .unwrap_or(o.pipeline.as_str());
+            let stage_name = stage_names
+                .get(o.stage.as_str())
+                .copied()
+                .unwrap_or(o.stage.as_str());
+            let amount_minor = if o.monetary_value_minor > 0 {
+                o.monetary_value_minor
+            } else {
+                o.monetary_value.map_or(0, major_to_minor)
+            };
             let _ = self.create_crm_opportunity(&NewOpportunity {
                 company_id,
                 contact_id: cid,
-                pipeline_name: &o.pipeline,
-                stage_name: &o.stage,
+                pipeline_name,
+                stage_name,
                 title: &o.title,
-                monetary_value_minor: o.monetary_value_minor,
+                monetary_value_minor: amount_minor,
                 vendor_id: vid,
             })?;
             opportunities_imported += 1;
@@ -1035,6 +1233,7 @@ impl StateraDb {
         Ok(GhlImportReport {
             contacts_imported,
             opportunities_imported,
+            workflows_imported,
             duplicates_skipped,
         })
     }
@@ -1142,8 +1341,10 @@ mod tests {
         let rev2 = db.request_review_for_source(c1.id, Channel::Whatsapp, "INV-DEAL-1").expect("rev2");
         assert!(!rev2.created);
 
-        // 6. GHL v2 JSON import idempotency
+        // 6. GHL v2 JSON import idempotency (Statera shorthand + raw live HighLevel API v2 wire JSON)
         let bundle = GhlExportBundle {
+            pipelines: Vec::new(),
+            workflows: Vec::new(),
             contacts: vec![GhlExportContact {
                 id: "ghl_c_1".to_owned(),
                 name: "Test Guest".to_owned(),
@@ -1152,6 +1353,7 @@ mod tests {
                 dnd: false,
                 tags: vec!["vip".to_owned()],
                 source: "ghl".to_owned(),
+                ..GhlExportContact::default()
             }],
             opportunities: vec![GhlExportOpportunity {
                 id: "ghl_o_1".to_owned(),
@@ -1160,12 +1362,82 @@ mod tests {
                 stage: "Anfrage".to_owned(),
                 title: "Corp Dinner".to_owned(),
                 monetary_value_minor: 250_000,
+                monetary_value: None,
             }],
         };
         let imp1 = db.import_ghl_bundle(1, &bundle).expect("imp1");
         assert_eq!(imp1.opportunities_imported, 1);
         let imp2 = db.import_ghl_bundle(1, &bundle).expect("imp2");
         assert_eq!(imp2.duplicates_skipped, 1);
+
+        // 6b. Exact raw HighLevel API v2 wire format with nulls, dndSettings, pipelineId/pipelineStageId, monetaryValue, workflows
+        let raw_ghl_json = r#"{
+            "pipelines": [{
+                "id": "pl_mkt_01",
+                "name": "Marketing Pipeline",
+                "stages": [{"id": "st_hot_02", "name": "Hot Lead"}]
+            }],
+            "workflows": [{
+                "id": "wf_fast5_01",
+                "name": "1. New Lead Nurture (Fast 5) - Claim Offer",
+                "status": "draft",
+                "version": 2
+            }],
+            "contacts": [{
+                "id": "ghl_raw_c1",
+                "contactName": null,
+                "firstName": "Klara",
+                "lastName": "Beispiel",
+                "companyName": null,
+                "email": "klara.beispiel@example.de",
+                "phone": null,
+                "dnd": false,
+                "dndSettings": {
+                    "Email": {"status": "permanent", "code": "103"},
+                    "SMS": {"status": "active", "code": "103"},
+                    "Call": {"status": "inactive", "code": "103"}
+                },
+                "tags": ["warm lead", "high priority"],
+                "source": null
+            }],
+            "opportunities": [{
+                "id": "ghl_raw_o1",
+                "contactId": "ghl_raw_c1",
+                "pipelineId": "pl_mkt_01",
+                "pipelineStageId": "st_hot_02",
+                "name": "Summer Gala 120 Guests",
+                "monetaryValue": 1499.5
+            }]
+        }"#;
+        let raw_bundle: GhlExportBundle = serde_json::from_str(raw_ghl_json).expect("parse raw ghl");
+        let raw_imp = db.import_ghl_bundle(1, &raw_bundle).expect("raw import");
+        assert_eq!(raw_imp.contacts_imported, 1);
+        assert_eq!(raw_imp.opportunities_imported, 1);
+        assert_eq!(raw_imp.workflows_imported, 1);
+        let imported_c = db
+            .list_crm_contacts(1)
+            .expect("list contacts")
+            .into_iter()
+            .find(|c| c.email_lower == "klara.beispiel@example.de")
+            .expect("klara present");
+        assert_eq!(imported_c.name, "Klara Beispiel");
+        assert_eq!(imported_c.email_dnd, DndStatus::Permanent);
+        assert_eq!(imported_c.sms_dnd, DndStatus::Active);
+        assert_eq!(imported_c.tags, vec!["high priority", "warm lead"]);
+        let imported_o = db
+            .list_crm_opportunities(1)
+            .expect("list opps")
+            .into_iter()
+            .find(|o| o.vendor_id.as_deref() == Some("ghl_raw_o1"))
+            .expect("raw opp present");
+        assert_eq!(imported_o.pipeline_name, "Marketing Pipeline");
+        assert_eq!(imported_o.stage_name, "Hot Lead");
+        assert_eq!(imported_o.monetary_value_minor, 149_950);
+        // Re-importing the exact same raw bundle must skip both workflow & opportunity!
+        let raw_imp2 = db.import_ghl_bundle(1, &raw_bundle).expect("raw reimport");
+        assert_eq!(raw_imp2.workflows_imported, 0);
+        assert_eq!(raw_imp2.opportunities_imported, 0);
+        assert_eq!(raw_imp2.duplicates_skipped, 2);
 
         // 7. Full ML-DSA-65 self-proof!
         let rep = db.verify_all().expect("verify");

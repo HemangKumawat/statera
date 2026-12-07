@@ -202,3 +202,45 @@ Probing `https://services.leadconnectorhq.com/mcp/` (`protocolVersion: 2024-11-0
 1. **Slice S6a — `proof/GrowthAndWorkflows.lean` (`+14` theorems → `114` total, `0 sorryAx`)** + Rust `statera-core::growth` + `statera-store::slice6` (Contacts/DND/DSGVO, Deal Pipelines → 1-click Quote/Order/Reservation, Deterministic Workflow DAG Engine, Signed Snapshots, GHL v2 JSON/CSV Importer & Webhook Receiver).
 2. **Slice S6b — Interactive Omarchy-Styled Browser UI (`statera serve`)** — zero-React HTMX/HTML forms so users on My Own Data Center can run the entire Lead → Pipeline → Booking → Order → Invoice → POS → Self-Proof loop from phone or desktop.
 3. **Slice S6c — Reproducible Multi-Stage `Dockerfile` + Square Icon + Rootless Podman Test → Public `MyOwnDataCenter/Modc-app-store` PR** (on owner greenlight).
+
+---
+
+## 8. Live Sub-Account & HighLevel MCP Production Verification (Zero PII)
+
+Verified against a live throwaway GoHighLevel v2 sub-account (`2026-12-07`) using a Location-scoped Private Integration Token across **30/30 sub-account REST API v2 endpoints (`200 OK`)** and **5/5 live HighLevel MCP Server tool executions (`200 OK`, `isError=false`, `success=true`)** via `https://services.leadconnectorhq.com/mcp/`:
+
+### 8.1 Verified Live Feature Toggle Surface (`location.permissions`, 40 boolean flags)
+- **Core CRM & Comms (keep native in Statera):** `contactsEnabled`, `opportunitiesEnabled`, `conversationsEnabled`, `appointmentsEnabled`, `reviewsEnabled`, `tagsEnabled`, `formsEnabled`, `surveysEnabled`, `workflowsEnabled`, `smsEmailTemplatesEnabled`, `textToPayEnabled`, `webChatEnabled`, `phoneCallEnabled`, `dashboardStatsEnabled`, `settingsEnabled`.
+- **Legacy v1 remnants still carried in GHL:** `triggersEnabled`, `campaignsEnabled` (superseded by `workflowsEnabled`), plus typo duplicate fields on `/calendars/` (`appoinmentPerDay` alongside `appointmentPerDay`, `appoinmentPerSlot` alongside `appointmentPerSlot`).
+- **Agency / Ad / Social SaaS bloat (delegate to Omarchy sibling apps or omit):** `adManagerEnabled`, `adwordsReportingEnabled`, `facebookAdsReportingEnabled`, `affiliateManagerEnabled`, `attributionsReportingEnabled`, `bloggingEnabled`, `funnelsEnabled`, `websitesEnabled`, `htmlBuilderEnabled`, `membershipEnabled`, `proposalsEnabled`, `quizzesEnabled`, `qrCodesEnabled`, `launchpadEnabled`, `emailBuilderEnabled`, `gmbCallTrackingEnabled`, `gmbMessagingEnabled`, `facebookMessengerEnabled`, `botServiceEnabled`, `agentReportingEnabled`, `bulkRequestsEnabled`, `marketingEnabled`, `triggerLinksEnabled`.
+
+### 8.2 Verified Live Core Objects & Deduplication Settings
+- **`GET /objects/` standard schemas:**
+  - `contact` (16 fields, primary `contact.email`)
+  - `opportunity` (10 fields, primary `opportunity.name`, including `forecast_expected_close_date`, `forecast_probability`, `lost_reason`)
+  - `business` (12 fields, primary `business.name`, `domainname`, `companylogo`)
+- **`location.settings`:** `allowDuplicateContact: false`, `allowDuplicateOpportunity: false`, `contactUniqueIdentifiers: ["email", "phone"]`, `saasSettings: { saasMode, twilioRebilling }` — empirically confirms both Statera's email/phone dedup invariant and GHL's carrier-rebilling SaaS model.
+
+### 8.3 Verified Default Sub-Account Growth Playbook (Live Starter Snapshot)
+Out of the box, a fresh GoHighLevel sub-account ships **2 pipelines**, **6 workflows**, **2 calendars**, and **3 `{{ custom_values.* }}` merge keys**:
+1. **Pipelines:**
+   - `Marketing Pipeline` (6 stages): `New Lead` → `Hot Lead` → `New Booking` → `Visit Attended` → `Sale` → `Left a Review`
+   - `Reactivation/ Win Back Pipeline` (8 stages): `Past Customer/Cold Lead` → `Reactivation Sent` → `Engaged` → `Interested` → `Booking Created` → `Won Back` → `Not Interested` → `Do Not Contact`
+2. **Workflows (v2):**
+   1. `1. New Lead Nurture (Fast 5) - Claim Offer`
+   2. `2. Appointment Confirmation + Reminders`
+   3. `3. Appt No Show`
+   4. `4. New Sale - Send Review Request`
+   5. `5. Long-Term Nurture`
+   6. `6. Stale Leads`
+3. **Calendars:**
+   - `Service Booking` (`RoundRobin_OptimizeForEqualDistribution`, `service_booking`, 60 min slot / 15 min interval, `openHours`, `preBuffer`, `slotBuffer`, `allowCancellation`, `allowReschedule`, `consentLabel`)
+   - `Schedule an Appointment` (`event`, 30 min slot / 30 min interval)
+
+### 8.4 Live Wire-Format Compatibility Caught & Fixed in `statera import ghl`
+Testing live GoHighLevel v2 responses exposed 5 wire-level realities that synthetic mocks miss — all now natively supported in `crates/statera-store/src/slice6.rs`:
+1. **Nullable strings & collections:** live GHL emits explicit `null` for `email`, `phone`, `source`, `contactName`, `firstName`, `lastName`, `tags` → handled with `de_null_default`.
+2. **Name resolution:** live contacts use `contactName` or `firstName` + `lastName` or `companyName` (never bare `name`) → supported via serde alias + deterministic fallback chain.
+3. **Per-channel `dndSettings` map:** live contacts ship `{"Call": {"status": "inactive", "code": "103"}, "Email": ..., "SMS": ...}` → merged into Statera's Lean-proved per-channel DND lattice (`Inactive < Active < Permanent`).
+4. **Pipeline & stage UUID resolution:** live opportunities emit `contactId`, `pipelineId`, `pipelineStageId`, `name`, and major-unit float `monetaryValue` → resolved via optional `pipelines` lookup table and exact decimal string-to-minor-units conversion (zero floating-point truncation drift).
+5. **Workflow & tag preservation:** `workflows` array and contact `tags` are now imported idempotently without losing tags or duplicating workflows on re-runs.

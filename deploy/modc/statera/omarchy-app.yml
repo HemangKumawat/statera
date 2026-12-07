@@ -5,7 +5,7 @@ tagline: "Formally verified Rust ERP & Growth CRM (Odoo + GoHighLevel, Omarchy n
 icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.svg
 category: finance
 version: "0.1.0"
-port: 8420
+port: 8432
 web:
   service: web
   port: 8080
