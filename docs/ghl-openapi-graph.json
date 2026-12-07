@@ -1,0 +1,3044 @@
+{
+  "source": "GoHighLevel/highlevel-api-docs",
+  "license": "CC0-1.0",
+  "commit": "0af86a4",
+  "summary": {
+    "openapi_modules": 83,
+    "total_endpoints": 1203,
+    "total_schemas": 2417,
+    "total_oauth_scopes": 131,
+    "total_doc_markdown_files": 70,
+    "webhook_docs": 59
+  },
+  "modules": [
+    {
+      "file": "v3/ad-publishing-v3.json",
+      "title": "Ad Manager API",
+      "version": "1.0",
+      "endpoints": 95,
+      "methods": {
+        "GET": 48,
+        "POST": 21,
+        "DELETE": 12,
+        "PUT": 13,
+        "PATCH": 1
+      },
+      "schemas": 108,
+      "tags": [
+        "Facebook Ads",
+        "Facebook Integration",
+        "Facebook Reporting",
+        "Google Ads",
+        "Google Integration",
+        "Google Reporting",
+        "LinkedIn Ads",
+        "LinkedIn Integration",
+        "LinkedIn Reporting"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/ad-publishing/facebook/reporting",
+        "/ad-publishing/facebook/reporting/campaign/{campaignId}",
+        "/ad-publishing/facebook/reporting/list",
+        "/ad-publishing/facebook/me",
+        "/ad-publishing/facebook/pages",
+        "/ad-publishing/facebook/page/{pageId}/instagram"
+      ]
+    },
+    {
+      "file": "ad-manager.json",
+      "title": "Ad Manager API",
+      "version": "1.0",
+      "endpoints": 94,
+      "methods": {
+        "GET": 47,
+        "POST": 21,
+        "DELETE": 12,
+        "PUT": 13,
+        "PATCH": 1
+      },
+      "schemas": 107,
+      "tags": [
+        "Facebook Ads",
+        "Facebook Integration",
+        "Facebook Reporting",
+        "Google Ads",
+        "Google Integration",
+        "Google Reporting",
+        "LinkedIn Ads",
+        "LinkedIn Integration",
+        "LinkedIn Reporting"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/ad-publishing/facebook/reporting",
+        "/ad-publishing/facebook/reporting/campaign/{campaignId}",
+        "/ad-publishing/facebook/reporting/list",
+        "/ad-publishing/facebook/me",
+        "/ad-publishing/facebook/pages",
+        "/ad-publishing/facebook/page/{pageId}/instagram"
+      ]
+    },
+    {
+      "file": "v3/calendars-v3.json",
+      "title": "Calendars API",
+      "version": "1.0",
+      "endpoints": 59,
+      "methods": {
+        "GET": 21,
+        "POST": 13,
+        "DELETE": 11,
+        "PUT": 14
+      },
+      "schemas": 94,
+      "tags": [
+        "Appointment Notes",
+        "Availability",
+        "Calendar Events",
+        "Calendar Groups",
+        "Calendar Notifications",
+        "Calendar Resources: Rooms & Equipments",
+        "Calendars",
+        "Service Bookings",
+        "Service Locations",
+        "Services"
+      ],
+      "scopes_count": 8,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "userId",
+        "formId"
+      ],
+      "sample_paths": [
+        "/calendars/groups",
+        "/calendars/groups/validate-slug",
+        "/calendars/groups/{groupId}",
+        "/calendars/groups/{groupId}/status",
+        "/calendars/services/bookings",
+        "/calendars/services/bookings/{bookingId}"
+      ]
+    },
+    {
+      "file": "v3/social-planner-v3.json",
+      "title": "Social Media Posting API",
+      "version": "1.0",
+      "endpoints": 45,
+      "methods": {
+        "POST": 22,
+        "GET": 11,
+        "PUT": 4,
+        "DELETE": 7,
+        "PATCH": 1
+      },
+      "schemas": 228,
+      "tags": [
+        "Account",
+        "CSV",
+        "Category",
+        "Category Queue",
+        "Comments",
+        "OAuth | Generic",
+        "Post",
+        "Statistics",
+        "Tag"
+      ],
+      "scopes_count": 7,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/social-media-posting/{locationId}/posts/list",
+        "/social-media-posting/{locationId}/posts",
+        "/social-media-posting/{locationId}/posts/{id}",
+        "/social-media-posting/{locationId}/posts/bulk-delete",
+        "/social-media-posting/{locationId}/accounts",
+        "/social-media-posting/{locationId}/accounts/{id}"
+      ]
+    },
+    {
+      "file": "invoices.json",
+      "title": "Invoice API",
+      "version": "1.0",
+      "endpoints": 42,
+      "methods": {
+        "POST": 15,
+        "GET": 12,
+        "PUT": 5,
+        "DELETE": 5,
+        "PATCH": 5
+      },
+      "schemas": 104,
+      "tags": [
+        "Estimate",
+        "Invoice",
+        "Schedule",
+        "Template",
+        "Text2Pay"
+      ],
+      "scopes_count": 8,
+      "entity_refs": [
+        "contactId",
+        "companyId",
+        "productId",
+        "invoiceId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/invoices/template",
+        "/invoices/template/{templateId}",
+        "/invoices/template/{templateId}/late-fees-configuration",
+        "/invoices/template/{templateId}/payment-methods-configuration",
+        "/invoices/schedule",
+        "/invoices/schedule/{scheduleId}"
+      ]
+    },
+    {
+      "file": "v3/invoices-v3.json",
+      "title": "Invoice API",
+      "version": "1.0",
+      "endpoints": 42,
+      "methods": {
+        "POST": 15,
+        "GET": 12,
+        "PUT": 5,
+        "DELETE": 5,
+        "PATCH": 5
+      },
+      "schemas": 104,
+      "tags": [
+        "Estimate",
+        "Invoice",
+        "Schedule",
+        "Template",
+        "Text2Pay"
+      ],
+      "scopes_count": 8,
+      "entity_refs": [
+        "contactId",
+        "companyId",
+        "productId",
+        "invoiceId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/invoices/template",
+        "/invoices/template/{templateId}",
+        "/invoices/template/{templateId}/late-fees-configuration",
+        "/invoices/template/{templateId}/payment-methods-configuration",
+        "/invoices/schedule",
+        "/invoices/schedule/{scheduleId}"
+      ]
+    },
+    {
+      "file": "calendars.json",
+      "title": "Calendars API",
+      "version": "1.0",
+      "endpoints": 41,
+      "methods": {
+        "GET": 14,
+        "POST": 9,
+        "DELETE": 8,
+        "PUT": 10
+      },
+      "schemas": 62,
+      "tags": [
+        "Appointment Notes",
+        "Availability",
+        "Calendar Events",
+        "Calendar Groups",
+        "Calendar Notifications",
+        "Calendar Resources: Rooms & Equipments",
+        "Calendars"
+      ],
+      "scopes_count": 8,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "userId",
+        "formId"
+      ],
+      "sample_paths": [
+        "/calendars/groups",
+        "/calendars/groups/validate-slug",
+        "/calendars/groups/{groupId}",
+        "/calendars/groups/{groupId}/status",
+        "/calendars/events/appointments",
+        "/calendars/events/appointments/{eventId}"
+      ]
+    },
+    {
+      "file": "social-media-posting.json",
+      "title": "Social Media Posting API",
+      "version": "1.0",
+      "endpoints": 40,
+      "methods": {
+        "GET": 21,
+        "POST": 13,
+        "PUT": 1,
+        "DELETE": 4,
+        "PATCH": 1
+      },
+      "schemas": 107,
+      "tags": [
+        "Account",
+        "CSV",
+        "Category",
+        "Oauth | Facebook",
+        "Oauth | Google",
+        "Oauth | Instagram",
+        "Oauth | LinkedIn",
+        "Oauth | Tiktok",
+        "Oauth | Twitter",
+        "Post",
+        "Statistics",
+        "Tag"
+      ],
+      "scopes_count": 6,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/social-media-posting/oauth/google/start",
+        "/social-media-posting/oauth/{locationId}/google/locations/{accountId}",
+        "/social-media-posting/{locationId}/posts/list",
+        "/social-media-posting/{locationId}/posts",
+        "/social-media-posting/{locationId}/posts/{id}",
+        "/social-media-posting/{locationId}/posts/bulk-delete"
+      ]
+    },
+    {
+      "file": "contacts.json",
+      "title": "Contacts API",
+      "version": "1.0",
+      "endpoints": 32,
+      "methods": {
+        "POST": 11,
+        "GET": 9,
+        "PUT": 4,
+        "DELETE": 8
+      },
+      "schemas": 61,
+      "tags": [
+        "Appointments",
+        "Bulk",
+        "Campaigns",
+        "Contacts",
+        "Followers",
+        "Notes",
+        "Search",
+        "Tags",
+        "Tasks",
+        "Workflow"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "workflowId",
+        "userId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/contacts/search",
+        "/contacts/search/duplicate",
+        "/contacts/{contactId}/tasks",
+        "/contacts/{contactId}/tasks/{taskId}",
+        "/contacts/{contactId}/tasks/{taskId}/completed",
+        "/contacts/{contactId}/appointments"
+      ]
+    },
+    {
+      "file": "v3/locations-v3.json",
+      "title": "Sub-Account (Formerly location) API",
+      "version": "1.0",
+      "endpoints": 32,
+      "methods": {
+        "GET": 13,
+        "PUT": 6,
+        "DELETE": 6,
+        "POST": 7
+      },
+      "schemas": 53,
+      "tags": [
+        "Conversation Channel",
+        "Custom Field",
+        "Custom Value",
+        "Permissions",
+        "Recurring Tasks",
+        "Search",
+        "Sub-Account (Formerly Location)",
+        "Tags",
+        "Tasks Search",
+        "Template",
+        "Timezone"
+      ],
+      "scopes_count": 12,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/locations/search",
+        "/locations/{locationId}",
+        "/locations/{locationId}/permissions",
+        "/locations/{locationId}/tags",
+        "/locations/{locationId}/tags/{tagId}",
+        "/locations/{locationId}/tasks/search"
+      ]
+    },
+    {
+      "file": "v3/contacts-v3.json",
+      "title": "Contacts API v3",
+      "version": "v3",
+      "endpoints": 31,
+      "methods": {
+        "POST": 11,
+        "GET": 8,
+        "PUT": 4,
+        "DELETE": 8
+      },
+      "schemas": 60,
+      "tags": [
+        "Appointments",
+        "Bulk",
+        "Campaigns",
+        "Contacts",
+        "Followers",
+        "Notes",
+        "Search",
+        "Tags",
+        "Tasks",
+        "Workflow"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "workflowId",
+        "userId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/contacts/search",
+        "/contacts/search/duplicate",
+        "/contacts/{contactId}/tasks",
+        "/contacts/{contactId}/tasks/{taskId}",
+        "/contacts/{contactId}/tasks/{taskId}/completed",
+        "/contacts/{contactId}/appointments"
+      ]
+    },
+    {
+      "file": "conversations.json",
+      "title": "Conversations API",
+      "version": "1.0",
+      "endpoints": 29,
+      "methods": {
+        "GET": 11,
+        "PUT": 4,
+        "DELETE": 3,
+        "POST": 11
+      },
+      "schemas": 44,
+      "tags": [
+        "Conversations",
+        "Email",
+        "Messages",
+        "Preference Management",
+        "Providers",
+        "Search"
+      ],
+      "scopes_count": 5,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "conversationId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/conversations/search",
+        "/conversations/{conversationId}",
+        "/conversations/preferences/custom-subtypes",
+        "/conversations/preferences/custom-subtypes/{id}",
+        "/conversations/preferences/unsubscriptions/status",
+        "/conversations/preferences/unsubscriptions/user-change"
+      ]
+    },
+    {
+      "file": "locations.json",
+      "title": "Sub-Account (Formerly location) API",
+      "version": "1.0",
+      "endpoints": 29,
+      "methods": {
+        "GET": 11,
+        "PUT": 5,
+        "DELETE": 6,
+        "POST": 7
+      },
+      "schemas": 47,
+      "tags": [
+        "Custom Field",
+        "Custom Value",
+        "Recurring Tasks",
+        "Search",
+        "Sub-Account (Formerly Location)",
+        "Tags",
+        "Tasks Search",
+        "Template",
+        "Timezone"
+      ],
+      "scopes_count": 11,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/locations/search",
+        "/locations/{locationId}",
+        "/locations/{locationId}/tags",
+        "/locations/{locationId}/tags/{tagId}",
+        "/locations/{locationId}/tasks/search",
+        "/locations/{locationId}/recurring-tasks/{id}"
+      ]
+    },
+    {
+      "file": "products.json",
+      "title": "Products API",
+      "version": "1.0",
+      "endpoints": 27,
+      "methods": {
+        "POST": 9,
+        "GET": 10,
+        "PUT": 4,
+        "DELETE": 4
+      },
+      "schemas": 64,
+      "tags": [
+        "Collections",
+        "Prices",
+        "Products",
+        "Reviews",
+        "Store"
+      ],
+      "scopes_count": 6,
+      "entity_refs": [
+        "locationId",
+        "productId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/products/bulk-update",
+        "/products/bulk-update/edit",
+        "/products/{productId}/price",
+        "/products/inventory",
+        "/products/{productId}/price/{priceId}",
+        "/products/store/{storeId}/stats"
+      ]
+    },
+    {
+      "file": "v3/products-v3.json",
+      "title": "Products API",
+      "version": "1.0",
+      "endpoints": 27,
+      "methods": {
+        "POST": 9,
+        "GET": 10,
+        "PUT": 4,
+        "DELETE": 4
+      },
+      "schemas": 64,
+      "tags": [
+        "Collections",
+        "Prices",
+        "Products",
+        "Reviews",
+        "Store"
+      ],
+      "scopes_count": 6,
+      "entity_refs": [
+        "locationId",
+        "productId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/products/bulk-update",
+        "/products/bulk-update/edit",
+        "/products/{productId}/price",
+        "/products/inventory",
+        "/products/{productId}/price/{priceId}",
+        "/products/store/{storeId}/stats"
+      ]
+    },
+    {
+      "file": "v3/conversations-v3.json",
+      "title": "Conversations API",
+      "version": "v3",
+      "endpoints": 25,
+      "methods": {
+        "GET": 9,
+        "PUT": 4,
+        "DELETE": 3,
+        "POST": 9
+      },
+      "schemas": 44,
+      "tags": [
+        "Conversations",
+        "Email",
+        "Messages",
+        "Providers",
+        "Search"
+      ],
+      "scopes_count": 5,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "conversationId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/conversations/search",
+        "/conversations/{conversationId}",
+        "/conversations/messages/email/{id}",
+        "/conversations/messages/email/{emailMessageId}/schedule",
+        "/conversations/messages/email/{id}/status",
+        "/conversations/messages/export"
+      ]
+    },
+    {
+      "file": "v3/saas-v3.json",
+      "title": "SaaS API",
+      "version": "1.0",
+      "endpoints": 25,
+      "methods": {
+        "GET": 11,
+        "PUT": 2,
+        "POST": 12
+      },
+      "schemas": 25,
+      "tags": [
+        "Saas"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "productId",
+        "subscriptionId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/saas-api/public-api/locations",
+        "/saas-api/public-api/update-saas-subscription/{locationId}",
+        "/saas-api/public-api/bulk-disable-saas/{companyId}",
+        "/saas-api/public-api/enable-saas/{locationId}",
+        "/saas-api/public-api/pause/{locationId}",
+        "/saas-api/public-api/update-rebilling/{companyId}"
+      ]
+    },
+    {
+      "file": "payments.json",
+      "title": "Payments API",
+      "version": "1.0",
+      "endpoints": 23,
+      "methods": {
+        "POST": 7,
+        "GET": 12,
+        "PUT": 2,
+        "DELETE": 2
+      },
+      "schemas": 55,
+      "tags": [
+        "Coupons",
+        "Custom Provider",
+        "Integrations",
+        "Order Notes",
+        "Order fulfillments",
+        "Orders",
+        "Subscriptions",
+        "Transactions"
+      ],
+      "scopes_count": 11,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "invoiceId",
+        "userId",
+        "orderId",
+        "subscriptionId"
+      ],
+      "sample_paths": [
+        "/payments/integrations/provider/whitelabel",
+        "/payments/orders",
+        "/payments/orders/{orderId}",
+        "/payments/orders/{orderId}/record-payment",
+        "/payments/orders/{orderId}/fulfillments",
+        "/payments/orders/{orderId}/notes"
+      ]
+    },
+    {
+      "file": "v3/payments-v3.json",
+      "title": "Payments API",
+      "version": "1.0",
+      "endpoints": 23,
+      "methods": {
+        "POST": 7,
+        "GET": 12,
+        "PUT": 2,
+        "DELETE": 2
+      },
+      "schemas": 55,
+      "tags": [
+        "Coupons",
+        "Custom Provider",
+        "Integrations",
+        "Order Notes",
+        "Order fulfillments",
+        "Orders",
+        "Subscriptions",
+        "Transactions"
+      ],
+      "scopes_count": 11,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "invoiceId",
+        "userId",
+        "orderId",
+        "subscriptionId"
+      ],
+      "sample_paths": [
+        "/payments/integrations/provider/whitelabel",
+        "/payments/orders",
+        "/payments/orders/{orderId}",
+        "/payments/orders/{orderId}/record-payment",
+        "/payments/orders/{orderId}/fulfillments",
+        "/payments/orders/{orderId}/notes"
+      ]
+    },
+    {
+      "file": "saas-api.json",
+      "title": "SaaS API",
+      "version": "1.0",
+      "endpoints": 22,
+      "methods": {
+        "GET": 10,
+        "PUT": 2,
+        "POST": 10
+      },
+      "schemas": 20,
+      "tags": [
+        "Saas"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "companyId",
+        "productId",
+        "subscriptionId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/saas-api/public-api/locations",
+        "/saas-api/public-api/update-saas-subscription/{locationId}",
+        "/saas-api/public-api/bulk-disable-saas/{companyId}",
+        "/saas-api/public-api/enable-saas/{locationId}",
+        "/saas-api/public-api/pause/{locationId}",
+        "/saas-api/public-api/update-rebilling/{companyId}"
+      ]
+    },
+    {
+      "file": "store.json",
+      "title": "Store API",
+      "version": "1.0",
+      "endpoints": 18,
+      "methods": {
+        "POST": 5,
+        "GET": 7,
+        "PUT": 3,
+        "DELETE": 3
+      },
+      "schemas": 40,
+      "tags": [
+        "Shipping Carrier",
+        "Shipping Zone",
+        "Shipping Zone Rates",
+        "Store Setting"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [],
+      "sample_paths": [
+        "/store/shipping-zone",
+        "/store/shipping-zone/{shippingZoneId}",
+        "/store/shipping-zone/shipping-rates",
+        "/store/shipping-zone/{shippingZoneId}/shipping-rate",
+        "/store/shipping-zone/{shippingZoneId}/shipping-rate/{shippingRateId}",
+        "/store/shipping-carrier"
+      ]
+    },
+    {
+      "file": "v3/emails-v3.json",
+      "title": "Email API v3",
+      "version": "v3",
+      "endpoints": 18,
+      "methods": {
+        "POST": 5,
+        "GET": 9,
+        "DELETE": 2,
+        "PATCH": 2
+      },
+      "schemas": 67,
+      "tags": [
+        "Campaigns",
+        "Statistics",
+        "Templates"
+      ],
+      "scopes_count": 5,
+      "entity_refs": [
+        "locationId",
+        "userId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/emails/locations/{locationId}/templates",
+        "/emails/locations/{locationId}/templates/import",
+        "/emails/locations/{locationId}/templates/folders",
+        "/emails/locations/{locationId}/templates/{templateId}",
+        "/emails/locations/{locationId}/campaigns/stats/{source}/{sourceId}",
+        "/emails/locations/{locationId}/campaigns/emails"
+      ]
+    },
+    {
+      "file": "v3/store-v3.json",
+      "title": "Store API",
+      "version": "1.0",
+      "endpoints": 18,
+      "methods": {
+        "POST": 5,
+        "GET": 7,
+        "PUT": 3,
+        "DELETE": 3
+      },
+      "schemas": 40,
+      "tags": [
+        "Shipping Carrier",
+        "Shipping Zone",
+        "Shipping Zone Rates",
+        "Store Setting"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [],
+      "sample_paths": [
+        "/store/shipping-zone",
+        "/store/shipping-zone/{shippingZoneId}",
+        "/store/shipping-zone/shipping-rates",
+        "/store/shipping-zone/{shippingZoneId}/shipping-rate",
+        "/store/shipping-zone/{shippingZoneId}/shipping-rate/{shippingRateId}",
+        "/store/shipping-carrier"
+      ]
+    },
+    {
+      "file": "knowledge-base.json",
+      "title": "Knowledge Base API",
+      "version": "1.0",
+      "endpoints": 14,
+      "methods": {
+        "GET": 5,
+        "POST": 4,
+        "PUT": 2,
+        "DELETE": 3
+      },
+      "schemas": 38,
+      "tags": [
+        "Faqs",
+        "Knowledge Base",
+        "Web Crawler"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "knowledgeBaseId"
+      ],
+      "sample_paths": [
+        "/knowledge-bases/faqs",
+        "/knowledge-bases/faqs/{id}",
+        "/knowledge-bases/crawler",
+        "/knowledge-bases/crawler/status",
+        "/knowledge-bases/crawler/train",
+        "/knowledge-bases/{knowledgeBaseId}"
+      ]
+    },
+    {
+      "file": "v3/knowledge-base-v3.json",
+      "title": "Knowledge Base API",
+      "version": "1.0",
+      "endpoints": 14,
+      "methods": {
+        "GET": 5,
+        "POST": 4,
+        "PUT": 2,
+        "DELETE": 3
+      },
+      "schemas": 38,
+      "tags": [
+        "Faqs",
+        "Knowledge Base",
+        "Web Crawler"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "knowledgeBaseId"
+      ],
+      "sample_paths": [
+        "/knowledge-bases/faqs",
+        "/knowledge-bases/faqs/{id}",
+        "/knowledge-bases/crawler",
+        "/knowledge-bases/crawler/status",
+        "/knowledge-bases/crawler/train",
+        "/knowledge-bases/{knowledgeBaseId}"
+      ]
+    },
+    {
+      "file": "conversation-ai.json",
+      "title": "Conversation AI API",
+      "version": "1.0",
+      "endpoints": 12,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "PUT": 2,
+        "DELETE": 2,
+        "PATCH": 1
+      },
+      "schemas": 28,
+      "tags": [
+        "Actions",
+        "Agents",
+        "Generations"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "calendarId",
+        "workflowId",
+        "agentId"
+      ],
+      "sample_paths": [
+        "/conversation-ai/agents/{agentId}/actions",
+        "/conversation-ai/agents/{agentId}/actions/list",
+        "/conversation-ai/agents/{agentId}/actions/{actionId}",
+        "/conversation-ai/agents/{agentId}/followup-settings",
+        "/conversation-ai/agents",
+        "/conversation-ai/agents/search"
+      ]
+    },
+    {
+      "file": "opportunities.json",
+      "title": "Opportunities API",
+      "version": "1.0",
+      "endpoints": 12,
+      "methods": {
+        "GET": 4,
+        "POST": 4,
+        "DELETE": 2,
+        "PUT": 2
+      },
+      "schemas": 25,
+      "tags": [
+        "Followers",
+        "Lost reason",
+        "Opportunities",
+        "Pipelines",
+        "Search"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "opportunityId",
+        "pipelineId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/opportunities/lost-reason",
+        "/opportunities/search",
+        "/opportunities/pipelines",
+        "/opportunities/{id}",
+        "/opportunities/{id}/status",
+        "/opportunities/upsert"
+      ]
+    },
+    {
+      "file": "v3/conversation-ai-v3.json",
+      "title": "Conversation AI API",
+      "version": "1.0",
+      "endpoints": 12,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "PUT": 2,
+        "DELETE": 2,
+        "PATCH": 1
+      },
+      "schemas": 28,
+      "tags": [
+        "Actions",
+        "Agents",
+        "Generations"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "calendarId",
+        "workflowId",
+        "agentId"
+      ],
+      "sample_paths": [
+        "/conversation-ai/agents/{agentId}/actions",
+        "/conversation-ai/agents/{agentId}/actions/list",
+        "/conversation-ai/agents/{agentId}/actions/{actionId}",
+        "/conversation-ai/agents/{agentId}/followup-settings",
+        "/conversation-ai/agents",
+        "/conversation-ai/agents/search"
+      ]
+    },
+    {
+      "file": "v3/opportunities-v3.json",
+      "title": "Opportunities API v3",
+      "version": "v3",
+      "endpoints": 12,
+      "methods": {
+        "GET": 4,
+        "POST": 4,
+        "DELETE": 2,
+        "PUT": 2
+      },
+      "schemas": 26,
+      "tags": [
+        "Followers",
+        "Lost reason",
+        "Opportunities",
+        "Pipelines",
+        "Search"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "opportunityId",
+        "pipelineId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/opportunities/lost-reason",
+        "/opportunities/search",
+        "/opportunities/pipelines",
+        "/opportunities/{id}",
+        "/opportunities/{id}/status",
+        "/opportunities/upsert"
+      ]
+    },
+    {
+      "file": "agent-studio.json",
+      "title": "Agent Studio APIs",
+      "version": "1.0",
+      "endpoints": 11,
+      "methods": {
+        "POST": 4,
+        "GET": 4,
+        "PATCH": 2,
+        "DELETE": 1
+      },
+      "schemas": 14,
+      "tags": [
+        "Agents"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "productId",
+        "userId",
+        "agentId"
+      ],
+      "sample_paths": [
+        "/agent-studio/agent",
+        "/agent-studio/agent/versions/{versionId}",
+        "/agent-studio/agent/{agentId}",
+        "/agent-studio/agent/versions/{versionId}/publish",
+        "/agent-studio/agent/{agentId}/execute",
+        "/agent-studio/public-api/agents"
+      ]
+    },
+    {
+      "file": "v3/agent-studio-v3.json",
+      "title": "Agent Studio APIs",
+      "version": "1.0",
+      "endpoints": 11,
+      "methods": {
+        "POST": 4,
+        "GET": 4,
+        "PATCH": 2,
+        "DELETE": 1
+      },
+      "schemas": 14,
+      "tags": [
+        "Agents"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "productId",
+        "userId",
+        "agentId"
+      ],
+      "sample_paths": [
+        "/agent-studio/agent",
+        "/agent-studio/agent/versions/{versionId}",
+        "/agent-studio/agent/{agentId}",
+        "/agent-studio/agent/versions/{versionId}/publish",
+        "/agent-studio/agent/{agentId}/execute",
+        "/agent-studio/public-api/agents"
+      ]
+    },
+    {
+      "file": "v3/brand-boards-v3.json",
+      "title": "Brand Boards API v3",
+      "version": "v3",
+      "endpoints": 11,
+      "methods": {
+        "GET": 4,
+        "POST": 3,
+        "PATCH": 2,
+        "DELETE": 2
+      },
+      "schemas": 24,
+      "tags": [
+        "Brand Boards",
+        "Brand Voices"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/brand-boards/locations/{locationId}/brand-voices",
+        "/brand-boards/locations/{locationId}/brand-voices/{brandVoiceId}",
+        "/brand-boards/locations/{locationId}/brand-voices/{brandVoiceId}/default",
+        "/brand-boards/{locationId}",
+        "/brand-boards/{locationId}/{id}",
+        "/brand-boards/"
+      ]
+    },
+    {
+      "file": "v3/voice-ai-v3.json",
+      "title": "Voice AI API",
+      "version": "1.0",
+      "endpoints": 11,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "PATCH": 1,
+        "DELETE": 2,
+        "PUT": 1
+      },
+      "schemas": 35,
+      "tags": [
+        "Actions",
+        "Agents",
+        "Dashboard"
+      ],
+      "scopes_count": 5,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "workflowId",
+        "agentId",
+        "knowledgeBaseId",
+        "orderId"
+      ],
+      "sample_paths": [
+        "/voice-ai/agents",
+        "/voice-ai/agents/{agentId}",
+        "/voice-ai/dashboard/call-logs",
+        "/voice-ai/dashboard/call-logs/{callId}",
+        "/voice-ai/actions",
+        "/voice-ai/actions/{actionId}"
+      ]
+    },
+    {
+      "file": "voice-ai.json",
+      "title": "Voice AI API",
+      "version": "1.0",
+      "endpoints": 11,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "PATCH": 1,
+        "DELETE": 2,
+        "PUT": 1
+      },
+      "schemas": 35,
+      "tags": [
+        "Actions",
+        "Agents",
+        "Dashboard"
+      ],
+      "scopes_count": 5,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "calendarId",
+        "workflowId",
+        "agentId",
+        "knowledgeBaseId",
+        "orderId"
+      ],
+      "sample_paths": [
+        "/voice-ai/agents",
+        "/voice-ai/agents/{agentId}",
+        "/voice-ai/dashboard/call-logs",
+        "/voice-ai/dashboard/call-logs/{callId}",
+        "/voice-ai/actions",
+        "/voice-ai/actions/{actionId}"
+      ]
+    },
+    {
+      "file": "associations.json",
+      "title": "Associations API",
+      "version": "1.0",
+      "endpoints": 10,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "DELETE": 2,
+        "PUT": 1
+      },
+      "schemas": 5,
+      "tags": [
+        "Associations",
+        "Relations"
+      ],
+      "scopes_count": 4,
+      "entity_refs": [
+        "locationId",
+        "objectKey",
+        "associationId"
+      ],
+      "sample_paths": [
+        "/associations/relations",
+        "/associations/relations/{recordId}",
+        "/associations/relations/{relationId}",
+        "/associations/key/{key_name}",
+        "/associations/objectKey/{objectKey}",
+        "/associations/{associationId}"
+      ]
+    },
+    {
+      "file": "v3/associations-v3.json",
+      "title": "Associations API",
+      "version": "1.0",
+      "endpoints": 10,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "DELETE": 2,
+        "PUT": 1
+      },
+      "schemas": 5,
+      "tags": [
+        "Associations",
+        "Relations"
+      ],
+      "scopes_count": 4,
+      "entity_refs": [
+        "locationId",
+        "objectKey",
+        "associationId"
+      ],
+      "sample_paths": [
+        "/associations/relations",
+        "/associations/relations/{recordId}",
+        "/associations/relations/{relationId}",
+        "/associations/key/{key_name}",
+        "/associations/objectKey/{objectKey}",
+        "/associations/{associationId}"
+      ]
+    },
+    {
+      "file": "marketplace.json",
+      "title": "Developer marketplace API",
+      "version": "1.0",
+      "endpoints": 9,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "DELETE": 2
+      },
+      "schemas": 13,
+      "tags": [
+        "App Billing Management",
+        "App Management",
+        "External Auth Migration",
+        "Wallet Charges"
+      ],
+      "scopes_count": 6,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/marketplace/billing/charges",
+        "/marketplace/billing/charges/{chargeId}",
+        "/marketplace/billing/charges/has-funds",
+        "/marketplace/app/{appId}/installations",
+        "/marketplace/app/{appId}/rebilling-config/location/{locationId}",
+        "/marketplace/external-auth/migration"
+      ]
+    },
+    {
+      "file": "objects.json",
+      "title": "CUSTOM_OBJECTS API",
+      "version": "1.0",
+      "endpoints": 9,
+      "methods": {
+        "GET": 3,
+        "PUT": 2,
+        "DELETE": 1,
+        "POST": 3
+      },
+      "schemas": 20,
+      "tags": [
+        "Object Schema",
+        "Records",
+        "Search Object Records"
+      ],
+      "scopes_count": 4,
+      "entity_refs": [
+        "locationId",
+        "objectKey"
+      ],
+      "sample_paths": [
+        "/objects/{key}",
+        "/objects/{schemaKey}/records/{id}",
+        "/objects/{schemaKey}/records",
+        "/objects/{schemaKey}/records/search",
+        "/objects/"
+      ]
+    },
+    {
+      "file": "v3/marketplace-v3.json",
+      "title": "Developer marketplace API",
+      "version": "1.0",
+      "endpoints": 9,
+      "methods": {
+        "POST": 2,
+        "GET": 5,
+        "DELETE": 2
+      },
+      "schemas": 13,
+      "tags": [
+        "App Billing Management",
+        "App Management",
+        "External Auth Migration",
+        "Wallet Charges"
+      ],
+      "scopes_count": 6,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/marketplace/billing/charges",
+        "/marketplace/billing/charges/{chargeId}",
+        "/marketplace/billing/charges/has-funds",
+        "/marketplace/app/{appId}/installations",
+        "/marketplace/app/{appId}/rebilling-config/location/{locationId}",
+        "/marketplace/external-auth/migration"
+      ]
+    },
+    {
+      "file": "v3/objects-v3.json",
+      "title": "CUSTOM_OBJECTS API",
+      "version": "1.0",
+      "endpoints": 9,
+      "methods": {
+        "GET": 3,
+        "PUT": 2,
+        "DELETE": 1,
+        "POST": 3
+      },
+      "schemas": 20,
+      "tags": [
+        "Object Schema",
+        "Records",
+        "Search Object Records"
+      ],
+      "scopes_count": 4,
+      "entity_refs": [
+        "locationId",
+        "objectKey"
+      ],
+      "sample_paths": [
+        "/objects/{key}",
+        "/objects/{schemaKey}/records/{id}",
+        "/objects/{schemaKey}/records",
+        "/objects/{schemaKey}/records/search",
+        "/objects/"
+      ]
+    },
+    {
+      "file": "custom-fields.json",
+      "title": "Custom Fields V2",
+      "version": "1.0",
+      "endpoints": 8,
+      "methods": {
+        "GET": 2,
+        "PUT": 2,
+        "DELETE": 2,
+        "POST": 2
+      },
+      "schemas": 10,
+      "tags": [
+        "Custom Fields V2"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "objectKey"
+      ],
+      "sample_paths": [
+        "/custom-fields/{id}",
+        "/custom-fields/object-key/{objectKey}",
+        "/custom-fields/folder",
+        "/custom-fields/folder/{id}",
+        "/custom-fields/"
+      ]
+    },
+    {
+      "file": "v3/chat-widget-v3.json",
+      "title": "Chat Widget API",
+      "version": "1.0",
+      "endpoints": 8,
+      "methods": {
+        "GET": 3,
+        "PUT": 1,
+        "PATCH": 1,
+        "DELETE": 1,
+        "POST": 2
+      },
+      "schemas": 15,
+      "tags": [
+        "Chat Widget"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/chat-widget/list",
+        "/chat-widget/data/{locationId}/{id}",
+        "/chat-widget/public/config/{id}",
+        "/chat-widget/{locationId}/{id}",
+        "/chat-widget/clone",
+        "/chat-widget/"
+      ]
+    },
+    {
+      "file": "v3/custom-fields-v3.json",
+      "title": "Custom Fields V2 API",
+      "version": "1.0",
+      "endpoints": 8,
+      "methods": {
+        "GET": 2,
+        "PUT": 2,
+        "DELETE": 2,
+        "POST": 2
+      },
+      "schemas": 10,
+      "tags": [
+        "Custom Fields V2"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "objectKey"
+      ],
+      "sample_paths": [
+        "/custom-fields/{id}",
+        "/custom-fields/object-key/{objectKey}",
+        "/custom-fields/folder",
+        "/custom-fields/folder/{id}",
+        "/custom-fields/"
+      ]
+    },
+    {
+      "file": "blogs.json",
+      "title": "Blogs API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "GET": 5,
+        "PUT": 1,
+        "POST": 1
+      },
+      "schemas": 13,
+      "tags": [
+        "Blogs"
+      ],
+      "scopes_count": 7,
+      "entity_refs": [
+        "locationId",
+        "blogId"
+      ],
+      "sample_paths": [
+        "/blogs/posts/url-slug-exists",
+        "/blogs/posts/{postId}",
+        "/blogs/posts",
+        "/blogs/authors",
+        "/blogs/categories",
+        "/blogs/posts/all"
+      ]
+    },
+    {
+      "file": "funnels.json",
+      "title": "Funnels API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "POST": 1,
+        "PATCH": 1,
+        "DELETE": 1,
+        "GET": 4
+      },
+      "schemas": 10,
+      "tags": [
+        "Funnel",
+        "Redirect"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "funnelId"
+      ],
+      "sample_paths": [
+        "/funnels/lookup/redirect",
+        "/funnels/lookup/redirect/{id}",
+        "/funnels/lookup/redirect/list",
+        "/funnels/funnel/list",
+        "/funnels/page",
+        "/funnels/page/count"
+      ]
+    },
+    {
+      "file": "medias.json",
+      "title": "Media Storage API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "GET": 1,
+        "POST": 3,
+        "DELETE": 1,
+        "PUT": 2
+      },
+      "schemas": 10,
+      "tags": [
+        "Medias"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/medias/files",
+        "/medias/upload-file",
+        "/medias/{id}",
+        "/medias/folder",
+        "/medias/update-files",
+        "/medias/delete-files"
+      ]
+    },
+    {
+      "file": "users.json",
+      "title": "Users API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "GET": 3,
+        "POST": 2,
+        "PUT": 1,
+        "DELETE": 1
+      },
+      "schemas": 10,
+      "tags": [
+        "Search",
+        "Users"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/users/search",
+        "/users/search/filter-by-email",
+        "/users/{userId}",
+        "/users/"
+      ]
+    },
+    {
+      "file": "v3/blogs-v3.json",
+      "title": "Blogs API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "GET": 5,
+        "PUT": 1,
+        "POST": 1
+      },
+      "schemas": 13,
+      "tags": [
+        "Blogs"
+      ],
+      "scopes_count": 7,
+      "entity_refs": [
+        "locationId",
+        "blogId"
+      ],
+      "sample_paths": [
+        "/blogs/posts/url-slug-exists",
+        "/blogs/posts/{postId}",
+        "/blogs/posts",
+        "/blogs/authors",
+        "/blogs/categories",
+        "/blogs/posts/all"
+      ]
+    },
+    {
+      "file": "v3/funnels-v3.json",
+      "title": "Funnels API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "POST": 1,
+        "PATCH": 1,
+        "DELETE": 1,
+        "GET": 4
+      },
+      "schemas": 10,
+      "tags": [
+        "Funnel",
+        "Redirect"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "funnelId"
+      ],
+      "sample_paths": [
+        "/funnels/lookup/redirect",
+        "/funnels/lookup/redirect/{id}",
+        "/funnels/lookup/redirect/list",
+        "/funnels/funnel/list",
+        "/funnels/page",
+        "/funnels/page/count"
+      ]
+    },
+    {
+      "file": "v3/medias-v3.json",
+      "title": "Media Storage API",
+      "version": "1.0",
+      "endpoints": 7,
+      "methods": {
+        "GET": 1,
+        "POST": 3,
+        "DELETE": 1,
+        "PUT": 2
+      },
+      "schemas": 10,
+      "tags": [
+        "Medias"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/medias/files",
+        "/medias/upload-file",
+        "/medias/{id}",
+        "/medias/folder",
+        "/medias/update-files",
+        "/medias/delete-files"
+      ]
+    },
+    {
+      "file": "links.json",
+      "title": "Trigger Links API",
+      "version": "1.0",
+      "endpoints": 6,
+      "methods": {
+        "GET": 3,
+        "PUT": 1,
+        "DELETE": 1,
+        "POST": 1
+      },
+      "schemas": 6,
+      "tags": [
+        "Trigger Links",
+        "Trigger Links Search"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/links/id/{linkId}",
+        "/links/{linkId}",
+        "/links/search",
+        "/links/"
+      ]
+    },
+    {
+      "file": "v3/links-v3.json",
+      "title": "Trigger Links API",
+      "version": "1.0",
+      "endpoints": 6,
+      "methods": {
+        "GET": 3,
+        "PUT": 1,
+        "DELETE": 1,
+        "POST": 1
+      },
+      "schemas": 6,
+      "tags": [
+        "Trigger Links",
+        "Trigger Links Search"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/links/id/{linkId}",
+        "/links/{linkId}",
+        "/links/search",
+        "/links/"
+      ]
+    },
+    {
+      "file": "v3/users-v3.json",
+      "title": "Users API v3",
+      "version": "v3",
+      "endpoints": 6,
+      "methods": {
+        "GET": 2,
+        "POST": 2,
+        "PUT": 1,
+        "DELETE": 1
+      },
+      "schemas": 9,
+      "tags": [
+        "Search",
+        "Users"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/users/search",
+        "/users/search/filter-by-email",
+        "/users/{userId}",
+        "/users/"
+      ]
+    },
+    {
+      "file": "brand-boards.json",
+      "title": "Brand Boards API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "GET": 2,
+        "PATCH": 1,
+        "DELETE": 1,
+        "POST": 1
+      },
+      "schemas": 11,
+      "tags": [
+        "Brand Boards"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/brand-boards/{locationId}",
+        "/brand-boards/{locationId}/{id}",
+        "/brand-boards/"
+      ]
+    },
+    {
+      "file": "businesses.json",
+      "title": "Business API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "PUT": 1,
+        "DELETE": 1,
+        "GET": 2,
+        "POST": 1
+      },
+      "schemas": 8,
+      "tags": [
+        "Businesses"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/businesses/{businessId}",
+        "/businesses/"
+      ]
+    },
+    {
+      "file": "custom-menus.json",
+      "title": "Custom menus API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "GET": 2,
+        "DELETE": 1,
+        "PUT": 1,
+        "POST": 1
+      },
+      "schemas": 9,
+      "tags": [
+        "Custom Menu Links"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/custom-menus/{customMenuId}",
+        "/custom-menus/"
+      ]
+    },
+    {
+      "file": "emails.json",
+      "title": "Email API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "GET": 2,
+        "POST": 2,
+        "DELETE": 1
+      },
+      "schemas": 12,
+      "tags": [
+        "Campaigns",
+        "Templates"
+      ],
+      "scopes_count": 3,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/emails/schedule",
+        "/emails/builder",
+        "/emails/builder/{locationId}/{templateId}",
+        "/emails/builder/data"
+      ]
+    },
+    {
+      "file": "v3/businesses-v3.json",
+      "title": "Business API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "PUT": 1,
+        "DELETE": 1,
+        "GET": 2,
+        "POST": 1
+      },
+      "schemas": 8,
+      "tags": [
+        "Businesses"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/businesses/{businessId}",
+        "/businesses/"
+      ]
+    },
+    {
+      "file": "v3/custom-menus-v3.json",
+      "title": "Custom menus API",
+      "version": "1.0",
+      "endpoints": 5,
+      "methods": {
+        "GET": 2,
+        "DELETE": 1,
+        "PUT": 1,
+        "POST": 1
+      },
+      "schemas": 9,
+      "tags": [
+        "Custom Menu Links"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/custom-menus/{customMenuId}",
+        "/custom-menus/"
+      ]
+    },
+    {
+      "file": "affiliate-manager.json",
+      "title": "Affiliate Manager API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 4
+      },
+      "schemas": 13,
+      "tags": [
+        "Affiliates",
+        "Commissions",
+        "Payouts"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "productId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/affiliate-manager/{locationId}/affiliates",
+        "/affiliate-manager/{locationId}/affiliates/{affiliateId}",
+        "/affiliate-manager/{locationId}/payouts",
+        "/affiliate-manager/{locationId}/commissions"
+      ]
+    },
+    {
+      "file": "phone-system.json",
+      "title": "Phone System API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 3,
+        "POST": 1
+      },
+      "schemas": 6,
+      "tags": [
+        "Number Pools",
+        "Phone Numbers"
+      ],
+      "scopes_count": 3,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/phone-system/number-pools",
+        "/phone-system/numbers/location/{locationId}/available",
+        "/phone-system/numbers/location/{locationId}/purchase",
+        "/phone-system/numbers/location/{locationId}"
+      ]
+    },
+    {
+      "file": "proposals.json",
+      "title": "Documents and Contracts API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 2,
+        "POST": 2
+      },
+      "schemas": 21,
+      "tags": [
+        "Documents",
+        "Templates"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "opportunityId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/proposals/document",
+        "/proposals/document/send",
+        "/proposals/templates",
+        "/proposals/templates/send"
+      ]
+    },
+    {
+      "file": "snapshots.json",
+      "title": "Snapshots API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 3,
+        "POST": 1
+      },
+      "schemas": 8,
+      "tags": [
+        "Snapshots"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/snapshots/",
+        "/snapshots/share/link",
+        "/snapshots/snapshot-status/{snapshotId}",
+        "/snapshots/snapshot-status/{snapshotId}/location/{locationId}"
+      ]
+    },
+    {
+      "file": "v3/affiliate-manager-v3.json",
+      "title": "Affiliate Manager API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 4
+      },
+      "schemas": 13,
+      "tags": [
+        "Affiliates",
+        "Commissions",
+        "Payouts"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "productId",
+        "campaignId"
+      ],
+      "sample_paths": [
+        "/affiliate-manager/{locationId}/affiliates",
+        "/affiliate-manager/{locationId}/affiliates/{affiliateId}",
+        "/affiliate-manager/{locationId}/payouts",
+        "/affiliate-manager/{locationId}/commissions"
+      ]
+    },
+    {
+      "file": "v3/phone-system-v3.json",
+      "title": "LC Phone API v3",
+      "version": "v3",
+      "endpoints": 4,
+      "methods": {
+        "GET": 3,
+        "POST": 1
+      },
+      "schemas": 8,
+      "tags": [
+        "lc-phone"
+      ],
+      "scopes_count": 3,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/phone-system/number-pools",
+        "/phone-system/numbers/location/{locationId}/available",
+        "/phone-system/numbers/location/{locationId}/purchase",
+        "/phone-system/numbers/location/{locationId}"
+      ]
+    },
+    {
+      "file": "v3/proposals-v3.json",
+      "title": "Documents and Contracts API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 2,
+        "POST": 2
+      },
+      "schemas": 21,
+      "tags": [
+        "Documents",
+        "Templates"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "opportunityId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/proposals/document",
+        "/proposals/document/send",
+        "/proposals/templates",
+        "/proposals/templates/send"
+      ]
+    },
+    {
+      "file": "v3/snapshots-v3.json",
+      "title": "Snapshots API",
+      "version": "1.0",
+      "endpoints": 4,
+      "methods": {
+        "GET": 3,
+        "POST": 1
+      },
+      "schemas": 8,
+      "tags": [
+        "Snapshots"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/snapshots/",
+        "/snapshots/share/link",
+        "/snapshots/snapshot-status/{snapshotId}",
+        "/snapshots/snapshot-status/{snapshotId}/location/{locationId}"
+      ]
+    },
+    {
+      "file": "forms.json",
+      "title": "Forms API",
+      "version": "1.0",
+      "endpoints": 3,
+      "methods": {
+        "GET": 2,
+        "POST": 1
+      },
+      "schemas": 9,
+      "tags": [
+        "Forms"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "formId"
+      ],
+      "sample_paths": [
+        "/forms/submissions",
+        "/forms/upload-custom-files",
+        "/forms/"
+      ]
+    },
+    {
+      "file": "oauth.json",
+      "title": "OAuth 2.0",
+      "version": "1.0",
+      "endpoints": 3,
+      "methods": {
+        "POST": 2,
+        "GET": 1
+      },
+      "schemas": 6,
+      "tags": [
+        "OAuth 2.0"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/oauth/token",
+        "/oauth/locationToken",
+        "/oauth/installedLocations"
+      ]
+    },
+    {
+      "file": "v3/forms-v3.json",
+      "title": "Forms API",
+      "version": "1.0",
+      "endpoints": 3,
+      "methods": {
+        "GET": 2,
+        "POST": 1
+      },
+      "schemas": 9,
+      "tags": [
+        "Forms"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "formId"
+      ],
+      "sample_paths": [
+        "/forms/submissions",
+        "/forms/upload-custom-files",
+        "/forms/"
+      ]
+    },
+    {
+      "file": "v3/oauth-v3.json",
+      "title": "OAuth 2.0 v3",
+      "version": "v3",
+      "endpoints": 3,
+      "methods": {
+        "POST": 2,
+        "GET": 1
+      },
+      "schemas": 12,
+      "tags": [
+        "OAuth 2.0"
+      ],
+      "scopes_count": 2,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/oauth/token",
+        "/oauth/location-token",
+        "/oauth/installed-locations"
+      ]
+    },
+    {
+      "file": "surveys.json",
+      "title": "Surveys API",
+      "version": "1.0",
+      "endpoints": 2,
+      "methods": {
+        "GET": 2
+      },
+      "schemas": 9,
+      "tags": [
+        "Surveys"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "surveyId"
+      ],
+      "sample_paths": [
+        "/surveys/submissions",
+        "/surveys/"
+      ]
+    },
+    {
+      "file": "v3/surveys-v3.json",
+      "title": "Surveys API",
+      "version": "1.0",
+      "endpoints": 2,
+      "methods": {
+        "GET": 2
+      },
+      "schemas": 9,
+      "tags": [
+        "Surveys"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "contactId",
+        "locationId",
+        "surveyId"
+      ],
+      "sample_paths": [
+        "/surveys/submissions",
+        "/surveys/"
+      ]
+    },
+    {
+      "file": "campaigns.json",
+      "title": "Campaigns API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 2,
+      "tags": [
+        "Campaigns"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/campaigns/"
+      ]
+    },
+    {
+      "file": "companies.json",
+      "title": "Companies API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 3,
+      "tags": [
+        "Companies"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/companies/{companyId}"
+      ]
+    },
+    {
+      "file": "courses.json",
+      "title": "MEMBERSHIPS API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "POST": 1
+      },
+      "schemas": 10,
+      "tags": [],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/courses/courses-exporter/public/import"
+      ]
+    },
+    {
+      "file": "email-isv.json",
+      "title": "Email ISV API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "POST": 1
+      },
+      "schemas": 4,
+      "tags": [
+        "Email Verification"
+      ],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/email/verify"
+      ]
+    },
+    {
+      "file": "v3/campaigns-v3.json",
+      "title": "Campaigns API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 2,
+      "tags": [
+        "Campaigns"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/campaigns/"
+      ]
+    },
+    {
+      "file": "v3/companies-v3.json",
+      "title": "Companies API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 3,
+      "tags": [
+        "Companies"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId",
+        "companyId",
+        "snapshotId"
+      ],
+      "sample_paths": [
+        "/companies/{companyId}"
+      ]
+    },
+    {
+      "file": "v3/courses-v3.json",
+      "title": "MEMBERSHIPS API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "POST": 1
+      },
+      "schemas": 10,
+      "tags": [],
+      "scopes_count": 0,
+      "entity_refs": [
+        "locationId",
+        "userId"
+      ],
+      "sample_paths": [
+        "/courses/courses-exporter/public/import"
+      ]
+    },
+    {
+      "file": "v3/email-isv-v3.json",
+      "title": "Email ISV API v3",
+      "version": "v3",
+      "endpoints": 1,
+      "methods": {
+        "POST": 1
+      },
+      "schemas": 4,
+      "tags": [
+        "Email Verification"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/email/verify"
+      ]
+    },
+    {
+      "file": "v3/workflows-v3.json",
+      "title": "workflows API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 2,
+      "tags": [
+        "Workflows"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/workflows/"
+      ]
+    },
+    {
+      "file": "workflows.json",
+      "title": "workflows API",
+      "version": "1.0",
+      "endpoints": 1,
+      "methods": {
+        "GET": 1
+      },
+      "schemas": 2,
+      "tags": [
+        "Workflows"
+      ],
+      "scopes_count": 1,
+      "entity_refs": [
+        "locationId"
+      ],
+      "sample_paths": [
+        "/workflows/"
+      ]
+    }
+  ],
+  "webhooks": [
+    {
+      "doc": "oauth/WebhookAuthentication.md",
+      "event_types": []
+    },
+    {
+      "doc": "webhook events/AppInstall.md",
+      "event_types": [
+        "Date",
+        "INSTALL",
+        "boolean",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AppUninstall.md",
+      "event_types": [
+        "UNINSTALL",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AppointmentCreate.md",
+      "event_types": [
+        "AppointmentCreate",
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AppointmentDelete.md",
+      "event_types": [
+        "AppointmentCreate",
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AppointmentUpdate.md",
+      "event_types": [
+        "AppointmentCreate",
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AssociationCreate.md",
+      "event_types": [
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AssociationDelete.md",
+      "event_types": [
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/AssociationUpdate.md",
+      "event_types": [
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/CampaignStatusUpdate.md",
+      "event_types": [
+        "CampaignStatusUpdate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ContactCreate.md",
+      "event_types": [
+        "ContactCreate",
+        "array",
+        "boolean",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ContactDelete.md",
+      "event_types": [
+        "ContactDelete",
+        "array",
+        "boolean",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ContactDndUpdate.md",
+      "event_types": [
+        "ContactDndUpdate",
+        "array",
+        "boolean",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ContactTagUpdate.md",
+      "event_types": [
+        "ContactTagUpdate",
+        "array",
+        "boolean",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ContactUpdate.md",
+      "event_types": [
+        "ContactUpdate",
+        "array",
+        "boolean",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ConversationUnreadWebhook.md",
+      "event_types": [
+        "ConversationUnreadUpdate",
+        "boolean",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InboundMessage.md",
+      "event_types": [
+        "InboundMessage",
+        "OutboundMessage",
+        "array",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoiceCreate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoiceDelete.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoicePaid.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoicePartiallyPaid.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoiceSent.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoiceUpdate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/InvoiceVoid.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "percentage",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/LCEmailStats.md",
+      "event_types": [
+        "LCEmailStats",
+        "array",
+        "boolean",
+        "integer",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/LocationCreate.md",
+      "event_types": [
+        "LocationCreate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/LocationUpdate.md",
+      "event_types": [
+        "LocationUpdate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/NoteCreate.md",
+      "event_types": [
+        "NoteCreate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/NoteDelete.md",
+      "event_types": [
+        "NoteDelete",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/NoteUpdate.md",
+      "event_types": [
+        "NoteUpdate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ObjectSchemaCreate.md",
+      "event_types": [
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ObjectSchemaUpdate.md",
+      "event_types": [
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityAssignedToUpdate.md",
+      "event_types": [
+        "OpportunityAssignedToUpdate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityCreate.md",
+      "event_types": [
+        "OpportunityCreate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityDelete.md",
+      "event_types": [
+        "OpportunityDelete",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityMonetaryValueUpdate.md",
+      "event_types": [
+        "OpportunityMonetaryValueUpdate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityStageUpdate.md",
+      "event_types": [
+        "OpportunityStageUpdate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityStatusUpdate.md",
+      "event_types": [
+        "OpportunityStatusUpdate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OpportunityUpdate.md",
+      "event_types": [
+        "OpportunityUpdate",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/OrderCreate.md",
+      "event_types": [
+        "OrderCreate",
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "one_time",
+        "string",
+        "website"
+      ]
+    },
+    {
+      "doc": "webhook events/OrderStatusUpdate.md",
+      "event_types": [
+        "OrderStatusUpdate",
+        "array",
+        "boolean",
+        "number",
+        "object",
+        "one_time",
+        "string",
+        "website"
+      ]
+    },
+    {
+      "doc": "webhook events/OutboundMessage.md",
+      "event_types": [
+        "OutboundMessage",
+        "array",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/PlanChange.md",
+      "event_types": [
+        "PLAN_CHANGE",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/PriceCreate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "null",
+        "number",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/PriceDelete.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "null",
+        "number",
+        "object",
+        "one_time",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/PriceUpdate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "null",
+        "number",
+        "object",
+        "one_time",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ProductCreate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "image",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ProductDelete.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "image",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ProductUpdate.md",
+      "event_types": [
+        "array",
+        "boolean",
+        "image",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/ProviderOutboundMessage.md",
+      "event_types": [
+        "Email",
+        "SMS",
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/RecordCreate.md",
+      "event_types": [
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/RecordDelete.md",
+      "event_types": [
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/RecordUpdate.md",
+      "event_types": [
+        "array",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/RelationCreate.md",
+      "event_types": [
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/RelationDelete.md",
+      "event_types": [
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/TaskComplete.md",
+      "event_types": [
+        "TaskComplete",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/TaskCreate.md",
+      "event_types": [
+        "TaskCreate",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/TaskDelete.md",
+      "event_types": [
+        "TaskDelete",
+        "object",
+        "string"
+      ]
+    },
+    {
+      "doc": "webhook events/UserCreate.md",
+      "event_types": [
+        "UserCreate",
+        "string"
+      ]
+    }
+  ]
+}

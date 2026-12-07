@@ -7,6 +7,7 @@ pub mod agent_gate;
 pub mod commerce;
 pub mod connectors;
 pub mod extensions;
+pub mod growth;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;

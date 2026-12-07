@@ -109,6 +109,21 @@ def checkPonsJson2 (tokenValid tokenReadonly methodMutates : Bool) : String :=
   else if tokenReadonly && methodMutates then "deny_readonly_scope"
   else "allow"
 
+def checkGhlSend (globalDnd chPerm promo hasConsent inQuiet knownPrice : Bool) : String :=
+  if globalDnd || chPerm || (promo && !hasConsent) then "deny_blocked_dnd_or_consent"
+  else if !knownPrice then "hold_needs_carrier_price"
+  else if promo && inQuiet then "defer_quiet_window"
+  else "allow_send"
+
+def checkGhlGoto (visits maxVisits : Nat) : String :=
+  if maxVisits == 0 then "rejected_zero_budget"
+  else if visits ≥ maxVisits then "stopped_budget"
+  else "fired"
+
+def checkGhlSnapshot (destVer expectedVer : Nat) (explicitOverride : Bool) : String :=
+  if destVer > expectedVer && !explicitOverride then "rejected_stale_version"
+  else "applied"
+
 def parseBool (s : String) : Bool := s == "1" || s == "true"
 
 def evalLine (line : String) : String :=
@@ -147,6 +162,12 @@ def evalLine (line : String) : String :=
       checkRentalOverlap (s1.toNat?.getD 0) (e1.toNat?.getD 0) (s2.toNat?.getD 0) (e2.toNat?.getD 0)
   | ["json2", tv, tro, mm] =>
       checkPonsJson2 (parseBool tv) (parseBool tro) (parseBool mm)
+  | ["ghl_send", gd, cp, pr, hc, qw, kp] =>
+      checkGhlSend (parseBool gd) (parseBool cp) (parseBool pr) (parseBool hc) (parseBool qw) (parseBool kp)
+  | ["ghl_goto", v, mv] =>
+      checkGhlGoto (v.toNat?.getD 0) (mv.toNat?.getD 0)
+  | ["ghl_snap", dv, ev, ov] =>
+      checkGhlSnapshot (dv.toNat?.getD 0) (ev.toNat?.getD 0) (parseBool ov)
   | _ => "invalid_query"
 
 end Statera.Oracle

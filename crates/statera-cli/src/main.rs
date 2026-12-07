@@ -3,6 +3,7 @@
 mod door;
 mod json2;
 mod mcp;
+mod ui_actions;
 mod web;
 
 use std::fs;
@@ -12,6 +13,9 @@ use std::process::{Command, Stdio};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use statera_core::connectors::default_dhh_connector_suite;
+use statera_core::growth::{
+    Channel, ConsentBasis, SendPurpose, hospitality_snapshot_preset,
+};
 use statera_core::idempotency::InvoiceLine;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::operations::ProductKind;
@@ -27,6 +31,7 @@ use statera_store::german::{
 use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice2::Odoo20ExportBundle;
 use statera_store::slice34::{NewProduct, NewSalesOrder};
+use statera_store::slice6::{GhlExportBundle, NewOpportunity, WorkflowStepInput};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -160,6 +165,11 @@ enum Commands {
     Reserve {
         #[command(subcommand)]
         action: ReserveAction,
+    },
+    /// `GoHighLevel`-parity Growth CRM, DSGVO Consent/DND, Pipelines, Workflows & Signed Snapshots
+    Crm {
+        #[command(subcommand)]
+        action: CrmAction,
     },
     /// Human co-sign approval queue for Paperless-ngx / agent draft bills
     Approvals {
@@ -427,6 +437,76 @@ enum ImportAction {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Lossless idempotent import of `GoHighLevel` v2 contacts & opportunities JSON export
+    Ghl {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CrmAction {
+    ContactAdd {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        email: String,
+        #[arg(long, default_value = "")]
+        phone: String,
+        #[arg(long, default_value = "")]
+        utm: String,
+        #[arg(long, default_value_t = false)]
+        consent_whatsapp: bool,
+    },
+    OppAdd {
+        #[arg(long)]
+        contact_id: u64,
+        #[arg(long, default_value = "Events & Banquets")]
+        pipeline: String,
+        #[arg(long, default_value = "Angebot")]
+        stage: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        value_minor: u64,
+    },
+    OppConvert {
+        #[arg(long)]
+        id: u64,
+        #[arg(long, default_value_t = 1)]
+        product_id: u64,
+        #[arg(long, default_value_t = 1)]
+        qty: u64,
+    },
+    WorkflowAdd {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        trigger: String,
+        #[arg(long, default_value_t = 3)]
+        max_visits: u64,
+    },
+    WorkflowRun {
+        #[arg(long)]
+        workflow_id: u64,
+        #[arg(long)]
+        contact_id: u64,
+        #[arg(long)]
+        effect_key: String,
+        #[arg(long, default_value = "whatsapp")]
+        channel: String,
+        #[arg(long, default_value_t = false)]
+        quiet_window: bool,
+        #[arg(long)]
+        carrier_cost_minor: Option<u64>,
+    },
+    SnapshotHospitality,
+    ReviewRequest {
+        #[arg(long)]
+        contact_id: u64,
+        #[arg(long)]
+        source_doc: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -594,6 +674,10 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
         ActionKind, AgentAction, AgentCapability, Decision, RecordStatus, evaluate_agent_action,
     };
     use statera_core::commerce::{OrderOutcome, OrderState, SalesOrder, invoice_order};
+    use statera_core::growth::{
+        DndStatus, EnrollStepOutcome, SendDecision, SendPolicyInput, SendPurpose as GhlPurpose,
+        SnapshotOutcome, check_snapshot_version, eval_goto_step, evaluate_send_intent,
+    };
     use statera_core::idempotency::{
         ApplyOutcome, InvoiceLine, classify_external_command, summarize_de_invoice,
     };
@@ -864,6 +948,34 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
             match check_json2_auth(true, true, true) {
                 Json2AuthDecision::DenyReadonlyScope => "deny_readonly_scope".to_owned(),
                 _ => "other".to_owned(),
+            },
+        ),
+        (
+            "ghl_send|0|0|1|0|0|1".to_owned(),
+            match evaluate_send_intent(SendPolicyInput {
+                global_dnd: false,
+                channel_dnd: DndStatus::Inactive,
+                purpose: GhlPurpose::Promo,
+                has_explicit_consent: false,
+                in_quiet_window: false,
+                has_known_carrier_price: true,
+            }) {
+                SendDecision::DenyBlockedDndOrConsent => "deny_blocked_dnd_or_consent".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "ghl_goto|3|3".to_owned(),
+            match eval_goto_step(3, 3).1 {
+                EnrollStepOutcome::StoppedBudget => "stopped_budget".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "ghl_snap|3|2|0".to_owned(),
+            match check_snapshot_version(3, 2, false) {
+                SnapshotOutcome::RejectedStaleVersion => "rejected_stale_version".to_owned(),
+                SnapshotOutcome::Applied => "applied".to_owned(),
             },
         ),
     ];
@@ -1225,6 +1337,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Commands::Crm { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                CrmAction::ContactAdd { name, email, phone, utm, consent_whatsapp } => {
+                    let row = db.upsert_crm_contact(1, &name, &email, &phone, &utm, None)?;
+                    if consent_whatsapp {
+                        db.record_crm_consent(row.id, Channel::Whatsapp, ConsentBasis::Consent, true, "cli-opt-in")?;
+                    }
+                    println!("{}", serde_json::to_string_pretty(&row)?);
+                }
+                CrmAction::OppAdd { contact_id, pipeline, stage, title, value_minor } => {
+                    let row = db.create_crm_opportunity(&NewOpportunity {
+                        company_id: 1,
+                        contact_id,
+                        pipeline_name: &pipeline,
+                        stage_name: &stage,
+                        title: &title,
+                        monetary_value_minor: value_minor,
+                        vendor_id: None,
+                    })?;
+                    println!("{}", serde_json::to_string_pretty(&row)?);
+                }
+                CrmAction::OppConvert { id, product_id, qty } => {
+                    let ord = db.convert_opportunity_to_order(id, product_id, qty, 1900)?;
+                    println!("{}", serde_json::to_string_pretty(&ord)?);
+                }
+                CrmAction::WorkflowAdd { name, trigger, max_visits } => {
+                    let row = db.create_crm_workflow(1, &name, &trigger, false, true, max_visits)?;
+                    println!("{}", serde_json::to_string_pretty(&row)?);
+                }
+                CrmAction::WorkflowRun { workflow_id, contact_id, effect_key, channel, quiet_window, carrier_cost_minor } => {
+                    let ch = match channel.to_ascii_lowercase().as_str() {
+                        "email" => Channel::Email,
+                        "sms" => Channel::Sms,
+                        _ => Channel::Whatsapp,
+                    };
+                    let res = db.run_crm_workflow_step(&WorkflowStepInput {
+                        workflow_id,
+                        contact_id,
+                        effect_key: &effect_key,
+                        channel: ch,
+                        purpose: SendPurpose::Promo,
+                        in_quiet_window: quiet_window,
+                        carrier_cost_minor,
+                    })?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                CrmAction::SnapshotHospitality => {
+                    let spec = hospitality_snapshot_preset();
+                    let res = db.apply_vertical_snapshot(1, &spec, 0, true)?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                CrmAction::ReviewRequest { contact_id, source_doc } => {
+                    let res = db.request_review_for_source(contact_id, Channel::Whatsapp, &source_doc)?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+            }
+        }
         Commands::Approvals { action } => {
             let mut db = StateraDb::open(&cli.db)?;
             match action {
@@ -1243,6 +1413,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let raw = fs::read_to_string(&file)?;
                     let bundle: Odoo20ExportBundle = serde_json::from_str(&raw)?;
                     let rep = db.import_odoo20_bundle(&bundle)?;
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                }
+                ImportAction::Ghl { file } => {
+                    let raw = fs::read_to_string(&file)?;
+                    let bundle: GhlExportBundle = serde_json::from_str(&raw)?;
+                    let rep = db.import_ghl_bundle(1, &bundle)?;
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 }
             }
@@ -1334,7 +1510,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 100,
+                "lean_theorems": 114,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,

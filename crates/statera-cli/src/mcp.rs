@@ -93,6 +93,44 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "statera_list_contacts",
+            "description": "Read GoHighLevel-parity CRM contacts, tags, and per-channel DND status (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_list_opportunities",
+            "description": "Read deal pipeline opportunities and their converted sales order links (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_list_workflows",
+            "description": "Read deterministic CRM workflows and their Lean visit-budget caps (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_convert_deal_to_order",
+            "description": "Convert a CRM deal opportunity into a draft SalesOrder (never directly posts GL; bounded by AgentGate.lean).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["opportunity_id"],
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "opportunity_id": { "type": "integer" },
+                    "product_id": { "type": "integer", "default": 1 },
+                    "qty": { "type": "integer", "default": 1 }
+                }
+            }
+        },
+        {
             "name": "statera_post_move",
             "description": "Simulate or commit a double-entry journal move, strictly bounded by AgentGate.lean (company scope, spend ceiling, human co-sign, idempotency_key).",
             "inputSchema": {
@@ -142,9 +180,10 @@ fn handle_tool_call(
                     "Idempotency.lean", "ApprovalAndUstva.lean",
                     "Commerce.lean", "PosTse.lean",
                     "ReconcileAndLocks.lean", "ValuationAndMrp.lean",
-                    "SubscriptionsAndRental.lean", "PonsStaticSafety.lean"
+                    "SubscriptionsAndRental.lean", "PonsStaticSafety.lean",
+                    "GrowthAndWorkflows.lean"
                 ],
-                "lean_theorems": 100,
+                "lean_theorems": 114,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -213,6 +252,49 @@ fn handle_tool_call(
             }
             match db.list_reservations(cid) {
                 Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_contacts" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_crm_contacts(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_opportunities" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_crm_opportunities(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_workflows" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_crm_workflows(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_convert_deal_to_order" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            let oid = args.get("opportunity_id").and_then(Value::as_u64).unwrap_or(0);
+            let pid = args.get("product_id").and_then(Value::as_u64).unwrap_or(1);
+            let qty = args.get("qty").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.convert_opportunity_to_order(oid, pid, qty, 1900) {
+                Ok(ord) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&ord).unwrap_or_default() }] }),
                 Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
             }
         }

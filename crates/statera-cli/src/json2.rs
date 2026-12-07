@@ -171,6 +171,14 @@ pub(crate) async fn json2_dispatch(
             Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
             Err(e) => json2_error(StatusCode::INTERNAL_SERVER_ERROR, "statera.store.Error", &e.to_string()),
         },
+        ("crm.contact", "search_read" | "read") => match db.list_crm_contacts(company_id) {
+            Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
+            Err(e) => json2_error(StatusCode::INTERNAL_SERVER_ERROR, "statera.store.Error", &e.to_string()),
+        },
+        ("crm.opportunity", "search_read" | "read") => match db.list_crm_opportunities(company_id) {
+            Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
+            Err(e) => json2_error(StatusCode::INTERNAL_SERVER_ERROR, "statera.store.Error", &e.to_string()),
+        },
         _ => json2_error(
             StatusCode::NOT_FOUND,
             "statera.api.MethodNotFound",
