@@ -12,3 +12,4 @@ pub mod slice6;
 pub mod slice7;
 pub mod slice8;
 pub mod slice9;
+pub mod slice10;

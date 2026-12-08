@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CalendarPlus,
@@ -6,8 +6,10 @@ import {
   FileSignature,
   LayoutGrid,
   List,
+  Pencil,
   Plus,
   Receipt,
+  Save,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, Opportunity } from '../types';
 import { fmtEur, fmtEurCompact, parseEurToMinor, postJson } from '../api';
@@ -15,6 +17,8 @@ import { ChatterDrawer } from '../components/ChatterDrawer';
 
 interface Props {
   data: BootstrapPayload;
+  focusId?: number | null;
+  onClearFocus?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   onNavigate: (route: AppRoute) => void;
@@ -29,11 +33,12 @@ const STAGES = [
   { key: 'Gewonnen', label: 'Gewonnen', prob: 100 },
 ];
 
-export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
+export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify, onNavigate }: Props) {
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [dragId, setDragId] = useState<number | null>(null);
   const [dropStage, setDropStage] = useState<string | null>(null);
   const [selectedDeal, setSelectedDeal] = useState<Opportunity | null>(null);
+  const [editing, setEditing] = useState(false);
   const [showNew, setShowNew] = useState(false);
 
   const [newContactId, setNewContactId] = useState<number>(data.contacts[0]?.id ?? 1);
@@ -41,12 +46,64 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [newStage, setNewStage] = useState('Anfrage');
   const [newVal, setNewVal] = useState('4500.00');
 
+  const [edTitle, setEdTitle] = useState('');
+  const [edVal, setEdVal] = useState('0.00');
+  const [edStage, setEdStage] = useState('Anfrage');
+  const [edStatus, setEdStatus] = useState('open');
+  const [edClose, setEdClose] = useState('');
+  const [edLostReason, setEdLostReason] = useState('');
+
+  useEffect(() => {
+    if (focusId) {
+      const found = data.opportunities.find((o) => o.id === focusId);
+      if (found) {
+        setSelectedDeal(found);
+        setEditing(false);
+      }
+      onClearFocus?.();
+    }
+  }, [focusId, data.opportunities, onClearFocus]);
+
+  const openDeal = (opp: Opportunity) => {
+    setSelectedDeal(opp);
+    setEdTitle(opp.title);
+    setEdVal((opp.monetary_value_minor / 100).toFixed(2));
+    setEdStage(opp.stage_name);
+    setEdStatus(opp.status);
+    setEdClose(opp.expected_close ?? '');
+    setEdLostReason(opp.lost_reason ?? '');
+    setEditing(false);
+  };
+
   const contactById = (id: number) => data.contacts.find((c) => c.id === id);
 
   const moveStage = async (oppId: number, stage: string) => {
     try {
       await postJson(`/api/v2/opportunities/${oppId}/stage`, { stage_name: stage });
       onNotify(`Deal moved to ${stage}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedDeal) return;
+    try {
+      const res = await postJson<{ opportunity?: Opportunity }>(`/api/v2/opportunities/${selectedDeal.id}/edit`, {
+        title: edTitle.trim(),
+        stage_name: edStage,
+        monetary_value_minor: parseEurToMinor(edVal),
+        status: edStatus,
+        expected_close: edClose.trim(),
+        lost_reason: edLostReason.trim(),
+      });
+      onNotify(`Saved deal '${edTitle.trim()}'`);
+      setEditing(false);
+      if (res.opportunity) {
+        setSelectedDeal({ ...res.opportunity, expected_close: edClose, lost_reason: edLostReason });
+      }
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -118,7 +175,6 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Header Toolbar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <div>
@@ -154,7 +210,6 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
         </div>
       </div>
 
-      {/* Drag-and-Drop 6-Stage Kanban */}
       {viewMode === 'kanban' ? (
         <div className="kanban-board">
           {STAGES.map((stage) => {
@@ -201,7 +256,7 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
                           e.dataTransfer.setData('text/plain', String(opp.id));
                         }}
                         className="kanban-card"
-                        onClick={() => setSelectedDeal(opp)}
+                        onClick={() => openDeal(opp)}
                       >
                         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>{opp.title}</div>
                         <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
@@ -216,7 +271,9 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
                               <CheckCircle2 size={11} /> Order #{opp.converted_order_id}
                             </span>
                           ) : (
-                            <span className="badge badge-neutral">Score {c?.lead_score ?? 60}</span>
+                            <span className="badge badge-neutral">
+                              {opp.expected_close ? opp.expected_close : `Score ${c?.lead_score ?? 60}`}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -242,21 +299,23 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
                   <th>Contact</th>
                   <th>Stage</th>
                   <th>Value</th>
+                  <th>Expected Close</th>
                   <th>Status</th>
-                  <th>Move / Action</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {data.opportunities.map((opp) => {
                   const c = contactById(opp.contact_id);
                   return (
-                    <tr key={opp.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedDeal(opp)}>
+                    <tr key={opp.id} style={{ cursor: 'pointer' }} onClick={() => openDeal(opp)}>
                       <td style={{ fontWeight: 700 }}>{opp.title}</td>
                       <td>{c?.name ?? `#${opp.contact_id}`}</td>
                       <td><span className="badge badge-info">{opp.stage_name}</span></td>
                       <td className="num" style={{ fontWeight: 600 }}>{fmtEur(opp.monetary_value_minor)}</td>
+                      <td className="num" style={{ fontSize: 12.5 }}>{opp.expected_close || '—'}</td>
                       <td>
-                        <span className={`badge ${opp.status === 'won' ? 'badge-ok' : 'badge-neutral'}`}>
+                        <span className={`badge ${opp.status === 'won' ? 'badge-ok' : opp.status === 'lost' ? 'badge-danger' : 'badge-neutral'}`}>
                           {opp.status}
                         </span>
                       </td>
@@ -276,7 +335,6 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
         </div>
       )}
 
-      {/* New Deal Modal */}
       {showNew && (
         <div className="modal-backdrop" onClick={() => setShowNew(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
@@ -326,7 +384,6 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
         </div>
       )}
 
-      {/* Slide-Over Deal Record Sheet + Odoo Chatter */}
       <ChatterDrawer
         open={selectedDeal !== null}
         onClose={() => setSelectedDeal(null)}
@@ -342,27 +399,83 @@ export function PipelineView({ data, onRefresh, onNotify, onNavigate }: Props) {
       >
         {selectedDeal && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* Stage Progress Bar */}
-            <div>
-              <div className="field-label">Move stage</div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {STAGES.map((st) => (
-                  <button
-                    key={st.key}
-                    type="button"
-                    className={`btn btn-sm ${selectedDeal.stage_name === st.key ? 'btn-primary' : ''}`}
-                    onClick={() => {
-                      void moveStage(selectedDeal.id, st.key);
-                      setSelectedDeal({ ...selectedDeal, stage_name: st.key });
-                    }}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="field-label" style={{ margin: 0 }}>Stage &amp; Record Details</div>
+              <button className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
+                <Pencil size={12} /> {editing ? 'Cancel Edit' : 'Edit Deal'}
+              </button>
             </div>
 
-            {/* 1-Click Odoo + GHL Workflow Actions */}
+            {editing ? (
+              <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+                <div>
+                  <label className="field-label">Title</label>
+                  <input className="input" required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="field-label">Value (EUR)</label>
+                    <input className="input num" value={edVal} onChange={(e) => setEdVal(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="field-label">Expected Close</label>
+                    <input type="date" className="input num" value={edClose} onChange={(e) => setEdClose(e.target.value)} />
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="field-label">Stage</label>
+                    <select className="select" value={edStage} onChange={(e) => setEdStage(e.target.value)}>
+                      {STAGES.map((s) => (
+                        <option key={s.key} value={s.key}>{s.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="field-label">Status</label>
+                    <select className="select" value={edStatus} onChange={(e) => setEdStatus(e.target.value)}>
+                      <option value="open">Open</option>
+                      <option value="won">Won</option>
+                      <option value="lost">Lost</option>
+                    </select>
+                  </div>
+                </div>
+                {edStatus === 'lost' && (
+                  <div>
+                    <label className="field-label">Lost Reason</label>
+                    <input className="input" placeholder="Budget / Date unavailable / Competitor" value={edLostReason} onChange={(e) => setEdLostReason(e.target.value)} />
+                  </div>
+                )}
+                <button type="submit" className="btn btn-primary btn-sm">
+                  <Save size={13} /> Save Changes (ML-DSA-65 Audited)
+                </button>
+              </form>
+            ) : (
+              <div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {STAGES.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      className={`btn btn-sm ${selectedDeal.stage_name === st.key ? 'btn-primary' : ''}`}
+                      onClick={() => {
+                        void moveStage(selectedDeal.id, st.key);
+                        setSelectedDeal({ ...selectedDeal, stage_name: st.key });
+                      }}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                {(selectedDeal.expected_close || selectedDeal.lost_reason) && (
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 8 }}>
+                    {selectedDeal.expected_close && <>Close: <strong className="num">{selectedDeal.expected_close}</strong> · </>}
+                    {selectedDeal.lost_reason && <>Lost reason: <strong>{selectedDeal.lost_reason}</strong></>}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {!selectedDeal.converted_order_id && (
                 <button className="btn btn-ok btn-sm" onClick={() => void convertToOrder(selectedDeal)}>

@@ -13,6 +13,7 @@ use std::path::Path;
 use statera_core::attribution::{AdDestination, SixChannel};
 use statera_core::growth::{Channel, ConsentBasis, DndStatus, hospitality_snapshot_preset};
 use statera_core::hospitality::DiningMode;
+use statera_core::operations::ProductKind;
 use statera_core::pos::{PaymentMethod, PosReceiptInput, TseProviderKind, TseStamp};
 
 use crate::db::{StateraDb, StoreError};
@@ -21,6 +22,7 @@ use crate::slice6::NewOpportunity;
 use crate::slice7::CapiDispatchRequest;
 use crate::slice8::{DocIngestRequest, NewMenuItem, SepaBatchRequest};
 use crate::slice9::{ContactMetaRow, NewBanquetBooking, PosCheckItem};
+use crate::slice10::{NewOrderLine, NewVendorBill};
 
 type ContactSpec<'a> = (&'a str, &'a str, &'a str, &'a str, bool, u64, &'a str, &'a str, &'a str);
 type BookingSpec<'a> = (&'a str, &'a str, &'a str, usize, &'a str, u64, &'a str, &'a str, &'a str);
@@ -533,6 +535,133 @@ impl StateraDb {
         ];
         for (eidx, venue, role, date, s, e) in shifts {
             let _ = self.create_staff_shift(1, eids.get(*eidx).copied(), venue, role, date, s, e, "");
+        }
+
+        // 13. Wave 1-3 Production Entities: Multi-Line Banquet Quote, Vendor Bills, KDS Tickets,
+        // Inventory/FIFO, Subscriptions, Fixed Assets, Loyalty Wallet, Projects, Campaigns, Forms,
+        // Multi-Company GmbHs & Role Users!
+        self.ensure_slice10_tables()?;
+        let _ = self.create_multiline_order(
+            1,
+            "QT-2026-8801",
+            "Markus & Elena Vogt (Demo)",
+            "",
+            &[
+                NewOrderLine { description: "Humboldtsaal Raummiete Wochenende".to_owned(), qty: 1, unit_net_minor: 100_000, vat_rate_bps: 1900, discount_bps: 0 },
+                NewOrderLine { description: "Hochzeitsbuffet Deluxe (140 Personen)".to_owned(), qty: 140, unit_net_minor: 7500, vat_rate_bps: 1900, discount_bps: 500 },
+                NewOrderLine { description: "Getränkepauschale 6h (140 Personen)".to_owned(), qty: 140, unit_net_minor: 4500, vat_rate_bps: 1900, discount_bps: 0 },
+                NewOrderLine { description: "Kuchenbox zum Mitnehmen (7% MwSt)".to_owned(), qty: 20, unit_net_minor: 1100, vat_rate_bps: 700, discount_bps: 0 },
+            ],
+        );
+        if let Ok(vb1) = self.create_vendor_bill(
+            1,
+            &NewVendorBill {
+                reference: "RE-4481".to_owned(),
+                supplier_name: "Metro Cash & Carry Berlin".to_owned(),
+                venue_name: "Tegeler Seeterrassen".to_owned(),
+                bill_date: "2026-12-05".to_owned(),
+                due_date: "2026-12-19".to_owned(),
+                net_minor: 119_370,
+                vat_rate_bps: 1900,
+                doc_vault_id: Some(1),
+            },
+        ) {
+            let _ = self.post_vendor_bill(1, vb1.id);
+        }
+        let _ = self.create_vendor_bill(
+            1,
+            &NewVendorBill {
+                reference: "FP-2026-712".to_owned(),
+                supplier_name: "Frischeparadies Berlin".to_owned(),
+                venue_name: "Restaurant Neumanns".to_owned(),
+                bill_date: "2026-12-08".to_owned(),
+                due_date: "2026-12-22".to_owned(),
+                net_minor: 64_000,
+                vat_rate_bps: 700,
+                doc_vault_id: None,
+            },
+        );
+        if let Some(&t1) = table_ids.first() {
+            let _ = self.fire_kitchen_ticket(1, t1, "Hauptgang", "Schnitzel ohne Preiselbeeren, extra Zitrone");
+        }
+        if let Some(&t6) = table_ids.get(5) {
+            let _ = self.fire_kitchen_ticket(1, t6, "Vorspeise", "Burrata zuerst, Zander nach Abruf");
+        }
+        for (sku, bc, name, price, cost, qty) in [
+            ("BEV-RIESLING-075", "4006381333948", "Riesling Grauburgunder 0.75l", 3400, 890, 48_i64),
+            ("BEV-PILS-KEG30", "4006381333955", "Berliner Pilsner 30L Fass", 18_500, 7200, 14_i64),
+            ("FOOD-KALB-KG", "4006381333962", "Kalbsrücken Frisch (kg)", 4200, 2450, 22_i64),
+            ("SUP-SERVIETTE", "4006381333979", "Stoffservietten Bankett Weiß", 250, 110, 320_i64),
+        ] {
+            if let Ok(p) = self.create_product(&NewProduct {
+                company_id: 1,
+                sku,
+                barcode_gs1: bc,
+                name,
+                unit_price_minor: price,
+                vat_rate_bps: 1900,
+                standard_cost_minor: cost,
+            }) {
+                let _ = self.adjust_stock_and_fifo(1, p.id, qty, cost);
+            }
+        }
+        let _ = self.create_purchase_order(1, "PO-2026-301", "Getränke Hoffmann Berlin", "BEV-PILS-KEG30", "Berliner Pilsner 30L Fass", 10, 7200);
+        let _ = self.create_purchase_order(1, "PO-2026-302", "Frischeparadies Berlin", "FOOD-KALB-KG", "Kalbsrücken Frisch (kg)", 15, 2450);
+        let _ = self.create_fixed_asset(1, "Rational iCombi Pro 10-1/1 (Tegeler Küche)", 1_450_000, 50_000, 60);
+        let _ = self.create_fixed_asset(1, "Seeterrasse Sonnenschirme & Bestuhlung", 680_000, 20_000, 48);
+        let _ = self.create_subscription(1, "Havel Consult Partners (Demo)", "Monatliche Tagungs-Flatrate (4 Termine)", ProductKind::Service, 180_000, 1900);
+        let _ = self.create_subscription(1, "Nordstern Robotics GmbH (Demo)", "Team-Lunch Abo Neumanns", ProductKind::Service, 125_000, 1900);
+        for (idx, stamps, pts) in [(0_usize, 7_u64, 340_u64), (2, 4, 180), (6, 9, 520)] {
+            if let Some(&cid) = cids.get(idx) {
+                let _ = self.award_loyalty_points(1, cid, stamps, pts);
+            }
+        }
+        for (proj, venue, title, desc, assignee, prio, due) in [
+            ("Hochzeit Becker", "Tegeler Seeterrassen", "Sitzplan Palais + Galerie finalisieren", "110 Gäste inkl. Kindertisch & DJ-Pult", "Laura Bergmann", "high", "2026-12-10"),
+            ("Hochzeit Becker", "Tegeler Seeterrassen", "Vegane Vorspeisen-Vorbereitung bestätigen", "Zutaten über Frischeparadies bestellen", "Daniel Schuster", "high", "2026-12-11"),
+            ("Mitarbeiteranfragen", "Restaurant Neumanns", "Urlaubsantrag Weihnachten prüfen (Staff Request)", "Schichtübergabe mit Jonas abstimmen", "Mina Demir", "normal", "2026-12-12"),
+            ("Mitarbeiteranfragen", "Neffes", "Neue Espressomühle Wartung anfragen", "Siebträger-Druck schwankt leicht", "Sofia Lindner", "normal", "2026-12-13"),
+            ("Jahresabschluss 2026", "Tegeler Seeterrassen", "DATEV EXTF & GoBD Belege für Steuerberater prüfen", "Alle 9 Ordner vollständig signiert", "Laura Bergmann", "normal", "2026-12-20"),
+        ] {
+            let _ = self.create_project_task(1, proj, venue, title, desc, assignee, prio, due, None);
+        }
+        let _ = self.create_and_send_campaign(
+            1,
+            "Wintermenü & Weihnachtsfeiern 2026",
+            "email",
+            "All",
+            "Exklusive Termine für Ihre Weihnachtsfeier am Tegeler See",
+            "Sichern Sie sich jetzt die letzten freien Termine im Kaminzimmer oder Palais.",
+        );
+        let _ = self.upsert_custom_form(
+            1,
+            "banquet-enquiry",
+            "Bankett- & Veranstaltungsanfrage",
+            "Offizielle Anfrage für Hochzeiten, Firmenfeiern & Tagungen der Sodhi Gastro Group.",
+            r#"[{"name":"name","label":"Name","type":"text","required":true},{"name":"email","label":"E-Mail","type":"email","required":true},{"name":"guests","label":"Gästezahl","type":"number","required":true}]"#,
+        );
+        let _ = self.upsert_custom_form(
+            1,
+            "staff-request",
+            "Mitarbeiteranfrage / Staff Request",
+            "Interne Dienstplan-, Urlaubs- und Materialanfragen für alle Betriebe.",
+            r#"[{"name":"name","label":"Mitarbeiter/in","type":"text","required":true},{"name":"venue","label":"Betrieb","type":"text","required":true},{"name":"message","label":"Anliegen","type":"textarea","required":true}]"#,
+        );
+        for (name, lf, vat, iban) in [
+            ("Sodhi Gastro Group GmbH", "Holding GmbH", "DE299112233", "DE89370400440532013000"),
+            ("Tegeler Seeterrassen Betriebs GmbH", "GmbH", "DE299112244", "DE89370400440532013001"),
+            ("Gastronomische Betriebe B. Sodhi GmbH (Neumanns)", "GmbH", "DE299112255", "DE89370400440532013002"),
+            ("Neffes Gastro GmbH", "GmbH", "DE299112266", "DE89370400440532013003"),
+        ] {
+            let _ = self.upsert_company_entity(name, lf, vat, iban, "Berlin");
+        }
+        for (email, dn, role) in [
+            ("owner@sodhi-gastro.demo", "Inhaber / Owner (Passkey)", "owner"),
+            ("manager@sodhi-gastro.demo", "Laura Bergmann · Bankettleitung", "manager"),
+            ("pos@sodhi-gastro.demo", "Jonas Richter · Service / POS", "waiter_pos"),
+            ("steuerberater@kanzlei.demo", "Steuerberater (Read-Only GoBD)", "accountant_readonly"),
+        ] {
+            let _ = self.upsert_app_user(email, dn, role);
         }
 
         let rep = self.verify_all()?;

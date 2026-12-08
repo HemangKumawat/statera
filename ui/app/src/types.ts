@@ -6,6 +6,8 @@ export type AppRoute =
   | 'documents'
   | 'accounting'
   | 'pos'
+  | 'inventory'
+  | 'projects'
   | 'contacts'
   | 'sign'
   | 'marketing'
@@ -14,6 +16,7 @@ export type AppRoute =
 
 export type ThemeMode = 'chalk' | 'obsidian';
 export type UxMode = 'simple' | 'pro';
+export type RoleKey = 'owner' | 'manager' | 'waiter_pos' | 'accountant_readonly';
 
 export interface CompanyInfo {
   id: number;
@@ -21,6 +24,12 @@ export interface CompanyInfo {
   country: string;
   iban: string;
   bic: string;
+}
+
+export interface TransportsStatus {
+  mode: string;
+  smtp_configured: boolean;
+  openwa_configured: boolean;
 }
 
 export interface VerificationReport {
@@ -92,6 +101,8 @@ export interface Opportunity {
   monetary_value_minor: number;
   status: 'open' | 'won' | 'lost' | string;
   converted_order_id?: number | null;
+  expected_close?: string;
+  lost_reason?: string;
 }
 
 export interface InboxMessage {
@@ -147,6 +158,35 @@ export interface SalesOrder {
   invoice_move_id?: number | null;
 }
 
+export interface OrderLine {
+  id: number;
+  order_id: number;
+  description: string;
+  qty: number;
+  unit_net_minor: number;
+  vat_rate_bps: number;
+  discount_bps: number;
+  line_net_minor: number;
+  line_gross_minor: number;
+}
+
+export interface VendorBill {
+  id: number;
+  company_id: number;
+  reference: string;
+  supplier_name: string;
+  venue_name: string;
+  bill_date: string;
+  due_date: string;
+  net_minor: number;
+  vat_rate_bps: number;
+  gross_minor: number;
+  state: string;
+  doc_vault_id?: number | null;
+  move_id?: number | null;
+  created_at: string;
+}
+
 export interface PosSession {
   id: number;
   state: string;
@@ -180,6 +220,20 @@ export interface PosTable {
   check_note: string;
   items: PosCheckItem[];
   check_total_minor: number;
+}
+
+export interface KitchenTicket {
+  id: number;
+  company_id: number;
+  table_id: number;
+  table_label: string;
+  venue_name: string;
+  course: string;
+  items_json: string;
+  notes: string;
+  status: 'new' | 'cooking' | 'ready' | 'served' | string;
+  fired_at: string;
+  updated_at: string;
 }
 
 export interface GiftVoucher {
@@ -285,6 +339,9 @@ export interface SignRequest {
   audit_hash_hex: string;
   vault_doc_id?: number | null;
   created_at: string;
+  signature_image_b64?: string;
+  countersigner_name?: string;
+  countersigned_at?: string | null;
 }
 
 export interface WorkflowRule {
@@ -368,10 +425,147 @@ export interface ChatterItem {
   created_at: string;
 }
 
+export interface ProjectTask {
+  id: number;
+  company_id: number;
+  project_name: string;
+  venue_name: string;
+  title: string;
+  description: string;
+  assignee: string;
+  priority: string;
+  stage: 'todo' | 'in_progress' | 'done' | string;
+  due_date: string;
+  linked_booking_id?: number | null;
+  created_at: string;
+}
+
+export interface EmailCampaign {
+  id: number;
+  company_id: number;
+  name: string;
+  channel: string;
+  segment: string;
+  subject: string;
+  body: string;
+  status: string;
+  sent_count: number;
+  blocked_dnd_count: number;
+  created_at: string;
+}
+
+export interface CustomForm {
+  id: number;
+  company_id: number;
+  slug: string;
+  title: string;
+  description: string;
+  fields_json: string;
+  submissions_count: number;
+  created_at: string;
+}
+
+export interface StockLevel {
+  product_id: number;
+  sku: string;
+  barcode_gs1: string;
+  name: string;
+  unit_price_minor: number;
+  standard_cost_minor: number;
+  on_hand_qty: number;
+  fifo_value_minor: number;
+}
+
+export interface PurchaseOrder {
+  id: number;
+  company_id: number;
+  reference: string;
+  supplier_name: string;
+  product_sku: string;
+  product_name: string;
+  qty: number;
+  unit_cost_minor: number;
+  total_minor: number;
+  state: string;
+  created_at: string;
+}
+
+export interface FixedAsset {
+  id: number;
+  company_id: number;
+  name: string;
+  acquisition_minor: number;
+  salvage_minor: number;
+  periods_total: number;
+  periods_posted: number;
+  schedule_minor: number[];
+}
+
+export interface SubscriptionContract {
+  id: number;
+  company_id: number;
+  customer_name: string;
+  plan_name: string;
+  product_kind: string;
+  recurring_minor: number;
+  vat_rate_bps: number;
+  active: boolean;
+  collection_lock: string;
+  billed_periods: number[];
+}
+
+export interface LoyaltyAccount {
+  contact_id: number;
+  company_id: number;
+  stamps: number;
+  points: number;
+  updated_at: string;
+}
+
+export interface AppUser {
+  id: number;
+  email: string;
+  display_name: string;
+  role: string;
+  passkey_enabled: boolean;
+  active: boolean;
+}
+
+export interface CompanyEntity {
+  id: number;
+  name: string;
+  legal_form: string;
+  vat_id: string;
+  iban: string;
+  city: string;
+}
+
+export interface OutboxDispatch {
+  id: number;
+  channel: string;
+  recipient: string;
+  subject: string;
+  body: string;
+  mode: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ApprovalProposal {
+  id: number;
+  agent_name: string;
+  kind: string;
+  summary: string;
+  status: string;
+  created_at: string;
+}
+
 export interface BootstrapPayload {
   ok: boolean;
   version: string;
   lean_theorems: number;
+  event_seq: number;
+  transports?: TransportsStatus;
   company: CompanyInfo;
   kpis: {
     pipeline_open_minor: number;
@@ -380,6 +574,10 @@ export interface BootstrapPayload {
     active_bookings_count: number;
     documents_count: number;
     inbox_count: number;
+    open_kds_count?: number;
+    open_tasks_count?: number;
+    vendor_bills_count?: number;
+    stock_skus_count?: number;
   };
   verification: VerificationReport | null;
   venues: VenueSpace[];
@@ -390,8 +588,11 @@ export interface BootstrapPayload {
   inbox_snippets: InboxSnippet[];
   banquet_bookings: BanquetBooking[];
   orders: SalesOrder[];
+  order_lines: OrderLine[];
+  vendor_bills: VendorBill[];
   pos_sessions: PosSession[];
   pos_tables: PosTable[];
+  kitchen_tickets: KitchenTicket[];
   gift_vouchers: GiftVoucher[];
   bank_transactions: BankTransaction[];
   sepa_batches: SepaBatch[];
@@ -406,4 +607,16 @@ export interface BootstrapPayload {
   roas: RoasSummary | null;
   employees: StaffEmployee[];
   shifts: StaffShift[];
+  approvals: ApprovalProposal[];
+  project_tasks: ProjectTask[];
+  campaigns: EmailCampaign[];
+  custom_forms: CustomForm[];
+  stock_levels: StockLevel[];
+  purchase_orders: PurchaseOrder[];
+  fixed_assets: FixedAsset[];
+  subscriptions: SubscriptionContract[];
+  loyalty_accounts: LoyaltyAccount[];
+  users: AppUser[];
+  company_entities: CompanyEntity[];
+  transport_outbox: OutboxDispatch[];
 }

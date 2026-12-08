@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -110,6 +110,9 @@ pub(crate) async fn api_v2_bootstrap(State(st): State<AppState>) -> impl IntoRes
     if let Err(e) = db.ensure_slice9_tables() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
+    if let Err(e) = db.ensure_slice10_tables() {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
     let company_name = db
         .company_name(1)
         .unwrap_or_else(|_| "Sodhi Gastro Group GmbH".to_owned());
@@ -148,13 +151,40 @@ pub(crate) async fn api_v2_bootstrap(State(st): State<AppState>) -> impl IntoRes
             })
         })
         .collect();
-    let opportunities = db.list_crm_opportunities(1).unwrap_or_default();
+    let opp_extras = db.list_opp_extras().unwrap_or_default();
+    let opportunities_raw = db.list_crm_opportunities(1).unwrap_or_default();
+    let pipeline_open_minor: u64 = opportunities_raw
+        .iter()
+        .filter(|o| o.status == statera_core::growth::OppStatus::Open)
+        .map(|o| o.monetary_value_minor)
+        .sum();
+    let opportunities: Vec<serde_json::Value> = opportunities_raw
+        .into_iter()
+        .map(|o| {
+            let ex = opp_extras.get(&o.id);
+            let mut val = json!(o);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "expected_close".to_owned(),
+                    json!(ex.map_or("", |e| e.0.as_str())),
+                );
+                obj.insert(
+                    "lost_reason".to_owned(),
+                    json!(ex.map_or("", |e| e.1.as_str())),
+                );
+            }
+            val
+        })
+        .collect();
     let inbox_messages = db.list_inbox_messages(1, 200).unwrap_or_default();
     let inbox_snippets = db.list_inbox_snippets(1).unwrap_or_default();
     let banquet_bookings = db.list_banquet_bookings(1).unwrap_or_default();
     let orders = db.list_sales_orders(1).unwrap_or_default();
+    let order_lines = db.list_all_order_lines().unwrap_or_default();
+    let vendor_bills = db.list_vendor_bills(1).unwrap_or_default();
     let pos_sessions = db.list_pos_sessions(1).unwrap_or_default();
     let pos_tables = db.list_pos_tables(1).unwrap_or_default();
+    let kitchen_tickets = db.list_kitchen_tickets(1).unwrap_or_default();
     let gift_vouchers = db.list_gift_vouchers(1).unwrap_or_default();
     let bank_transactions = db.list_bank_transactions(1).unwrap_or_default();
     let sepa_batches = db.list_sepa_batches(1).unwrap_or_default();
@@ -162,7 +192,31 @@ pub(crate) async fn api_v2_bootstrap(State(st): State<AppState>) -> impl IntoRes
     let journal_moves = db.list_journal_moves_detailed(1).unwrap_or_default();
     let documents = db.list_doc_vault(1).unwrap_or_default();
     let sign_templates = db.list_sign_templates(1).unwrap_or_default();
-    let sign_requests = db.list_sign_requests(1).unwrap_or_default();
+    let sign_extras = db.list_sign_extras().unwrap_or_default();
+    let sign_requests_raw = db.list_sign_requests(1).unwrap_or_default();
+    let pending_sign_count = sign_requests_raw.iter().filter(|s| s.status != "signed").count();
+    let sign_requests: Vec<serde_json::Value> = sign_requests_raw
+        .into_iter()
+        .map(|s| {
+            let ex = sign_extras.get(&s.id);
+            let mut val = json!(s);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "signature_image_b64".to_owned(),
+                    json!(ex.map_or("", |e| e.signature_image_b64.as_str())),
+                );
+                obj.insert(
+                    "countersigner_name".to_owned(),
+                    json!(ex.map_or("", |e| e.countersigner_name.as_str())),
+                );
+                obj.insert(
+                    "countersigned_at".to_owned(),
+                    json!(ex.and_then(|e| e.countersigned_at.as_deref())),
+                );
+            }
+            val
+        })
+        .collect();
     let workflow_rules = db.list_workflow_rules(1).unwrap_or_default();
     let trigger_links = db.list_trigger_links(1).unwrap_or_default();
     let capi_outbox = db.list_capi_outbox(1, 100).unwrap_or_default();
@@ -170,71 +224,112 @@ pub(crate) async fn api_v2_bootstrap(State(st): State<AppState>) -> impl IntoRes
     let employees = db.list_staff_employees(1).unwrap_or_default();
     let shifts = db.list_staff_shifts(1).unwrap_or_default();
     let approvals = db.list_proposals().unwrap_or_default();
+    let project_tasks = db.list_project_tasks(1).unwrap_or_default();
+    let campaigns = db.list_campaigns(1).unwrap_or_default();
+    let custom_forms = db.list_custom_forms(1).unwrap_or_default();
+    let stock_levels = db.list_stock_levels(1).unwrap_or_default();
+    let purchase_orders = db.list_purchase_orders(1).unwrap_or_default();
+    let fixed_assets = db.list_fixed_assets(1).unwrap_or_default();
+    let subscriptions = db.list_subscriptions(1).unwrap_or_default();
+    let loyalty_accounts = db.list_loyalty_accounts(1).unwrap_or_default();
+    let users = db.list_app_users().unwrap_or_default();
+    let company_entities = db.list_company_entities().unwrap_or_default();
+    let transport_outbox = db.list_transport_outbox(1).unwrap_or_default();
 
-    let pipeline_open_minor: u64 = opportunities
-        .iter()
-        .filter(|o| o.status == statera_core::growth::OppStatus::Open)
-        .map(|o| o.monetary_value_minor)
-        .sum();
     let unmatched_bank_count = bank_transactions
         .iter()
         .filter(|t| t.matched_ref.trim().is_empty())
         .count();
-    let pending_sign_count = sign_requests.iter().filter(|s| s.status != "signed").count();
     let active_bookings_count = banquet_bookings
         .iter()
         .filter(|b| b.state == "option" || b.state == "bestaetigt")
         .count();
+    let open_kds_count = kitchen_tickets
+        .iter()
+        .filter(|k| k.status != "served")
+        .count();
+    let open_tasks_count = project_tasks.iter().filter(|t| t.stage != "done").count();
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "version": env!("CARGO_PKG_VERSION"),
-            "lean_theorems": 150,
-            "company": {
-                "id": 1,
-                "name": company_name,
-                "country": "DE",
-                "iban": std::env::var("STATERA_COMPANY_IBAN").unwrap_or_else(|_| "DE89370400440532013000".to_owned()),
-                "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_else(|_| "BELADEBEXXX".to_owned()),
-            },
-            "kpis": {
-                "pipeline_open_minor": pipeline_open_minor,
-                "unmatched_bank_count": unmatched_bank_count,
-                "pending_sign_count": pending_sign_count,
-                "active_bookings_count": active_bookings_count,
-                "documents_count": documents.len(),
-                "inbox_count": inbox_messages.len(),
-            },
-            "verification": verification,
-            "venues": venues,
-            "menu_items": menu_items,
-            "contacts": contacts,
-            "opportunities": opportunities,
-            "inbox_messages": inbox_messages,
-            "inbox_snippets": inbox_snippets,
-            "banquet_bookings": banquet_bookings,
-            "orders": orders,
-            "pos_sessions": pos_sessions,
-            "pos_tables": pos_tables,
-            "gift_vouchers": gift_vouchers,
-            "bank_transactions": bank_transactions,
-            "sepa_batches": sepa_batches,
-            "trial_balance": trial_balance,
-            "journal_moves": journal_moves,
-            "documents": documents,
-            "sign_templates": sign_templates,
-            "sign_requests": sign_requests,
-            "workflow_rules": workflow_rules,
-            "trigger_links": trigger_links,
-            "capi_outbox": capi_outbox,
-            "roas": roas,
-            "employees": employees,
-            "shifts": shifts,
-            "approvals": approvals,
-        })),
-    )
+    let mut body = serde_json::Map::new();
+    body.insert("ok".to_owned(), json!(true));
+    body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+    body.insert("lean_theorems".to_owned(), json!(150));
+    body.insert("event_seq".to_owned(), json!(st.current_seq()));
+    body.insert(
+        "transports".to_owned(),
+        json!({
+            "mode": if std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1") { "live_smtp" } else { "safe_outbox" },
+            "smtp_configured": std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1"),
+            "openwa_configured": std::env::var("STATERA_LIVE_OPENWA").as_deref() == Ok("1"),
+        }),
+    );
+    body.insert(
+        "company".to_owned(),
+        json!({
+            "id": 1,
+            "name": company_name,
+            "country": "DE",
+            "iban": std::env::var("STATERA_COMPANY_IBAN").unwrap_or_else(|_| "DE89370400440532013000".to_owned()),
+            "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_else(|_| "BELADEBEXXX".to_owned()),
+        }),
+    );
+    body.insert(
+        "kpis".to_owned(),
+        json!({
+            "pipeline_open_minor": pipeline_open_minor,
+            "unmatched_bank_count": unmatched_bank_count,
+            "pending_sign_count": pending_sign_count,
+            "active_bookings_count": active_bookings_count,
+            "documents_count": documents.len(),
+            "inbox_count": inbox_messages.len(),
+            "open_kds_count": open_kds_count,
+            "open_tasks_count": open_tasks_count,
+            "vendor_bills_count": vendor_bills.len(),
+            "stock_skus_count": stock_levels.len(),
+        }),
+    );
+    body.insert("verification".to_owned(), json!(verification));
+    body.insert("venues".to_owned(), json!(venues));
+    body.insert("menu_items".to_owned(), json!(menu_items));
+    body.insert("contacts".to_owned(), json!(contacts));
+    body.insert("opportunities".to_owned(), json!(opportunities));
+    body.insert("inbox_messages".to_owned(), json!(inbox_messages));
+    body.insert("inbox_snippets".to_owned(), json!(inbox_snippets));
+    body.insert("banquet_bookings".to_owned(), json!(banquet_bookings));
+    body.insert("orders".to_owned(), json!(orders));
+    body.insert("order_lines".to_owned(), json!(order_lines));
+    body.insert("vendor_bills".to_owned(), json!(vendor_bills));
+    body.insert("pos_sessions".to_owned(), json!(pos_sessions));
+    body.insert("pos_tables".to_owned(), json!(pos_tables));
+    body.insert("kitchen_tickets".to_owned(), json!(kitchen_tickets));
+    body.insert("gift_vouchers".to_owned(), json!(gift_vouchers));
+    body.insert("bank_transactions".to_owned(), json!(bank_transactions));
+    body.insert("sepa_batches".to_owned(), json!(sepa_batches));
+    body.insert("trial_balance".to_owned(), json!(trial_balance));
+    body.insert("journal_moves".to_owned(), json!(journal_moves));
+    body.insert("documents".to_owned(), json!(documents));
+    body.insert("sign_templates".to_owned(), json!(sign_templates));
+    body.insert("sign_requests".to_owned(), json!(sign_requests));
+    body.insert("workflow_rules".to_owned(), json!(workflow_rules));
+    body.insert("trigger_links".to_owned(), json!(trigger_links));
+    body.insert("capi_outbox".to_owned(), json!(capi_outbox));
+    body.insert("roas".to_owned(), json!(roas));
+    body.insert("employees".to_owned(), json!(employees));
+    body.insert("shifts".to_owned(), json!(shifts));
+    body.insert("approvals".to_owned(), json!(approvals));
+    body.insert("project_tasks".to_owned(), json!(project_tasks));
+    body.insert("campaigns".to_owned(), json!(campaigns));
+    body.insert("custom_forms".to_owned(), json!(custom_forms));
+    body.insert("stock_levels".to_owned(), json!(stock_levels));
+    body.insert("purchase_orders".to_owned(), json!(purchase_orders));
+    body.insert("fixed_assets".to_owned(), json!(fixed_assets));
+    body.insert("subscriptions".to_owned(), json!(subscriptions));
+    body.insert("loyalty_accounts".to_owned(), json!(loyalty_accounts));
+    body.insert("users".to_owned(), json!(users));
+    body.insert("company_entities".to_owned(), json!(company_entities));
+    body.insert("transport_outbox".to_owned(), json!(transport_outbox));
+
+    (StatusCode::OK, Json(serde_json::Value::Object(body)))
         .into_response()
 }
 
@@ -253,22 +348,43 @@ pub(crate) struct InboxReplyBody {
 
 async fn api_v2_inbox_reply(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<InboxReplyBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
     };
     if b.internal_note {
         return match db.add_chatter(1, "contact", b.contact_id, "note", "Team", b.body.trim(), "") {
-            Ok(c) => (StatusCode::OK, Json(json!({ "ok": true, "internal_note": true, "chatter": c }))).into_response(),
+            Ok(c) => {
+                st.emit("inbox", &format!("Internal note on contact #{}", b.contact_id));
+                (StatusCode::OK, Json(json!({ "ok": true, "internal_note": true, "chatter": c }))).into_response()
+            }
             Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
         };
     }
     let ch = SixChannel::parse(&b.channel);
     let mtype = if ch == SixChannel::Gmb { "review_reply" } else { "reply" };
     match db.send_inbox_reply(1, b.contact_id, ch, mtype, b.body.trim()) {
-        Ok(r) => (StatusCode::OK, Json(json!({ "ok": r.sent, "result": r }))).into_response(),
+        Ok(r) => {
+            if r.sent {
+                let _ = db.queue_transport_outbox(
+                    1,
+                    ch.as_str(),
+                    &format!("contact#{}", b.contact_id),
+                    mtype,
+                    b.body.trim(),
+                    "safe_outbox",
+                    "queued",
+                );
+            }
+            st.emit("inbox", &format!("Reply on {} for contact #{}", ch.as_str(), b.contact_id));
+            (StatusCode::OK, Json(json!({ "ok": r.sent, "result": r }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -345,8 +461,12 @@ fn default_venue() -> String {
 
 async fn api_v2_create_contact(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<ContactCreateBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -481,8 +601,12 @@ fn default_stage() -> String {
 
 async fn api_v2_create_opp(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<OppCreateBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -521,23 +645,38 @@ pub(crate) struct OppStageBody {
 
 async fn api_v2_move_opp_stage(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<OppStageBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
     };
     match db.update_crm_opportunity_stage(1, id, b.stage_name.trim(), b.status.as_deref()) {
-        Ok(o) => (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response(),
+        Ok(o) => {
+            let _ = db.fire_event_workflows(1, "stage_changed", Some(o.contact_id));
+            if b.status.as_deref() == Some("won") || b.stage_name.eq_ignore_ascii_case("gewonnen") {
+                let _ = db.fire_event_workflows(1, "deal_won", Some(o.contact_id));
+            }
+            st.emit("pipeline", &format!("Moved deal #{id} -> {}", o.stage_name));
+            (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
 async fn api_v2_convert_opp(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -639,8 +778,12 @@ async fn api_v2_toggle_chatter(
 
 async fn api_v2_create_banquet(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<NewBanquetBooking>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -658,9 +801,13 @@ pub(crate) struct BanquetStateBody {
 
 async fn api_v2_transition_banquet(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<BanquetStateBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -707,9 +854,13 @@ fn default_upload_name() -> String {
 
 async fn api_v2_upload_doc(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<DocUploadQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     if body.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Uploaded file is empty");
     }
@@ -741,7 +892,11 @@ async fn api_v2_upload_doc(
         classifier_source: "builtin-v2-upload".to_owned(),
     };
     match db.ingest_and_autosort_document(1, Some(&vault_root), &req) {
-        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
+        Ok(res) => {
+            let _ = db.fire_event_workflows(1, "document_ingested", None);
+            st.emit("docs", &format!("Auto-sorted document {}", res.document.canonical_filename));
+            (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -878,8 +1033,12 @@ fn default_vat19() -> u64 {
 
 async fn api_v2_create_order(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<OrderCreateBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -894,35 +1053,53 @@ async fn api_v2_create_order(
         unit_net_minor: b.unit_net_minor,
         vat_rate_bps: b.vat_rate_bps,
     }) {
-        Ok(ord) => (StatusCode::OK, Json(json!({ "ok": true, "order": ord }))).into_response(),
+        Ok(ord) => {
+            st.emit("accounting", &format!("Created order {}", ord.reference));
+            (StatusCode::OK, Json(json!({ "ok": true, "order": ord }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
 async fn api_v2_confirm_order(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
     };
     match db.confirm_sales_order(id) {
-        Ok(r) => (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response(),
+        Ok(r) => {
+            st.emit("accounting", &format!("Confirmed order #{id}"));
+            (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
 async fn api_v2_invoice_order(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
     };
     match db.invoice_sales_order(id, 202_612) {
-        Ok(r) => (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response(),
+        Ok(r) => {
+            let _ = db.fire_event_workflows(1, "invoice_posted", None);
+            st.emit("accounting", &format!("Invoiced order #{id}"));
+            (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -942,7 +1119,28 @@ async fn api_v2_order_xrechnung(
     let Some(ord) = orders.into_iter().find(|o| o.id == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let net_total = ord.unit_net_minor.saturating_mul(ord.qty);
+    let stored_lines: Vec<_> = db
+        .list_all_order_lines()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.order_id == id)
+        .collect();
+    let invoice_lines = if stored_lines.is_empty() {
+        vec![InvoiceLine {
+            description: format!("Hospitality & Banquet Service ({})", ord.reference),
+            net_minor: ord.unit_net_minor.saturating_mul(ord.qty),
+            rate_bps: ord.vat_rate_bps,
+        }]
+    } else {
+        stored_lines
+            .into_iter()
+            .map(|l| InvoiceLine {
+                description: format!("{} (x{})", l.description, l.qty),
+                net_minor: l.line_net_minor,
+                rate_bps: l.vat_rate_bps,
+            })
+            .collect()
+    };
     let spec = DeInvoiceSpec {
         invoice_number: ord.reference.clone(),
         issue_date: "2026-12-08".to_owned(),
@@ -951,11 +1149,7 @@ async fn api_v2_order_xrechnung(
         buyer_name: ord.buyer_name,
         buyer_vat_id: ord.buyer_vat,
         buyer_reference: "991-00000-19".to_owned(),
-        lines: vec![InvoiceLine {
-            description: format!("Hospitality & Banquet Service ({})", ord.reference),
-            net_minor: net_total,
-            rate_bps: ord.vat_rate_bps,
-        }],
+        lines: invoice_lines,
     };
     let xml = render_xrechnung_ubl_xml(&spec);
     (
@@ -985,8 +1179,12 @@ fn default_iban() -> String {
 
 async fn api_v2_import_camt(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<CamtImportBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1004,9 +1202,13 @@ pub(crate) struct ReconcileBody {
 
 async fn api_v2_reconcile_tx(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ReconcileBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1031,8 +1233,12 @@ pub(crate) struct SepaBatchBody {
 
 async fn api_v2_sepa_batch(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<SepaBatchBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::ApproveSepaBatch, b.passkey_cosigned) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1080,9 +1286,13 @@ fn default_two() -> u64 {
 
 async fn api_v2_save_table_check(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TableCheckBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::RingPos, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1109,9 +1319,13 @@ fn default_card() -> String {
 
 async fn api_v2_checkout_table(
     State(st): State<AppState>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TableCheckoutBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::RingPos, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1284,6 +1498,8 @@ async fn api_v2_public_sign_get(
 pub(crate) struct SignCompleteBody {
     signer_name: String,
     signature_text: String,
+    #[serde(default)]
+    signature_image_b64: String,
 }
 
 async fn api_v2_public_sign_complete(
@@ -1302,7 +1518,14 @@ async fn api_v2_public_sign_complete(
         b.signature_text.trim(),
         Some(&vault_root),
     ) {
-        Ok(req) => (StatusCode::OK, Json(json!({ "ok": true, "request": req }))).into_response(),
+        Ok(req) => {
+            if !b.signature_image_b64.trim().is_empty() {
+                let _ = db.store_sign_canvas_and_countersign(req.id, b.signature_image_b64.trim(), None);
+            }
+            let _ = db.fire_event_workflows(1, "contract_signed", None);
+            st.emit("sign", &format!("Contract #{} signed by {}", req.id, req.signer_name));
+            (StatusCode::OK, Json(json!({ "ok": true, "request": req }))).into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -1597,6 +1820,11 @@ async fn api_v2_public_enquiry(
         ),
         "public-banquet-form",
     );
+    let auto_runs = db.fire_event_workflows(1, "banquet_enquiry", Some(contact.id));
+    st.emit(
+        "banquet",
+        &format!("New public banquet enquiry from {} ({} workflow runs)", contact.name, auto_runs.len()),
+    );
     (
         StatusCode::OK,
         Json(json!({
@@ -1604,6 +1832,7 @@ async fn api_v2_public_enquiry(
             "contact": contact,
             "opportunity": opp,
             "booking": booking,
+            "workflow_runs": auto_runs,
         })),
     )
         .into_response()
@@ -1630,8 +1859,12 @@ fn default_rate() -> u64 {
 
 async fn api_v2_add_employee(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<EmployeeBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::MutateLedger, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1678,8 +1911,12 @@ pub(crate) struct ShiftBody {
 
 async fn api_v2_create_shift(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Json(b): Json<ShiftBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::v3_api::enforce_cedar(&headers, Action::BookTable, false) {
+        return resp;
+    }
     let mut db = match open_db(&st) {
         Ok(d) => d,
         Err(r) => return r,

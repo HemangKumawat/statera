@@ -1,9 +1,10 @@
 //! Razor-thin Axum SSR/HTMX web UI + ONCE `/up` healthcheck + Odoo 20.0 `/json/1/` API.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -16,10 +17,65 @@ use serde_json::json;
 use statera_core::connectors::{ThreadWebhookEvent, WebhookOutcome, default_dhh_connector_suite};
 use statera_store::db::StateraDb;
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct LiveEvent {
+    pub(crate) seq: u64,
+    pub(crate) topic: String,
+    pub(crate) summary: String,
+    pub(crate) ts: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LiveEventLog {
+    pub(crate) seq: u64,
+    pub(crate) recent: VecDeque<LiveEvent>,
+}
+
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) db_path: Arc<PathBuf>,
     pub(crate) webhook_secret: Arc<String>,
+    pub(crate) events: Arc<Mutex<LiveEventLog>>,
+}
+
+impl AppState {
+    pub(crate) fn emit(&self, topic: &str, summary: &str) {
+        if let Ok(mut guard) = self.events.lock() {
+            guard.seq = guard.seq.saturating_add(1);
+            let ts_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let ev = LiveEvent {
+                seq: guard.seq,
+                topic: topic.to_owned(),
+                summary: summary.to_owned(),
+                ts: ts_secs.to_string(),
+            };
+            guard.recent.push_back(ev);
+            while guard.recent.len() > 80 {
+                let _ = guard.recent.pop_front();
+            }
+        }
+    }
+
+    pub(crate) fn current_seq(&self) -> u64 {
+        self.events.lock().map_or(0, |g| g.seq)
+    }
+
+    pub(crate) fn events_since(&self, since: u64) -> (u64, Vec<LiveEvent>) {
+        self.events.lock().map_or_else(
+            |_| (0, Vec::new()),
+            |g| {
+                let items = g
+                    .recent
+                    .iter()
+                    .filter(|e| e.seq > since)
+                    .cloned()
+                    .collect();
+                (g.seq, items)
+            },
+        )
+    }
 }
 
 async fn health_up(State(st): State<AppState>) -> impl IntoResponse {
@@ -1136,8 +1192,9 @@ pub(crate) async fn run_server(
     let state = AppState {
         db_path: Arc::new(db_path),
         webhook_secret: Arc::new(webhook_secret),
+        events: Arc::new(Mutex::new(LiveEventLog::default())),
     };
-    let app = crate::v2_api::attach_v2_routes(
+    let app = crate::v3_api::attach_v3_routes(crate::v2_api::attach_v2_routes(
         Router::new()
             .route("/", get(crate::v2_api::serve_spa_index))
             .route("/legacy", get(dashboard_html))
@@ -1193,7 +1250,7 @@ pub(crate) async fn run_server(
         .route("/json/1/product.product", get(odoo_json1_products))
         .route("/json/1/sale.order", get(odoo_json1_orders))
         .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
-    )
+    ))
     .with_state(state);
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;

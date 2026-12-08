@@ -7,6 +7,7 @@ mod s7_web;
 mod s8_web;
 mod ui_actions;
 mod v2_api;
+mod v3_api;
 mod web;
 
 use std::fs;

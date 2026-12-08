@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Clock, LogIn, LogOut, Plus, Users } from 'lucide-react';
+import { Clock, Download, LogIn, LogOut, Plus, Trash2, UserCheck, UserPlus, Users } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { fmtEur, postJson } from '../api';
+import { downloadWithRole, fmtEur, parseEurToMinor, postJson } from '../api';
 
 interface Props {
   data: BootstrapPayload;
@@ -15,6 +15,7 @@ const DAY_NAMES = ['Tue 08', 'Wed 09', 'Thu 10', 'Fri 11', 'Sat 12', 'Sun 13', '
 
 export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [showNewShift, setShowNewShift] = useState(false);
+  const [showNewEmp, setShowNewEmp] = useState(false);
   const [empId, setEmpId] = useState<string>(String(data.employees[0]?.id ?? ''));
   const [venue, setVenue] = useState('Tegeler Seeterrassen');
   const [role, setRole] = useState('Service');
@@ -22,10 +23,20 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [startTime, setStartTime] = useState('14:00');
   const [endTime, setEndTime] = useState('22:00');
 
+  const [newEmpName, setNewEmpName] = useState('');
+  const [newEmpRole, setNewEmpRole] = useState('Service & Bankett');
+  const [newEmpVenue, setNewEmpVenue] = useState('Tegeler Seeterrassen');
+  const [newEmpEmail, setNewEmpEmail] = useState('');
+  const [newEmpRate, setNewEmpRate] = useState('18.50');
+
   const employees =
     selectedVenue === 'ALL'
       ? data.employees
       : data.employees.filter((e) => e.venue_name === selectedVenue);
+
+  const openShifts = data.shifts.filter(
+    (s) => !s.employee_id && (selectedVenue === 'ALL' || s.venue_name === selectedVenue)
+  );
 
   const handleClock = async (id: number, name: string) => {
     try {
@@ -56,24 +67,78 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
     }
   };
 
+  const handleAddEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/v2/team/employees', {
+        name: newEmpName.trim(),
+        role: newEmpRole.trim(),
+        venue_name: newEmpVenue,
+        email: newEmpEmail.trim(),
+        hourly_rate_minor: parseEurToMinor(newEmpRate),
+      });
+      setNewEmpName('');
+      setNewEmpEmail('');
+      setShowNewEmp(false);
+      onNotify(`Added employee '${newEmpName.trim()}'`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const handleDeleteShift = async (id: number) => {
+    try {
+      await postJson(`/api/v2/team/shifts/${id}/delete`);
+      onNotify(`Removed shift #${id}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const handleClaimShift = async (shiftId: number, targetEmpId: number) => {
+    try {
+      await postJson(`/api/v2/team/shifts/${shiftId}/claim`, { employee_id: targetEmpId });
+      onNotify(`Assigned open shift #${shiftId}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* Weekly Shift Gantt (Odoo Planning Parity) */}
       <div className="card" style={{ overflowX: 'auto' }}>
         <div className="card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Clock size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Weekly Staff Shift Roster (Odoo Planning + Attendance)</h3>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={() => setShowNewShift(true)}>
-            <Plus size={14} /> Schedule Shift
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-sm"
+              onClick={() =>
+                void downloadWithRole('/api/v2/team/payroll.csv', 'statera-payroll-2026-12.csv').catch((err) =>
+                  onNotify(String(err), true)
+                )
+              }
+            >
+              <Download size={13} /> Payroll Hours CSV
+            </button>
+            <button className="btn btn-sm" onClick={() => setShowNewEmp(true)}>
+              <UserPlus size={13} /> Add Staff
+            </button>
+            <button className="btn btn-primary btn-sm" onClick={() => setShowNewShift(true)}>
+              <Plus size={14} /> Schedule Shift
+            </button>
+          </div>
         </div>
 
         <table className="data-table" style={{ minWidth: 920 }}>
           <thead>
             <tr>
-              <th style={{ width: 220 }}>Employee &amp; Role</th>
+              <th style={{ width: 230 }}>Employee &amp; Role</th>
               {DAY_NAMES.map((d) => (
                 <th key={d} style={{ textAlign: 'center' }}>{d}</th>
               ))}
@@ -115,9 +180,20 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                             fontSize: 11.5,
                             fontWeight: 600,
                             marginBottom: 4,
+                            position: 'relative',
                           }}
                         >
-                          <div className="num">{sh.start_time}–{sh.end_time}</div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span className="num">{sh.start_time}–{sh.end_time}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteShift(sh.id)}
+                              title="Remove shift"
+                              style={{ background: 'none', border: 0, cursor: 'pointer', padding: 0, color: 'var(--ink-muted)' }}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
                           <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{sh.role}</div>
                         </div>
                       ))}
@@ -130,7 +206,44 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
         </table>
       </div>
 
-      {/* Staff Attendance Kiosk Cards */}
+      {/* Open Unassigned Shifts (1-Click Claim / Assign) */}
+      {openShifts.length > 0 && (
+        <div className="card card-pad">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+            <UserCheck size={16} style={{ color: 'var(--warn)' }} />
+            <h3 className="card-title">Open Unassigned Shifts ({openShifts.length})</h3>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+            {openShifts.map((sh) => (
+              <div key={sh.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px dashed var(--warn)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <strong>{sh.role} · {sh.venue_name}</strong>
+                  <span className="num" style={{ fontSize: 12 }}>{sh.shift_date}</span>
+                </div>
+                <div className="num" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{sh.start_time}–{sh.end_time}</div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <select
+                    className="select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) void handleClaimShift(sh.id, Number(e.target.value));
+                    }}
+                  >
+                    <option value="">Assign / Claim Staff...</option>
+                    {data.employees.map((em) => (
+                      <option key={em.id} value={em.id}>{em.name}</option>
+                    ))}
+                  </select>
+                  <button className="btn btn-sm" onClick={() => void handleDeleteShift(sh.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <Users size={16} style={{ color: 'var(--brand)' }} />
@@ -153,6 +266,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
+      {/* Schedule Shift Modal */}
       {showNewShift && (
         <div className="modal-backdrop" onClick={() => setShowNewShift(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
@@ -201,6 +315,52 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={() => setShowNewShift(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary">Publish Shift</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Employee Modal */}
+      {showNewEmp && (
+        <div className="modal-backdrop" onClick={() => setShowNewEmp(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h3 className="card-title">Add Staff Member</h3>
+              <button className="btn btn-sm" onClick={() => setShowNewEmp(false)}>Close</button>
+            </div>
+            <form onSubmit={handleAddEmployee} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div>
+                  <label className="field-label">Full name</label>
+                  <input className="input" required value={newEmpName} onChange={(e) => setNewEmpName(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label">Role</label>
+                  <input className="input" required value={newEmpRole} onChange={(e) => setNewEmpRole(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.2fr 90px', gap: 10 }}>
+                <div>
+                  <label className="field-label">Venue</label>
+                  <select className="select" value={newEmpVenue} onChange={(e) => setNewEmpVenue(e.target.value)}>
+                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
+                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
+                    <option value="Neffes">Neffes</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">Email</label>
+                  <input className="input" value={newEmpEmail} onChange={(e) => setNewEmpEmail(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label">EUR/hr</label>
+                  <input className="input num" value={newEmpRate} onChange={(e) => setNewEmpRate(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setShowNewEmp(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Add Employee</button>
               </div>
             </form>
           </div>

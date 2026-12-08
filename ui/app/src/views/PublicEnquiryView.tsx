@@ -1,8 +1,16 @@
-import { useState } from 'react';
-import { CalendarDays, CheckCircle2, Send } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarDays, CheckCircle2, FileInput, Send } from 'lucide-react';
+import type { CustomForm } from '../types';
 import { postJson } from '../api';
 
-export function PublicEnquiryView() {
+interface Props {
+  slug?: string;
+}
+
+export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
+  const [customForm, setCustomForm] = useState<CustomForm | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -16,27 +24,113 @@ export function PublicEnquiryView() {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
 
+  const isCustomSlug = slug && slug !== 'banquet-enquiry';
+
+  useEffect(() => {
+    if (!isCustomSlug) return;
+    void fetch(`/api/v2/public/forms/${encodeURIComponent(slug)}`)
+      .then((r) => r.json())
+      .then((d: { ok?: boolean; form?: CustomForm }) => {
+        if (d.ok && d.form) setCustomForm(d.form);
+      })
+      .catch(() => setCustomForm(null));
+  }, [slug, isCustomSlug]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     try {
-      await postJson('/api/v2/public/enquiry', {
-        name,
-        email,
-        phone,
-        venue_name: venue,
-        room_name: room,
-        event_type: eventType,
-        guests: Number.parseInt(guests, 10) || 60,
-        event_date: date,
-        message,
-        dsgvo_consent: consent,
-      });
+      if (isCustomSlug && customForm) {
+        await postJson(`/api/v2/public/forms/${encodeURIComponent(slug)}/submit`, {
+          name: name.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          answers,
+        });
+      } else {
+        await postJson('/api/v2/public/enquiry', {
+          name,
+          email,
+          phone,
+          venue_name: venue,
+          room_name: room,
+          event_type: eventType,
+          guests: Number.parseInt(guests, 10) || 60,
+          event_date: date,
+          message,
+          dsgvo_consent: consent,
+        });
+      }
       setSubmitted(true);
     } catch (err) {
       setError(String(err));
     }
   };
+
+  if (isCustomSlug && customForm) {
+    let fields: { label: string; type?: string; required?: boolean }[] = [];
+    try {
+      fields = JSON.parse(customForm.fields_json) as { label: string; type?: string; required?: boolean }[];
+    } catch {
+      fields = [];
+    }
+    return (
+      <div style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
+        <div className="card">
+          <div className="card-head" style={{ background: 'var(--surface-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <FileInput size={20} style={{ color: 'var(--brand)' }} />
+              <div>
+                <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>{customForm.title}</h1>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{customForm.description}</div>
+              </div>
+            </div>
+            <a className="btn btn-sm" href="/">Back to Statera</a>
+          </div>
+          <div className="card-pad">
+            {submitted ? (
+              <div style={{ textAlign: 'center', padding: 24 }}>
+                <CheckCircle2 size={36} style={{ color: 'var(--ok)', marginBottom: 10 }} />
+                <h2 style={{ margin: '0 0 8px' }}>Vielen Dank!</h2>
+                <p style={{ color: 'var(--ink-muted)', marginBottom: 18 }}>
+                  Ihre Eingaben wurden direkt an CRM, Inbox und aktive Workflows übergeben.
+                </p>
+                <a className="btn btn-primary" href="/">In Statera ansehen</a>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {error && <div className="badge badge-danger">{error}</div>}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="field-label">Name</label>
+                    <input className="input" required value={name} onChange={(e) => setName(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="field-label">E-Mail</label>
+                    <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                </div>
+                {fields.map((f, idx) => (
+                  <div key={idx}>
+                    <label className="field-label">{f.label}</label>
+                    <input
+                      className="input"
+                      required={f.required}
+                      value={answers[f.label] ?? ''}
+                      onChange={(e) => setAnswers({ ...answers, [f.label]: e.target.value })}
+                    />
+                  </div>
+                ))}
+                <button type="submit" className="btn btn-primary btn-lg">
+                  <Send size={15} /> Formular absenden
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ maxWidth: 660, margin: '36px auto', padding: '0 16px 48px' }}>
@@ -60,7 +154,7 @@ export function PublicEnquiryView() {
               <CheckCircle2 size={36} style={{ color: 'var(--ok)', marginBottom: 10 }} />
               <h2 style={{ margin: '0 0 8px' }}>Vielen Dank für Ihre Anfrage!</h2>
               <p style={{ color: 'var(--ink-muted)', marginBottom: 18 }}>
-                Ihre Anfrage wurde direkt in CRM Pipeline (Anfrage), Belegungsplan und Team-Inbox angelegt.
+                Ihre Anfrage wurde direkt in CRM Pipeline (Anfrage), Belegungsplan, Team-Inbox und aktive Workflows übergeben.
               </p>
               <a className="btn btn-primary" href="/">In Statera ansehen</a>
             </div>

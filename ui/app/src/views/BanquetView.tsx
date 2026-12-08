@@ -1,5 +1,19 @@
-import { useMemo, useState } from 'react';
-import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, List, Plus, ShieldAlert, XCircle } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileDown,
+  List,
+  Pencil,
+  Plus,
+  Save,
+  ShieldAlert,
+  XCircle,
+} from 'lucide-react';
 import type { BanquetBooking, BootstrapPayload } from '../types';
 import { fmtDateTime, fmtShortDate, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
@@ -7,6 +21,8 @@ import { ChatterDrawer } from '../components/ChatterDrawer';
 interface Props {
   data: BootstrapPayload;
   selectedVenue: string;
+  focusId?: number | null;
+  onClearFocus?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -23,13 +39,15 @@ function dayLabel(isoDate: string): string {
   return dt.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
 }
 
-export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props) {
+export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefresh, onNotify }: Props) {
   const [viewMode, setViewMode] = useState<'gantt' | 'list'>('gantt');
+  const [spanDays, setSpanDays] = useState<7 | 10 | 21>(10);
   const [startDate, setStartDate] = useState(() => {
     const first = data.banquet_bookings[0]?.occ_from?.slice(0, 10);
     return first || '2026-12-08';
   });
   const [selectedBooking, setSelectedBooking] = useState<BanquetBooking | null>(null);
+  const [editing, setEditing] = useState(false);
   const [showNew, setShowNew] = useState(false);
 
   const visibleVenues = useMemo(
@@ -47,8 +65,46 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
   const [formFrom, setFormFrom] = useState('14:00');
   const [formUntil, setFormUntil] = useState('22:00');
   const [formState, setFormState] = useState<'anfrage' | 'option' | 'bestaetigt'>('option');
+  const [formNotes, setFormNotes] = useState('');
 
-  const days = useMemo(() => Array.from({ length: 10 }, (_, i) => addDays(startDate, i)), [startDate]);
+  // Edit state for drawer
+  const [edVenue, setEdVenue] = useState('');
+  const [edRoom, setEdRoom] = useState('');
+  const [edTitle, setEdTitle] = useState('');
+  const [edContact, setEdContact] = useState('');
+  const [edType, setEdType] = useState('Hochzeit');
+  const [edGuests, setEdGuests] = useState('80');
+  const [edDate, setEdDate] = useState('2026-12-12');
+  const [edFrom, setEdFrom] = useState('14:00');
+  const [edUntil, setEdUntil] = useState('22:00');
+  const [edState, setEdState] = useState('option');
+  const [edNotes, setEdNotes] = useState('');
+
+  const openBooking = (b: BanquetBooking) => {
+    setSelectedBooking(b);
+    setEdVenue(b.venue_name);
+    setEdRoom(b.room_name);
+    setEdTitle(b.title);
+    setEdContact(b.contact_name);
+    setEdType(b.event_type);
+    setEdGuests(String(b.guests));
+    setEdDate(b.occ_from.slice(0, 10));
+    setEdFrom(b.occ_from.slice(11, 16) || '14:00');
+    setEdUntil(b.occ_until.slice(11, 16) || '22:00');
+    setEdState(b.state);
+    setEdNotes(b.notes);
+    setEditing(false);
+  };
+
+  useEffect(() => {
+    if (focusId) {
+      const found = data.banquet_bookings.find((b) => b.id === focusId);
+      if (found) openBooking(found);
+      onClearFocus?.();
+    }
+  }, [focusId, data.banquet_bookings, onClearFocus]);
+
+  const days = useMemo(() => Array.from({ length: spanDays }, (_, i) => addDays(startDate, i)), [startDate, spanDays]);
 
   const bookings = useMemo(
     () =>
@@ -59,6 +115,7 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
   );
 
   const roomsForFormVenue = data.venues.filter((v) => v.venue_name === formVenue);
+  const roomsForEdVenue = data.venues.filter((v) => v.venue_name === edVenue);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,10 +132,39 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
         event_start: `${formDate}T${formFrom}`,
         event_end: `${formDate}T${formUntil}`,
         state: formState,
+        notes: formNotes,
       });
       setShowNew(false);
       setFormTitle('');
+      setFormNotes('');
       onNotify(`Room '${formRoom}' booked (${formState})`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBooking) return;
+    try {
+      const res = await postJson<{ booking?: BanquetBooking }>(`/api/v2/banquet/bookings/${selectedBooking.id}/edit`, {
+        venue_name: edVenue,
+        room_name: edRoom,
+        title: edTitle.trim(),
+        contact_name: edContact.trim(),
+        event_type: edType,
+        guests: Number.parseInt(edGuests, 10) || 40,
+        occ_from: `${edDate}T${edFrom}`,
+        occ_until: `${edDate}T${edUntil}`,
+        event_start: `${edDate}T${edFrom}`,
+        event_end: `${edDate}T${edUntil}`,
+        state: edState,
+        notes: edNotes,
+      });
+      onNotify(`Updated booking '${edTitle.trim()}'`);
+      if (res.booking) setSelectedBooking(res.booking);
+      setEditing(false);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -107,49 +193,60 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Top Controls & Legend */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, -7))}>
-            <ChevronLeft size={14} /> Prev week
+            <ChevronLeft size={14} /> Prev
           </button>
-          <span className="num" style={{ fontWeight: 700, fontSize: 13.5, padding: '0 6px' }}>
+          <span className="num" style={{ fontWeight: 700, fontSize: 13.5, padding: '0 4px' }}>
             {fmtShortDate(days[0])} — {fmtShortDate(days[days.length - 1])}
           </span>
           <button className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, 7))}>
-            Next week <ChevronRight size={14} />
+            Next <ChevronRight size={14} />
           </button>
-          <span className="badge badge-ok">Bestätigt (blocks)</span>
-          <span className="badge badge-warn">Option (blocks)</span>
-          <span className="badge badge-info">Anfrage (non-blocking)</span>
+          <div className="seg-toggle">
+            {([7, 10, 21] as const).map((n) => (
+              <button key={n} className={`seg-btn ${spanDays === n ? 'active' : ''}`} onClick={() => setSpanDays(n)}>
+                {n}d
+              </button>
+            ))}
+          </div>
+          <span className="badge badge-ok">Bestätigt</span>
+          <span className="badge badge-warn">Option</span>
+          <span className="badge badge-info">Anfrage</span>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <a className="btn btn-sm" href="/api/v2/banquet/calendar.ics">
+            <Download size={13} /> .ics Feed
+          </a>
+          <a className="btn btn-sm" href="/book" target="_blank" rel="noreferrer">
+            <ExternalLink size={13} /> Public /book
+          </a>
           <div className="seg-toggle">
             <button className={`seg-btn ${viewMode === 'gantt' ? 'active' : ''}`} onClick={() => setViewMode('gantt')}>
-              <CalendarDays size={13} style={{ marginRight: 4 }} /> Room Gantt
+              <CalendarDays size={13} style={{ marginRight: 4 }} /> Gantt
             </button>
             <button className={`seg-btn ${viewMode === 'list' ? 'active' : ''}`} onClick={() => setViewMode('list')}>
               <List size={13} style={{ marginRight: 4 }} /> List
             </button>
           </div>
-          <button className="btn btn-primary" onClick={() => setShowNew(true)}>
-            <Plus size={15} /> Book Room
+          <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+            <Plus size={14} /> Book Room
           </button>
         </div>
       </div>
 
-      {/* Horizontal Room Occupancy Gantt (Exact sodi_banquet enterprise upgrade!) */}
       {viewMode === 'gantt' ? (
         <div className="card" style={{ overflowX: 'auto' }}>
-          <table className="data-table" style={{ minWidth: 1060 }}>
+          <table className="data-table" style={{ minWidth: spanDays > 10 ? 1750 : 1020 }}>
             <thead>
               <tr>
                 <th style={{ width: 220, position: 'sticky', left: 0, zIndex: 2, background: 'var(--surface-2)' }}>
                   Room / Hall
                 </th>
                 {days.map((d) => (
-                  <th key={d} className="num" style={{ textAlign: 'center', minWidth: 96 }}>
+                  <th key={d} className="num" style={{ textAlign: 'center', minWidth: 88 }}>
                     {dayLabel(d)}
                   </th>
                 ))}
@@ -191,7 +288,7 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedBooking(b);
+                                openBooking(b);
                               }}
                               style={{
                                 ...stateStyle(b.state),
@@ -232,12 +329,12 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                   <th>Occupancy Window</th>
                   <th>Guests</th>
                   <th>State</th>
-                  <th>Actions</th>
+                  <th>BEO / Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {bookings.map((b) => (
-                  <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedBooking(b)}>
+                  <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => openBooking(b)}>
                     <td>
                       <div style={{ fontWeight: 700 }}>{b.title}</div>
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{b.contact_name} · {b.event_type}</div>
@@ -266,11 +363,9 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                       </span>
                     </td>
                     <td onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6 }}>
-                      {b.state === 'anfrage' && (
-                        <button className="btn btn-sm" onClick={() => void transitionState(b, 'option')}>
-                          Option setzen
-                        </button>
-                      )}
+                      <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${b.id}/beo.pdf`} target="_blank" rel="noreferrer">
+                        <FileDown size={12} /> BEO PDF
+                      </a>
                       {b.state !== 'bestaetigt' && b.state !== 'storniert' && (
                         <button className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
                           Bestätigen
@@ -307,8 +402,7 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                     onChange={(e) => {
                       const v = e.target.value;
                       setFormVenue(v);
-                      const firstRoom = data.venues.find((x) => x.venue_name === v)?.room_name ?? '';
-                      setFormRoom(firstRoom);
+                      setFormRoom(data.venues.find((x) => x.venue_name === v)?.room_name ?? '');
                     }}
                   >
                     {Array.from(new Set(data.venues.map((v) => v.venue_name))).map((vn) => (
@@ -343,7 +437,7 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px 1fr', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px 1fr', gap: 12 }}>
                 <div>
                   <label className="field-label">Guest / Client name</label>
                   <input className="input" required placeholder="Name" value={formContact} onChange={(e) => setFormContact(e.target.value)} />
@@ -353,11 +447,11 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                   <input className="input num" type="number" min={1} value={formGuests} onChange={(e) => setFormGuests(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">Booking state</label>
+                  <label className="field-label">State</label>
                   <select className="select" value={formState} onChange={(e) => setFormState(e.target.value as 'anfrage' | 'option' | 'bestaetigt')}>
-                    <option value="anfrage">Anfrage (non-blocking)</option>
-                    <option value="option">Option (blocks room)</option>
-                    <option value="bestaetigt">Bestätigt (confirmed)</option>
+                    <option value="anfrage">Anfrage</option>
+                    <option value="option">Option (blocks)</option>
+                    <option value="bestaetigt">Bestätigt</option>
                   </select>
                 </div>
               </div>
@@ -375,6 +469,10 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
                   <input type="time" className="input num" value={formUntil} onChange={(e) => setFormUntil(e.target.value)} required />
                 </div>
               </div>
+              <div>
+                <label className="field-label">BEO Setup &amp; Kitchen Notes</label>
+                <textarea className="textarea" rows={2} placeholder="Bestuhlung, Sektempfang, Allergene..." value={formNotes} onChange={(e) => setFormNotes(e.target.value)} />
+              </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
                 <button type="button" className="btn" onClick={() => setShowNew(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary">Save Booking</button>
@@ -384,7 +482,7 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
         </div>
       )}
 
-      {/* Slide-Over Booking Sheet + Chatter */}
+      {/* Slide-Over Booking Sheet + BEO PDF + Full Edit + Chatter */}
       <ChatterDrawer
         open={selectedBooking !== null}
         onClose={() => setSelectedBooking(null)}
@@ -400,44 +498,122 @@ export function BanquetView({ data, selectedVenue, onRefresh, onNotify }: Props)
       >
         {selectedBooking && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guest / Contact</div>
-                <div style={{ fontWeight: 600 }}>{selectedBooking.contact_name}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guests &amp; Type</div>
-                <div style={{ fontWeight: 600 }}>{selectedBooking.guests}p · {selectedBooking.event_type}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Occupancy (Setup–Teardown)</div>
-                <div className="num" style={{ fontWeight: 600 }}>
-                  {fmtDateTime(selectedBooking.occ_from)} – {selectedBooking.occ_until.slice(11, 16)}
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Current State</div>
-                <span className="badge badge-info">{selectedBooking.state}</span>
-              </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <a className="btn btn-primary btn-sm" href={`/api/v2/banquet/bookings/${selectedBooking.id}/beo.pdf`} target="_blank" rel="noreferrer">
+                <FileDown size={13} /> Printable BEO PDF
+              </a>
+              <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${selectedBooking.id}/ics`}>
+                <Download size={13} /> Event .ics
+              </a>
+              <button className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
+                <Pencil size={13} /> {editing ? 'Cancel Edit' : 'Edit Booking'}
+              </button>
             </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {selectedBooking.state !== 'option' && selectedBooking.state !== 'storniert' && (
-                <button className="btn btn-sm" onClick={() => void transitionState(selectedBooking, 'option')}>
-                  Option setzen
+            {editing ? (
+              <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div>
+                    <label className="field-label">Venue</label>
+                    <select className="select" value={edVenue} onChange={(e) => {
+                      setEdVenue(e.target.value);
+                      setEdRoom(data.venues.find((x) => x.venue_name === e.target.value)?.room_name ?? '');
+                    }}>
+                      {Array.from(new Set(data.venues.map((v) => v.venue_name))).map((vn) => (
+                        <option key={vn} value={vn}>{vn}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="field-label">Room</label>
+                    <select className="select" value={edRoom} onChange={(e) => setEdRoom(e.target.value)}>
+                      {roomsForEdVenue.map((r) => (
+                        <option key={r.id} value={r.room_name}>{r.room_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="field-label">Title</label>
+                  <input className="input" required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 80px 1fr', gap: 8 }}>
+                  <div>
+                    <label className="field-label">Contact</label>
+                    <input className="input" value={edContact} onChange={(e) => setEdContact(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="field-label">Guests</label>
+                    <input className="input num" type="number" value={edGuests} onChange={(e) => setEdGuests(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="field-label">State</label>
+                    <select className="select" value={edState} onChange={(e) => setEdState(e.target.value)}>
+                      <option value="anfrage">Anfrage</option>
+                      <option value="option">Option</option>
+                      <option value="bestaetigt">Bestätigt</option>
+                      <option value="storniert">Storniert</option>
+                    </select>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: 8 }}>
+                  <input type="date" className="input num" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
+                  <input type="time" className="input num" value={edFrom} onChange={(e) => setEdFrom(e.target.value)} />
+                  <input type="time" className="input num" value={edUntil} onChange={(e) => setEdUntil(e.target.value)} />
+                </div>
+                <textarea className="textarea" rows={2} value={edNotes} onChange={(e) => setEdNotes(e.target.value)} placeholder="BEO notes..." />
+                <button type="submit" className="btn btn-primary btn-sm">
+                  <Save size={13} /> Save Booking (Overlap Guard Checked)
                 </button>
-              )}
-              {selectedBooking.state !== 'bestaetigt' && selectedBooking.state !== 'storniert' && (
-                <button className="btn btn-sm btn-ok" onClick={() => void transitionState(selectedBooking, 'bestaetigt')}>
-                  <CheckCircle2 size={14} /> Bestätigen
-                </button>
-              )}
-              {selectedBooking.state !== 'storniert' && (
-                <button className="btn btn-sm" onClick={() => void transitionState(selectedBooking, 'storniert')}>
-                  <XCircle size={14} /> Stornieren
-                </button>
-              )}
-            </div>
+              </form>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guest / Contact</div>
+                    <div style={{ fontWeight: 600 }}>{selectedBooking.contact_name}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guests &amp; Type</div>
+                    <div style={{ fontWeight: 600 }}>{selectedBooking.guests}p · {selectedBooking.event_type}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Occupancy (Setup–Teardown)</div>
+                    <div className="num" style={{ fontWeight: 600 }}>
+                      {fmtDateTime(selectedBooking.occ_from)} – {selectedBooking.occ_until.slice(11, 16)}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Current State</div>
+                    <span className="badge badge-info">{selectedBooking.state}</span>
+                  </div>
+                </div>
+
+                {selectedBooking.notes && (
+                  <div style={{ padding: 10, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)', fontSize: 12.5 }}>
+                    {selectedBooking.notes}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {selectedBooking.state !== 'option' && selectedBooking.state !== 'storniert' && (
+                    <button className="btn btn-sm" onClick={() => void transitionState(selectedBooking, 'option')}>
+                      Option setzen
+                    </button>
+                  )}
+                  {selectedBooking.state !== 'bestaetigt' && selectedBooking.state !== 'storniert' && (
+                    <button className="btn btn-sm btn-ok" onClick={() => void transitionState(selectedBooking, 'bestaetigt')}>
+                      <CheckCircle2 size={14} /> Bestätigen
+                    </button>
+                  )}
+                  {selectedBooking.state !== 'storniert' && (
+                    <button className="btn btn-sm" onClick={() => void transitionState(selectedBooking, 'storniert')}>
+                      <XCircle size={14} /> Stornieren
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
       </ChatterDrawer>

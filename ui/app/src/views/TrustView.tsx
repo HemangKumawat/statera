@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { CheckCircle2, Cpu, KeyRound, Layers, ShieldCheck } from 'lucide-react';
-import type { BootstrapPayload } from '../types';
+import { Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Users } from 'lucide-react';
+import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 
 interface Props {
   data: BootstrapPayload;
+  activeRole: RoleKey;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -12,7 +13,7 @@ interface Props {
 const LEAN_MODULES = [
   { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL DND, DSGVO consent, workflow budget, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
-  { name: 'BankingAndSecurity.lean', theorems: 12, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar' },
+  { name: 'BankingAndSecurity.lean', theorems: 12, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
   { name: 'ReconcileAndLocks.lean', theorems: 10, scope: 'Period locks, bank reconciliation conservation' },
   { name: 'SubscriptionsAndRental.lean', theorems: 10, scope: 'Half-open overlap guard, recurring billing idempotency' },
@@ -22,11 +23,15 @@ const LEAN_MODULES = [
   { name: 'Core Safety Modules (×9)', theorems: 54, scope: 'AgentGate, Approval/UStVA, Bridge, Commerce, Extensions, Idempotency, Inventory, Pons, PosTse' },
 ];
 
-export function TrustView({ data, onRefresh, onNotify }: Props) {
+export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
   const [role, setRole] = useState('waiter_pos');
   const [action, setAction] = useState('approve_sepa_batch');
   const [passkey, setPasskey] = useState(false);
   const [policyResult, setPolicyResult] = useState<string>('');
+
+  const [userEmail, setUserEmail] = useState('');
+  const [userName, setUserName] = useState('');
+  const [userRole, setUserRole] = useState('waiter_pos');
 
   const evalPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +63,6 @@ export function TrustView({ data, onRefresh, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* Verification Summary */}
       <div className="kpi-grid">
         <div className="card card-pad col-4">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--ok)', fontWeight: 700 }}>
@@ -69,37 +73,116 @@ export function TrustView({ data, onRefresh, onNotify }: Props) {
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
             {data.verification?.audit_entries_verified ?? 0} ML-DSA-65 chain links ·{' '}
-            {data.verification?.posted_moves_checked ?? 0} balanced GL moves (
-            {fmtEur(data.verification?.total_debit_minor ?? 0)})
+            {data.verification?.posted_moves_checked ?? 0} balanced GL moves ({fmtEur(data.verification?.total_debit_minor ?? 0)})
           </div>
         </div>
 
         <div className="card card-pad col-4">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--brand)', fontWeight: 700 }}>
-            <Cpu size={18} /> Formal Verification
+            <Cpu size={18} /> Enforced Cedar RBAC &amp; Proofs
           </div>
           <div className="num" style={{ fontSize: 22, fontWeight: 800, marginTop: 8 }}>
             {data.lean_theorems} Lean 4 Theorems
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            19 kernel-checked modules · 0 sorryAx · 30/30 Rust↔Lean oracle
+            Active session role: <strong className="mono">{activeRole}</strong> · enforced on every write API
           </div>
         </div>
 
         <div className="card card-pad col-4">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--info)', fontWeight: 700 }}>
-            <Layers size={18} /> Post-Quantum &amp; Open Protocols
+            <Layers size={18} /> Post-Quantum &amp; Safe Transports
           </div>
           <div style={{ fontSize: 16, fontWeight: 800, marginTop: 8 }}>
-            ML-DSA-65 · X25519MLKEM768
+            ML-DSA-65 · {data.transports?.mode ?? 'safe_outbox'}
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Odoo `/json/2/` · 21-Tool MCP · age1pq1 Backups · 0-CVE Alpine
+            SMTP live: {data.transports?.smtp_configured ? 'ON' : 'Safe Outbox'} · OpenWA: {data.transports?.openwa_configured ? 'ON' : 'Safe Outbox'}
           </div>
         </div>
       </div>
 
-      {/* Cedar RBAC Interactive Tester + Vertical Snapshot */}
+      {/* Multi-Company Entities & Role-Based Users */}
+      <div className="kpi-grid">
+        <div className="card col-6">
+          <div className="card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Building2 size={16} style={{ color: 'var(--brand)' }} />
+              <h3 className="card-title">Multi-Company Legal Entities ({(data.company_entities ?? []).length})</h3>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Legal Entity</th>
+                  <th>VAT ID</th>
+                  <th>IBAN</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.company_entities ?? []).map((ent) => (
+                  <tr key={ent.id}>
+                    <td>
+                      <div style={{ fontWeight: 700 }}>{ent.name}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{ent.legal_form} · {ent.city}</div>
+                    </td>
+                    <td className="mono" style={{ fontSize: 12 }}>{ent.vat_id}</td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>{ent.iban}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="card col-6">
+          <div className="card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Users size={16} style={{ color: 'var(--brand)' }} />
+              <h3 className="card-title">Role-Based Users &amp; Passkey Access ({(data.users ?? []).length})</h3>
+            </div>
+          </div>
+          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {(data.users ?? []).map((u) => (
+              <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
+                <div>
+                  <strong style={{ fontSize: 13 }}>{u.display_name}</strong>
+                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{u.email}</div>
+                </div>
+                <span className="badge badge-info mono">{u.role}</span>
+              </div>
+            ))}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await postJson('/api/v2/users', { email: userEmail, display_name: userName, role: userRole });
+                  setUserEmail('');
+                  setUserName('');
+                  onNotify('Saved RBAC user');
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 120px auto', gap: 6, marginTop: 4 }}
+            >
+              <input className="input" required placeholder="Name" value={userName} onChange={(e) => setUserName(e.target.value)} />
+              <input className="input" required type="email" placeholder="email@domain.de" value={userEmail} onChange={(e) => setUserEmail(e.target.value)} />
+              <select className="select" value={userRole} onChange={(e) => setUserRole(e.target.value)}>
+                <option value="owner">owner</option>
+                <option value="manager">manager</option>
+                <option value="waiter_pos">waiter_pos</option>
+                <option value="accountant_readonly">accountant</option>
+              </select>
+              <button type="submit" className="btn btn-primary btn-sm">Add</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      {/* Cedar Interactive Tester + Outbox Dispatch Log */}
       <div className="kpi-grid">
         <div className="card card-pad col-6">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
@@ -114,18 +197,21 @@ export function TrustView({ data, onRefresh, onNotify }: Props) {
                   <option value="owner">Owner</option>
                   <option value="manager">Manager</option>
                   <option value="waiter_pos">Waiter / POS</option>
-                  <option value="accountant_readonly">Steuerberater (Read-Only)</option>
-                  <option value="bounded_ai_agent">Bounded AI Agent</option>
+                  <option value="tax_advisor">Steuerberater (Read-Only)</option>
+                  <option value="ai_agent">Bounded AI Agent</option>
                 </select>
               </div>
               <div>
                 <label className="field-label">Action</label>
                 <select className="select" value={action} onChange={(e) => setAction(e.target.value)}>
                   <option value="read_ledger">read_ledger</option>
-                  <option value="record_pos_sale">record_pos_sale</option>
-                  <option value="post_invoice">post_invoice</option>
+                  <option value="ring_pos">ring_pos</option>
+                  <option value="book_table">book_table</option>
+                  <option value="export_pii">export_pii</option>
+                  <option value="mutate_ledger">mutate_ledger</option>
                   <option value="approve_sepa_batch">approve_sepa_batch</option>
-                  <option value="unlock_fiscal_period">unlock_fiscal_period</option>
+                  <option value="change_lock_date">change_lock_date</option>
+                  <option value="rotate_keys">rotate_keys</option>
                 </select>
               </div>
             </div>
@@ -133,7 +219,12 @@ export function TrustView({ data, onRefresh, onNotify }: Props) {
               <input type="checkbox" checked={passkey} onChange={(e) => setPasskey(e.target.checked)} />
               WebAuthn Passkey hardware assertion verified
             </label>
-            <button type="submit" className="btn btn-primary btn-sm">Evaluate Cedar Policy</button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="submit" className="btn btn-primary btn-sm">Evaluate Cedar Policy</button>
+              <button type="button" className="btn btn-sm" onClick={() => void applySnapshot()}>
+                Apply Signed Hospitality Snapshot
+              </button>
+            </div>
           </form>
           {policyResult && (
             <div className="mono" style={{ marginTop: 12, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', fontSize: 12 }}>
@@ -142,23 +233,43 @@ export function TrustView({ data, onRefresh, onNotify }: Props) {
           )}
         </div>
 
-        <div className="card card-pad col-6" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
-          <div>
-            <h3 className="card-title">GHL Vertical Snapshot &amp; Integrations</h3>
-            <p style={{ fontSize: 13, color: 'var(--ink-muted)', marginTop: 6 }}>
-              Apply the signed Hospitality Snapshot preset (pipelines, workflows, tags, German VAT defaults) or inspect live developer endpoints.
-            </p>
-            <div className="mono" style={{ fontSize: 12, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div>GET  /api/v2/bootstrap</div>
-              <div>POST /json/2/&lt;model&gt;/&lt;method&gt; (Odoo 20 compatible)</div>
-              <div>GET  /t.js · POST /t/collect · GET /r/:slug</div>
-              <div>POST /webhooks/meta/lead · POST /webhooks/gbp/review</div>
-              <div>CLI  statera mcp (21 stdio tools) · statera verify --json</div>
+        <div className="card col-6">
+          <div className="card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Mail size={16} style={{ color: 'var(--brand)' }} />
+              <h3 className="card-title">Outbound Transport Outbox ({(data.transport_outbox ?? []).length})</h3>
             </div>
+            <span className="badge badge-ok">{data.transports?.mode ?? 'safe_outbox'}</span>
           </div>
-          <button className="btn btn-sm" onClick={() => void applySnapshot()}>
-            Apply ML-DSA-65 Signed Hospitality Snapshot
-          </button>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Channel</th>
+                  <th>Recipient</th>
+                  <th>Subject / Message</th>
+                  <th>Mode</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.transport_outbox ?? []).slice(0, 6).map((o) => (
+                  <tr key={o.id}>
+                    <td><span className="badge badge-info">{o.channel}</span></td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>{o.recipient}</td>
+                    <td style={{ fontSize: 12 }}>{o.subject || o.body.slice(0, 40)}</td>
+                    <td><span className="badge badge-neutral">{o.mode}</span></td>
+                  </tr>
+                ))}
+                {(data.transport_outbox ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', color: 'var(--ink-muted)', padding: 18 }}>
+                      No outbound messages queued yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 

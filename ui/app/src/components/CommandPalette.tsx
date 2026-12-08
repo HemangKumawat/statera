@@ -2,17 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   CalendarDays,
+  CheckSquare,
+  Clock,
   CreditCard,
   FileSignature,
   FileText,
   Inbox,
   LayoutDashboard,
   Megaphone,
+  Package,
   Search,
   ShieldCheck,
   Users,
   UtensilsCrossed,
-  Clock,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
 import { fmtEur } from '../api';
@@ -22,25 +24,27 @@ interface Props {
   onClose: () => void;
   data: BootstrapPayload;
   onNavigate: (route: AppRoute) => void;
-  onSelectRecord?: (route: AppRoute, id: number) => void;
+  onSelectRecord: (route: AppRoute, id: number) => void;
 }
 
 const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof Inbox }[] = [
   { route: 'overview', label: 'Overview', hint: 'Executive command center & daily KPIs', Icon: LayoutDashboard },
   { route: 'inbox', label: 'Inbox & Conversations', hint: '3-pane WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
-  { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & deals', Icon: Briefcase },
-  { route: 'banquet', label: 'Banquet & Calendar', hint: '9 Tegeler rooms + Neumanns + Neffes occupancy Gantt', Icon: CalendarDays },
-  { route: 'documents', label: 'Documents Vault', hint: 'GoBD 9-folder auto-sort, upload & preview', Icon: FileText },
-  { route: 'accounting', label: 'Accounting & Banking', hint: 'Bank reconciliation, DIN 5008 invoices, DATEV, SEPA', Icon: CreditCard },
-  { route: 'pos', label: 'Restaurant POS', hint: 'Floor plan, table checks, BSI TSE receipts & vouchers', Icon: UtensilsCrossed },
-  { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, lead scores & DSGVO', Icon: Users },
-  { route: 'sign', label: 'E-Sign Contracts', hint: 'German banquet agreements & live signing links', Icon: FileSignature },
-  { route: 'marketing', label: 'Marketing, Workflows & Reviews', hint: 'Visual automations, ROAS, Google Reviews, forms', Icon: Megaphone },
-  { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift Gantt & attendance clock', Icon: Clock },
-  { route: 'trust', label: 'Trust, Proofs & API', hint: '150 Lean 4 proofs, ML-DSA-65, Cedar RBAC, MCP', Icon: ShieldCheck },
+  { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & inline deal editor', Icon: Briefcase },
+  { route: 'banquet', label: 'Banquet & Calendar', hint: 'Room Gantt, BEO PDF, .ics calendar feed & overlap guard', Icon: CalendarDays },
+  { route: 'documents', label: 'Documents Vault', hint: 'GoBD 9-folder auto-sort, re-file & Steuerberater bundle', Icon: FileText },
+  { route: 'accounting', label: 'Accounting & Banking', hint: 'Multi-line invoices, Vendor Bills, Credit Notes, Bank, Assets & Subs', Icon: CreditCard },
+  { route: 'pos', label: 'Restaurant POS & KDS', hint: 'Floor plan, Kitchen Display, split-bill, TSE & Loyalty', Icon: UtensilsCrossed },
+  { route: 'inventory', label: 'Inventory & Purchases', hint: 'Warehouse SKUs, FIFO valuation & supplier POs', Icon: Package },
+  { route: 'projects', label: 'Projects & Checklists', hint: 'Event BEO checklists & staff requests Kanban', Icon: CheckSquare },
+  { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, edit, merge, GHL/CSV import', Icon: Users },
+  { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & sealed PDF', Icon: FileSignature },
+  { route: 'marketing', label: 'Marketing, Flows & Forms', hint: 'Multi-step workflows, broadcast campaigns, hosted forms & ROAS', Icon: Megaphone },
+  { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift roster, open shift claims, attendance & payroll CSV', Icon: Clock },
+  { route: 'trust', label: 'Trust, Proofs & API', hint: '150 Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities', Icon: ShieldCheck },
 ];
 
-export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
+export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord }: Props) {
   const [q, setQ] = useState('');
 
   useEffect(() => {
@@ -77,28 +81,44 @@ export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
           )
           .slice(0, 5)
       : [];
-    return { apps, deals, contacts, docs };
+    const bookings = s
+      ? data.banquet_bookings
+          .filter((b) => b.title.toLowerCase().includes(s) || b.room_name.toLowerCase().includes(s))
+          .slice(0, 4)
+      : [];
+    return { apps, deals, contacts, docs, bookings };
   }, [q, data]);
 
   if (!open) return null;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ maxWidth: 600 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
           <Search size={18} style={{ color: 'var(--ink-muted)' }} />
           <input
             autoFocus
             className="input"
             style={{ border: 0, padding: 0, outline: 'none', boxShadow: 'none' }}
-            placeholder="Jump to any app, deal, guest, or GoBD document..."
+            placeholder="Jump straight to any app, deal, guest, booking, or GoBD doc..."
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
-              if (e.key === 'Enter' && matches.apps[0]) {
-                onNavigate(matches.apps[0].route);
-                onClose();
+              if (e.key === 'Enter') {
+                if (matches.deals[0]) {
+                  onSelectRecord('pipeline', matches.deals[0].id);
+                  onClose();
+                } else if (matches.contacts[0]) {
+                  onSelectRecord('contacts', matches.contacts[0].id);
+                  onClose();
+                } else if (matches.docs[0]) {
+                  onSelectRecord('documents', matches.docs[0].id);
+                  onClose();
+                } else if (matches.apps[0]) {
+                  onNavigate(matches.apps[0].route);
+                  onClose();
+                }
               }
             }}
           />
@@ -107,36 +127,16 @@ export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
           </button>
         </div>
 
-        <div style={{ padding: 10, maxHeight: 440, overflowY: 'auto' }}>
-          {matches.apps.length > 0 && (
-            <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Workspaces</div>
-              {matches.apps.map((item) => (
-                <button
-                  key={item.route}
-                  className="nav-item"
-                  onClick={() => {
-                    onNavigate(item.route);
-                    onClose();
-                  }}
-                >
-                  <item.Icon size={16} />
-                  <span>{item.label}</span>
-                  <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>{item.hint}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
+        <div style={{ padding: 10, maxHeight: 460, overflowY: 'auto' }}>
           {matches.deals.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Pipeline Deals</div>
+              <div className="nav-group-label">Pipeline Deals (opens record)</div>
               {matches.deals.map((d) => (
                 <button
                   key={d.id}
                   className="nav-item"
                   onClick={() => {
-                    onNavigate('pipeline');
+                    onSelectRecord('pipeline', d.id);
                     onClose();
                   }}
                 >
@@ -152,13 +152,13 @@ export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
 
           {matches.contacts.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Contacts</div>
+              <div className="nav-group-label">Contacts (opens profile)</div>
               {matches.contacts.map((c) => (
                 <button
                   key={c.id}
                   className="nav-item"
                   onClick={() => {
-                    onNavigate('contacts');
+                    onSelectRecord('contacts', c.id);
                     onClose();
                   }}
                 >
@@ -172,15 +172,37 @@ export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
             </div>
           )}
 
+          {matches.bookings.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <div className="nav-group-label">Banquet Bookings (opens BEO)</div>
+              {matches.bookings.map((b) => (
+                <button
+                  key={b.id}
+                  className="nav-item"
+                  onClick={() => {
+                    onSelectRecord('banquet', b.id);
+                    onClose();
+                  }}
+                >
+                  <CalendarDays size={15} />
+                  <span>{b.title}</span>
+                  <span className="badge badge-info" style={{ marginLeft: 'auto' }}>
+                    {b.room_name} · {b.guests}p
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {matches.docs.length > 0 && (
-            <div>
-              <div className="nav-group-label">GoBD Documents</div>
+            <div style={{ marginBottom: 10 }}>
+              <div className="nav-group-label">GoBD Documents (opens preview)</div>
               {matches.docs.map((d) => (
                 <button
                   key={d.id}
                   className="nav-item"
                   onClick={() => {
-                    onNavigate('documents');
+                    onSelectRecord('documents', d.id);
                     onClose();
                   }}
                 >
@@ -191,6 +213,26 @@ export function CommandPalette({ open, onClose, data, onNavigate }: Props) {
                   <span className="badge badge-neutral" style={{ marginLeft: 'auto' }}>
                     {d.folder}
                   </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {matches.apps.length > 0 && (
+            <div>
+              <div className="nav-group-label">Workspaces</div>
+              {matches.apps.map((item) => (
+                <button
+                  key={item.route}
+                  className="nav-item"
+                  onClick={() => {
+                    onNavigate(item.route);
+                    onClose();
+                  }}
+                >
+                  <item.Icon size={16} />
+                  <span>{item.label}</span>
+                  <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>{item.hint}</span>
                 </button>
               ))}
             </div>

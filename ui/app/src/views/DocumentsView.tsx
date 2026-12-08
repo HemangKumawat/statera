@@ -1,19 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Download,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   Folder,
   Lock,
+  Pencil,
   Receipt,
+  Save,
   Search,
   ShieldCheck,
   UploadCloud,
 } from 'lucide-react';
 import type { BootstrapPayload, DocVaultRow } from '../types';
-import { fetchDocDetail, fmtEur, postJson, uploadDocumentFile } from '../api';
+import { fetchDocDetail, fmtEur, parseEurToMinor, postJson, uploadDocumentFile } from '../api';
 
 interface Props {
   data: BootstrapPayload;
+  focusId?: number | null;
+  onClearFocus?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -30,14 +36,31 @@ const GOBD_FOLDERS = [
   '09_Sonstiges',
 ];
 
-export function DocumentsView({ data, onRefresh, onNotify }: Props) {
+export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify }: Props) {
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [selectedDocId, setSelectedDocId] = useState<number>(data.documents[0]?.id ?? 0);
   const [detailText, setDetailText] = useState<string>('');
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [editing, setEditing] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const [edFolder, setEdFolder] = useState('');
+  const [edVenue, setEdVenue] = useState('');
+  const [edCounterparty, setEdCounterparty] = useState('');
+  const [edDate, setEdDate] = useState('');
+  const [edRef, setEdRef] = useState('');
+  const [edAmount, setEdAmount] = useState('');
+  const [edSummary, setEdSummary] = useState('');
+
+  useEffect(() => {
+    if (focusId) {
+      setSelectedDocId(focusId);
+      setSelectedFolder('ALL');
+      onClearFocus?.();
+    }
+  }, [focusId, onClearFocus]);
 
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
@@ -62,6 +85,14 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
       setDetailText('');
       return;
     }
+    setEditing(false);
+    setEdFolder(activeDoc.folder);
+    setEdVenue(activeDoc.venue);
+    setEdCounterparty(activeDoc.counterparty);
+    setEdDate(activeDoc.doc_date);
+    setEdRef(activeDoc.doc_ref);
+    setEdAmount((activeDoc.amount_minor / 100).toFixed(2));
+    setEdSummary(activeDoc.summary);
     void fetchDocDetail(activeDoc.id)
       .then((res) => setDetailText(res.extracted_text))
       .catch(() => setDetailText(''));
@@ -75,9 +106,7 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
       for (const file of Array.from(files)) {
         const res = await uploadDocumentFile(file);
         lastId = res.result.document.id;
-        onNotify(
-          `Auto-sorted '${file.name}' → ${res.result.document.canonical_rel_path}`
-        );
+        onNotify(`Auto-sorted '${file.name}' → ${res.result.document.canonical_rel_path}`);
       }
       await onRefresh();
       setSelectedDocId(lastId);
@@ -88,10 +117,41 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
     }
   };
 
+  const handleSaveMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDoc) return;
+    try {
+      await postJson(`/api/v2/docs/${activeDoc.id}/edit`, {
+        folder: edFolder,
+        venue: edVenue.trim(),
+        counterparty: edCounterparty.trim(),
+        doc_date: edDate.trim(),
+        doc_ref: edRef.trim(),
+        amount_minor: parseEurToMinor(edAmount),
+        summary: edSummary.trim(),
+      });
+      setEditing(false);
+      onNotify(`Re-filed document into ${edFolder} (ML-DSA-65 audited)`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const createVendorBill = async (doc: DocVaultRow) => {
+    try {
+      const res = await postJson<{ bill?: { reference: string } }>(`/api/v2/docs/${doc.id}/to-vendor-bill`);
+      onNotify(`Created Vendor Bill ${res.bill?.reference ?? ''} in Accounting`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
   const createDraftOrder = async (doc: DocVaultRow) => {
     try {
       const res = await postJson<{ order?: { reference: string } }>(`/api/v2/docs/${doc.id}/to-order`);
-      onNotify(`Created draft order/bill ${res.order?.reference ?? ''} from document`);
+      onNotify(`Created draft Sales Order ${res.order?.reference ?? ''}`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -103,7 +163,6 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
 
   return (
     <div className="docs-grid">
-      {/* Column 1: GoBD 9-Folder Tree */}
       <div className="card" style={{ padding: 12 }}>
         <div style={{ fontWeight: 700, fontSize: 13, padding: '4px 8px 10px' }}>GoBD Vault Folders</div>
         <button
@@ -130,9 +189,14 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
             </button>
           );
         })}
+
+        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+          <a className="btn btn-sm" style={{ width: '100%' }} href="/api/v2/export/gobd-bundle.json">
+            <Download size={13} /> Steuerberater GoBD Export
+          </a>
+        </div>
       </div>
 
-      {/* Column 2: Real Drag-and-Drop Binary Upload + Auto-Sorted Table */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
         <div
           className={`dropzone ${dragOver ? 'active' : ''}`}
@@ -161,7 +225,7 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
             {uploading ? 'Extracting text, classifying & signing with ML-DSA-65...' : 'Drop PDF, Invoice, Scan, CAMT.053 or Contract here'}
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Server auto-extracts content, renames to canonical GoBD format, files into folders 01–09, and seals with SHA3-256 + ML-DSA-65.
+            Auto-renames to canonical GoBD format, files into folders 01–09, and seals with SHA3-256 + ML-DSA-65.
           </div>
         </div>
 
@@ -234,7 +298,7 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
-      {/* Column 3: Live Document Previewer & Inspector */}
+      {/* Column 3: Live Document Previewer, Metadata Editor & Vendor Bill Action */}
       <div className="card" style={{ position: 'sticky', top: 72 }}>
         {activeDoc ? (
           <>
@@ -245,31 +309,35 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{activeDoc.folder}</div>
               </div>
-              <a
-                className="btn btn-sm"
-                href={`/api/v2/docs/${activeDoc.id}/file`}
-                target="_blank"
-                rel="noreferrer"
-                title="Open raw file"
-              >
-                <ExternalLink size={13} />
-              </a>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn btn-sm" onClick={() => setEditing((v) => !v)} title="Edit metadata / re-file">
+                  <Pencil size={13} />
+                </button>
+                <a
+                  className="btn btn-sm"
+                  href={`/api/v2/docs/${activeDoc.id}/file`}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open raw file"
+                >
+                  <ExternalLink size={13} />
+                </a>
+              </div>
             </div>
 
             <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {/* Real File Preview */}
               <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden', background: 'var(--surface-2)' }}>
                 {isPdf ? (
                   <iframe
                     src={`/api/v2/docs/${activeDoc.id}/file`}
                     title={activeDoc.canonical_filename}
-                    style={{ width: '100%', height: 240, border: 0 }}
+                    style={{ width: '100%', height: 220, border: 0 }}
                   />
                 ) : isImage ? (
                   <img
                     src={`/api/v2/docs/${activeDoc.id}/file`}
                     alt={activeDoc.canonical_filename}
-                    style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block' }}
+                    style={{ width: '100%', maxHeight: 220, objectFit: 'contain', display: 'block' }}
                   />
                 ) : (
                   <pre
@@ -277,7 +345,7 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
                     style={{
                       margin: 0,
                       padding: 12,
-                      maxHeight: 210,
+                      maxHeight: 190,
                       overflow: 'auto',
                       whiteSpace: 'pre-wrap',
                       fontSize: 11.5,
@@ -289,25 +357,61 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
                 )}
               </div>
 
-              {/* Extracted Structured Metadata */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12.5 }}>
-                <div>
-                  <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Counterparty</div>
-                  <strong>{activeDoc.counterparty}</strong>
+              {editing ? (
+                <form onSubmit={handleSaveMeta} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div>
+                    <label className="field-label">GoBD Folder</label>
+                    <select className="select" value={edFolder} onChange={(e) => setEdFolder(e.target.value)}>
+                      {GOBD_FOLDERS.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div>
+                      <label className="field-label">Counterparty</label>
+                      <input className="input" value={edCounterparty} onChange={(e) => setEdCounterparty(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="field-label">Venue</label>
+                      <input className="input" value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div>
+                      <label className="field-label">Date</label>
+                      <input className="input num" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="field-label">Amount (EUR)</label>
+                      <input className="input num" value={edAmount} onChange={(e) => setEdAmount(e.target.value)} />
+                    </div>
+                  </div>
+                  <input className="input" placeholder="Reference" value={edRef} onChange={(e) => setEdRef(e.target.value)} />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    <Save size={13} /> Save &amp; Re-File (Audited)
+                  </button>
+                </form>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12.5 }}>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Counterparty</div>
+                    <strong>{activeDoc.counterparty}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Venue</div>
+                    <strong>{activeDoc.venue}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Document Date</div>
+                    <strong className="num">{activeDoc.doc_date}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Gross Amount</div>
+                    <strong className="num">{activeDoc.amount_minor > 0 ? fmtEur(activeDoc.amount_minor) : '—'}</strong>
+                  </div>
                 </div>
-                <div>
-                  <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Venue</div>
-                  <strong>{activeDoc.venue}</strong>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Document Date</div>
-                  <strong className="num">{activeDoc.doc_date}</strong>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Gross Amount</div>
-                  <strong className="num">{activeDoc.amount_minor > 0 ? fmtEur(activeDoc.amount_minor) : '—'}</strong>
-                </div>
-              </div>
+              )}
 
               <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--ok-soft)', color: 'var(--ok)', fontSize: 11.5 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
@@ -318,9 +422,12 @@ export function DocumentsView({ data, onRefresh, onNotify }: Props) {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => void createDraftOrder(activeDoc)}>
-                  <Receipt size={13} /> Create Draft Bill / Order
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button className="btn btn-primary btn-sm" onClick={() => void createVendorBill(activeDoc)}>
+                  <FileSpreadsheet size={13} /> Vendor Bill
+                </button>
+                <button className="btn btn-sm" onClick={() => void createDraftOrder(activeDoc)}>
+                  <Receipt size={13} /> Sales Order
                 </button>
               </div>
             </div>
