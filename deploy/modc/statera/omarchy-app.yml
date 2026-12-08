@@ -10,13 +10,15 @@ web:
   service: web
   port: 8080
 description: >-
-  Statera is a single-container, post-quantum, Lean 4 verified Rust ERP and Growth CRM
-  combining Odoo-style double-entry accounting, FIFO stock, Order-to-Cash, German POS/TSE,
-  and GoHighLevel-style CRM pipelines, DSGVO consent/DND, budgeted workflows, and zero-overlap
-  venue/asset reservations.
+  Statera is a single-container, post-quantum (X25519MLKEM768 + ML-DSA-65 + age1pq1),
+  126-theorem Lean 4 verified Rust ERP and Growth CRM uniting Odoo-style double-entry
+  accounting, FIFO stock, Order-to-Cash, German POS/TSE, and GoHighLevel-style CRM pipelines,
+  6-channel inbox, first-party attribution, DSGVO-proved Meta CAPI/Google Offline Conversions,
+  budgeted workflows, and zero-overlap venue/asset reservations.
 
-  Zero root, zero Enterprise paywall, SQLite WAL storage under APP_DATA_DIR, Odoo 19/20 /json/2/
-  API parity, and built-in MCP server for AI agents.
+  Stark Varg Dual-Mode UI (Simple 5-Action Owner Mode + Pro/Engineer Mode in Obsidian & Chalk),
+  zero root, zero Enterprise paywall, SQLite WAL storage under APP_DATA_DIR, Odoo 19/20 /json/2/
+  API parity, and 16-tool MCP server for AI agents.
 developer: "Hemang Kumawat"
 website: https://github.com/HemangKumawat/statera
 repo: https://github.com/HemangKumawat/statera

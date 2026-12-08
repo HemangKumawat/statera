@@ -124,6 +124,22 @@ def checkGhlSnapshot (destVer expectedVer : Nat) (explicitOverride : Bool) : Str
   if destVer > expectedVer && !explicitOverride then "rejected_stale_version"
   else "applied"
 
+def checkCapi (consent gdnd hashed seen reqRev posted rev pqc : Bool) : String :=
+  if seen then "duplicate_noop"
+  else if gdnd then "deny_global_dnd"
+  else if !consent then "deny_no_consent"
+  else if !hashed then "deny_unhashed_pii"
+  else if reqRev && (!posted || !rev) then "deny_unverified_revenue"
+  else if !pqc then "deny_unsigned_pqc"
+  else "admitted"
+
+def checkRoas (rev spend : Nat) : String :=
+  if spend == 0 then "0"
+  else s!"{(rev * 10000) / spend}"
+
+def checkInboxReply (gdnd chActive chPerm : Bool) : String :=
+  if gdnd || chActive || chPerm then "blocked" else "allowed"
+
 def parseBool (s : String) : Bool := s == "1" || s == "true"
 
 def evalLine (line : String) : String :=
@@ -168,6 +184,13 @@ def evalLine (line : String) : String :=
       checkGhlGoto (v.toNat?.getD 0) (mv.toNat?.getD 0)
   | ["ghl_snap", dv, ev, ov] =>
       checkGhlSnapshot (dv.toNat?.getD 0) (ev.toNat?.getD 0) (parseBool ov)
+  | ["capi", c, gd, h, sn, rr, p, rv, pq] =>
+      checkCapi (parseBool c) (parseBool gd) (parseBool h) (parseBool sn)
+        (parseBool rr) (parseBool p) (parseBool rv) (parseBool pq)
+  | ["roas", rev, spend] =>
+      checkRoas (rev.toNat?.getD 0) (spend.toNat?.getD 0)
+  | ["inbox_reply", gd, ca, cp] =>
+      checkInboxReply (parseBool gd) (parseBool ca) (parseBool cp)
   | _ => "invalid_query"
 
 end Statera.Oracle

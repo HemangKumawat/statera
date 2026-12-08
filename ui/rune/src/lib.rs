@@ -92,14 +92,14 @@ fn default_company() -> String {
 }
 
 fn default_theorems() -> u64 {
-    114
+    126
 }
 
 impl Default for CockpitSnapshot {
     fn default() -> Self {
         Self {
             company: default_company(),
-            lean_theorems: 114,
+            lean_theorems: 126,
             verification: Some(VerifySummary {
                 ok: true,
                 posted_moves_checked: 0,

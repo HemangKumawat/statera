@@ -68,6 +68,37 @@ pub fn sha3_256_hex(data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// FIPS-validated `SHA-256` hex digest via `aws-lc-rs` (required by Meta CAPI & Google Ads wire specs).
+pub fn sha256_hex(data: &[u8]) -> String {
+    let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
+    hex::encode(d.as_ref())
+}
+
+/// Normalize email (`trim` + ASCII lowercase) and return lowercase `SHA-256` hex (empty string if blank).
+pub fn hash_pii_email_sha256(email: &str) -> String {
+    let norm = email.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        String::new()
+    } else {
+        sha256_hex(norm.as_bytes())
+    }
+}
+
+/// Normalize phone number to E.164 digits (`+` + ASCII digits) and return lowercase `SHA-256` hex.
+pub fn hash_pii_phone_e164_sha256(phone: &str) -> String {
+    let mut norm = String::with_capacity(phone.len());
+    for (idx, ch) in phone.trim().chars().enumerate() {
+        if ch.is_ascii_digit() || (idx == 0 && ch == '+') {
+            norm.push(ch);
+        }
+    }
+    if norm.is_empty() || norm == "+" {
+        String::new()
+    } else {
+        sha256_hex(norm.as_bytes())
+    }
+}
+
 pub fn generate_ml_dsa_65_keypair() -> Result<AuditKeypair, PqcError> {
     let (pk, sk) = ml_dsa_65::try_keygen().map_err(|e| PqcError::Keygen(e.to_string()))?;
     Ok(AuditKeypair {

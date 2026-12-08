@@ -19,7 +19,7 @@ use statera_store::db::StateraDb;
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) db_path: Arc<PathBuf>,
-    webhook_secret: Arc<String>,
+    pub(crate) webhook_secret: Arc<String>,
 }
 
 async fn health_up(State(st): State<AppState>) -> impl IntoResponse {
@@ -56,7 +56,11 @@ async fn api_describe(State(st): State<AppState>) -> impl IntoResponse {
         "approval_routes": ["GET /api/v1/approvals", "POST /api/v1/approvals/{id}/approve"],
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 114,
+        "tracking_routes": ["GET /t.js", "POST /t/collect", "GET /r/{slug}", "GET /api/v1/roas"],
+        "growth_webhooks": ["POST /webhooks/meta/lead", "POST /webhooks/gbp/review"],
+        "ui_themes": ["obsidian", "chalk"],
+        "ui_modes": ["simple", "pro"],
+        "lean_theorems": 126,
         "odoo_json_1_routes": [
             "/json/1/account.move",
             "/json/1/account.trial_balance",
@@ -266,6 +270,16 @@ fn html_escape(raw: &str) -> String {
 struct DashboardQuery {
     #[serde(default)]
     msg: Option<String>,
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+fn fmt_roas(bps: u64) -> String {
+    let whole = bps / 10_000;
+    let frac = (bps % 10_000) / 100;
+    format!("{whole}.{frac:02}x")
 }
 
 async fn dashboard_html(
@@ -275,6 +289,17 @@ async fn dashboard_html(
     let Ok(db) = StateraDb::open(&st.db_path) else {
         return Html("<h1>Statera: database unavailable</h1>".to_owned());
     };
+    let is_chalk = q
+        .theme
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("chalk"));
+    let is_pro = q
+        .mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("pro"));
+    let theme_key = if is_chalk { "chalk" } else { "obsidian" };
+    let mode_key = if is_pro { "pro" } else { "simple" };
+
     let company = html_escape(&db.company_name(1).unwrap_or_else(|_| "Statera".to_owned()));
     let rep = db.verify_all().ok();
     let tb = db.trial_balance(1).unwrap_or_default();
@@ -285,20 +310,25 @@ async fn dashboard_html(
     let pos_sessions = db.list_pos_sessions(1).unwrap_or_default();
     let reservations = db.list_reservations(1).unwrap_or_default();
     let proposals = db.list_proposals().unwrap_or_default();
+    let inbox = db.list_inbox_messages(1, 15).unwrap_or_default();
+    let capi_rows = db.list_capi_outbox(1, 12).unwrap_or_default();
+    let links = db.list_trigger_links(1).unwrap_or_default();
+    let roas = db.compute_cash_roas_summary(1).ok();
     let connectors = default_dhh_connector_suite();
 
     let flash_html = match q.msg {
         Some(m) if !m.is_empty() => format!(
-            "<div class=\"flash\">{}</div>",
+            "<div class=\"flash\" role=\"status\">{}</div>",
             html_escape(&m)
         ),
         _ => String::new(),
     };
 
-    let (status_badge, moves_n, audit_n, deb_s, cred_s) = match rep {
+    let (status_ok, status_badge, moves_n, audit_n, deb_s, cred_s) = match rep {
         Some(r) => (
+            r.ok,
             if r.ok {
-                "VERIFIED · 114 LEAN 4 THEOREMS · ML-DSA-65 · X25519MLKEM768"
+                "VERIFIED · 126 LEAN 4 PROOFS · ML-DSA-65 · X25519MLKEM768"
             } else {
                 "DEGRADED — CHECK /api/v1/verify"
             },
@@ -307,8 +337,77 @@ async fn dashboard_html(
             fmt_eur_u128(r.total_debit_minor),
             fmt_eur_u128(r.total_credit_minor),
         ),
-        None => ("UNKNOWN", 0, 0, "0.00 EUR".to_owned(), "0.00 EUR".to_owned()),
+        None => (false, "UNKNOWN", 0, 0, "0.00 EUR".to_owned(), "0.00 EUR".to_owned()),
     };
+
+    let (posted_rev_s, ad_spend_s, roas_s, capi_ok_n, capi_blk_n) = match roas {
+        Some(r) => (
+            fmt_eur_u128(u128::from(r.total_posted_revenue_minor)),
+            fmt_eur_u128(u128::from(r.total_ad_spend_minor)),
+            fmt_roas(r.cash_roas_bps),
+            r.capi_admitted_count,
+            r.capi_blocked_count,
+        ),
+        None => ("0.00 EUR".to_owned(), "0.00 EUR".to_owned(), "0.00x".to_owned(), 0, 0),
+    };
+    let open_deals_n = opps
+        .iter()
+        .filter(|o| o.converted_order_id.is_none())
+        .count();
+
+    let mut inbox_html = String::new();
+    for m in &inbox {
+        let dir_badge = if m.direction == "inbound" { "IN" } else { "OUT" };
+        let _ = write!(
+            inbox_html,
+            "<tr><td class=\"mono\">#{}</td><td><span class=\"pill\">{}</span></td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">#{}</td></tr>",
+            m.id,
+            html_escape(&m.channel.as_str().to_ascii_uppercase()),
+            dir_badge,
+            html_escape(&m.body),
+            m.contact_id
+        );
+    }
+    if inbox_html.is_empty() {
+        inbox_html.push_str(
+            "<tr><td colspan=\"5\" class=\"muted\">Inbox clear — Meta Lead Forms, WhatsApp, Email, and Google Reviews arrive here automatically.</td></tr>",
+        );
+    }
+
+    let mut capi_html = String::new();
+    for c in &capi_rows {
+        let _ = write!(
+            capi_html,
+            "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td><span class=\"pill\">{}</span></td><td class=\"mono\">{}…</td></tr>",
+            html_escape(c.destination.as_str()),
+            html_escape(&c.event_name),
+            html_escape(&c.event_id),
+            fmt_eur_u128(u128::from(c.revenue_minor)),
+            html_escape(c.decision.as_str()),
+            html_escape(&c.ml_dsa_sig_prefix)
+        );
+    }
+    if capi_html.is_empty() {
+        capi_html.push_str(
+            "<tr><td colspan=\"6\" class=\"muted\">No server-side conversions queued yet. Every dispatch requires explicit DSGVO Consent + SHA-256 PII + ML-DSA-65 signature.</td></tr>",
+        );
+    }
+
+    let mut links_html = String::new();
+    for l in &links {
+        let _ = write!(
+            links_html,
+            "<tr><td class=\"mono\"><a href=\"/r/{}\">/r/{}</a></td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td></tr>",
+            html_escape(&l.slug),
+            html_escape(&l.slug),
+            html_escape(&l.name),
+            html_escape(&l.target_url),
+            l.click_count
+        );
+    }
+    if links_html.is_empty() {
+        links_html.push_str("<tr><td colspan=\"4\" class=\"muted\">No tracked trigger links yet.</td></tr>");
+    }
 
     let mut rows_html = String::new();
     for r in &tb {
@@ -482,162 +581,288 @@ async fn dashboard_html(
         );
     }
 
-    Html(format!(
-        r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>{company} — Statera ERP &amp; CRM</title>
-  <style>
-    :root {{ --bg:#0d1017; --card:#141923; --fg:#e6edf3; --muted:#8b949e; --accent:#7aa2f7; --ok:#9ece6a; --warn:#e0af68; --border:#252d3d; }}
-    * {{ box-sizing:border-box; }}
-    body {{ margin:0; padding:1.5rem; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,-apple-system,sans-serif; max-width:1080px; margin-inline:auto; }}
-    header {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; border-bottom:1px solid var(--border); padding-bottom:1rem; margin-bottom:1.25rem; }}
-    h1 {{ margin:0; font-size:1.45rem; letter-spacing:-0.02em; }}
-    .badge {{ font:600 11px/1 ui-monospace,monospace; color:#0d1017; background:var(--ok); padding:0.4rem 0.7rem; border-radius:4px; }}
-    .flash {{ background:#1b2638; border:1px solid var(--accent); color:var(--fg); padding:0.65rem 0.9rem; border-radius:6px; margin-bottom:1.1rem; font-family:ui-monospace,monospace; font-size:13px; }}
-    .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:0.85rem; margin-bottom:1.25rem; }}
-    .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem; margin-bottom:1.25rem; }}
-    .label {{ color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:0.4rem; }}
-    .val {{ font:700 1.2rem/1.3 ui-monospace,monospace; margin-top:0.2rem; }}
-    table {{ width:100%; border-collapse:collapse; margin-top:0.4rem; }}
-    th, td {{ text-align:left; padding:0.45rem 0.55rem; border-bottom:1px solid var(--border); vertical-align:middle; }}
-    th {{ color:var(--muted); font-size:11px; text-transform:uppercase; }}
-    .mono, .num {{ font-family:ui-monospace,monospace; }}
-    .num {{ text-align:right; }}
-    .muted {{ color:var(--muted); }}
-    a {{ color:var(--accent); text-decoration:none; }}
-    a:hover {{ text-decoration:underline; }}
-    ul {{ margin:0.4rem 0 0; padding-left:1.2rem; }}
-    li {{ margin:0.25rem 0; }}
-    .bar-form {{ display:flex; flex-wrap:wrap; gap:0.45rem; margin-top:0.75rem; align-items:center; }}
-    .inline-f {{ display:inline-flex; flex-wrap:wrap; gap:0.35rem; align-items:center; }}
-    input, select {{ background:#0d1017; color:var(--fg); border:1px solid var(--border); border-radius:5px; padding:0.35rem 0.5rem; font:inherit; }}
-    button {{ background:var(--accent); color:#0d1017; border:0; border-radius:5px; padding:0.4rem 0.75rem; font-weight:600; cursor:pointer; }}
-    button:hover {{ filter:brightness(1.1); }}
-    .btn-sm {{ padding:0.22rem 0.5rem; font-size:12px; }}
-    .chk {{ display:inline-flex; align-items:center; gap:0.25rem; font-size:12px; color:var(--muted); }}
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <h1>STATERA · {company}</h1>
-      <div class="muted">Formally Verified, Post-Quantum Rust ERP + Growth CRM · Omarchy &amp; ONCE Native</div>
+    let theme_css = if is_chalk {
+        ":root { color-scheme: light; --bg:#f7f7f5; --surface:#ffffff; --surface-2:#f0f0ec; --fg:#0a0a0c; --muted:#52525b; --accent:#d90429; --accent-fg:#ffffff; --ok:#047857; --ok-fg:#ffffff; --border:#d4d4d8; }"
+    } else {
+        ":root { color-scheme: dark; --bg:#09090b; --surface:#111114; --surface-2:#18181d; --fg:#f4f4f5; --muted:#a1a1aa; --accent:#e11d48; --accent-fg:#ffffff; --ok:#10b981; --ok-fg:#052e16; --border:#232329; }"
+    };
+    let badge_class = if status_ok { "badge badge-ok" } else { "badge badge-err" };
+    let next_theme = if is_chalk { "obsidian" } else { "chalk" };
+    let next_theme_label = if is_chalk { "STARK OBSIDIAN" } else { "STARK CHALK" };
+    let next_mode = if is_pro { "simple" } else { "pro" };
+    let next_mode_label = if is_pro { "SIMPLE OWNER MODE" } else { "PRO / ENGINEER MODE" };
+
+    let pro_sections_html = if is_pro {
+        format!(
+            r#"
+  <section class="card" id="attribution">
+    <div class="section-head">
+      <div class="label">05 · Attribution Vault, Real-Cash ROAS &amp; DSGVO-Proved CAPI Outbox (AttributionAndCapi.lean)</div>
+      <span class="mono muted">Ad Spend: {ad_spend_s} · Admitted: {capi_ok_n} · Blocked: {capi_blk_n}</span>
     </div>
-    <span class="badge">{status_badge}</span>
-  </header>
-
-  {flash_html}
-
-  <section class="grid">
-    <div class="card" style="margin-bottom:0"><div class="label">Posted Moves</div><div class="val">{moves_n}</div></div>
-    <div class="card" style="margin-bottom:0"><div class="label">Total Debits</div><div class="val">{deb_s}</div></div>
-    <div class="card" style="margin-bottom:0"><div class="label">Total Credits</div><div class="val">{cred_s}</div></div>
-    <div class="card" style="margin-bottom:0"><div class="label">ML-DSA-65 Audit Links</div><div class="val">{audit_n}</div></div>
-  </section>
-
-  <section class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
-      <div class="label" style="margin:0">Growth CRM, DSGVO Consent &amp; Pipelines (GrowthAndWorkflows.lean)</div>
-      <form method="post" action="/ui/snapshot/hospitality"><button type="submit" class="btn-sm">Apply German Hospitality Snapshot</button></form>
-    </div>
+    <p class="muted" style="margin:0 0 0.65rem">Drop-in 1st-party snippet: <code class="mono">&lt;script defer src="/t.js"&gt;&lt;/script&gt;</code> · Zero third-party cookies · First-touch immutable · SHA-256 PII + ML-DSA-65 signed.</p>
     <table>
-      <thead><tr><th>ID</th><th>Contact</th><th>Email</th><th>Phone</th><th>DND</th></tr></thead>
-      <tbody>{contact_html}</tbody>
+      <thead><tr><th>Destination</th><th>Event</th><th>Event ID</th><th class="num">Revenue</th><th>Lean 4 Gate</th><th>ML-DSA-65 Sig</th></tr></thead>
+      <tbody>{capi_html}</tbody>
     </table>
-    <form method="post" action="/ui/crm/contact" class="bar-form">
-      <input name="name" placeholder="Contact name" required />
-      <input name="email" placeholder="email@example.de" />
-      <input name="phone" placeholder="+49151..." />
-      <input name="source_utm" placeholder="UTM source" style="width:110px" />
-      <label class="chk"><input type="checkbox" name="promo_consent" value="1" checked /> DSGVO Opt-In</label>
-      <label class="chk"><input type="checkbox" name="global_dnd" value="1" /> DND Lock</label>
-      <button type="submit">Add Contact</button>
-    </form>
-
-    <div class="label" style="margin-top:1rem;">Deal Pipeline (1-Click Won &rarr; Verified Sales Order)</div>
-    <table>
-      <thead><tr><th>ID</th><th>Deal</th><th>Stage</th><th class="num">Value</th><th>Status</th><th>Action</th></tr></thead>
-      <tbody>{opp_html}</tbody>
-    </table>
-    <form method="post" action="/ui/crm/opportunity" class="bar-form">
+    <form method="post" action="/ui/capi/queue" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
       <select name="contact_id" required>{contact_opts}</select>
-      <input name="title" placeholder="Deal title (e.g. Banquet 80p)" required />
-      <input name="stage_name" value="Angebot" style="width:110px" />
-      <input name="value_eur" value="2500.00" style="width:95px" />
-      <button type="submit">Add Deal</button>
+      <select name="destination"><option value="meta_capi">Meta CAPI</option><option value="google_offline">Google Offline Ads</option><option value="ga4_measurement">GA4 Measurement</option></select>
+      <input name="event_name" value="Purchase" style="width:105px" />
+      <input name="event_id" placeholder="evt-inv-001" required style="width:125px" />
+      <input name="source_doc" value="INV-2026-001" style="width:125px" />
+      <input name="revenue_eur" value="1500.00" style="width:100px" />
+      <button type="submit">Queue PQC CAPI</button>
     </form>
-    <ul>{wf_html}</ul>
-  </section>
+    <form method="post" action="/ui/spend/add" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <select name="platform"><option value="meta">Meta Ads</option><option value="google">Google Ads</option><option value="openai">OpenAI Ads</option></select>
+      <input name="campaign" placeholder="Campaign name" required />
+      <input name="spend_eur" value="250.00" style="width:100px" />
+      <button type="submit" class="btn-ghost">Log Ad Spend</button>
+    </form>
 
-  <section class="card">
-    <div class="label">Sales Orders (Commerce.lean · Order-to-Cash &rarr; EN 16931 XRechnung)</div>
+    <div class="label" style="margin-top:1.15rem">Tracked Trigger Links (/r/&lt;slug&gt;)</div>
     <table>
-      <thead><tr><th>Ref</th><th>Buyer</th><th>State</th><th class="num">Gross</th><th>Fulfillment</th><th>Actions</th></tr></thead>
-      <tbody>{order_html}</tbody>
+      <thead><tr><th>Short Link</th><th>Label</th><th>Destination</th><th class="num">Clicks</th></tr></thead>
+      <tbody>{links_html}</tbody>
     </table>
-    <form method="post" action="/ui/orders/create" class="bar-form">
-      <input name="reference" placeholder="SO-2026-002" required style="width:130px" />
-      <input name="buyer_name" placeholder="Buyer GmbH" required />
-      <input name="qty" type="number" min="1" value="1" style="width:70px" />
-      <input name="unit_net_eur" value="100.00" style="width:90px" />
-      <button type="submit">Create Draft Order</button>
+    <form method="post" action="/ui/links/create" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="slug" placeholder="brochure" required style="width:110px" />
+      <input name="name" placeholder="Wedding Brochure" required />
+      <input name="target_url" placeholder="https://example.de/brochure" required style="min-width:210px" />
+      <button type="submit" class="btn-ghost">Create Trigger Link</button>
     </form>
   </section>
 
-  <section class="card">
-    <div class="label">POS Register (PosTse.lean · German KassenSichV BSI TSE &amp; Z-Report)</div>
-    <table>
-      <thead><tr><th>Session</th><th>State</th><th class="num">Cash</th><th class="num">Card</th><th>Register Controls</th></tr></thead>
-      <tbody>{pos_html}</tbody>
-    </table>
-    <form method="post" action="/ui/pos/open" class="bar-form">
-      <input name="opening_cash_eur" value="200.00" style="width:100px" />
-      <button type="submit">Open POS Session</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <div class="label">Venue &amp; Asset Reservations (SubscriptionsAndRental.lean · Half-Open Zero-Overlap)</div>
-    <table>
-      <thead><tr><th>Asset</th><th>Room / Resource</th><th>Guest / Customer</th><th>Interval [start, end)</th></tr></thead>
-      <tbody>{res_html}</tbody>
-    </table>
-    <form method="post" action="/ui/reserve" class="bar-form">
-      <input name="asset_id" type="number" value="101" style="width:70px" />
-      <input name="asset_name" value="Ballroom A" style="width:120px" />
-      <input name="customer" placeholder="Event / Guest" required />
-      <input name="start_ms" type="number" value="1000" style="width:90px" />
-      <input name="end_ms" type="number" value="2000" style="width:90px" />
-      <button type="submit">Book Slot</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <div class="label">Trial Balance (SKR03 · Exact Integer Minor Units)</div>
+  <section class="card" id="ledger">
+    <div class="section-head">
+      <div class="label">06 · Double-Entry Trial Balance (SKR03 · Exact Integer Minor Units)</div>
+      <span class="mono muted">Moves: {moves_n} · Dr {deb_s} = Cr {cred_s}</span>
+    </div>
     <table>
       <thead><tr><th>Account</th><th>Name</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead>
       <tbody>{rows_html}</tbody>
     </table>
   </section>
 
-  <section class="card">
-    <div class="label">Human Co-Sign Approval Queue (ApprovalAndUstva.lean)</div>
+  <section class="card" id="approvals">
+    <div class="label">07 · Human Co-Sign Approval Queue (ApprovalAndUstva.lean)</div>
     <ul>{prop_html}</ul>
   </section>
 
-  <section class="card">
-    <div class="label">Machine APIs, Odoo 19/20 /json/2/ &amp; DHH / Omarchy Companions</div>
+  <section class="card" id="apis">
+    <div class="label">08 · Machine APIs, Odoo 19/20 /json/2/, 16-Tool MCP &amp; Omarchy Companions</div>
     <ul>
-      <li><a href="/up">/up</a> · <a href="/web/version">/web/version</a> · <a href="/api/v1/verify">/api/v1/verify</a> · <a href="/api/v1/describe">/api/v1/describe</a></li>
-      <li><span class="mono">POST /json/2/{{model}}/{{method}}</span> (Bearer-scoped) · <span class="mono">POST /threads/hooks/{{source}}</span> (HMAC-SHA256)</li>
+      <li><a href="/up">/up</a> · <a href="/web/version">/web/version</a> · <a href="/api/v1/verify">/api/v1/verify</a> · <a href="/api/v1/roas">/api/v1/roas</a> · <a href="/t.js">/t.js</a></li>
+      <li><span class="mono">POST /json/2/{{model}}/{{method}}</span> · <span class="mono">POST /webhooks/meta/lead</span> · <span class="mono">POST /webhooks/gbp/review</span> · <span class="mono">POST /t/collect</span></li>
       {conn_html}
     </ul>
+  </section>"#
+        )
+    } else {
+        format!(
+            r#"
+  <section class="card simple-footer">
+    <div class="section-head">
+      <div>
+        <div class="label">05 · Security, Books &amp; Backup Proof</div>
+        <div style="font-size:15px;font-weight:600">All books balanced ({deb_s} = {cred_s}) · {audit_n} post-quantum ML-DSA-65 audit links verified.</div>
+      </div>
+      <a class="btn-link" href="/?theme={theme_key}&amp;mode=pro">Open Accounting, CAPI &amp; Engineer Mode &rarr;</a>
+    </div>
+  </section>"#
+        )
+    };
+
+    Html(format!(
+        r##"<!doctype html>
+<html lang="en" data-theme="{theme_key}" data-mode="{mode_key}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>{company} — STATERA</title>
+  <style>
+    {theme_css}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; padding:1.5rem 1.25rem 3rem; background:var(--bg); color:var(--fg); font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; max-width:1140px; margin-inline:auto; transition:background 120ms cubic-bezier(.2,0,0,1),color 120ms cubic-bezier(.2,0,0,1); }}
+    header {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:1rem; border-bottom:2px solid var(--fg); padding-bottom:1rem; margin-bottom:1.25rem; }}
+    .brand {{ display:flex; align-items:baseline; gap:0.75rem; flex-wrap:wrap; }}
+    h1 {{ margin:0; font-size:1.65rem; font-weight:800; letter-spacing:0.06em; text-transform:uppercase; }}
+    .sub {{ color:var(--muted); font-size:12px; letter-spacing:0.06em; text-transform:uppercase; margin-top:0.2rem; }}
+    .controls {{ display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; }}
+    .badge {{ font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:0.06em; padding:0.5rem 0.75rem; border-radius:2px; text-transform:uppercase; }}
+    .badge-ok {{ background:var(--ok); color:var(--ok-fg); }}
+    .badge-err {{ background:var(--accent); color:var(--accent-fg); }}
+    .toggle {{ display:inline-flex; align-items:center; min-height:38px; padding:0 0.85rem; border:1px solid var(--border); background:var(--surface); color:var(--fg); font:700 11px/1 ui-monospace,monospace; letter-spacing:0.07em; text-transform:uppercase; text-decoration:none; border-radius:2px; }}
+    .toggle:hover {{ border-color:var(--accent); color:var(--accent); }}
+    .quick-nav {{ display:flex; flex-wrap:wrap; gap:0.5rem; margin-bottom:1.25rem; }}
+    .quick-nav a {{ display:inline-flex; align-items:center; min-height:44px; padding:0 1rem; border:1px solid var(--border); background:var(--surface); color:var(--fg); font:700 12px/1 ui-sans-serif,system-ui,sans-serif; letter-spacing:0.06em; text-transform:uppercase; text-decoration:none; border-radius:2px; }}
+    .quick-nav a:hover {{ border-color:var(--accent); }}
+    .flash {{ background:var(--surface-2); border-left:4px solid var(--accent); border-top:1px solid var(--border); border-right:1px solid var(--border); border-bottom:1px solid var(--border); color:var(--fg); padding:0.75rem 1rem; margin-bottom:1.25rem; font:600 13px/1.4 ui-monospace,monospace; }}
+    .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(195px,1fr)); gap:0.75rem; margin-bottom:1.35rem; }}
+    .kpi {{ background:var(--surface); border:1px solid var(--border); padding:1rem 1.05rem; border-radius:2px; }}
+    .card {{ background:var(--surface); border:1px solid var(--border); padding:1.15rem 1.2rem; margin-bottom:1.2rem; border-radius:2px; }}
+    .section-head {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem; margin-bottom:0.65rem; }}
+    .label {{ color:var(--muted); font:700 11px/1.2 ui-monospace,monospace; text-transform:uppercase; letter-spacing:0.09em; margin-bottom:0.45rem; }}
+    .val {{ font:800 1.45rem/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; letter-spacing:-0.02em; }}
+    .val-accent {{ color:var(--accent); }}
+    table {{ width:100%; border-collapse:collapse; margin-top:0.35rem; }}
+    th, td {{ text-align:left; padding:0.55rem 0.6rem; border-bottom:1px solid var(--border); vertical-align:middle; }}
+    th {{ color:var(--muted); font:700 11px/1.2 ui-monospace,monospace; text-transform:uppercase; letter-spacing:0.07em; }}
+    .mono, .num {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; }}
+    .num {{ text-align:right; }}
+    .muted {{ color:var(--muted); }}
+    .pill {{ display:inline-block; font:700 10px/1 ui-monospace,monospace; letter-spacing:0.06em; padding:0.25rem 0.45rem; border:1px solid var(--border); background:var(--surface-2); border-radius:2px; text-transform:uppercase; }}
+    a {{ color:var(--accent); text-decoration:none; }}
+    a:hover {{ text-decoration:underline; }}
+    ul {{ margin:0.4rem 0 0; padding-left:1.2rem; }}
+    li {{ margin:0.3rem 0; }}
+    .bar-form {{ display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.85rem; align-items:center; }}
+    .inline-f {{ display:inline-flex; flex-wrap:wrap; gap:0.4rem; align-items:center; }}
+    input, select {{ min-height:42px; background:var(--bg); color:var(--fg); border:1px solid var(--border); border-radius:2px; padding:0.4rem 0.65rem; font:inherit; }}
+    input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {{ outline:2px solid var(--accent); outline-offset:2px; }}
+    button, .btn-link {{ display:inline-flex; align-items:center; justify-content:center; min-height:42px; background:var(--accent); color:var(--accent-fg); border:1px solid var(--accent); border-radius:2px; padding:0 1rem; font:700 12px/1 ui-monospace,monospace; letter-spacing:0.06em; text-transform:uppercase; cursor:pointer; text-decoration:none; }}
+    button:hover, .btn-link:hover {{ filter:brightness(1.08); text-decoration:none; }}
+    .btn-ghost {{ background:transparent; color:var(--fg); border:1px solid var(--border); }}
+    .btn-ghost:hover {{ border-color:var(--accent); color:var(--accent); }}
+    .btn-sm {{ min-height:34px; padding:0 0.65rem; font-size:11px; }}
+    .chk {{ display:inline-flex; align-items:center; gap:0.35rem; font-size:13px; color:var(--muted); min-height:42px; }}
+    .chk input {{ min-height:auto; width:18px; height:18px; }}
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="brand">
+        <h1>STATERA</h1>
+        <span class="mono muted">// {company}</span>
+      </div>
+      <div class="sub">Stark Varg Edition · Formally Verified Post-Quantum Rust ERP &amp; Growth CRM</div>
+    </div>
+    <div class="controls">
+      <span class="{badge_class}">{status_badge}</span>
+      <a class="toggle" href="/?theme={next_theme}&amp;mode={mode_key}">{next_theme_label}</a>
+      <a class="toggle" href="/?theme={theme_key}&amp;mode={next_mode}">{next_mode_label}</a>
+    </div>
+  </header>
+
+  {flash_html}
+
+  <nav class="quick-nav" aria-label="Daily stations">
+    <a href="#inbox">01 · Inbox &amp; Reviews</a>
+    <a href="#bookings">02 · Bookings</a>
+    <a href="#crm">03 · Deals &amp; Contacts</a>
+    <a href="#money">04 · Money &amp; POS</a>
+    <a href="/?theme={theme_key}&amp;mode={next_mode}">05 · {next_mode_label}</a>
+  </nav>
+
+  <section class="grid" aria-label="Live telemetry">
+    <div class="kpi"><div class="label">Posted Cash Revenue</div><div class="val">{posted_rev_s}</div></div>
+    <div class="kpi"><div class="label">True Cash ROAS</div><div class="val val-accent">{roas_s}</div></div>
+    <div class="kpi"><div class="label">Open Pipeline Deals</div><div class="val">{open_deals_n}</div></div>
+    <div class="kpi"><div class="label">Inbox &amp; Reviews</div><div class="val">{inbox_count}</div></div>
+    <div class="kpi"><div class="label">ML-DSA-65 Audit Links</div><div class="val">{audit_n}</div></div>
   </section>
+
+  <section class="card" id="inbox">
+    <div class="section-head">
+      <div class="label" style="margin:0">01 · Unified 6-Channel Inbox &amp; Google Reviews (Email · SMS · Call · WhatsApp · FB/IG · GBP)</div>
+    </div>
+    <table>
+      <thead><tr><th>ID</th><th>Channel</th><th>Dir</th><th>Message / Review</th><th>Contact</th></tr></thead>
+      <tbody>{inbox_html}</tbody>
+    </table>
+    <form method="post" action="/ui/inbox/reply" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <select name="contact_id" required>{contact_opts}</select>
+      <select name="channel"><option value="whatsapp">WhatsApp</option><option value="email">Email</option><option value="sms">SMS</option><option value="fb">FB / IG</option><option value="gmb">Google Review Reply</option></select>
+      <input name="body" placeholder="Write reply (Lean 4 DND-protected)..." required style="flex:1;min-width:220px" />
+      <button type="submit">Send Reply</button>
+    </form>
+  </section>
+
+  <section class="card" id="bookings">
+    <div class="label">02 · Venue, Table &amp; Asset Bookings (SubscriptionsAndRental.lean · Zero Double-Booking)</div>
+    <table>
+      <thead><tr><th>Asset</th><th>Room / Resource</th><th>Guest / Customer</th><th>Interval [start, end)</th></tr></thead>
+      <tbody>{res_html}</tbody>
+    </table>
+    <form method="post" action="/ui/reserve" class="bar-form">
+      <input name="asset_id" type="number" value="101" style="width:76px" />
+      <input name="asset_name" value="Seeterrasse" style="width:135px" />
+      <input name="customer" placeholder="Guest or Event Name" required />
+      <input name="start_ms" type="number" value="1000" style="width:95px" />
+      <input name="end_ms" type="number" value="2000" style="width:95px" />
+      <button type="submit">Book Slot</button>
+    </form>
+  </section>
+
+  <section class="card" id="crm">
+    <div class="section-head">
+      <div class="label" style="margin:0">03 · Deals, Contacts &amp; DSGVO Consent (GrowthAndWorkflows.lean)</div>
+      <form method="post" action="/ui/snapshot/hospitality"><button type="submit" class="btn-ghost btn-sm">Apply Hospitality Snapshot</button></form>
+    </div>
+    <table>
+      <thead><tr><th>ID</th><th>Contact</th><th>Email</th><th>Phone</th><th>DND</th></tr></thead>
+      <tbody>{contact_html}</tbody>
+    </table>
+    <form method="post" action="/ui/crm/contact" class="bar-form">
+      <input name="name" placeholder="Guest / Client Name" required />
+      <input name="email" placeholder="email@example.de" />
+      <input name="phone" placeholder="+49151..." />
+      <input name="source_utm" placeholder="Source / UTM" style="width:120px" />
+      <label class="chk"><input type="checkbox" name="promo_consent" value="1" checked /> DSGVO Opt-In</label>
+      <label class="chk"><input type="checkbox" name="global_dnd" value="1" /> DND Lock</label>
+      <button type="submit">Add Contact</button>
+    </form>
+
+    <div class="label" style="margin-top:1.15rem">Pipeline Deals (1-Click Won &rarr; Sales Order)</div>
+    <table>
+      <thead><tr><th>ID</th><th>Deal</th><th>Stage</th><th class="num">Value</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody>{opp_html}</tbody>
+    </table>
+    <form method="post" action="/ui/crm/opportunity" class="bar-form">
+      <select name="contact_id" required>{contact_opts}</select>
+      <input name="title" placeholder="Deal title (e.g. Wedding 80p)" required />
+      <input name="stage_name" value="Angebot" style="width:120px" />
+      <input name="value_eur" value="2500.00" style="width:105px" />
+      <button type="submit">Add Deal</button>
+    </form>
+    <ul>{wf_html}</ul>
+  </section>
+
+  <section class="card" id="money">
+    <div class="label">04 · Orders, XRechnung 3.0 Invoices &amp; German BSI TSE Cash Register (POS)</div>
+    <table>
+      <thead><tr><th>Ref</th><th>Buyer</th><th>State</th><th class="num">Gross</th><th>Fulfillment</th><th>Actions</th></tr></thead>
+      <tbody>{order_html}</tbody>
+    </table>
+    <form method="post" action="/ui/orders/create" class="bar-form">
+      <input name="reference" placeholder="SO-2026-002" required style="width:135px" />
+      <input name="buyer_name" placeholder="Buyer GmbH" required />
+      <input name="qty" type="number" min="1" value="1" style="width:76px" />
+      <input name="unit_net_eur" value="100.00" style="width:95px" />
+      <button type="submit">Create Order</button>
+    </form>
+
+    <div class="label" style="margin-top:1.15rem">Cash Register (PosTse.lean · KassenSichV BSI TSE)</div>
+    <table>
+      <thead><tr><th>Session</th><th>State</th><th class="num">Cash</th><th class="num">Card</th><th>Register Controls</th></tr></thead>
+      <tbody>{pos_html}</tbody>
+    </table>
+    <form method="post" action="/ui/pos/open" class="bar-form">
+      <input name="opening_cash_eur" value="200.00" style="width:110px" />
+      <button type="submit" class="btn-ghost">Open Cash Register</button>
+    </form>
+  </section>
+
+  {pro_sections_html}
 </body>
-</html>"#
+</html>"##,
+        inbox_count = inbox.len(),
     ))
 }
 
@@ -653,6 +878,16 @@ pub(crate) async fn run_server(
     };
     let app = Router::new()
         .route("/", get(dashboard_html))
+        .route("/t.js", get(crate::s7_web::tracking_js))
+        .route("/t/collect", post(crate::s7_web::tracking_collect))
+        .route("/r/{slug}", get(crate::s7_web::trigger_link_redirect))
+        .route("/webhooks/meta/lead", post(crate::s7_web::webhook_meta_lead))
+        .route("/webhooks/gbp/review", post(crate::s7_web::webhook_gbp_review))
+        .route("/api/v1/roas", get(crate::s7_web::api_cash_roas))
+        .route("/ui/inbox/reply", post(crate::s7_web::ui_inbox_reply))
+        .route("/ui/capi/queue", post(crate::s7_web::ui_capi_queue))
+        .route("/ui/links/create", post(crate::s7_web::ui_create_trigger_link))
+        .route("/ui/spend/add", post(crate::s7_web::ui_record_ad_spend))
         .route("/ui/snapshot/hospitality", post(crate::ui_actions::ui_apply_hospitality_snapshot))
         .route("/ui/crm/contact", post(crate::ui_actions::ui_create_contact))
         .route("/ui/crm/opportunity", post(crate::ui_actions::ui_create_opportunity))

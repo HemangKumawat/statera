@@ -3,6 +3,7 @@
 mod door;
 mod json2;
 mod mcp;
+mod s7_web;
 mod ui_actions;
 mod web;
 
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
+use statera_core::attribution::{CapiInput, can_send_inbox_reply, compute_roas_bps, evaluate_capi_dispatch};
 use statera_core::connectors::default_dhh_connector_suite;
 use statera_core::growth::{
     Channel, ConsentBasis, SendPurpose, hospitality_snapshot_preset,
@@ -978,6 +980,48 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
                 SnapshotOutcome::Applied => "applied".to_owned(),
             },
         ),
+        (
+            "capi|0|0|1|0|1|1|1|1".to_owned(),
+            evaluate_capi_dispatch(CapiInput {
+                has_tracking_consent: false,
+                global_dnd: false,
+                pii_hashed: true,
+                event_id_seen: false,
+                requires_posted_revenue: true,
+                source_posted: true,
+                revenue_minor: 50_000,
+                pqc_signed: true,
+            })
+            .as_str()
+            .to_owned(),
+        ),
+        (
+            "capi|1|0|1|0|1|1|1|1".to_owned(),
+            evaluate_capi_dispatch(CapiInput {
+                has_tracking_consent: true,
+                global_dnd: false,
+                pii_hashed: true,
+                event_id_seen: false,
+                requires_posted_revenue: true,
+                source_posted: true,
+                revenue_minor: 50_000,
+                pqc_signed: true,
+            })
+            .as_str()
+            .to_owned(),
+        ),
+        (
+            "roas|450000|100000".to_owned(),
+            compute_roas_bps(450_000, 100_000).to_string(),
+        ),
+        (
+            "inbox_reply|0|1|0".to_owned(),
+            if can_send_inbox_reply(false, DndStatus::Active) {
+                "allowed".to_owned()
+            } else {
+                "blocked".to_owned()
+            },
+        ),
     ];
 
     let mut cmd = Command::new(&lean_bin);
@@ -1510,7 +1554,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 114,
+                "lean_theorems": 126,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,

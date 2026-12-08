@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Statera">
-  <rect width="256" height="256" rx="48" fill="#0d1017"/>
-  <rect x="14" y="14" width="228" height="228" rx="38" fill="none" stroke="#252d3d" stroke-width="4"/>
-  <!-- Precision balance pillar -->
-  <line x1="128" y1="54" x2="128" y2="196" stroke="#7aa2f7" stroke-width="10" stroke-linecap="round"/>
-  <line x1="88" y1="196" x2="168" y2="196" stroke="#7aa2f7" stroke-width="10" stroke-linecap="round"/>
+  <rect width="256" height="256" rx="40" fill="#09090b"/>
+  <rect x="14" y="14" width="228" height="228" rx="30" fill="none" stroke="#232329" stroke-width="4"/>
+  <!-- Stark Varg precision balance pillar -->
+  <line x1="128" y1="54" x2="128" y2="196" stroke="#f4f4f5" stroke-width="10" stroke-linecap="square"/>
+  <line x1="88" y1="196" x2="168" y2="196" stroke="#f4f4f5" stroke-width="10" stroke-linecap="square"/>
   <!-- Beam -->
-  <line x1="56" y1="84" x2="200" y2="84" stroke="#e6edf3" stroke-width="8" stroke-linecap="round"/>
-  <circle cx="128" cy="84" r="10" fill="#9ece6a"/>
-  <!-- Left pan -->
-  <line x1="68" y1="84" x2="50" y2="136" stroke="#8b949e" stroke-width="4"/>
-  <line x1="68" y1="84" x2="86" y2="136" stroke="#8b949e" stroke-width="4"/>
-  <path d="M44 136 Q68 158 92 136 Z" fill="#7aa2f7"/>
-  <!-- Right pan -->
-  <line x1="188" y1="84" x2="170" y2="136" stroke="#8b949e" stroke-width="4"/>
-  <line x1="188" y1="84" x2="206" y2="136" stroke="#8b949e" stroke-width="4"/>
-  <path d="M164 136 Q188 158 212 136 Z" fill="#9ece6a"/>
+  <line x1="56" y1="84" x2="200" y2="84" stroke="#f4f4f5" stroke-width="8" stroke-linecap="square"/>
+  <rect x="118" y="74" width="20" height="20" fill="#e11d48"/>
+  <!-- Left pan (Ledger) -->
+  <line x1="68" y1="84" x2="50" y2="136" stroke="#a1a1aa" stroke-width="4"/>
+  <line x1="68" y1="84" x2="86" y2="136" stroke="#a1a1aa" stroke-width="4"/>
+  <path d="M44 136 L92 136 L82 154 L54 154 Z" fill="#f4f4f5"/>
+  <!-- Right pan (Growth) -->
+  <line x1="188" y1="84" x2="170" y2="136" stroke="#a1a1aa" stroke-width="4"/>
+  <line x1="188" y1="84" x2="206" y2="136" stroke="#a1a1aa" stroke-width="4"/>
+  <path d="M164 136 L212 136 L202 154 L174 154 Z" fill="#e11d48"/>
 </svg>

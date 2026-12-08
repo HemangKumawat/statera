@@ -131,6 +131,36 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "statera_cash_roas",
+            "description": "Compute real Posted-Cash ROAS joining invoiced SalesOrders + POS/TSE sales against recorded ad spend (AttributionAndCapi.lean).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_list_inbox",
+            "description": "List unified 6-channel omnichannel inbox messages and Google Business Profile reviews.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "limit": { "type": "integer", "default": 25 }
+                }
+            }
+        },
+        {
+            "name": "statera_capi_outbox",
+            "description": "List DSGVO-gated, ML-DSA-65 signed server-side conversions (Meta CAPI / Google Offline / GA4) with hashed PII only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "limit": { "type": "integer", "default": 25 }
+                }
+            }
+        },
+        {
             "name": "statera_post_move",
             "description": "Simulate or commit a double-entry journal move, strictly bounded by AgentGate.lean (company scope, spend ceiling, human co-sign, idempotency_key).",
             "inputSchema": {
@@ -181,9 +211,9 @@ fn handle_tool_call(
                     "Commerce.lean", "PosTse.lean",
                     "ReconcileAndLocks.lean", "ValuationAndMrp.lean",
                     "SubscriptionsAndRental.lean", "PonsStaticSafety.lean",
-                    "GrowthAndWorkflows.lean"
+                    "GrowthAndWorkflows.lean", "AttributionAndCapi.lean"
                 ],
-                "lean_theorems": 114,
+                "lean_theorems": 126,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -271,6 +301,38 @@ fn handle_tool_call(
                 return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
             }
             match db.list_crm_opportunities(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_cash_roas" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.compute_cash_roas_summary(cid) {
+                Ok(rep) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rep).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_inbox" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            let lim = args.get("limit").and_then(Value::as_u64).unwrap_or(25);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_inbox_messages(cid, lim) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_capi_outbox" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            let lim = args.get("limit").and_then(Value::as_u64).unwrap_or(25);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_capi_outbox(cid, lim) {
                 Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
                 Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
             }

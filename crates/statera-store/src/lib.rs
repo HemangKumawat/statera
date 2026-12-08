@@ -8,3 +8,4 @@ pub mod slice2;
 pub mod slice34;
 pub mod slice5;
 pub mod slice6;
+pub mod slice7;

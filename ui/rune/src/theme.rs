@@ -28,30 +28,31 @@ pub(crate) struct Palette {
 
 impl Palette {
     pub(crate) fn load(system_dark: bool) -> Self {
+        // Default Stark Varg palette: Stark Obsidian (dark) & Stark Chalk (high-contrast daylight).
         let mut p = if system_dark {
             Self {
-                bg: parse_hex("#0d1017", Color::BLACK),
-                surface: parse_hex("#141923", Color::BLACK),
-                border: parse_hex("#252d3d", Color::BLACK),
-                fg: parse_hex("#e6edf3", Color::WHITE),
-                muted: parse_hex("#8b949e", Color::WHITE),
-                accent: parse_hex("#7aa2f7", Color::WHITE),
-                ok: parse_hex("#9ece6a", Color::WHITE),
-                warn: parse_hex("#f7768e", Color::WHITE),
-                shadow: parse_hex("#000000", Color::BLACK).alpha(0.45),
+                bg: parse_hex("#09090b", Color::BLACK),
+                surface: parse_hex("#111114", Color::BLACK),
+                border: parse_hex("#232329", Color::BLACK),
+                fg: parse_hex("#f4f4f5", Color::WHITE),
+                muted: parse_hex("#a1a1aa", Color::WHITE),
+                accent: parse_hex("#e11d48", Color::WHITE),
+                ok: parse_hex("#10b981", Color::WHITE),
+                warn: parse_hex("#f59e0b", Color::WHITE),
+                shadow: parse_hex("#000000", Color::BLACK).alpha(0.5),
                 omarchy_loaded: false,
             }
         } else {
             Self {
-                bg: parse_hex("#f6f3ec", Color::WHITE),
-                surface: parse_hex("#fffdf8", Color::WHITE),
-                border: parse_hex("#d8d0c0", Color::BLACK),
-                fg: parse_hex("#1f2430", Color::BLACK),
-                muted: parse_hex("#5a6270", Color::BLACK),
-                accent: parse_hex("#2a5bd7", Color::BLACK),
-                ok: parse_hex("#2e7d32", Color::BLACK),
-                warn: parse_hex("#c62828", Color::BLACK),
-                shadow: parse_hex("#1f2430", Color::BLACK).alpha(0.12),
+                bg: parse_hex("#f7f7f5", Color::WHITE),
+                surface: parse_hex("#ffffff", Color::WHITE),
+                border: parse_hex("#d4d4d8", Color::BLACK),
+                fg: parse_hex("#0a0a0c", Color::BLACK),
+                muted: parse_hex("#52525b", Color::BLACK),
+                accent: parse_hex("#d90429", Color::BLACK),
+                ok: parse_hex("#047857", Color::BLACK),
+                warn: parse_hex("#b45309", Color::BLACK),
+                shadow: parse_hex("#0a0a0c", Color::BLACK).alpha(0.10),
                 omarchy_loaded: false,
             }
         };
