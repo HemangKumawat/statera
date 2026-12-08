@@ -28,7 +28,7 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
   const [poCost, setPoCost] = useState('7.40');
 
   const totalFifoVal = (data.stock_levels ?? []).reduce((s, r) => s + r.fifo_value_minor, 0);
-  const totalUnits = (data.stock_levels ?? []).reduce((s, r) => s + r.on_hand_qty, 0);
+  const totalUnits = (data.stock_levels ?? []).reduce((s, r) => s + (r.qty_on_hand ?? 0), 0);
 
   const adjustStock = async (productId: number, delta: number, unitCostMinor: number) => {
     try {
@@ -140,8 +140,8 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
                   </td>
                   <td style={{ fontWeight: 600 }}>{row.name}</td>
                   <td>
-                    <span className={`badge ${row.on_hand_qty < 10 ? 'badge-warn' : 'badge-ok'} num`}>
-                      {row.on_hand_qty} units
+                    <span className={`badge ${row.qty_on_hand < 10 ? 'badge-warn' : 'badge-ok'} num`}>
+                      {row.qty_on_hand} units
                     </span>
                   </td>
                   <td className="num">{fmtEur(row.standard_cost_minor)}</td>
@@ -155,7 +155,7 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
                     </button>
                     <button
                       className="btn btn-sm"
-                      disabled={row.on_hand_qty === 0}
+                      disabled={row.qty_on_hand === 0}
                       onClick={() => void adjustStock(row.product_id, -1, row.standard_cost_minor || 500)}
                     >
                       <ArrowUpRight size={12} /> −1 Out

@@ -472,7 +472,7 @@ export interface StockLevel {
   name: string;
   unit_price_minor: number;
   standard_cost_minor: number;
-  on_hand_qty: number;
+  qty_on_hand: number;
   fifo_value_minor: number;
 }
 

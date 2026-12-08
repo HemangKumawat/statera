@@ -899,7 +899,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
       {/* Multi-Line Quote / Invoice Builder Modal */}
       {showNewOrder && (
         <div className="modal-backdrop" onClick={() => setShowNewOrder(false)}>
-          <div className="modal-card" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxWidth: 860 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h3 className="card-title">Multi-Line Quote / Invoice Builder (19% &amp; 7% Mixed VAT)</h3>
               <button className="btn btn-sm" onClick={() => setShowNewOrder(false)}>Close</button>
@@ -921,10 +921,19 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 2.6fr) 60px 92px 84px 62px 96px 32px', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)', padding: '0 2px' }}>
+                  <span>Line Description</span>
+                  <span>Qty</span>
+                  <span>Unit Net €</span>
+                  <span>VAT</span>
+                  <span>Disc %</span>
+                  <span style={{ textAlign: 'right' }}>Gross</span>
+                  <span />
+                </div>
                 {draftLines.map((line, idx) => {
                   const calc = computeLine(line);
                   return (
-                    <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 64px 96px 86px 70px 95px 32px', gap: 6, alignItems: 'center' }}>
+                    <div key={idx} style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 2.6fr) 60px 92px 84px 62px 96px 32px', gap: 6, alignItems: 'center' }}>
                       <input
                         className="input"
                         placeholder="Line description"

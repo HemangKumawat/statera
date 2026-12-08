@@ -6,6 +6,7 @@ interface SlotItem {
   venue_name: string;
   room_name: string;
   capacity_seated: number;
+  capacity_standing?: number;
   date: string;
   start: string;
   end: string;
@@ -128,7 +129,10 @@ export function PublicBookView() {
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginTop: 6, fontSize: 11.5 }}>
                         <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--ink-muted)' }}>
-                          <Users size={11} /> {s.capacity_seated}p
+                          <Users size={11} />{' '}
+                          {s.capacity_seated > 0
+                            ? `${s.capacity_seated} seated`
+                            : `${s.capacity_standing ?? 80} standing`}
                         </span>
                         <span className={`badge ${s.available ? 'badge-ok' : 'badge-danger'}`}>
                           {s.available ? 'Frei' : 'Belegt'}

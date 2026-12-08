@@ -915,6 +915,7 @@ async fn api_v3_public_slots(
                 "venue_name": v.venue_name,
                 "room_name": v.room_name,
                 "capacity_seated": v.capacity_seated,
+                "capacity_standing": v.capacity_standing,
                 "date": q.date,
                 "start": start,
                 "end": end,

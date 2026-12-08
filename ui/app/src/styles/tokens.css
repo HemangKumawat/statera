@@ -639,7 +639,9 @@ table.data-table tbody tr:hover {
 
 .col-12 { grid-column: span 12; }
 .col-8 { grid-column: span 8; }
+.col-7 { grid-column: span 7; }
 .col-6 { grid-column: span 6; }
+.col-5 { grid-column: span 5; }
 .col-4 { grid-column: span 4; }
 .col-3 { grid-column: span 3; }
 
@@ -828,7 +830,8 @@ table.data-table tbody tr:hover {
 }
 
 .modal-card {
-  width: min(620px, 100%);
+  width: 100%;
+  max-width: 620px;
   max-height: 90vh;
   overflow-y: auto;
   background: var(--surface);
@@ -896,7 +899,7 @@ table.data-table tbody tr:hover {
     width: 268px;
   }
   .sidebar.open { transform: translateX(0); }
-  .col-8, .col-6, .col-4, .col-3 { grid-column: span 12; }
+  .col-8, .col-7, .col-6, .col-5, .col-4, .col-3 { grid-column: span 12; }
   .workspace { padding: 16px; }
   .topbar { padding: 0 14px; }
   .topbar-sub { display: none; }
