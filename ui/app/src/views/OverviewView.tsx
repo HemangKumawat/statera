@@ -27,8 +27,8 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
     selectedVenue === 'ALL'
       ? data.banquet_bookings
       : data.banquet_bookings.filter((b) => b.venue_name === selectedVenue);
-  const postedRevenue = data.roas?.posted_revenue_minor ?? 0;
-  const totalSpend = data.roas?.total_spend_minor ?? 0;
+  const postedRevenue = data.roas?.total_posted_revenue_minor ?? 0;
+  const totalSpend = data.roas?.total_ad_spend_minor ?? 0;
   const roasRatio = totalSpend > 0 ? (postedRevenue / totalSpend).toFixed(2) : '—';
 
   const openDeals = data.opportunities.filter((o) => o.status === 'open');

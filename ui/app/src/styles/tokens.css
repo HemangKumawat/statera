@@ -901,3 +901,7 @@ table.data-table tbody tr:hover {
   .topbar { padding: 0 14px; }
   .topbar-sub { display: none; }
 }
+
+@media (max-width: 600px) {
+  .cmd-trigger { display: none; }
+}

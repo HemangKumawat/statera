@@ -1018,15 +1018,15 @@ impl StateraDb {
     // ------------------------------------------------------------------------
 
     fn resolve_account_id(&self, company_id: CompanyId, code: u64) -> Result<u64, StoreError> {
-        let id: Option<i64> = self
+        let found: Option<i64> = self
             .conn_ref()
             .query_row(
-                "SELECT id FROM accounts WHERE company_id = ?1 AND code = ?2 LIMIT 1",
+                "SELECT code FROM accounts WHERE company_id = ?1 AND code = ?2 LIMIT 1",
                 params![to_i64(company_id)?, to_i64(code)?],
                 |r| r.get(0),
             )
             .optional()?;
-        match id {
+        match found {
             Some(v) => to_u64(v),
             None => Err(StoreError::NotFound(format!("SKR03 account {code}"))),
         }
@@ -2075,9 +2075,9 @@ impl StateraDb {
         for item in move_rows {
             let (mid, reference, state, created_at) = item?;
             let mut lstmt = self.conn_ref().prepare(
-                "SELECT a.code, a.name_de, l.debit_minor, l.credit_minor
+                "SELECT l.account_id, COALESCE(a.name_de, 'SKR03 ' || l.account_id), l.debit_minor, l.credit_minor
                  FROM journal_lines l
-                 JOIN accounts a ON a.id = l.account_id
+                 LEFT JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
                  WHERE l.move_id = ?1 ORDER BY l.id ASC",
             )?;
             let lrows = lstmt.query_map(params![mid], |r| {

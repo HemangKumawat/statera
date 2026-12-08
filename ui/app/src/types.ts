@@ -322,10 +322,13 @@ export interface CapiOutboxRow {
 }
 
 export interface RoasSummary {
-  total_spend_minor: number;
-  posted_revenue_minor: number;
-  roas_bps: number;
-  by_platform?: { platform: string; campaign: string; spend_minor: number; period_ym: string }[];
+  total_ad_spend_minor: number;
+  total_posted_revenue_minor: number;
+  posted_orders_revenue_minor: number;
+  posted_pos_revenue_minor: number;
+  cash_roas_bps: number;
+  capi_admitted_count: number;
+  capi_blocked_count: number;
 }
 
 export interface StaffEmployee {
