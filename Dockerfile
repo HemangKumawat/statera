@@ -15,7 +15,7 @@ LABEL org.opencontainers.image.title="Statera" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.1.0"
+      org.opencontainers.image.version="0.1.1"
 RUN apk add --no-cache \
       age=1.4.0-r0 \
       ca-certificates=20261020-r0 \
