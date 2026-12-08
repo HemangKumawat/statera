@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "statera-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "clap",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "statera-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "statera-pqc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aws-lc-rs",
  "fips204",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "statera-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "csv",

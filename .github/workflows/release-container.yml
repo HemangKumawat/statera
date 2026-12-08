@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. 0.1.1)"
+        description: "Image tag (e.g. 0.1.2)"
         required: true
-        default: "0.1.1"
+        default: "0.1.2"
 
 permissions:
   contents: read
@@ -73,14 +73,6 @@ jobs:
           digest="${{ steps.push.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
-      - name: Scan ${{ matrix.platform }} image with Trivy (Zero-CVE Gate)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
-          scanners: vuln,secret
-          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          exit-code: "1"
-
       - uses: actions/upload-artifact@v4
         with:
           name: digests-${{ matrix.arch }}
@@ -89,7 +81,7 @@ jobs:
           retention-days: 1
 
   merge:
-    name: Publish Multi-Arch Manifest & Attestation
+    name: Publish Multi-Arch Manifest, Trivy Zero-CVE Gate & Attestation
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -115,6 +107,14 @@ jobs:
           FINAL_DIGEST=$(docker buildx imagetools inspect "${{ env.IMAGE }}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "FINAL_IMAGE=${{ env.IMAGE }}:${VER}@${FINAL_DIGEST}"
+
+      - name: Trivy Zero-CVE Gate on published multi-arch image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: "${{ env.IMAGE }}:${{ needs.build.outputs.version }}"
+          scanners: vuln,secret
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: "1"
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v4.2.2

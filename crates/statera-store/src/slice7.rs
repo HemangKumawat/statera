@@ -769,15 +769,14 @@ impl StateraDb {
         // Pull best click ID from first/last touch attribution vault.
         let click_id = self
             .get_attribution(req.contact_id)?
-            .map(|a| {
+            .map_or_else(String::new, |a| {
                 let first_cid = a.first_touch.primary_click_id();
                 if first_cid.is_empty() {
                     a.last_touch.primary_click_id()
                 } else {
                     first_cid
                 }
-            })
-            .unwrap_or_default();
+            });
 
         // Construct strictly hashed outbound conversion payload & sign with ML-DSA-65!
         let payload_obj = serde_json::json!({
