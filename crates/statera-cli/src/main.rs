@@ -4,6 +4,7 @@ mod door;
 mod json2;
 mod mcp;
 mod s7_web;
+mod s8_web;
 mod ui_actions;
 mod web;
 
@@ -14,10 +15,19 @@ use std::process::{Command, Stdio};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use statera_core::attribution::{CapiInput, can_send_inbox_reply, compute_roas_bps, evaluate_capi_dispatch};
+use statera_core::banking::{
+    Action as PolicyAction, PolicyDecision, Role as PolicyRole, SepaBatchOutcome,
+    check_passkey_sign_count, eval_cedar, eval_role_policy, evaluate_sepa_batch,
+    render_epc_girocode_payload, render_qr_svg,
+};
 use statera_core::connectors::default_dhh_connector_suite;
+use statera_core::docvault::{
+    DocIngestOutcome, DocMutation, DocMutationOutcome, evaluate_doc_ingest, evaluate_doc_mutation,
+};
 use statera_core::growth::{
     Channel, ConsentBasis, SendPurpose, hospitality_snapshot_preset,
 };
+use statera_core::hospitality::{DiningMode, VoucherRedeemOutcome, hospitality_vat_bps, redeem_voucher};
 use statera_core::idempotency::InvoiceLine;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::operations::ProductKind;
@@ -34,6 +44,7 @@ use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice2::Odoo20ExportBundle;
 use statera_store::slice34::{NewProduct, NewSalesOrder};
 use statera_store::slice6::{GhlExportBundle, NewOpportunity, WorkflowStepInput};
+use statera_store::slice8::{DocIngestRequest, NewMenuItem, extract_text_from_bytes};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -172,6 +183,26 @@ enum Commands {
     Crm {
         #[command(subcommand)]
         action: CrmAction,
+    },
+    /// Auto-Sorting & Auto-Renaming `GoBD` Document Vault (`SQLite FTS5` + optional RTX GPU Ollama)
+    Doc {
+        #[command(subcommand)]
+        action: DocAction,
+    },
+    /// Open Banking (`CAMT.053`, `SEPA GiroCode QR`, `DATEV EXTF`)
+    Bank {
+        #[command(subcommand)]
+        action: BankAction,
+    },
+    /// Hospitality multi-venue spaces, 19%/7% menu catalog, Gift Vouchers (`SKR03 1718`) & Loyalty
+    Hospitality {
+        #[command(subcommand)]
+        action: HospitalityAction,
+    },
+    /// Cedar-compatible RBAC/ABAC policy & Passkey anti-replay evaluation
+    Policy {
+        #[command(subcommand)]
+        action: PolicyCliAction,
     },
     /// Human co-sign approval queue for Paperless-ngx / agent draft bills
     Approvals {
@@ -671,6 +702,130 @@ enum ReserveAction {
     List,
 }
 
+#[derive(Debug, Subcommand)]
+enum DocAction {
+    /// Ingest one file, auto-classify content, auto-rename & copy into sorted `GoBD` vault folders
+    Ingest {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        vault_dir: Option<PathBuf>,
+        /// Optional local Ollama URL (e.g. `http://127.0.0.1:11434` on RTX GPU); works 100% standalone without it
+        #[arg(long, env = "STATERA_OLLAMA_URL")]
+        ollama_url: Option<String>,
+        #[arg(long, env = "STATERA_OLLAMA_MODEL", default_value = "llava:latest")]
+        ollama_model: String,
+    },
+    /// Batch auto-classify, auto-rename & sort an entire messy inbox folder into `GoBD` folders
+    ScanDir {
+        #[arg(long)]
+        inbox_dir: PathBuf,
+        #[arg(long)]
+        vault_dir: PathBuf,
+        #[arg(long, env = "STATERA_OLLAMA_URL")]
+        ollama_url: Option<String>,
+        #[arg(long, env = "STATERA_OLLAMA_MODEL", default_value = "llava:latest")]
+        ollama_model: String,
+    },
+    /// Instant `SQLite FTS5` full-text search across the Document Vault
+    Search {
+        #[arg(long)]
+        query: String,
+    },
+    /// List all auto-sorted documents in the Document Vault
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum BankAction {
+    /// Idempotently import an ISO 20022 `camt.053` XML bank statement with auto invoice matching
+    ImportCamt {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, default_value = "DE89370400440532013000")]
+        account: String,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+    /// Render a 0%-fee German SEPA `GiroCode` (`EPC069-12`) payload & scannable ISO 18004 QR SVG
+    Girocode {
+        #[arg(long, default_value = "BELADEBEXXX")]
+        bic: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        iban: String,
+        #[arg(long)]
+        amount_minor: u64,
+        #[arg(long)]
+        remittance: String,
+        #[arg(long)]
+        svg_out: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HospitalityAction {
+    AddVenue {
+        #[arg(long)]
+        venue: String,
+        #[arg(long)]
+        room: String,
+        #[arg(long, default_value_t = 80)]
+        seated: u64,
+        #[arg(long, default_value_t = 120)]
+        standing: u64,
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
+    AddMenu {
+        #[arg(long)]
+        venue: String,
+        #[arg(long, default_value = "Main")]
+        category: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        price_minor: u64,
+        #[arg(long, default_value = "dine_in")]
+        dining_mode: String,
+        #[arg(long, default_value = "")]
+        allergens: String,
+    },
+    VoucherIssue {
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        recipient: String,
+        #[arg(long)]
+        amount_minor: u64,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+    VoucherRedeem {
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        amount_minor: u64,
+        #[arg(long, default_value = "Main Venue")]
+        venue: String,
+        #[arg(long, default_value_t = 202_612)]
+        period: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PolicyCliAction {
+    Check {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        action: String,
+        #[arg(long, default_value_t = false)]
+        passkey_verified: bool,
+    },
+}
+
 fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
     use statera_core::agent_gate::{
         ActionKind, AgentAction, AgentCapability, Decision, RecordStatus, evaluate_agent_action,
@@ -1021,6 +1176,57 @@ fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::
             } else {
                 "blocked".to_owned()
             },
+        ),
+        (
+            "sepa|500000|100000|0|0|1".to_owned(),
+            match evaluate_sepa_batch(500_000, 100_000, false, false, true) {
+                SepaBatchOutcome::RejectedNeedsDualControl => {
+                    "rejected_needs_dual_control".to_owned()
+                }
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "cedar|1|1".to_owned(),
+            match eval_cedar(true, true) {
+                PolicyDecision::Deny => "deny".to_owned(),
+                PolicyDecision::Allow => "allow".to_owned(),
+            },
+        ),
+        (
+            "passkey|5|6".to_owned(),
+            if check_passkey_sign_count(5, 6) {
+                "ok".to_owned()
+            } else {
+                "replay_rejected".to_owned()
+            },
+        ),
+        (
+            "voucher|5000|2000".to_owned(),
+            match redeem_voucher(5000, 2000) {
+                VoucherRedeemOutcome::Redeemed { new_balance } => {
+                    format!("redeemed,{new_balance}")
+                }
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "doc_ingest|0|1|1".to_owned(),
+            match evaluate_doc_ingest(false, true, true) {
+                DocIngestOutcome::Stored => "stored".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "doc_mut|1|1|0".to_owned(),
+            match evaluate_doc_mutation(true, true, DocMutation::Delete) {
+                DocMutationOutcome::DenyGobdImmutable => "deny_gobd_immutable".to_owned(),
+                _ => "other".to_owned(),
+            },
+        ),
+        (
+            "hosp_vat|takeaway".to_owned(),
+            hospitality_vat_bps(DiningMode::Takeaway).to_string(),
         ),
     ];
 
@@ -1554,7 +1760,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 126,
+                "lean_theorems": 150,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,
@@ -1630,6 +1836,159 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Door => {
             println!("{}", door::render_bbs_door(&cli.db)?);
         }
+        Commands::Doc { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                DocAction::Ingest { file, vault_dir, ollama_url, ollama_model } => {
+                    let orig = file
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("document.txt")
+                        .to_owned();
+                    let raw_bytes = fs::read(&file)?;
+                    let extracted = extract_text_from_bytes(&orig, &raw_bytes);
+                    let venues: Vec<String> = db
+                        .list_venue_spaces(1)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|v| v.venue_name)
+                        .collect();
+                    let (hint, source) = match ollama_url.as_deref() {
+                        Some(url) if !url.trim().is_empty() => {
+                            match s8_web::query_ollama_doc_hint(url, &ollama_model, &orig, &extracted, &venues) {
+                                Some(h) => (Some(h), format!("ollama_gpu:{ollama_model}")),
+                                None => (None, "builtin_fallback".to_owned()),
+                            }
+                        }
+                        _ => (None, "builtin".to_owned()),
+                    };
+                    let res = db.ingest_and_autosort_document(
+                        1,
+                        vault_dir.as_deref(),
+                        &DocIngestRequest {
+                            original_filename: orig,
+                            raw_bytes,
+                            text_override: Some(extracted),
+                            hint,
+                            classifier_source: source,
+                        },
+                    )?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                DocAction::ScanDir { inbox_dir, vault_dir, ollama_url, ollama_model } => {
+                    let venues: Vec<String> = db
+                        .list_venue_spaces(1)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|v| v.venue_name)
+                        .collect();
+                    let mut paths: Vec<PathBuf> = Vec::new();
+                    for entry in fs::read_dir(&inbox_dir)? {
+                        let p = entry?.path();
+                        if p.is_file() {
+                            paths.push(p);
+                        }
+                    }
+                    paths.sort();
+                    let mut results = Vec::new();
+                    for p in paths {
+                        let orig = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("doc.txt")
+                            .to_owned();
+                        let raw_bytes = fs::read(&p)?;
+                        let extracted = extract_text_from_bytes(&orig, &raw_bytes);
+                        let (hint, source) = match ollama_url.as_deref() {
+                            Some(url) if !url.trim().is_empty() => {
+                                match s8_web::query_ollama_doc_hint(url, &ollama_model, &orig, &extracted, &venues) {
+                                    Some(h) => (Some(h), format!("ollama_gpu:{ollama_model}")),
+                                    None => (None, "builtin_fallback".to_owned()),
+                                }
+                            }
+                            _ => (None, "builtin".to_owned()),
+                        };
+                        let res = db.ingest_and_autosort_document(
+                            1,
+                            Some(&vault_dir),
+                            &DocIngestRequest {
+                                original_filename: orig,
+                                raw_bytes,
+                                text_override: Some(extracted),
+                                hint,
+                                classifier_source: source,
+                            },
+                        )?;
+                        results.push(res);
+                    }
+                    println!("{}", serde_json::to_string_pretty(&json!({ "scanned": results.len(), "results": results }))?);
+                }
+                DocAction::Search { query } => {
+                    let rows = db.search_doc_vault(1, &query)?;
+                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                }
+                DocAction::List => {
+                    let rows = db.list_doc_vault(1)?;
+                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                }
+            }
+        }
+        Commands::Bank { action } => match action {
+            BankAction::ImportCamt { file, account, period } => {
+                let mut db = StateraDb::open(&cli.db)?;
+                let xml = fs::read_to_string(&file)?;
+                let rep = db.import_camt053_bank_statement(1, period, &account, &xml)?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            }
+            BankAction::Girocode { bic, name, iban, amount_minor, remittance, svg_out } => {
+                let payload = render_epc_girocode_payload(&bic, &name, &iban, amount_minor, &remittance)
+                    .ok_or("invalid GiroCode parameters (IBAN >= 15, name non-empty, amount > 0)")?;
+                let svg = render_qr_svg(&payload, 240).ok_or("QR code encoding failed")?;
+                if let Some(p) = svg_out {
+                    fs::write(&p, &svg)?;
+                }
+                println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "payload": payload, "svg_bytes": svg.len() }))?);
+            }
+        },
+        Commands::Hospitality { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            match action {
+                HospitalityAction::AddVenue { venue, room, seated, standing, notes } => {
+                    let r = db.add_venue_space(1, &venue, &room, seated, standing, &notes)?;
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                }
+                HospitalityAction::AddMenu { venue, category, name, price_minor, dining_mode, allergens } => {
+                    let r = db.add_menu_item(
+                        1,
+                        &NewMenuItem {
+                            venue_name: venue,
+                            category,
+                            name,
+                            price_minor,
+                            dining_mode: DiningMode::parse(&dining_mode),
+                            allergens,
+                        },
+                    )?;
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                }
+                HospitalityAction::VoucherIssue { code, recipient, amount_minor, period } => {
+                    let r = db.issue_gift_voucher(1, period, &code, &recipient, amount_minor)?;
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                }
+                HospitalityAction::VoucherRedeem { code, amount_minor, venue, period } => {
+                    let r = db.redeem_gift_voucher(1, period, &code, amount_minor, &venue)?;
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                }
+            }
+        }
+        Commands::Policy { action } => match action {
+            PolicyCliAction::Check { role, action, passkey_verified } => {
+                let r = PolicyRole::parse(&role).ok_or("unknown role")?;
+                let a = PolicyAction::parse(&action).ok_or("unknown action")?;
+                let dec = eval_role_policy(r, a, passkey_verified);
+                println!("{}", serde_json::to_string_pretty(&json!({ "role": r, "action": a, "passkey_verified": passkey_verified, "decision": dec }))?);
+            }
+        },
     }
     Ok(())
 }

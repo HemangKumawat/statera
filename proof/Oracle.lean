@@ -140,6 +140,42 @@ def checkRoas (rev spend : Nat) : String :=
 def checkInboxReply (gdnd chActive chPerm : Bool) : String :=
   if gdnd || chActive || chPerm then "blocked" else "allowed"
 
+def checkSepaBatch (amt thr : Nat) (locked passkey pqc : Bool) : String :=
+  if amt == 0 then "rejected_zero"
+  else if locked then "rejected_locked_period"
+  else if amt > thr && !passkey then "rejected_needs_dual_control"
+  else if !pqc then "rejected_unsigned_pqc"
+  else "admitted"
+
+def checkCedar (hasPermit hasForbid : Bool) : String :=
+  if hasForbid then "deny"
+  else if hasPermit then "allow"
+  else "deny"
+
+def checkPasskeyCount (stored next : Nat) : String :=
+  if next > stored then "ok" else "replay_rejected"
+
+def checkVoucherRedeem (bal amt : Nat) : String :=
+  if amt == 0 then "rejected_zero"
+  else if amt > bal then "rejected_insufficient"
+  else s!"redeemed,{bal - amt}"
+
+def checkDocIngest (seen pathSafe pqc : Bool) : String :=
+  if !pathSafe then "rejected_unsafe_path"
+  else if seen then "duplicate_existing"
+  else if !pqc then "rejected_unsigned_pqc"
+  else "stored"
+
+def checkDocMut (gobdLocked pqc isSupersede : Bool) : String :=
+  if isSupersede then (if pqc then "allowed" else "deny_unsigned_pqc")
+  else if gobdLocked then "deny_gobd_immutable"
+  else "allowed"
+
+def checkHospVat (mode : String) : String :=
+  if mode == "dine_in" then "1900"
+  else if mode == "takeaway" then "700"
+  else "0"
+
 def parseBool (s : String) : Bool := s == "1" || s == "true"
 
 def evalLine (line : String) : String :=
@@ -191,6 +227,20 @@ def evalLine (line : String) : String :=
       checkRoas (rev.toNat?.getD 0) (spend.toNat?.getD 0)
   | ["inbox_reply", gd, ca, cp] =>
       checkInboxReply (parseBool gd) (parseBool ca) (parseBool cp)
+  | ["sepa", amt, thr, lk, pk, pq] =>
+      checkSepaBatch (amt.toNat?.getD 0) (thr.toNat?.getD 0) (parseBool lk) (parseBool pk) (parseBool pq)
+  | ["cedar", hp, hf] =>
+      checkCedar (parseBool hp) (parseBool hf)
+  | ["passkey", st, nx] =>
+      checkPasskeyCount (st.toNat?.getD 0) (nx.toNat?.getD 0)
+  | ["voucher", bal, amt] =>
+      checkVoucherRedeem (bal.toNat?.getD 0) (amt.toNat?.getD 0)
+  | ["doc_ingest", sn, ps, pq] =>
+      checkDocIngest (parseBool sn) (parseBool ps) (parseBool pq)
+  | ["doc_mut", lk, pq, sp] =>
+      checkDocMut (parseBool lk) (parseBool pq) (parseBool sp)
+  | ["hosp_vat", mode] =>
+      checkHospVat mode
   | _ => "invalid_query"
 
 end Statera.Oracle

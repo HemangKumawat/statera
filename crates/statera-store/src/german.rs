@@ -29,6 +29,7 @@ pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
         SkrAccount { code: 1571, parent_code: Some(1570), name_en: "Input VAT 7%".to_owned(), name_de: "Abziehbare Vorsteuer 7%".to_owned(), kind: "asset_current".to_owned() },
         SkrAccount { code: 1576, parent_code: Some(1570), name_en: "Input VAT 19%".to_owned(), name_de: "Abziehbare Vorsteuer 19%".to_owned(), kind: "asset_current".to_owned() },
         SkrAccount { code: 1600, parent_code: None, name_en: "Accounts Payable".to_owned(), name_de: "Verbindlichkeiten aus Lieferungen und Leistungen".to_owned(), kind: "liability_payable".to_owned() },
+        SkrAccount { code: 1718, parent_code: Some(1710), name_en: "Gift Vouchers & Deposits".to_owned(), name_de: "Erhaltene Anzahlungen und Gutscheine".to_owned(), kind: "liability_current".to_owned() },
         SkrAccount { code: 1771, parent_code: Some(1770), name_en: "Output VAT 7%".to_owned(), name_de: "Umsatzsteuer 7%".to_owned(), kind: "liability_current".to_owned() },
         SkrAccount { code: 1776, parent_code: Some(1770), name_en: "Output VAT 19%".to_owned(), name_de: "Umsatzsteuer 19%".to_owned(), kind: "liability_current".to_owned() },
         SkrAccount { code: 3400, parent_code: None, name_en: "Goods Purchased 19%".to_owned(), name_de: "Wareneingang 19% Vorsteuer".to_owned(), kind: "expense".to_owned() },

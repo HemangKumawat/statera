@@ -5,10 +5,13 @@
 
 pub mod agent_gate;
 pub mod attribution;
+pub mod banking;
 pub mod commerce;
 pub mod connectors;
+pub mod docvault;
 pub mod extensions;
 pub mod growth;
+pub mod hospitality;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;

@@ -58,9 +58,11 @@ async fn api_describe(State(st): State<AppState>) -> impl IntoResponse {
         "web_version_route": "GET /web/version",
         "tracking_routes": ["GET /t.js", "POST /t/collect", "GET /r/{slug}", "GET /api/v1/roas"],
         "growth_webhooks": ["POST /webhooks/meta/lead", "POST /webhooks/gbp/review"],
+        "banking_routes": ["GET /ui/orders/{id}/girocode.svg", "GET /api/v1/export/datev.csv", "POST /ui/bank/import-camt", "POST /ui/bank/sepa-batch"],
+        "doc_vault_routes": ["GET /api/v1/docs", "POST /api/v1/docs/ingest", "POST /ui/docs/ingest"],
         "ui_themes": ["obsidian", "chalk"],
         "ui_modes": ["simple", "pro"],
-        "lean_theorems": 126,
+        "lean_theorems": 150,
         "odoo_json_1_routes": [
             "/json/1/account.move",
             "/json/1/account.trial_balance",
@@ -274,6 +276,8 @@ struct DashboardQuery {
     theme: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    #[serde(default)]
+    doc_q: Option<String>,
 }
 
 fn fmt_roas(bps: u64) -> String {
@@ -314,6 +318,13 @@ async fn dashboard_html(
     let capi_rows = db.list_capi_outbox(1, 12).unwrap_or_default();
     let links = db.list_trigger_links(1).unwrap_or_default();
     let roas = db.compute_cash_roas_summary(1).ok();
+    let doc_q_str = q.doc_q.clone().unwrap_or_default();
+    let docs = db.search_doc_vault(1, &doc_q_str).unwrap_or_default();
+    let bank_txs = db.list_bank_transactions(1).unwrap_or_default();
+    let sepa_batches = db.list_sepa_batches(1).unwrap_or_default();
+    let venues = db.list_venue_spaces(1).unwrap_or_default();
+    let menu_items = db.list_menu_items(1).unwrap_or_default();
+    let vouchers = db.list_gift_vouchers(1).unwrap_or_default();
     let connectors = default_dhh_connector_suite();
 
     let flash_html = match q.msg {
@@ -328,7 +339,7 @@ async fn dashboard_html(
         Some(r) => (
             r.ok,
             if r.ok {
-                "VERIFIED · 126 LEAN 4 PROOFS · ML-DSA-65 · X25519MLKEM768"
+                "VERIFIED · 150 LEAN 4 PROOFS · ML-DSA-65 · X25519MLKEM768"
             } else {
                 "DEGRADED — CHECK /api/v1/verify"
             },
@@ -492,8 +503,9 @@ async fn dashboard_html(
     for o in &orders {
         let btns = format!(
             "<form method=\"post\" action=\"/ui/orders/{}/confirm\" style=\"display:inline\"><button type=\"submit\" class=\"btn-sm\">Confirm</button></form> \
-             <form method=\"post\" action=\"/ui/orders/{}/invoice\" style=\"display:inline\"><button type=\"submit\" class=\"btn-sm\">Invoice</button></form>",
-            o.id, o.id
+             <form method=\"post\" action=\"/ui/orders/{}/invoice\" style=\"display:inline\"><button type=\"submit\" class=\"btn-sm\">Invoice</button></form> \
+             <a class=\"btn-link btn-ghost btn-sm\" href=\"/ui/orders/{}/girocode.svg\" target=\"_blank\">GiroCode QR</a>",
+            o.id, o.id, o.id
         );
         let _ = write!(
             order_html,
@@ -509,6 +521,127 @@ async fn dashboard_html(
     }
     if order_html.is_empty() {
         order_html.push_str("<tr><td colspan=\"6\" class=\"muted\">No sales orders yet.</td></tr>");
+    }
+
+    let latest_girocode_html = orders.first().map_or_else(String::new, |o| {
+        format!(
+            "<div style=\"display:flex;align-items:center;gap:1rem;margin-top:0.9rem;padding:0.75rem;border:1px solid var(--border);background:var(--surface-2)\">\
+               <img src=\"/ui/orders/{}/girocode.svg\" width=\"96\" height=\"96\" alt=\"SEPA GiroCode QR\" style=\"background:#fff;padding:4px;border:1px solid var(--border)\" />\
+               <div><div class=\"label\" style=\"margin-bottom:0.2rem\">0%-Fee SEPA GiroCode QR · Instant German Bank Scan-to-Pay</div>\
+               <div class=\"mono\" style=\"font-size:13px\">{} — {} ({})</div>\
+               <div class=\"muted\" style=\"font-size:12px\">EPC069-12 v002 · Sparkasse · ING · DKB · Volksbank · N26</div></div>\
+             </div>",
+            o.id,
+            html_escape(&o.reference),
+            html_escape(&o.buyer_name),
+            fmt_eur_u128(u128::from(o.gross_total_minor))
+        )
+    });
+
+    let mut doc_html = String::new();
+    for d in &docs {
+        let amt_s = if d.amount_minor > 0 {
+            fmt_eur_u128(u128::from(d.amount_minor))
+        } else {
+            "—".to_owned()
+        };
+        let _ = write!(
+            doc_html,
+            "<tr><td class=\"mono\">{}</td><td class=\"mono\" style=\"word-break:break-all\">{}</td><td><span class=\"pill\">{}</span></td><td>{}</td><td class=\"num\">{}</td><td class=\"mono\">{}Y GoBD</td></tr>",
+            html_escape(&d.original_name),
+            html_escape(&d.canonical_rel_path),
+            html_escape(&d.venue),
+            html_escape(&d.counterparty),
+            amt_s,
+            d.retention_years
+        );
+    }
+    if doc_html.is_empty() {
+        doc_html.push_str(
+            "<tr><td colspan=\"6\" class=\"muted\">Drop or paste any messy invoice, bank statement, contract, or Z-Bon below — Statera auto-renames &amp; sorts it into GoBD folders.</td></tr>",
+        );
+    }
+
+    let mut venue_html = String::new();
+    for v in &venues {
+        let _ = write!(
+            venue_html,
+            "<tr><td><strong>{}</strong></td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"muted\">{}</td></tr>",
+            html_escape(&v.venue_name),
+            html_escape(&v.room_name),
+            v.capacity_seated,
+            v.capacity_standing,
+            html_escape(&v.notes)
+        );
+    }
+    if venue_html.is_empty() {
+        venue_html.push_str("<tr><td colspan=\"5\" class=\"muted\">No hospitality venues/rooms configured yet.</td></tr>");
+    }
+
+    let mut menu_html = String::new();
+    for m in &menu_items {
+        let _ = write!(
+            menu_html,
+            "<tr><td>{}</td><td>{}</td><td><strong>{}</strong></td><td class=\"num\">{}</td><td><span class=\"pill\">{}% ({})</span></td></tr>",
+            html_escape(&m.venue_name),
+            html_escape(&m.category),
+            html_escape(&m.name),
+            fmt_eur_u128(u128::from(m.price_minor)),
+            m.vat_bps / 100,
+            html_escape(m.dining_mode.as_str())
+        );
+    }
+    if menu_html.is_empty() {
+        menu_html.push_str("<tr><td colspan=\"5\" class=\"muted\">No menu items yet.</td></tr>");
+    }
+
+    let mut voucher_html = String::new();
+    for v in &vouchers {
+        let _ = write!(
+            voucher_html,
+            "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\"><strong>{}</strong></td><td class=\"mono\">SKR03 1718</td></tr>",
+            html_escape(&v.code),
+            html_escape(&v.recipient_name),
+            fmt_eur_u128(u128::from(v.initial_minor)),
+            fmt_eur_u128(u128::from(v.balance_minor))
+        );
+    }
+    if voucher_html.is_empty() {
+        voucher_html.push_str("<tr><td colspan=\"5\" class=\"muted\">No gift vouchers issued yet.</td></tr>");
+    }
+
+    let mut bank_html = String::new();
+    for b in &bank_txs {
+        let dir = if b.is_credit { "CRDT +" } else { "DBIT -" };
+        let _ = write!(
+            bank_html,
+            "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td><span class=\"pill\">{}</span></td><td class=\"num\">{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+            html_escape(&b.booking_date),
+            html_escape(&b.bank_tx_id),
+            dir,
+            fmt_eur_u128(u128::from(b.amount_minor)),
+            html_escape(&b.remittance_info),
+            if b.matched_ref.is_empty() { "—" } else { &b.matched_ref }
+        );
+    }
+    if bank_html.is_empty() {
+        bank_html.push_str("<tr><td colspan=\"6\" class=\"muted\">No CAMT.053 bank statement lines imported yet.</td></tr>");
+    }
+
+    let mut sepa_html = String::new();
+    for s in &sepa_batches {
+        let _ = write!(
+            sepa_html,
+            "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{}</td><td><span class=\"pill\">{:?}</span></td><td class=\"mono\">{}…</td></tr>",
+            html_escape(&s.msg_id),
+            html_escape(&s.creditor_name),
+            fmt_eur_u128(u128::from(s.amount_minor)),
+            s.outcome,
+            html_escape(&s.ml_dsa_sig_prefix)
+        );
+    }
+    if sepa_html.is_empty() {
+        sepa_html.push_str("<tr><td colspan=\"5\" class=\"muted\">No outbound SEPA pain.001 batches yet.</td></tr>");
     }
 
     let mut pos_html = String::new();
@@ -595,9 +728,106 @@ async fn dashboard_html(
     let pro_sections_html = if is_pro {
         format!(
             r#"
+  <section class="card" id="hospitality">
+    <div class="section-head">
+      <div class="label" style="margin:0">06 · Hospitality Multi-Venue Spaces, 19%/7% Menus &amp; Gift Vouchers (HospitalityAndDocs.lean)</div>
+      <span class="mono muted">Venues/Rooms: {venues_n} · Menu Items: {menu_n} · Active Vouchers: {vouchers_n}</span>
+    </div>
+    <table>
+      <thead><tr><th>Venue</th><th>Room / Space</th><th class="num">Seated</th><th class="num">Standing</th><th>Notes</th></tr></thead>
+      <tbody>{venue_html}</tbody>
+    </table>
+    <form method="post" action="/ui/hospitality/venue" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="venue_name" placeholder="Venue (e.g. Seeblick Pavillon)" required />
+      <input name="room_name" placeholder="Room (e.g. Seesaal)" required style="width:140px" />
+      <input name="capacity_seated" type="number" value="120" style="width:82px" />
+      <input name="capacity_standing" type="number" value="200" style="width:82px" />
+      <input name="notes" placeholder="Notes" />
+      <button type="submit" class="btn-ghost">Add Space</button>
+    </form>
+
+    <div class="label" style="margin-top:1.1rem">Menu Catalog (19% Dine-In · 7% Takeaway · Lean-Proved VAT)</div>
+    <table>
+      <thead><tr><th>Venue</th><th>Category</th><th>Item</th><th class="num">Price</th><th>German VAT</th></tr></thead>
+      <tbody>{menu_html}</tbody>
+    </table>
+    <form method="post" action="/ui/hospitality/menu" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="venue_name" placeholder="Venue" required style="width:155px" />
+      <input name="category" placeholder="Category" value="Main" style="width:105px" />
+      <input name="name" placeholder="Dish / Package" required />
+      <input name="price_eur" value="24.50" style="width:90px" />
+      <select name="dining_mode"><option value="dine_in">Dine-In (19%)</option><option value="takeaway">Takeaway (7%)</option></select>
+      <button type="submit" class="btn-ghost">Add Menu Item</button>
+    </form>
+
+    <div class="label" style="margin-top:1.1rem">Digital Gift Vouchers (SKR03 1718 Deferred Liability · Non-Overdraw Proved)</div>
+    <table>
+      <thead><tr><th>Code</th><th>Recipient</th><th class="num">Issued</th><th class="num">Remaining</th><th>GL Account</th></tr></thead>
+      <tbody>{voucher_html}</tbody>
+    </table>
+    <form method="post" action="/ui/hospitality/voucher/issue" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="code" placeholder="GASTRO-GIFT-50" required style="width:145px" />
+      <input name="recipient_name" placeholder="Recipient Name" required />
+      <input name="amount_eur" value="100.00" style="width:95px" />
+      <button type="submit">Issue Voucher</button>
+    </form>
+    <form method="post" action="/ui/hospitality/voucher/redeem" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="code" placeholder="Voucher Code" required style="width:145px" />
+      <input name="amount_eur" value="40.00" style="width:95px" />
+      <input name="venue_name" placeholder="Venue" value="Main Restaurant" />
+      <button type="submit" class="btn-ghost">Redeem Voucher</button>
+    </form>
+  </section>
+
+  <section class="card" id="banking">
+    <div class="section-head">
+      <div class="label" style="margin:0">07 · Open Banking (ISO 20022 CAMT.053 · SEPA pain.001 Dual-Control · DATEV EXTF) &amp; Cedar Policy</div>
+      <a class="btn-link btn-ghost btn-sm" href="/api/v1/export/datev.csv">Download DATEV EXTF CSV</a>
+    </div>
+    <table>
+      <thead><tr><th>Date</th><th>Bank Ref</th><th>Dir</th><th class="num">Amount</th><th>Remittance</th><th>Matched Ref</th></tr></thead>
+      <tbody>{bank_html}</tbody>
+    </table>
+    <form method="post" action="/ui/bank/import-camt" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="bank_account" value="DE89370400440532013000" style="width:205px" />
+      <input name="camt_xml" placeholder="Paste ISO 20022 <BkToCstmrStmt> XML..." required style="flex:1;min-width:240px" />
+      <button type="submit">Import CAMT.053</button>
+    </form>
+
+    <div class="label" style="margin-top:1.1rem">Outbound SEPA pain.001 Batches (Passkey Dual-Control &gt; EUR 1,000 + ML-DSA-65)</div>
+    <table>
+      <thead><tr><th>Msg ID</th><th>Creditor</th><th class="num">Amount</th><th>Lean 4 Gate</th><th>ML-DSA-65 Sig</th></tr></thead>
+      <tbody>{sepa_html}</tbody>
+    </table>
+    <form method="post" action="/ui/bank/sepa-batch" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="msg_id" value="SEPA-2026-01" style="width:125px" />
+      <input name="creditor_name" placeholder="Supplier GmbH" required />
+      <input name="creditor_iban" value="DE12500105170648489890" style="width:195px" />
+      <input name="amount_eur" value="1500.00" style="width:95px" />
+      <input name="remittance" placeholder="Invoice Ref" style="width:115px" />
+      <label class="chk"><input type="checkbox" name="passkey_cosigned" value="1" /> Passkey Co-Sign</label>
+      <button type="submit" class="btn-ghost">Submit SEPA Batch</button>
+    </form>
+
+    <div class="label" style="margin-top:1.1rem">Cedar-Compatible RBAC/ABAC Policy Simulator (BankingAndSecurity.lean · Forbid Overrides Permit)</div>
+    <form method="post" action="/ui/policy/check" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <select name="role"><option value="owner">Owner</option><option value="manager">Manager</option><option value="waiter_pos">Waiter / POS</option><option value="tax_advisor">Tax Advisor (Steuerberater)</option><option value="ai_agent">AI Agent</option></select>
+      <select name="action"><option value="export_pii">Export PII</option><option value="approve_sepa_batch">Approve SEPA Batch</option><option value="ring_pos">Ring POS</option><option value="read_ledger">Read Ledger</option><option value="mutate_ledger">Mutate Ledger</option><option value="rotate_keys">Rotate PQC Keys</option></select>
+      <label class="chk"><input type="checkbox" name="passkey_verified" value="1" /> Hardware Passkey Verified</label>
+      <button type="submit" class="btn-ghost">Evaluate Policy</button>
+    </form>
+  </section>
+
   <section class="card" id="attribution">
     <div class="section-head">
-      <div class="label">05 · Attribution Vault, Real-Cash ROAS &amp; DSGVO-Proved CAPI Outbox (AttributionAndCapi.lean)</div>
+      <div class="label">08 · Attribution Vault, Real-Cash ROAS &amp; DSGVO-Proved CAPI Outbox (AttributionAndCapi.lean)</div>
       <span class="mono muted">Ad Spend: {ad_spend_s} · Admitted: {capi_ok_n} · Blocked: {capi_blk_n}</span>
     </div>
     <p class="muted" style="margin:0 0 0.65rem">Drop-in 1st-party snippet: <code class="mono">&lt;script defer src="/t.js"&gt;&lt;/script&gt;</code> · Zero third-party cookies · First-touch immutable · SHA-256 PII + ML-DSA-65 signed.</p>
@@ -639,7 +869,7 @@ async fn dashboard_html(
 
   <section class="card" id="ledger">
     <div class="section-head">
-      <div class="label">06 · Double-Entry Trial Balance (SKR03 · Exact Integer Minor Units)</div>
+      <div class="label">09 · Double-Entry Trial Balance (SKR03 · Exact Integer Minor Units)</div>
       <span class="mono muted">Moves: {moves_n} · Dr {deb_s} = Cr {cred_s}</span>
     </div>
     <table>
@@ -649,18 +879,21 @@ async fn dashboard_html(
   </section>
 
   <section class="card" id="approvals">
-    <div class="label">07 · Human Co-Sign Approval Queue (ApprovalAndUstva.lean)</div>
+    <div class="label">10 · Human Co-Sign Approval Queue (ApprovalAndUstva.lean)</div>
     <ul>{prop_html}</ul>
   </section>
 
   <section class="card" id="apis">
-    <div class="label">08 · Machine APIs, Odoo 19/20 /json/2/, 16-Tool MCP &amp; Omarchy Companions</div>
+    <div class="label">11 · Machine APIs, Odoo 19/20 /json/2/, 21-Tool MCP &amp; Omarchy Companions</div>
     <ul>
-      <li><a href="/up">/up</a> · <a href="/web/version">/web/version</a> · <a href="/api/v1/verify">/api/v1/verify</a> · <a href="/api/v1/roas">/api/v1/roas</a> · <a href="/t.js">/t.js</a></li>
-      <li><span class="mono">POST /json/2/{{model}}/{{method}}</span> · <span class="mono">POST /webhooks/meta/lead</span> · <span class="mono">POST /webhooks/gbp/review</span> · <span class="mono">POST /t/collect</span></li>
+      <li><a href="/up">/up</a> · <a href="/web/version">/web/version</a> · <a href="/api/v1/verify">/api/v1/verify</a> · <a href="/api/v1/roas">/api/v1/roas</a> · <a href="/api/v1/docs">/api/v1/docs</a> · <a href="/api/v1/export/datev.csv">/api/v1/export/datev.csv</a> · <a href="/t.js">/t.js</a></li>
+      <li><span class="mono">POST /json/2/{{model}}/{{method}}</span> · <span class="mono">POST /webhooks/meta/lead</span> · <span class="mono">POST /webhooks/gbp/review</span> · <span class="mono">POST /api/v1/docs/ingest</span></li>
       {conn_html}
     </ul>
-  </section>"#
+  </section>"#,
+            venues_n = venues.len(),
+            menu_n = menu_items.len(),
+            vouchers_n = vouchers.len(),
         )
     } else {
         format!(
@@ -668,12 +901,16 @@ async fn dashboard_html(
   <section class="card simple-footer">
     <div class="section-head">
       <div>
-        <div class="label">05 · Security, Books &amp; Backup Proof</div>
-        <div style="font-size:15px;font-weight:600">All books balanced ({deb_s} = {cred_s}) · {audit_n} post-quantum ML-DSA-65 audit links verified.</div>
+        <div class="label">06 · Security, Banking, DATEV &amp; Backup Proof</div>
+        <div style="font-size:15px;font-weight:600">All books balanced ({deb_s} = {cred_s}) · {audit_n} post-quantum ML-DSA-65 audit links · {docs_n} GoBD auto-sorted documents verified.</div>
       </div>
-      <a class="btn-link" href="/?theme={theme_key}&amp;mode=pro">Open Accounting, CAPI &amp; Engineer Mode &rarr;</a>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+        <a class="btn-link btn-ghost" href="/api/v1/export/datev.csv">DATEV Export</a>
+        <a class="btn-link" href="/?theme={theme_key}&amp;mode=pro">Open Banking, Venues &amp; Engineer Mode &rarr;</a>
+      </div>
     </div>
-  </section>"#
+  </section>"#,
+            docs_n = docs.len(),
         )
     };
 
@@ -756,7 +993,8 @@ async fn dashboard_html(
     <a href="#bookings">02 · Bookings</a>
     <a href="#crm">03 · Deals &amp; Contacts</a>
     <a href="#money">04 · Money &amp; POS</a>
-    <a href="/?theme={theme_key}&amp;mode={next_mode}">05 · {next_mode_label}</a>
+    <a href="#docs">05 · Auto-Sort Docs</a>
+    <a href="/?theme={theme_key}&amp;mode={next_mode}">{next_mode_label}</a>
   </nav>
 
   <section class="grid" aria-label="Live telemetry">
@@ -847,6 +1085,7 @@ async fn dashboard_html(
       <input name="unit_net_eur" value="100.00" style="width:95px" />
       <button type="submit">Create Order</button>
     </form>
+    {latest_girocode_html}
 
     <div class="label" style="margin-top:1.15rem">Cash Register (PosTse.lean · KassenSichV BSI TSE)</div>
     <table>
@@ -859,10 +1098,32 @@ async fn dashboard_html(
     </form>
   </section>
 
+  <section class="card" id="docs">
+    <div class="section-head">
+      <div class="label" style="margin:0">05 · Auto-Sorting &amp; Auto-Renaming GoBD Document Vault (FTS5 · SHA3-256 · ML-DSA-65)</div>
+      <form method="get" action="/#docs" class="inline-f">
+        <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+        <input name="doc_q" value="{doc_q_esc}" placeholder="Instant FTS5 search..." style="width:185px" />
+        <button type="submit" class="btn-ghost btn-sm">Search</button>
+      </form>
+    </div>
+    <table>
+      <thead><tr><th>Original Drop</th><th>Auto-Renamed Sorted GoBD Path</th><th>Venue</th><th>Counterparty</th><th class="num">Gross</th><th>Retention</th></tr></thead>
+      <tbody>{doc_html}</tbody>
+    </table>
+    <form method="post" action="/ui/docs/ingest" class="bar-form">
+      <input type="hidden" name="theme" value="{theme_key}" /><input type="hidden" name="mode" value="{mode_key}" />
+      <input name="original_filename" placeholder="scan001.txt" required style="width:140px" />
+      <input name="content_text" placeholder="Paste invoice / bank statement / contract text — Statera auto-renames &amp; sorts by content..." required style="flex:1;min-width:260px" />
+      <button type="submit">Auto-Sort &amp; File</button>
+    </form>
+  </section>
+
   {pro_sections_html}
 </body>
 </html>"##,
         inbox_count = inbox.len(),
+        doc_q_esc = html_escape(&doc_q_str),
     ))
 }
 
@@ -888,6 +1149,18 @@ pub(crate) async fn run_server(
         .route("/ui/capi/queue", post(crate::s7_web::ui_capi_queue))
         .route("/ui/links/create", post(crate::s7_web::ui_create_trigger_link))
         .route("/ui/spend/add", post(crate::s7_web::ui_record_ad_spend))
+        .route("/api/v1/docs", get(crate::s8_web::api_docs_list))
+        .route("/api/v1/docs/ingest", post(crate::s8_web::api_docs_ingest))
+        .route("/ui/docs/ingest", post(crate::s8_web::ui_docs_ingest))
+        .route("/ui/orders/{id}/girocode.svg", get(crate::s8_web::order_girocode_svg))
+        .route("/api/v1/export/datev.csv", get(crate::s8_web::api_export_datev_csv))
+        .route("/ui/bank/import-camt", post(crate::s8_web::ui_bank_import_camt))
+        .route("/ui/bank/sepa-batch", post(crate::s8_web::ui_bank_sepa_batch))
+        .route("/ui/policy/check", post(crate::s8_web::ui_policy_check))
+        .route("/ui/hospitality/voucher/issue", post(crate::s8_web::ui_voucher_issue))
+        .route("/ui/hospitality/voucher/redeem", post(crate::s8_web::ui_voucher_redeem))
+        .route("/ui/hospitality/venue", post(crate::s8_web::ui_add_venue))
+        .route("/ui/hospitality/menu", post(crate::s8_web::ui_add_menu))
         .route("/ui/snapshot/hospitality", post(crate::ui_actions::ui_apply_hospitality_snapshot))
         .route("/ui/crm/contact", post(crate::ui_actions::ui_create_contact))
         .route("/ui/crm/opportunity", post(crate::ui_actions::ui_create_opportunity))

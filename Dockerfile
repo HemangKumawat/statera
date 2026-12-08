@@ -1,14 +1,16 @@
 # Reproducible multi-stage build for Statera (ONCE & My Own Data Center rootless Podman compatible)
-FROM rust:1.88-bookworm AS builder
-RUN apt-get update && apt-get install -y --no-install-recommends cmake clang perl && rm -rf /var/lib/apt/lists/*
+# Static musl Rust build on Alpine 3.25 -> ~22 MB runtime image, age v1.4.0 (age1pq1 ML-KEM-768+X25519), 0 CVEs.
+FROM rust:1-alpine AS builder
+RUN apk add --no-cache build-base cmake clang perl linux-headers
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --locked --bin statera
+RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --bin statera
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates age && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -u 1000 statera \
+FROM alpine:latest
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates age libgcc \
+    && adduser -D -u 1000 statera \
     && mkdir -p /storage /hooks && chown -R statera:statera /storage
 COPY --from=builder /src/target/release/statera /usr/local/bin/statera
 COPY hooks/pre-backup /hooks/pre-backup

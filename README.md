@@ -5,8 +5,8 @@
 
 *Statera* (Latin: precision balance scale) is built on one physical principle: **a business is a set of conservation laws and state machines.** Money is conserved across double-entry accounts. Inventory mass and FIFO valuation layers equal the GL stock account to the cent. Posted legal documents and hard lock dates never move backward. Half-open venue/asset reservations never double-book. Workflows never loop infinitely or violate EU DSGVO opt-outs. Cash drawers reconcile to the cent. Cryptographic transport, backups, and audit trails resist both classical and quantum adversaries from day one.
 
-1. **Lean 4 Everywhere (Self-Proving System):** **126 kernel-checked Lean 4 theorems across 17 proof modules (`0 sorryAx`, `0 warnings`)** covering double-entry ledger, inventory, FIFO valuation `SUM(layers) == GL`, monotonic 5-tier lock dates, local unreconcile, straight-line depreciation, subscriptions & collection locks, half-open venue/asset reservations, POS + German BSI TSE, GoHighLevel DSGVO consent/DND + budgeted workflows + portable snapshots, First-Party Attribution Vault + DSGVO-gated `ML-DSA-65` Meta CAPI/Google Offline Conversions + 6-channel inbox DND + Posted-Cash ROAS (`AttributionAndCapi.lean`), AgentGate safety (`agent_cannot_self_escalate`), WASM extension isolation, Pons clean-room license firewall, and `/json/2/` read-only bearer scoping — continuously cross-checked against the compiled Rust binary via a live **23-case Lean 4 differential oracle** (`proof/Oracle.lean`).
-2. **Pure Rust, Single-Binary Simplicity (DHH / Omarchy / Stark Varg / ONCE / My Own Data Center):** `#![forbid(unsafe_code)]`, zero clippy warnings under BeautifulRust strict pedantic lints, single `11 MB` release binary (`dist/statera`), SQLite WAL single-writer first, **Stark Varg Dual-Mode Browser UI** (`STARK OBSIDIAN` + sunlit `STARK CHALK` AAA contrast · Simple 5-Action Owner Mode + Pro/Engineer Mode), `<1 KB` `/t.js` tracking snippet, reproducible rootless multi-stage `Dockerfile`, native **Odoo 19/20 `POST /json/2/<model>/<method>`** API, **16-tool stdio MCP server**, Omarchy BBS door (`statera door`), and native GPU desktop/POS cockpit (`ui/rune/` via `anomalyco/rune`).
+1. **Lean 4 Everywhere (Self-Proving System):** **150 kernel-checked Lean 4 theorems across 19 proof modules (`0 sorryAx`, `0 warnings`)** covering double-entry ledger, inventory, FIFO valuation `SUM(layers) == GL`, monotonic 5-tier lock dates, local unreconcile, straight-line depreciation, subscriptions & collection locks, half-open venue/asset reservations, POS + German BSI TSE, GoHighLevel DSGVO consent/DND + budgeted workflows + portable snapshots, First-Party Attribution Vault + DSGVO-gated `ML-DSA-65` Meta CAPI/Google Offline Conversions + 6-channel inbox DND + Posted-Cash ROAS (`AttributionAndCapi.lean`), Open Banking `camt.053` idempotency + `pain.001` Passkey dual-control + `SEPA GiroCode` + Cedar-compatible RBAC/ABAC policy (`Forbid` overrides `Permit`) + monotonic `WebAuthn` Passkey anti-replay (`BankingAndSecurity.lean`), Hospitality 19%/7% VAT + Gift Voucher `SKR03 1718` deferred-liability conservation + Auto-Sorting/Auto-Renaming `GoBD` Document Vault immutability & path safety (`HospitalityAndDocs.lean`), AgentGate safety (`agent_cannot_self_escalate`), WASM extension isolation, Pons clean-room license firewall, and `/json/2/` read-only bearer scoping — continuously cross-checked against the compiled Rust binary via a live **30-case Lean 4 differential oracle** (`proof/Oracle.lean`).
+2. **Pure Rust, Single-Binary Simplicity (DHH / Omarchy / Stark Varg / ONCE / My Own Data Center):** `#![forbid(unsafe_code)]`, zero clippy warnings under BeautifulRust strict pedantic lints, single static release binary (`dist/statera`), SQLite WAL + `FTS5` full-text search, **Stark Varg Dual-Mode Browser UI** (`STARK OBSIDIAN` + sunlit `STARK CHALK` AAA contrast · Simple Owner Mode + Pro/Engineer Mode), built-in **server-native Auto-Sorting & Auto-Renaming `GoBD` Document Vault** (works 100% standalone on CPU-only servers with optional local RTX GPU Ollama hook), pure-Rust **0%-fee SEPA GiroCode QR SVGs** on every order, `<1 KB` `/t.js` tracking snippet, reproducible rootless multi-stage `Dockerfile`, native **Odoo 19/20 `POST /json/2/<model>/<method>`** API, **21-tool stdio MCP server**, Omarchy BBS door (`statera door`), and native GPU desktop/POS cockpit (`ui/rune/` via `anomalyco/rune`).
 3. **Post-Quantum Native (IWinter Security Baseline):** Mandatory hybrid TLS 1.3 (`X25519MLKEM768` via `rustls` + `aws-lc-rs`), real NIST FIPS 204 `ML-DSA-65` (`fips204`) signed SHA3-256 append-only GoBD audit chains & conversion outbox envelopes, `age1pq1` (`ML-KEM-768 + X25519`) encrypted backups, and `0` Trivy CVEs across all severities (`LOW`–`CRITICAL`) on both `Cargo.lock` and `ui/rune/Cargo.lock`.
 
 ---
@@ -27,28 +27,28 @@
 - [docs/STATERA-DOCTRINE.md](docs/STATERA-DOCTRINE.md) · [docs/ENTERPRISE-PARITY-AND-DHH-SUITE.md](docs/ENTERPRISE-PARITY-AND-DHH-SUITE.md) · [docs/OMARCHY-AND-PLUGIN-ROADMAP.md](docs/OMARCHY-AND-PLUGIN-ROADMAP.md) · [docs/ARCHITECTURE-MAP.md](docs/ARCHITECTURE-MAP.md).
 
 ### Verified Code, Proofs, UI & Packaging
-- `proof/` — **126 kernel-checked Lean 4 theorems across 17 modules (`0 sorryAx`, `0 warnings`) + 23-case executable differential oracle**:
-  - [Ledger.lean](proof/Ledger.lean) (8) · [Inventory.lean](proof/Inventory.lean) (6) · [SecurityPqc.lean](proof/SecurityPqc.lean) (8) · [AgentGate.lean](proof/AgentGate.lean) (6) · [ExtensionSafety.lean](proof/ExtensionSafety.lean) (6) · [BridgeSafety.lean](proof/BridgeSafety.lean) (6) · [Idempotency.lean](proof/Idempotency.lean) (6) · [ApprovalAndUstva.lean](proof/ApprovalAndUstva.lean) (6) · [Commerce.lean](proof/Commerce.lean) (6) · [PosTse.lean](proof/PosTse.lean) (6) · [ReconcileAndLocks.lean](proof/ReconcileAndLocks.lean) (10) · [ValuationAndMrp.lean](proof/ValuationAndMrp.lean) (10) · [SubscriptionsAndRental.lean](proof/SubscriptionsAndRental.lean) (10) · [PonsStaticSafety.lean](proof/PonsStaticSafety.lean) (6) · [GrowthAndWorkflows.lean](proof/GrowthAndWorkflows.lean) (14) · [AttributionAndCapi.lean](proof/AttributionAndCapi.lean) (12) · [Oracle.lean](proof/Oracle.lean) · [check.sh](proof/check.sh).
-- `crates/` — `#![forbid(unsafe_code)]` Rust workspace (`statera-core`, `statera-pqc`, `statera-store`, `statera-cli`), `29/29` unit tests passing, `0` clippy warnings, `0` Trivy CVEs (`LOW`–`CRITICAL`).
+- `proof/` — **150 kernel-checked Lean 4 theorems across 19 modules (`0 sorryAx`, `0 warnings`) + 30-case executable differential oracle**:
+  - [Ledger.lean](proof/Ledger.lean) (8) · [Inventory.lean](proof/Inventory.lean) (6) · [SecurityPqc.lean](proof/SecurityPqc.lean) (8) · [AgentGate.lean](proof/AgentGate.lean) (6) · [ExtensionSafety.lean](proof/ExtensionSafety.lean) (6) · [BridgeSafety.lean](proof/BridgeSafety.lean) (6) · [Idempotency.lean](proof/Idempotency.lean) (6) · [ApprovalAndUstva.lean](proof/ApprovalAndUstva.lean) (6) · [Commerce.lean](proof/Commerce.lean) (6) · [PosTse.lean](proof/PosTse.lean) (6) · [ReconcileAndLocks.lean](proof/ReconcileAndLocks.lean) (10) · [ValuationAndMrp.lean](proof/ValuationAndMrp.lean) (10) · [SubscriptionsAndRental.lean](proof/SubscriptionsAndRental.lean) (10) · [PonsStaticSafety.lean](proof/PonsStaticSafety.lean) (6) · [GrowthAndWorkflows.lean](proof/GrowthAndWorkflows.lean) (14) · [AttributionAndCapi.lean](proof/AttributionAndCapi.lean) (12) · [BankingAndSecurity.lean](proof/BankingAndSecurity.lean) (12) · [HospitalityAndDocs.lean](proof/HospitalityAndDocs.lean) (12) · [Oracle.lean](proof/Oracle.lean) · [check.sh](proof/check.sh).
+- `crates/` — `#![forbid(unsafe_code)]` Rust workspace (`statera-core`, `statera-pqc`, `statera-store`, `statera-cli`), full unit test suite passing, `0` clippy warnings, `0` Trivy CVEs (`LOW`–`CRITICAL`).
 - `ui/rune/` — Standalone native GPU desktop & POS cockpit (`statera-ui`, `#![forbid(unsafe_code)]`, `0` clippy warnings, `0` Trivy CVEs) built on `anomalyco/rune` with live Omarchy `colors.toml` theming.
 - `Dockerfile`, `assets/icon.svg`, `hooks/{pre-backup,post-restore}`, `deploy/modc/statera/` — Reproducible rootless multi-stage container + My Own Data Center & `basecamp/once` packaging.
 
 ## Quick Start (`dist/statera`)
 
 ```bash
-# 1. Verify all 126 Lean 4 theorems (0 sorryAx, 0 warnings)
+# 1. Verify all 150 Lean 4 theorems (0 sorryAx, 0 warnings)
 bash proof/check.sh
 
 # 2. Initialize & start the Stark Varg Dual-Mode Web Cockpit + /json/2/ API + /t.js
 ./dist/statera --db ./company.db init --name "My GmbH" --country DE --preset hospitality
 ./dist/statera --db ./company.db serve --port 8080
 
-# 3. Growth CRM, Snapshots, Order-to-Cash, POS/TSE, FIFO, Reservations & Self-Proof
-./dist/statera --db ./company.db crm snapshot-hospitality
-./dist/statera --db ./company.db crm contact-add --name "Guest" --email g@example.de --consent-whatsapp
-./dist/statera --db ./company.db crm opp-add --contact-id 1 --title "Banquet" --value-minor 400000
-./dist/statera --db ./company.db crm opp-convert --id 1
-./dist/statera --db ./company.db verify --json --lean-oracle proof/Oracle.lean   # 23/23 Rust <-> Lean 4 oracle match
-./dist/statera --db ./company.db mcp                                             # 16 stdio MCP tools
+# 3. Auto-Sort & Auto-Rename a messy document inbox (100% standalone CPU or optional --ollama-url)
+./dist/statera --db ./company.db doc scan-dir --inbox-dir ./inbox --vault-dir ./vault
+./dist/statera --db ./company.db doc search --query "Rechnung"
+
+# 4. Growth CRM, Banking (CAMT.053 / SEPA GiroCode QR / DATEV), POS/TSE & Self-Proof
+./dist/statera --db ./company.db verify --json --lean-oracle proof/Oracle.lean   # 30/30 Rust <-> Lean 4 oracle match
+./dist/statera --db ./company.db mcp                                             # 21 stdio MCP tools
 ./dist/statera --db ./company.db door                                            # Omarchy Server BBS door
 ```

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use statera_core::agent_gate::{
     ActionKind, AgentAction, AgentCapability, Decision, RecordStatus, evaluate_agent_action,
 };
+use statera_core::banking::{Action as PolicyAction, Role as PolicyRole, eval_role_policy};
 use statera_core::connectors::default_dhh_connector_suite;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState, post_move};
 use statera_store::db::StateraDb;
@@ -161,6 +162,55 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "statera_doc_search",
+            "description": "Full-text SQLite FTS5 search across the auto-sorted, auto-renamed, GoBD-locked Document Vault.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "statera_doc_list",
+            "description": "List all auto-renamed documents in the canonical GoBD folder hierarchy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_bank_transactions",
+            "description": "List idempotently imported ISO 20022 camt.053 bank statement transactions and matched invoice references.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_list_vouchers",
+            "description": "List hospitality Gift Vouchers and remaining SKR03 1718 deferred liability balances.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "company_id": { "type": "integer", "default": 1 } }
+            }
+        },
+        {
+            "name": "statera_check_policy",
+            "description": "Evaluate the Lean-proved Cedar-compatible RBAC/ABAC policy (Forbid overrides Permit, Passkey step-up).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["role", "action"],
+                "properties": {
+                    "role": { "type": "string" },
+                    "action": { "type": "string" },
+                    "passkey_verified": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
             "name": "statera_post_move",
             "description": "Simulate or commit a double-entry journal move, strictly bounded by AgentGate.lean (company scope, spend ceiling, human co-sign, idempotency_key).",
             "inputSchema": {
@@ -211,9 +261,10 @@ fn handle_tool_call(
                     "Commerce.lean", "PosTse.lean",
                     "ReconcileAndLocks.lean", "ValuationAndMrp.lean",
                     "SubscriptionsAndRental.lean", "PonsStaticSafety.lean",
-                    "GrowthAndWorkflows.lean", "AttributionAndCapi.lean"
+                    "GrowthAndWorkflows.lean", "AttributionAndCapi.lean",
+                    "BankingAndSecurity.lean", "HospitalityAndDocs.lean"
                 ],
-                "lean_theorems": 126,
+                "lean_theorems": 150,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -336,6 +387,65 @@ fn handle_tool_call(
                 Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
                 Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
             }
+        }
+        "statera_doc_search" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.search_doc_vault(cid, q) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_doc_list" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_doc_vault(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_bank_transactions" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_bank_transactions(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_list_vouchers" => {
+            let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+            if !cap.allowed_companies.contains(&cid) {
+                return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: deny_company" }] });
+            }
+            match db.list_gift_vouchers(cid) {
+                Ok(rows) => json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rows).unwrap_or_default() }] }),
+                Err(e) => json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+            }
+        }
+        "statera_check_policy" => {
+            let role = args
+                .get("role")
+                .and_then(Value::as_str)
+                .and_then(PolicyRole::parse)
+                .unwrap_or(PolicyRole::WaiterPos);
+            let act = args
+                .get("action")
+                .and_then(Value::as_str)
+                .and_then(PolicyAction::parse)
+                .unwrap_or(PolicyAction::ReadLedger);
+            let pv = args
+                .get("passkey_verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let dec = eval_role_policy(role, act, pv);
+            json!({ "content": [{ "type": "text", "text": json!({ "role": role, "action": act, "passkey_verified": pv, "decision": dec }).to_string() }] })
         }
         "statera_list_workflows" => {
             let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
