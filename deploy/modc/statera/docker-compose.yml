@@ -1,6 +1,6 @@
 services:
   web:
-    image: ghcr.io/hemangkumawat/statera:0.1.2
+    image: ghcr.io/hemangkumawat/statera:0.1.2@sha256:bb9d7fe22d399dc0e5ffb1e78a0c874e51b69a458f335491d340f07a7a35f07d
     restart: unless-stopped
     environment:
       TZ: ${TZ}
