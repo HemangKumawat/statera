@@ -6,6 +6,7 @@ mod mcp;
 mod s7_web;
 mod s8_web;
 mod ui_actions;
+mod v2_api;
 mod web;
 
 use std::fs;
@@ -232,6 +233,8 @@ enum Commands {
     },
     /// Render the Omarchy Server BBS terminal door (reads colors.toml; ASCII fallback on TERM=linux)
     Door,
+    /// Seed a realistic, zero-PII 4-venue hospitality demo workspace across all 12 v2 apps
+    SeedDemo,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1835,6 +1838,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Door => {
             println!("{}", door::render_bbs_door(&cli.db)?);
+        }
+        Commands::SeedDemo => {
+            let mut db = StateraDb::open(&cli.db)?;
+            let vault_dir = cli
+                .db
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                .join("vault");
+            let summary = db.seed_hospitality_demo(&vault_dir)?;
+            println!("{summary}");
         }
         Commands::Doc { action } => {
             let mut db = StateraDb::open(&cli.db)?;

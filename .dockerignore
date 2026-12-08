@@ -1,0 +1,10 @@
+.git
+target
+dist
+ui/app/node_modules
+ui/rune/target
+proof
+docs
+*.db
+*.db-shm
+*.db-wal

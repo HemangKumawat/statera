@@ -1,6 +1,9 @@
 # Build artifacts & local release binaries (rebuilt reproducibly on ROG)
 /target/
 /ui/rune/target/
+/ui/app/node_modules/
+/ui/app/dist/
+*.tsbuildinfo
 /dist/
 
 # Runtime databases, backups, keys & local secrets

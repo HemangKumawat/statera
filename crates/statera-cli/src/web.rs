@@ -1137,9 +1137,11 @@ pub(crate) async fn run_server(
         db_path: Arc::new(db_path),
         webhook_secret: Arc::new(webhook_secret),
     };
-    let app = Router::new()
-        .route("/", get(dashboard_html))
-        .route("/t.js", get(crate::s7_web::tracking_js))
+    let app = crate::v2_api::attach_v2_routes(
+        Router::new()
+            .route("/", get(crate::v2_api::serve_spa_index))
+            .route("/legacy", get(dashboard_html))
+            .route("/t.js", get(crate::s7_web::tracking_js))
         .route("/t/collect", post(crate::s7_web::tracking_collect))
         .route("/r/{slug}", get(crate::s7_web::trigger_link_redirect))
         .route("/webhooks/meta/lead", post(crate::s7_web::webhook_meta_lead))
@@ -1190,8 +1192,9 @@ pub(crate) async fn run_server(
         .route("/json/1/stock.quant", get(odoo_json1_stock_quant))
         .route("/json/1/product.product", get(odoo_json1_products))
         .route("/json/1/sale.order", get(odoo_json1_orders))
-        .route("/json/1/pos.session", get(odoo_json1_pos_sessions))
-        .with_state(state);
+        .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+    )
+    .with_state(state);
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

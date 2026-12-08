@@ -1,12 +1,21 @@
-# Reproducible, digest-pinned multi-stage build for Statera (My Own Data Center & ONCE compatible).
-# Multi-arch (linux/amd64 + linux/arm64) Alpine 3.25.0 musl image with age v1.4.0 (age1pq1 ML-KEM-768+X25519),
-# non-root UID/GID 1000:1000, zero CVEs (Trivy UNKNOWN..CRITICAL = 0).
+# Reproducible multi-stage build for Statera v2 (My Own Data Center & ONCE compatible).
+# Stage 1: Build embedded React/TypeScript Stark Varg multi-app UI (0 Node runtime in final image).
+# Stage 2: Build single static Rust binary embedding ui/app/dist via build.rs.
+# Stage 3: Hardened non-root Alpine 3.25.0 runtime with age v1.4.0 (age1pq1), zero CVEs.
+
+FROM node:22-alpine AS ui-builder
+WORKDIR /ui
+COPY ui/app/package.json ui/app/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY ui/app ./
+RUN npm run build
 
 FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
 RUN apk add --no-cache build-base cmake clang perl linux-headers
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY --from=ui-builder /ui/dist ./ui/app/dist
 RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --bin statera
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
@@ -15,7 +24,7 @@ LABEL org.opencontainers.image.title="Statera" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.1.2"
+      org.opencontainers.image.version="0.2.0"
 RUN apk add --no-cache \
       age=1.4.0-r0 \
       ca-certificates=20261020-r0 \

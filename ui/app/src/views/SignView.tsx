@@ -1,0 +1,193 @@
+import { useState } from 'react';
+import { CheckCircle2, Copy, ExternalLink, FileSignature, Plus, ShieldCheck } from 'lucide-react';
+import type { BootstrapPayload } from '../types';
+import { fmtDateTime, postJson } from '../api';
+
+interface Props {
+  data: BootstrapPayload;
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function SignView({ data, onRefresh, onNotify }: Props) {
+  const [showNew, setShowNew] = useState(false);
+  const [templateId, setTemplateId] = useState<number>(data.sign_templates[0]?.id ?? 1);
+  const [title, setTitle] = useState('');
+  const [signerName, setSignerName] = useState(data.contacts[0]?.name ?? '');
+  const [signerEmail, setSignerEmail] = useState(data.contacts[0]?.email_lower ?? '');
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/v2/sign/requests', {
+        template_id: templateId,
+        title: title.trim(),
+        signer_name: signerName.trim(),
+        signer_email: signerEmail.trim(),
+      });
+      setShowNew(false);
+      setTitle('');
+      onNotify('Live E-Sign link created — guest can sign right away');
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Templates Row */}
+      <div className="card card-pad">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div>
+            <h3 className="card-title">German E-Signature Templates (Odoo Sign Parity + ML-DSA-65 Seal)</h3>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+              External signers open the live signing URL directly — signed contracts auto-archive into GoBD folder <span className="mono">05_Vertraege_Miete</span>.
+            </div>
+          </div>
+          <button className="btn btn-primary" onClick={() => setShowNew(true)}>
+            <Plus size={15} /> Send Contract
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 12 }}>
+          {data.sign_templates.map((t) => (
+            <div
+              key={t.id}
+              style={{
+                padding: 14,
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div>
+                <span className="badge badge-info">{t.category}</span>
+                <div style={{ fontWeight: 700, fontSize: 14, marginTop: 8 }}>{t.title}</div>
+              </div>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setTemplateId(t.id);
+                  setTitle(`${t.title} — `);
+                  setShowNew(true);
+                }}
+              >
+                <FileSignature size={13} /> Use Template
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Signature Requests */}
+      <div className="card">
+        <div className="card-head">
+          <h3 className="card-title">Signature Requests ({data.sign_requests.length})</h3>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Agreement</th>
+                <th>Signer</th>
+                <th>Status</th>
+                <th>Cryptographic Seal</th>
+                <th>Live Signing Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.sign_requests.map((req) => {
+                const link = `${window.location.origin}/sign/${req.token}`;
+                return (
+                  <tr key={req.id}>
+                    <td style={{ fontWeight: 700 }}>{req.title}</td>
+                    <td>
+                      <div>{req.signer_name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{req.signer_email}</div>
+                    </td>
+                    <td>
+                      {req.status === 'signed' ? (
+                        <span className="badge badge-ok">
+                          <CheckCircle2 size={11} /> Signed {req.signed_at ? fmtDateTime(req.signed_at) : ''}
+                        </span>
+                      ) : (
+                        <span className="badge badge-warn">Awaiting Signature</span>
+                      )}
+                    </td>
+                    <td>
+                      {req.audit_hash_hex ? (
+                        <span className="badge badge-ok mono" style={{ fontSize: 11 }}>
+                          <ShieldCheck size={11} /> {req.audit_hash_hex.slice(0, 12)}… · Vault #{req.vault_doc_id}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Pending seal</span>
+                      )}
+                    </td>
+                    <td style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(link);
+                          onNotify('Signing link copied to clipboard');
+                        }}
+                      >
+                        <Copy size={12} /> Copy
+                      </button>
+                      <a className="btn btn-sm btn-primary" href={`/sign/${req.token}`} target="_blank" rel="noreferrer">
+                        <ExternalLink size={12} /> {req.status === 'signed' ? 'View Signed' : 'Open Sign Page'}
+                      </a>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {showNew && (
+        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h3 className="card-title">Send Document for E-Signature</h3>
+              <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
+            </div>
+            <form onSubmit={handleCreate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label className="field-label">Template</label>
+                <select className="select" value={templateId} onChange={(e) => setTemplateId(Number(e.target.value))}>
+                  {data.sign_templates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.title}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="field-label">Document title</label>
+                <input className="input" required placeholder="e.g. Bankettvertrag Hochzeit Becker" value={title} onChange={(e) => setTitle(e.target.value)} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div>
+                  <label className="field-label">Signer name</label>
+                  <input className="input" required value={signerName} onChange={(e) => setSignerName(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label">Signer email</label>
+                  <input className="input" type="email" required value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setShowNew(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Generate Signing Link</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
