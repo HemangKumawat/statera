@@ -2,7 +2,7 @@ manifestVersion: 1
 id: statera
 name: "Statera"
 tagline: "Formally verified Rust ERP & Growth CRM (Odoo + GoHighLevel, Omarchy native)"
-icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.svg
+icon: https://raw.githubusercontent.com/HemangKumawat/statera/v0.1.0/assets/icon.png
 category: finance
 version: "0.1.0"
 port: 8432

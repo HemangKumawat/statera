@@ -33,7 +33,22 @@
 - `ui/rune/` — Standalone native GPU desktop & POS cockpit (`statera-ui`, `#![forbid(unsafe_code)]`, `0` clippy warnings, `0` Trivy CVEs) built on `anomalyco/rune` with live Omarchy `colors.toml` theming.
 - `Dockerfile`, `assets/icon.svg`, `hooks/{pre-backup,post-restore}`, `deploy/modc/statera/` — Reproducible rootless multi-stage container + My Own Data Center & `basecamp/once` packaging.
 
-## Quick Start (`dist/statera`)
+## Quick Start
+
+### Option A: Single Container (`Podman` / `Docker` / `My Own Data Center` / `ONCE`)
+```bash
+# Multi-arch (linux/amd64 + linux/arm64), ~61 MB Alpine 3.25 image, non-root 1000:1000, age v1.4.0 (age1pq1), 0 CVEs
+podman run -d --name statera \
+  -p 8432:8080 \
+  -v statera-data:/storage \
+  -e STATERA_COMPANY="My Company GmbH" \
+  -e STATERA_COUNTRY="DE" \
+  ghcr.io/hemangkumawat/statera:0.1.0
+# Open http://localhost:8432  (Stark Varg Obsidian & Chalk · Simple Owner Mode + Pro/Engineer Mode)
+```
+On **My Own Data Center (Omarchy Server)**: open **App Store › Stores**, enable **Modc** (or **Add by link** to the Statera PR), and install **Statera** with one click.
+
+### Option B: Native Binary (`dist/statera`)
 
 ```bash
 # 1. Verify all 150 Lean 4 theorems (0 sorryAx, 0 warnings)
