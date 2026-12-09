@@ -24,6 +24,7 @@ pub mod reconcile;
 pub mod security;
 pub mod transports;
 pub mod valuation;
+pub mod wasm_ext;
 
 pub type CompanyId = u64;
 pub type AccountId = u64;

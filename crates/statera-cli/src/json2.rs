@@ -38,7 +38,10 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn is_mutating_method(method: &str) -> bool {
-    !matches!(method, "search" | "search_read" | "read" | "context_get")
+    !matches!(
+        method,
+        "search" | "search_read" | "read" | "read_group" | "context_get"
+    )
 }
 
 /// `GET /web/version` — Odoo 19/20 version discovery route returning Statera's version vector.
@@ -111,48 +114,6 @@ pub async fn json2_dispatch(
             })),
         )
             .into_response(),
-        ("product.product", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_products(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
-            }
-        }
-        ("product.product", "search") => match st.pool.read(|db| db.list_products(company_id)) {
-            Ok(rows) => {
-                let ids: Vec<u64> = rows.into_iter().map(|r| r.id).collect();
-                (StatusCode::OK, Json(json!(ids))).into_response()
-            }
-            Err(e) => json2_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "statera.store.Error",
-                &e.to_string(),
-            ),
-        },
-        ("sale.order", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_sales_orders(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
-            }
-        }
-        ("sale.order", "search") => match st.pool.read(|db| db.list_sales_orders(company_id)) {
-            Ok(rows) => {
-                let ids: Vec<u64> = rows.into_iter().map(|r| r.id).collect();
-                (StatusCode::OK, Json(json!(ids))).into_response()
-            }
-            Err(e) => json2_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "statera.store.Error",
-                &e.to_string(),
-            ),
-        },
         ("sale.order", "action_confirm") => {
             let Some(ids) = body.get("ids").and_then(Value::as_array) else {
                 return json2_error(
@@ -180,9 +141,31 @@ pub async fn json2_dispatch(
                 }
             }
         }
-        ("account.move", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_journal_moves(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
+        (m, "search" | "search_read" | "read" | "read_group") => {
+            match st.pool.read(|db| crate::json2_ops::load_model_records(db, company_id, m)) {
+                Ok(Some(rows)) => match method.as_str() {
+                    "read_group" => {
+                        let grouped = crate::json2_ops::execute_read_group(rows, &body);
+                        (StatusCode::OK, Json(json!(grouped))).into_response()
+                    }
+                    "search" => {
+                        let filtered = crate::json2_ops::filter_and_project_records(rows, &body);
+                        let ids: Vec<u64> = filtered
+                            .iter()
+                            .filter_map(|v| v.get("id").and_then(Value::as_u64))
+                            .collect();
+                        (StatusCode::OK, Json(json!(ids))).into_response()
+                    }
+                    _ => {
+                        let filtered = crate::json2_ops::filter_and_project_records(rows, &body);
+                        (StatusCode::OK, Json(json!(filtered))).into_response()
+                    }
+                },
+                Ok(None) => json2_error(
+                    StatusCode::NOT_FOUND,
+                    "statera.api.ModelNotFound",
+                    &format!("unsupported /json/2/ model: {model}"),
+                ),
                 Err(e) => json2_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "statera.store.Error",
@@ -190,54 +173,23 @@ pub async fn json2_dispatch(
                 ),
             }
         }
-        ("pos.session", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_pos_sessions(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
+        (m, "create" | "write" | "unlink") => {
+            match st
+                .pool
+                .write(|db| crate::json2_ops::execute_json2_mutation(db, company_id, m, &method, &body))
+            {
+                Ok(Some(val)) => (StatusCode::OK, Json(val)).into_response(),
+                Ok(None) => json2_error(
+                    StatusCode::NOT_FOUND,
+                    "statera.api.MethodNotFound",
+                    &format!("unsupported /json/2/ mutation: {model}/{method}"),
                 ),
-            }
-        }
-        ("subscription.contract", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_subscriptions(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
-            }
-        }
-        ("rental.reservation", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_reservations(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
-            }
-        }
-        ("crm.contact", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_crm_contacts(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
-            }
-        }
-        ("crm.opportunity", "search_read" | "read") => {
-            match st.pool.read(|db| db.list_crm_opportunities(company_id)) {
-                Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
-                Err(e) => json2_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "statera.store.Error",
-                    &e.to_string(),
-                ),
+                Err(StoreError::Forbidden(msg)) => {
+                    json2_error(StatusCode::FORBIDDEN, "statera.auth.Forbidden", &msg)
+                }
+                Err(e) => {
+                    json2_error(StatusCode::BAD_REQUEST, "statera.store.Error", &e.to_string())
+                }
             }
         }
         _ => json2_error(

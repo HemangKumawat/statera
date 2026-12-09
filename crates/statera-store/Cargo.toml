@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+wasm = ["dep:wasmi"]
+postgres = ["dep:tokio-postgres", "dep:tokio"]
+
 [dependencies]
 statera-core = { path = "../statera-core" }
 statera-pqc = { path = "../statera-pqc" }
@@ -23,3 +28,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 zip.workspace = true
+wasmi = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }

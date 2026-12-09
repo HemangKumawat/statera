@@ -12,6 +12,8 @@ use statera_core::ghl_parity::{
     evaluate_hard_delete,
 };
 
+use statera_core::wasm_ext::{WasmHostCap, WasmPluginManifest, evaluate_wasm_plugin};
+
 pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
     vec![
         (
@@ -166,6 +168,46 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
         (
             "bank_feed|1|0|5000".to_owned(),
             evaluate_bank_line_admit(BankLineStatus::Booked, false, 5_000).as_str().to_owned(),
+        ),
+        (
+            "wasm_cap|ledger|read|0|1|10000".to_owned(),
+            evaluate_wasm_plugin(&WasmPluginManifest {
+                plugin_id: "p1".to_owned(), namespace_prefix: "ledger".to_owned(),
+                caps: vec![WasmHostCap::ReadModelScoped], drops_non_empty_column: false,
+                signed_ml_dsa_65: true, fuel_limit: 10_000,
+            }).as_str().to_owned(),
+        ),
+        (
+            "wasm_cap|x_ext|raw_sql|0|1|10000".to_owned(),
+            evaluate_wasm_plugin(&WasmPluginManifest {
+                plugin_id: "p1".to_owned(), namespace_prefix: "x_ext".to_owned(),
+                caps: vec![WasmHostCap::RawSql], drops_non_empty_column: false,
+                signed_ml_dsa_65: true, fuel_limit: 10_000,
+            }).as_str().to_owned(),
+        ),
+        (
+            "wasm_cap|x_ext|fs|0|1|10000".to_owned(),
+            evaluate_wasm_plugin(&WasmPluginManifest {
+                plugin_id: "p1".to_owned(), namespace_prefix: "x_ext".to_owned(),
+                caps: vec![WasmHostCap::FilesystemIo], drops_non_empty_column: false,
+                signed_ml_dsa_65: true, fuel_limit: 10_000,
+            }).as_str().to_owned(),
+        ),
+        (
+            "wasm_cap|x_ext|read|1|1|10000".to_owned(),
+            evaluate_wasm_plugin(&WasmPluginManifest {
+                plugin_id: "p1".to_owned(), namespace_prefix: "x_ext".to_owned(),
+                caps: vec![WasmHostCap::ReadModelScoped], drops_non_empty_column: true,
+                signed_ml_dsa_65: true, fuel_limit: 10_000,
+            }).as_str().to_owned(),
+        ),
+        (
+            "wasm_cap|x_ext|write_custom|0|1|10000".to_owned(),
+            evaluate_wasm_plugin(&WasmPluginManifest {
+                plugin_id: "p1".to_owned(), namespace_prefix: "x_ext".to_owned(),
+                caps: vec![WasmHostCap::WriteCustomField], drops_non_empty_column: false,
+                signed_ml_dsa_65: true, fuel_limit: 10_000,
+            }).as_str().to_owned(),
         ),
     ]
 }

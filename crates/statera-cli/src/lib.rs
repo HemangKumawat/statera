@@ -8,6 +8,7 @@ pub mod enterprise_api;
 pub mod fiscal_api;
 pub mod growth_v4_api;
 pub mod json2;
+pub mod json2_ops;
 pub mod mcp;
 pub mod ops_api;
 pub mod s7_web;

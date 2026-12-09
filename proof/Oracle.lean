@@ -26,6 +26,7 @@ import SecurityPqc
 import SubscriptionsAndRental
 import TransportsAndPayments
 import ValuationAndMrp
+import WasmCapabilityConfinement
 
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
@@ -502,6 +503,26 @@ def checkBankFeed (isBooked seen : Bool) (amt : Nat) : String :=
   | .duplicateNoop => "duplicate_noop"
   | .rejectedZeroAmount => "rejected_zero_amount"
 
+def checkWasmCap (ns capStr : String) (dropCol signed : Bool) (fuel : Nat) : String :=
+  let cap : Statera.WasmCapabilityConfinement.WasmHostCap := match capStr with
+    | "raw_sql" => .rawSql
+    | "fs" => .filesystemIo
+    | "socket" => .rawSocket
+    | "pqc_downgrade" => .pqcDowngrade
+    | "write_custom" => .writeCustomField
+    | _ => .readModelScoped
+  let m : Statera.WasmCapabilityConfinement.WasmPluginManifest := {
+    pluginId := "p1", namespacePrefix := ns, caps := [cap],
+    dropsNonEmptyColumn := dropCol, signedMlDsa65 := signed, fuelLimit := fuel
+  }
+  match Statera.WasmCapabilityConfinement.evaluateWasmPlugin m with
+  | .admitted => "admitted"
+  | .denyUnsigned => "deny_unsigned"
+  | .denyZeroFuel => "deny_zero_fuel"
+  | .denyProtectedNamespace => "deny_protected_namespace"
+  | .denyForbiddenCapability => "deny_forbidden_capability"
+  | .denyDestructiveColumnDrop => "deny_destructive_column_drop"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -578,6 +599,8 @@ def evalLine (line : String) : String :=
       checkBegIv (age.toNat?.getD 0) (parseBool iv)
   | ["bank_feed", bk, sn, amt] =>
       checkBankFeed (parseBool bk) (parseBool sn) (amt.toNat?.getD 0)
+  | ["wasm_cap", ns, cap, drp, sig, fl] =>
+      checkWasmCap ns cap (parseBool drp) (parseBool sig) (fl.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

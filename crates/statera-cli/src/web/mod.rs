@@ -161,7 +161,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 205,
+        "lean_theorems": 210,
         "verification": rep,
     }))
     .into_response()
