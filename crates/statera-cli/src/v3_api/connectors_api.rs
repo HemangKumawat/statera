@@ -22,7 +22,7 @@ use crate::v3_api::ai_runner::run_byo_ai_draft;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
-const DEFAULT_GITHUB_REPO: &str = "Hemang-Kumawat/Statera";
+const DEFAULT_GITHUB_REPO: &str = "HemangKumawat/statera";
 
 fn valid_repo(repo: &str) -> bool {
     let parts: Vec<&str> = repo.split('/').collect();
@@ -67,7 +67,7 @@ async fn fetch_service_from_github(
     let mut sig_verified = false;
     let sig_url = format!("{url}.sig");
     let pub_url = format!(
-        "https://raw.githubusercontent.com/{repo}/main/cartridges/services/release-pubkey.ml-dsa-65.hex"
+        "https://raw.githubusercontent.com/{repo}/main/cartridges/release-pubkey.ml-dsa-65.hex"
     );
     if let (Ok(sr), Ok(pr)) = (client.get(&sig_url).send().await, client.get(&pub_url).send().await)
         && sr.status().is_success()

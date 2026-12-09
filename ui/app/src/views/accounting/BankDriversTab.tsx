@@ -32,7 +32,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
   const [userId, setUserId] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [preferGithub, setPreferGithub] = useState(true);
-  const [githubRepo, setGithubRepo] = useState('Hemang-Kumawat/Statera');
+  const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
   const [detected, setDetected] = useState<IbanDetectResult | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 

@@ -26,7 +26,7 @@ use statera_pqc::verify_detached;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
-const DEFAULT_GITHUB_REPO: &str = "Hemang-Kumawat/Statera";
+const DEFAULT_GITHUB_REPO: &str = "HemangKumawat/statera";
 
 fn valid_github_repo(repo: &str) -> bool {
     let parts: Vec<&str> = repo.split('/').collect();
@@ -85,7 +85,7 @@ async fn fetch_bank_driver_from_github(
     // Check optional ML-DSA-65 signature alongside the GitHub manifest
     let sig_url = format!("{url}.sig");
     let pub_url = format!(
-        "https://raw.githubusercontent.com/{repo}/{branch}/cartridges/banks/release-pubkey.ml-dsa-65.hex"
+        "https://raw.githubusercontent.com/{repo}/{branch}/cartridges/release-pubkey.ml-dsa-65.hex"
     );
     let mut sig_verified = false;
     if let (Ok(sr), Ok(pr)) = (client.get(&sig_url).send().await, client.get(&pub_url).send().await)

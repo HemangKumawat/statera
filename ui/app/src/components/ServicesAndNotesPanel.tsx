@@ -13,7 +13,7 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
   const services = data.service_connectors ?? [];
   const notes = data.agent_notes ?? [];
 
-  const [githubRepo, setGithubRepo] = useState('Hemang-Kumawat/Statera');
+  const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
   const [preferGithub, setPreferGithub] = useState(true);
   const [selectedSvc, setSelectedSvc] = useState<ServiceConnectorStatusRow | null>(null);
   const [secretInput, setSecretInput] = useState('');
