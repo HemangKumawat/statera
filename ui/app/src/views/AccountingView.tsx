@@ -17,6 +17,7 @@ import { BankReconcileTab } from './accounting/BankReconcileTab';
 import { BankDriversTab } from './accounting/BankDriversTab';
 import { InvoicesBillsTab } from './accounting/InvoicesBillsTab';
 import { AssetsReportsTab } from './accounting/AssetsReportsTab';
+import { TaxFilingTab } from './accounting/TaxFilingTab';
 
 interface Props {
   data: BootstrapPayload;
@@ -33,7 +34,7 @@ interface DraftLine {
 }
 
 export function AccountingView({ data, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'reconcile' | 'drivers' | 'invoices' | 'bills' | 'assets' | 'reports' | 'ledger'>('reconcile');
+  const [tab, setTab] = useState<'reconcile' | 'drivers' | 'tax' | 'invoices' | 'bills' | 'assets' | 'reports' | 'ledger'>('reconcile');
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [showNewBill, setShowNewBill] = useState(false);
   const [showCamtModal, setShowCamtModal] = useState(false);
@@ -159,6 +160,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           <button className={`tab-btn ${tab === 'reports' ? 'active' : ''}`} onClick={() => setTab('reports')}>
             <TrendingUp size={14} /> BWA / UStVA
           </button>
+          <button className={`tab-btn ${tab === 'tax' ? 'active' : ''}`} onClick={() => setTab('tax')}>
+            <Landmark size={14} /> Tax Filing &amp; ELSTER
+          </button>
           <button className={`tab-btn ${tab === 'ledger' ? 'active' : ''}`} onClick={() => setTab('ledger')}>
             <BookOpen size={14} /> Journal ({data.journal_moves.length})
           </button>
@@ -191,6 +195,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
         )}
         {tab === 'drivers' && (
           <BankDriversTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
+        )}
+        {tab === 'tax' && (
+          <TaxFilingTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
         {(tab === 'invoices' || tab === 'bills') && (
           <InvoicesBillsTab

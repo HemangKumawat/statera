@@ -177,7 +177,7 @@ pub async fn api_v2_bootstrap(
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
         body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
-        body.insert("lean_theorems".to_owned(), json!(210));
+        body.insert("lean_theorems".to_owned(), json!(220));
         body.insert("event_seq".to_owned(), json!(seq));
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(sess_clone));

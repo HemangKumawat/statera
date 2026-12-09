@@ -35,7 +35,7 @@ export function LoginGate({ onSignedIn }: Props) {
           <div>
             <div style={{ fontWeight: 700, fontSize: 16 }}>Statera ERP & Growth CRM</div>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              Argon2id + WebAuthn · ML-DSA-65 · 210 Lean 4 Theorems
+              Argon2id + WebAuthn · ML-DSA-65 · 220 Lean 4 Theorems
             </div>
           </div>
         </div>

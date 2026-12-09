@@ -11,6 +11,8 @@ pub mod datev_gobd_elster;
 pub mod pades;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
+pub mod tax_exports;
+pub mod tax_suite;
 pub mod xrechnung;
 #[cfg(test)]
 mod tests;

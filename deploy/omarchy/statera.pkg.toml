@@ -24,5 +24,5 @@ unsafe_code = false
 tls_kem = "X25519MLKEM768"
 audit_sig = "ML-DSA-65"
 backup_cipher = "age1pq1"
-lean_modules = 30
-lean_theorems = 210
+lean_modules = 31
+lean_theorems = 220

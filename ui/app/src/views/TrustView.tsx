@@ -15,6 +15,7 @@ interface Props {
 }
 
 const LEAN_MODULES = [
+  { name: 'GermanTaxFiling.lean (ELSTER · GewSt · KSt · Deductions)', theorems: 10, scope: 'UStVA § 13b VAT neutrality, Bewirtung 70/30 conservation, GWG €800, Geschenk €50 Freigrenze, Kleinunternehmer 2025 €25k/€100k, GewSt/KSt bounds & 2-step ELSTER submit gate' },
   { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 32, scope: 'ConsolidationControlGate (HGB § 290/311), CashBasisVatConservation, FxRevaluationBalance, AvcoFifoGlEquality, ArbzgMilogCompliance, MinijobCrossEntityAlert' },
   { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 16, scope: 'MultiTenantSnapshotIsolation, BegIvDsgvoShredding (6-mo purge), FintsEbicsIdempotency' },
   { name: 'WasmCapabilityConfinement.lean', theorems: 6, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },

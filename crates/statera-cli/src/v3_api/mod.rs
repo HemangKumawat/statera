@@ -14,6 +14,7 @@ pub mod ops_daily_api;
 pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
+pub mod tax_api;
 pub mod team_admin;
 
 use std::convert::Infallible;
@@ -461,4 +462,13 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/ontology/rules/{id}/quarantine",
             post(connectors_api::api_v3_quarantine_learned_rule),
         )
+        .route("/api/v3/tax/cockpit", get(tax_api::api_v3_tax_cockpit))
+        .route("/api/v3/tax/deduction-check", post(tax_api::api_v3_tax_deduction_check))
+        .route("/api/v3/tax/export/euer.xml", get(tax_api::api_v3_tax_export_euer_xml))
+        .route("/api/v3/tax/export/ebilanz.xbrl.xml", get(tax_api::api_v3_tax_export_ebilanz_xbrl))
+        .route("/api/v3/tax/export/susa.csv", get(tax_api::api_v3_tax_export_susa_csv))
+        .route("/api/v3/tax/deadlines.ics", get(tax_api::api_v3_tax_deadlines_ics))
+        .route("/api/v3/tax/filings/prepare", post(tax_api::api_v3_tax_prepare_filing))
+        .route("/api/v3/tax/filings/{id}/submit", post(tax_api::api_v3_tax_submit_filing))
+        .route("/api/v3/tax/filings/{id}/xml", get(tax_api::api_v3_tax_download_filing_xml))
 }

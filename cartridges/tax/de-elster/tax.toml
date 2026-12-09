@@ -1,0 +1,9 @@
+# Statera Swappable Country Tax Pack — Germany (ELSTER / ERiC / HGB / GoBD)
+slug = "de-elster"
+country = "DE"
+name = "Germany Statutory Tax Filing & Autopilot (ELSTER / ERiC / DATEV / HGB)"
+version = "1.0.0"
+charts = ["de_skr03", "de_skr04"]
+filings = ["ustva", "zm", "oss", "euer", "ebilanz_xbrl", "gewst", "kst", "kasse_146a"]
+eric_sdk_oss_reference = "quambene/eric-rs (Apache-2.0)"
+notes = "Clean-room MIT/Apache-2.0 German tax pack backed by 10 kernel-checked Lean 4 theorems (proof/GermanTaxFiling.lean). Supports direct ERiC sidecar validation/transmission or 1-click Mein ELSTER XML upload."

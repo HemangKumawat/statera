@@ -177,4 +177,20 @@ CREATE TABLE IF NOT EXISTS tenant_learned_rules (
     created_by TEXT NOT NULL DEFAULT 'owner',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS tax_filings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    filing_kind TEXT NOT NULL,
+    period_label TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'awaiting_confirm',
+    tax_due_minor INTEGER NOT NULL DEFAULT 0,
+    xml_payload TEXT NOT NULL,
+    xml_sha3_hex TEXT NOT NULL,
+    transfer_ticket TEXT NOT NULL DEFAULT '',
+    eric_mode TEXT NOT NULL DEFAULT 'mein_elster_xml',
+    prepared_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL,
+    submitted_at TEXT NOT NULL DEFAULT ''
+);
 ";

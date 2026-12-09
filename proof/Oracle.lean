@@ -12,6 +12,7 @@ import ConsolidationControlGate
 import ExtensionSafety
 import FintsEbicsIdempotency
 import FxRevaluationBalance
+import GermanTaxFiling
 import GrowthAndWorkflows
 import HospitalityAndDocs
 import Idempotency
@@ -31,7 +32,7 @@ import WasmCapabilityConfinement
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
 
-Directly imports all 18 kernel-checked proof modules (zero hand-copied mirror
+Directly imports all 30 kernel-checked proof modules (zero hand-copied mirror
 predicates; any drift between proved theorems and the differential oracle is a
 compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/

@@ -253,3 +253,34 @@ fn skr04_personenkonto_organschaft_gobd_zip_and_elster() {
     assert!(z.by_name("index.xml").is_ok());
     assert!(z.by_name("Verfahrensdokumentation.md").is_ok());
 }
+
+#[test]
+fn tax_cockpit_bwa_susa_euer_ebilanz_and_two_step_filing_work() {
+    use crate::german::tax_suite::{
+        render_elster_euer_xml, render_hgb_ebilanz_xbrl, render_susa_csv,
+    };
+    let mut db = StateraDb::open_in_memory().expect("db");
+    db.init_company("TaxSuite GmbH", "DE", "skr03", "DE123456789").expect("init");
+    let snap = db.compute_tax_cockpit(1, 410, true).expect("cockpit");
+    assert_eq!(snap.hebesatz_pct, 410);
+    assert!(snap.dauerfrist);
+    assert!(!snap.bwa_lines.is_empty());
+    assert!(!snap.deadlines.is_empty());
+
+    let euer_xml = render_elster_euer_xml(&snap, 2026);
+    assert!(euer_xml.contains("<DatenArt>EUER</DatenArt>"));
+    let xbrl = render_hgb_ebilanz_xbrl(&snap, 2026);
+    assert!(xbrl.contains("de-gaap-ci:bs.ass"));
+    let csv = render_susa_csv(&snap.susa_rows);
+    assert!(csv.starts_with("Konto;Bezeichnung;"));
+
+    let staged = db
+        .stage_tax_filing(1, "ustva", "2026-12", snap.ustva_zahllast_minor, &euer_xml, "owner@statera.demo")
+        .expect("stage");
+    assert_eq!(staged.status, "awaiting_confirm");
+    let sub = db
+        .mark_tax_filing_submitted(1, staged.id, "mein_elster_xml_sealed", "ELSTER-TEST-1")
+        .expect("submit");
+    assert_eq!(sub.status, "submitted");
+    assert!(db.verify_all().expect("verify").ok);
+}

@@ -12,6 +12,7 @@ pub mod connectors;
 pub mod docvault;
 pub mod enterprise_math;
 pub mod extensions;
+pub mod german_tax;
 pub mod ghl_parity;
 pub mod growth;
 pub mod hospitality;
