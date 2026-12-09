@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Statera — Transparent 1-Command Installer for Omarchy / Arch / Ubuntu Linux
+# Builds the embedded UI + single Rust binary (if not prebuilt), initializes a
+# local data directory under ~/.local/share/statera, installs a systemd --user
+# service listening on 127.0.0.1:8432, and runs `statera doctor` to prove health.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+BIN_DIR="${HOME}/.local/bin"
+DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/statera"
+DB_PATH="${DATA_DIR}/statera.sqlite"
+PORT="${STATERA_PORT:-8432}"
+FISCAL_MODE="${STATERA_FISCAL_MODE:-dev_sandbox}"
+
+mkdir -p "${BIN_DIR}" "${DATA_DIR}"
+
+if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
+  echo "==> Building embedded React UI..."
+  (cd "${REPO_ROOT}/ui/app" && npm ci --no-audit --no-fund && npm run build)
+  echo "==> Building single stripped Statera Rust binary..."
+  (cd "${REPO_ROOT}" && cargo build --release --bin statera --features wasm,postgres)
+  install -m 0755 "${REPO_ROOT}/target/release/statera" "${BIN_DIR}/statera"
+  strip "${BIN_DIR}/statera" 2>/dev/null || true
+fi
+
+if [ ! -f "${DB_PATH}" ]; then
+  echo "==> Initializing Statera database at ${DB_PATH}..."
+  if [ "${STATERA_DEMO:-0}" = "1" ]; then
+    "${BIN_DIR}/statera" --db "${DB_PATH}" seed-demo
+  else
+    "${BIN_DIR}/statera" --db "${DB_PATH}" init --name "${STATERA_COMPANY:-My Company GmbH}" --country DE --preset hospitality
+  fi
+fi
+
+echo "==> Running statera doctor..."
+"${BIN_DIR}/statera" --db "${DB_PATH}" doctor
+
+UNIT_DIR="${HOME}/.config/systemd/user"
+mkdir -p "${UNIT_DIR}"
+cat > "${UNIT_DIR}/statera.service" <<EOF
+[Unit]
+Description=Statera ERP & Growth CRM (Single-Binary Rust)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${BIN_DIR}/statera serve --db ${DB_PATH} --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload || true
+  systemctl --user enable --now statera.service || true
+fi
+
+echo ""
+echo "✓ Statera is ready at http://127.0.0.1:${PORT}"
+echo "  Open Trust → Setup Wizard & Backups to finish company profile, IBAN bank driver & BYO-AI."

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bot, CheckCircle2, CloudDownload, KeyRound, Plus, Sparkles, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
+import { Activity, Bot, CheckCircle2, CloudDownload, KeyRound, Plus, Sparkles, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
 import type { BootstrapPayload, ServiceConnectorStatusRow } from '../types';
 import { postJson } from '../api';
 
@@ -22,6 +22,23 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
 
   const [aiBrief, setAiBrief] = useState<{ provider: string; mode: string; draft: string } | null>(null);
   const [doctorJson, setDoctorJson] = useState<string>('');
+  const [probeMap, setProbeMap] = useState<Record<string, { ok: boolean; summary: string; detail: string; latency_ms: number }>>({});
+
+  const testService = async (slug: string) => {
+    setBusy(`test:${slug}`);
+    try {
+      const res = await postJson<{ ok: boolean; probe: { ok: boolean; summary: string; detail: string; latency_ms: number } }>(
+        `/api/v3/connectors/services/${slug}/test`,
+        {}
+      );
+      setProbeMap((prev) => ({ ...prev, [slug]: res.probe }));
+      onNotify(`${res.probe.summary} (${res.probe.latency_ms}ms)`, !res.probe.ok);
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const [noteKind, setNoteKind] = useState('fix');
   const [noteArea, setNoteArea] = useState('pos');
@@ -185,10 +202,35 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
                   {s.has_secret && <span className="badge badge-ok"><KeyRound size={10} /> 0600 Key Saved</span>}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 6 }}>{s.manifest.notes}</div>
+                {probeMap[s.manifest.slug] && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      fontSize: 11,
+                      padding: '4px 7px',
+                      borderRadius: 4,
+                      background: probeMap[s.manifest.slug].ok ? 'var(--ok-soft, rgba(20,108,67,0.1))' : 'var(--danger-soft, rgba(185,28,28,0.1))',
+                      color: probeMap[s.manifest.slug].ok ? 'var(--ok)' : 'var(--danger)',
+                    }}
+                  >
+                    <strong>{probeMap[s.manifest.slug].ok ? 'VERIFIED' : 'DRIFTED'} · {probeMap[s.manifest.slug].summary}</strong>
+                    {probeMap[s.manifest.slug].detail ? ` — ${probeMap[s.manifest.slug].detail.slice(0, 72)}` : ''}
+                  </div>
+                )}
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                 <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.manifest.default_model || s.manifest.auth_mode}</span>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ whiteSpace: 'nowrap' }}
+                    disabled={busy !== null}
+                    onClick={() => void testService(s.manifest.slug)}
+                    title="Run live host CLI / local / 0600 vault health probe"
+                  >
+                    <Activity size={11} /> Test
+                  </button>
                   {s.manifest.auth_mode === 'cli_login' || s.manifest.auth_mode === 'local_no_auth' ? (
                     <button
                       type="button"
@@ -255,10 +297,27 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
                   <span className={`badge ${s.installed ? 'badge-ok' : 'badge-neutral'}`}>{s.installed ? 'Connected' : s.manifest.category}</span>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>{s.manifest.notes}</div>
+                {probeMap[s.manifest.slug] && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      fontSize: 11,
+                      padding: '4px 7px',
+                      borderRadius: 4,
+                      background: probeMap[s.manifest.slug].ok ? 'var(--ok-soft, rgba(20,108,67,0.1))' : 'var(--danger-soft, rgba(185,28,28,0.1))',
+                      color: probeMap[s.manifest.slug].ok ? 'var(--ok)' : 'var(--danger)',
+                    }}
+                  >
+                    <strong>{probeMap[s.manifest.slug].ok ? 'VERIFIED' : 'DRIFTED'} · {probeMap[s.manifest.slug].summary}</strong>
+                  </div>
+                )}
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{s.manifest.slug}</span>
-                <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.manifest.slug}</span>
+                <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                  <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void testService(s.manifest.slug)}>
+                    <Activity size={11} /> Test
+                  </button>
                   <button type="button" className="btn btn-sm" onClick={() => { setSelectedSvc(s); setModelOrUrl(s.manifest.endpoint_url); }}>
                     {s.installed ? 'Configure' : 'Plug In'}
                   </button>

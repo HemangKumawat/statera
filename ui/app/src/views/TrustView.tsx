@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
 import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
+import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -27,7 +28,7 @@ const LEAN_MODULES = [
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'modules' | 'services' | 'v4' | 'security'>('modules');
+  const [tab, setTab] = useState<'modules' | 'services' | 'setup' | 'v4' | 'security'>('modules');
   const [role, setRole] = useState('waiter_pos');
   const [action, setAction] = useState('approve_sepa_batch');
   const [passkey, setPasskey] = useState(false);
@@ -74,6 +75,9 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
           <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
         </button>
+        <button type="button" className={`tab-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
+          <DatabaseBackup size={14} /> Setup Wizard &amp; Backups
+        </button>
         <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
           <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
         </button>
@@ -85,6 +89,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
       {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'services' && <ServicesAndNotesPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+
+      {tab === 'setup' && <OwnerSetupAndBackupPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'v4' && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
 

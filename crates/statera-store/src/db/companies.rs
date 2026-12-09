@@ -2,11 +2,28 @@
 
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 use statera_core::CompanyId;
 use statera_core::security::ConsolidationMode;
 
 use crate::db::{CompanyRow, StateraDb, StoreError, to_i64, to_u64};
 use crate::german::clean_room_de_skr03_accounts;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PosReceiptPrintRow {
+    pub id: u64,
+    pub session_id: u64,
+    pub amount_minor: u64,
+    pub method: String,
+    pub vat_rate_bps: u64,
+    pub tse_provider: String,
+    pub tse_serial: String,
+    pub tse_tx_number: u64,
+    pub tse_sig_counter: u64,
+    pub tse_sig_value: String,
+    pub certified_bsi: bool,
+    pub created_at: String,
+}
 
 impl StateraDb {
     /// Create or update an additional legal entity with explicit HGB § 290/§ 311 consolidation mode.
@@ -130,5 +147,153 @@ impl StateraDb {
             )
             .optional()?;
         Ok(name.unwrap_or_else(|| "Statera Company".to_owned()))
+    }
+
+    /// Update the active company's master data (Owner Setup Wizard) and seal into the `ML-DSA-65` audit chain.
+    pub fn update_company_profile(
+        &mut self,
+        company_id: CompanyId,
+        name: &str,
+        legal_form: &str,
+        vat_id: &str,
+        iban: &str,
+        city: &str,
+    ) -> Result<CompanyRow, StoreError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(StoreError::Integrity("Company name is required".to_owned()));
+        }
+        let signer = self.audit_signer()?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE companies
+             SET name = ?1, legal_form = ?2, vat_id = ?3, iban = ?4, city = ?5
+             WHERE id = ?6",
+            params![
+                clean_name,
+                legal_form.trim(),
+                vat_id.trim(),
+                iban.trim(),
+                city.trim(),
+                to_i64(company_id)?
+            ],
+        )?;
+        let payload = format!(
+            "company={company_id}|name={clean_name}|vat={}|iban={}",
+            vat_id.trim(),
+            iban.trim()
+        );
+        signer.append_tx(&tx, "company.profile_updated", payload.as_bytes())?;
+        tx.commit()?;
+        self.get_company(company_id)
+    }
+
+    /// Record physical cash drawer count & variance during `Z-Abschluss` into the immutable `ML-DSA-65` audit chain.
+    pub fn record_z_drawer_count(
+        &mut self,
+        company_id: CompanyId,
+        session_id: u64,
+        expected_minor: u64,
+        counted_minor: u64,
+        note: &str,
+    ) -> Result<i64, StoreError> {
+        let variance_i64 = to_i64(counted_minor)? - to_i64(expected_minor)?;
+        let signer = self.audit_signer()?;
+        let tx = self.conn.transaction()?;
+        let payload = format!(
+            "company={company_id}|session={session_id}|expected={expected_minor}|counted={counted_minor}|variance={variance_i64}|note={}",
+            note.trim()
+        );
+        signer.append_tx(&tx, "pos.z_drawer_count", payload.as_bytes())?;
+        tx.commit()?;
+        Ok(variance_i64)
+    }
+
+    pub fn list_recent_pos_receipts(
+        &self,
+        company_id: CompanyId,
+        limit: usize,
+    ) -> Result<Vec<PosReceiptPrintRow>, StoreError> {
+        let cap = i64::try_from(limit.clamp(1, 100)).unwrap_or(25);
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.session_id, r.amount_minor, r.method, r.vat_rate_bps,
+                    r.tse_provider, r.tse_serial, r.tse_tx_number, r.tse_sig_counter,
+                    r.tse_sig_value, r.certified_bsi, r.created_at
+             FROM pos_receipts r
+             JOIN pos_sessions s ON s.id = r.session_id
+             WHERE s.company_id = ?1
+             ORDER BY r.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?, cap], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, i64>(10)? != 0,
+                r.get::<_, String>(11)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, sid, amt, method, bps, prov, ser, tx_no, sc, sig, cert, ca) = item?;
+            out.push(PosReceiptPrintRow {
+                id: to_u64(id)?,
+                session_id: to_u64(sid)?,
+                amount_minor: to_u64(amt)?,
+                method,
+                vat_rate_bps: to_u64(bps)?,
+                tse_provider: prov,
+                tse_serial: ser,
+                tse_tx_number: to_u64(tx_no)?,
+                tse_sig_counter: to_u64(sc)?,
+                tse_sig_value: sig,
+                certified_bsi: cert,
+                created_at: ca,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn get_pos_receipt_for_print(
+        &self,
+        company_id: CompanyId,
+        receipt_id: Option<u64>,
+    ) -> Result<Option<PosReceiptPrintRow>, StoreError> {
+        let list = self.list_recent_pos_receipts(company_id, 50)?;
+        if let Some(target_id) = receipt_id {
+            Ok(list.into_iter().find(|r| r.id == target_id))
+        } else {
+            Ok(list.into_iter().next())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::StateraDb;
+
+    #[test]
+    fn onboarding_profile_and_z_drawer_count_seal_audit_chain() {
+        let mut db = StateraDb::open_in_memory().expect("db");
+        db.init_company("Old Name GmbH", "DE", "skr03", "DE000000000").expect("init");
+        let updated = db
+            .update_company_profile(1, "Bistro Nord GmbH", "GmbH", "DE123456789", "DE02100500000000000001", "Berlin")
+            .expect("update");
+        assert_eq!(updated.name, "Bistro Nord GmbH");
+        assert_eq!(updated.city, "Berlin");
+
+        let s = db.open_pos_session(1, 20_000).expect("open session");
+        let variance = db
+            .record_z_drawer_count(1, s.id, 20_000, 19_850, "1.50 short test")
+            .expect("drawer count");
+        assert_eq!(variance, -150);
+        assert!(db.verify_all().expect("verify").ok);
     }
 }

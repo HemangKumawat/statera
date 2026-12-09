@@ -122,17 +122,14 @@ pub async fn public_signage_html(
 ) -> impl IntoResponse {
     let data = st.pool.read(|db| {
         let sc = db.get_public_signage_screen(&venue, &screen)?;
-        let sold_out_names: Vec<String> = sc
-            .as_ref()
-            .map(|s| {
-                db.list_menu_items(s.company_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|m| m.sold_out)
-                    .map(|m| m.name.to_ascii_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let sold_out_names: Vec<String> = sc.as_ref().map_or_default(|s| {
+            db.list_menu_items(s.company_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m.sold_out)
+                .map(|m| m.name.to_ascii_lowercase())
+                .collect()
+        });
         Ok((sc, sold_out_names))
     });
     match data {

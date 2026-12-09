@@ -115,8 +115,7 @@ pub fn execute_read_group(records: Vec<Value>, body: &Value) -> Vec<Value> {
     let sum_fields: Vec<&str> = body
         .get("fields")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.iter().filter_map(Value::as_str).collect());
 
     let mut groups: BTreeMap<String, (u64, BTreeMap<String, i64>)> = BTreeMap::new();
     for rec in filtered {
@@ -255,8 +254,7 @@ pub fn execute_json2_mutation(
             let ids: Vec<u64> = body
                 .get("ids")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().filter_map(Value::as_u64).collect());
             let mut updated = 0_u64;
             for id in ids {
                 if db.update_custom_record(company_id, m, id, vals)? {
@@ -269,8 +267,7 @@ pub fn execute_json2_mutation(
             let ids: Vec<u64> = body
                 .get("ids")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().filter_map(Value::as_u64).collect());
             let mut deleted = 0_u64;
             for id in ids {
                 if db.delete_custom_record(company_id, m, id)? {

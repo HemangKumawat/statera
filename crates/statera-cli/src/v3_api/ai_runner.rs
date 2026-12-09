@@ -6,11 +6,26 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Value, json};
-use statera_store::connectors_store::{ServiceConnectorStatusRow, read_connector_secret_0600};
+use statera_store::connectors_store::{
+    ServiceConnectorStatusRow, read_connector_secret_0600, resolve_cli_path_on_host,
+};
 use statera_store::ops_pulse::OpsLivePulse;
+
+#[derive(Debug, Serialize)]
+pub struct ServiceProbeResult {
+    pub ok: bool,
+    pub slug: String,
+    pub check_kind: String,
+    pub latency_ms: u64,
+    pub summary: String,
+    pub detail: String,
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct AiDraftOutcome {
@@ -125,10 +140,10 @@ pub async fn run_byo_ai_draft(
 }
 
 async fn run_cli_subscription(svc: &ServiceConnectorStatusRow, prompt: &str) -> Result<String, String> {
-    if !svc.cli_detected_on_host {
-        return Err(format!("CLI '{}' not installed on this host", svc.manifest.cli_binary));
-    }
     let bin = svc.manifest.cli_binary.clone();
+    let Some(resolved) = resolve_cli_path_on_host(&bin) else {
+        return Err(format!("CLI '{bin}' not installed on this host"));
+    };
     let owned_prompt = prompt.to_owned();
     let args: Vec<String> = match bin.as_str() {
         "claude" => vec!["-p".to_owned(), owned_prompt, "--output-format".to_owned(), "text".to_owned()],
@@ -140,7 +155,7 @@ async fn run_cli_subscription(svc: &ServiceConnectorStatusRow, prompt: &str) -> 
     let output = tokio::time::timeout(
         INTERACTIVE_AI_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            Command::new(&bin)
+            Command::new(&resolved)
                 .args(&args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -263,6 +278,200 @@ async fn run_byo_api(
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "OpenAI-compat returned empty text".to_owned())
+        }
+    }
+}
+
+/// Live 1-click connection health probe for any swappable AI or external service connector.
+pub async fn probe_service_connector(
+    vault_dir: &Path,
+    company_id: u64,
+    svc: &ServiceConnectorStatusRow,
+) -> ServiceProbeResult {
+    let started = Instant::now();
+    let slug = svc.manifest.slug.clone();
+    let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+
+    match svc.manifest.category.as_str() {
+        "ai_cli" => {
+            let Some(resolved) = resolve_cli_path_on_host(&svc.manifest.cli_binary) else {
+                return ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "host_cli".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: format!("CLI '{}' not found on host PATH", svc.manifest.cli_binary),
+                    detail: "Install the CLI on this machine and sign in with your own subscription, then click Test again.".to_owned(),
+                };
+            };
+            let res = tokio::time::timeout(
+                PROBE_TIMEOUT,
+                tokio::task::spawn_blocking(move || {
+                    Command::new(&resolved)
+                        .arg("--version")
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .output()
+                }),
+            )
+            .await;
+            match res {
+                Ok(Ok(Ok(out))) if out.status.success() => {
+                    let ver = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    let detail = if ver.is_empty() {
+                        String::from_utf8_lossy(&out.stderr).trim().to_owned()
+                    } else {
+                        ver
+                    };
+                    ServiceProbeResult {
+                        ok: true,
+                        slug,
+                        check_kind: "host_cli".to_owned(),
+                        latency_ms: elapsed(),
+                        summary: format!("Host CLI '{}' ready", svc.manifest.cli_binary),
+                        detail,
+                    }
+                }
+                _ => ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "host_cli".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: format!("CLI '{}' found but --version probe failed", svc.manifest.cli_binary),
+                    detail: "Check executable permissions or run it once interactively to finish login.".to_owned(),
+                },
+            }
+        }
+        "ai_local" => {
+            let base = if svc.manifest.endpoint_url.is_empty() {
+                "http://127.0.0.1:11434"
+            } else {
+                svc.manifest
+                    .endpoint_url
+                    .split("/api/")
+                    .next()
+                    .unwrap_or("http://127.0.0.1:11434")
+            };
+            let tags_url = format!("{}/api/tags", base.trim_end_matches('/'));
+            let Ok(client) = reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() else {
+                return ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "local_http".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: "HTTP client init failed".to_owned(),
+                    detail: String::new(),
+                };
+            };
+            match client.get(&tags_url).send().await {
+                Ok(r) if r.status().is_success() => {
+                    let v: Value = r.json().await.unwrap_or_default();
+                    let names: Vec<String> = v["models"]
+                        .as_array()
+                        .map_or_default(|arr| {
+                            arr.iter()
+                                .filter_map(|m| m["name"].as_str().map(str::to_owned))
+                                .take(5)
+                                .collect()
+                        });
+                    ServiceProbeResult {
+                        ok: true,
+                        slug,
+                        check_kind: "local_http".to_owned(),
+                        latency_ms: elapsed(),
+                        summary: format!("Local Ollama reachable ({} model(s))", names.len()),
+                        detail: if names.is_empty() {
+                            "Ollama is up (no models pulled yet; run `ollama pull qwen2.5:7b`).".to_owned()
+                        } else {
+                            format!("Models: {}", names.join(", "))
+                        },
+                    }
+                }
+                Err(e) => ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "local_http".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: format!("Ollama not listening at {tags_url}"),
+                    detail: e.to_string(),
+                },
+                Ok(r) => ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "local_http".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: format!("Ollama returned HTTP {}", r.status()),
+                    detail: tags_url,
+                },
+            }
+        }
+        _ => {
+            let has_vault = read_connector_secret_0600(vault_dir, company_id, &slug).is_some();
+            if svc.manifest.auth_mode == "usb_hardware" {
+                let cfg: Value = serde_json::from_str(&svc.config_public_json).unwrap_or_default();
+                let mp = cfg["mount_path"].as_str().unwrap_or("/mnt/tse");
+                let exists = Path::new(mp).exists();
+                return ServiceProbeResult {
+                    ok: exists,
+                    slug,
+                    check_kind: "usb_mount".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: if exists {
+                        format!("USB TSE mount '{mp}' present")
+                    } else {
+                        format!("USB TSE mount '{mp}' not mounted")
+                    },
+                    detail: "Plug in the Swissbit USB TSE stick or set mount_path in connector config.".to_owned(),
+                };
+            }
+            if !has_vault && svc.manifest.auth_mode != "local_no_auth" {
+                return ServiceProbeResult {
+                    ok: false,
+                    slug,
+                    check_kind: "vault_0600".to_owned(),
+                    latency_ms: elapsed(),
+                    summary: "No secret saved in 0600 vault yet".to_owned(),
+                    detail: "Click Plug Key / Plug In and save your own credential (never stored in SQLite).".to_owned(),
+                };
+            }
+            if (svc.manifest.endpoint_url.starts_with("https://")
+                || svc.manifest.endpoint_url.starts_with("http://127.0.0.1"))
+                && let Ok(client) = reqwest::Client::builder().timeout(PROBE_TIMEOUT).build()
+            {
+                match client.head(&svc.manifest.endpoint_url).send().await {
+                    Ok(r) => {
+                        return ServiceProbeResult {
+                            ok: true,
+                            slug,
+                            check_kind: "vault_and_tls".to_owned(),
+                            latency_ms: elapsed(),
+                            summary: format!(
+                                "0600 vault key present · endpoint reachable (HTTP {})",
+                                r.status().as_u16()
+                            ),
+                            detail: svc.manifest.endpoint_url.clone(),
+                        };
+                    }
+                    Err(e) => {
+                        return ServiceProbeResult {
+                            ok: false,
+                            slug,
+                            check_kind: "vault_and_tls".to_owned(),
+                            latency_ms: elapsed(),
+                            summary: "0600 vault key present, but endpoint unreachable".to_owned(),
+                            detail: format!("{}: {e}", svc.manifest.endpoint_url),
+                        };
+                    }
+                }
+            }
+            ServiceProbeResult {
+                ok: true,
+                slug,
+                check_kind: "vault_0600".to_owned(),
+                latency_ms: elapsed(),
+                summary: "0600 external vault credential verified present".to_owned(),
+                detail: "Ready for live transport dispatch.".to_owned(),
+            }
         }
     }
 }

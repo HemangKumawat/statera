@@ -28,11 +28,13 @@
 
 ### Verified Code, Proofs, Cartridges, UI & Packaging
 - `proof/` — **210 kernel-checked Lean 4 theorems across 30 modules (`29` spec modules + direct-import `Oracle.lean`, `0 sorryAx`, `0 warnings`) + 67-case live differential oracle**: run `bash proof/check.sh`.
-- `cartridges/` — **6 `ML-DSA-65`-signed starter cartridges** (`hospitality-de`, `agency-crm`, `retail-pos`, `services-trades`, `manufacturing-mrp`, `property-estate`), verified via `statera cartridges verify --dir cartridges`.
+- `cartridges/` — **6 `ML-DSA-65`-signed starter cartridges** (`hospitality-de`, `agency-crm`, `retail-pos`, `services-trades`, `manufacturing-mrp`, `property-estate`), **14 swappable German bank mini-modules** (`cartridges/banks/`, Sparkasse, Commerzbank + 12 with IBAN Mod-97 auto-detect & GitHub sync), and **15 swappable BYO-AI & external service mini-modules** (`cartridges/services/`, Claude/Gemini/Codex CLIs, local Ollama, BYO API keys, Stripe, Mollie, Fiskaly/Swissbit TSE, SMTP/IMAP, OpenWA, Sipgate, CalDAV).
+- `AGENTS.md` & `.statera/notes/` — **DHH × Omarchy Agent Operations Pack** (`01-architecture-rings` through `05-agent-safety-envelope`), live **`statera doctor`** ground-truth self-diagnosis, and in-app **Owner ↔ Agent Mini-Notes Queue**.
+- `docs/ARCHITECTURE-DHH-OMARCHY-MODULARITY.md` — Ring-0 core ledger, 9 Ring-1 toggleable modules with DAG dependency guard, 7 one-click industry profiles, and Ring-2 install/remove cartridges.
 - `docs/MIGRATION-GUIDE-ODOO-AND-GHL.md` — Scoped Odoo 19/20 (`core-books`, `valuation`, `diff-odoo`) and GoHighLevel migration & ledger-safe rollback guide.
 - `crates/` — `#![forbid(unsafe_code)]` Rust workspace (`statera-core`, `statera-pqc`, `statera-store`, `statera-cli`), all files `≤ 500 LOC`, `0` clippy warnings (`-D warnings`).
 - `ui/rune/` — Standalone native GPU desktop & POS cockpit (`statera-ui`, `#![forbid(unsafe_code)]`) built on `anomalyco/rune` with live Omarchy `colors.toml` theming.
-- `Dockerfile`, `hooks/{pre-backup,post-restore}`, `deploy/modc/statera/`, `deploy/once/compose.yml`, `deploy/omarchy/statera.pkg.toml` — Reproducible rootless multi-stage container + MODC, Omarchy Server & ONCE packaging.
+- `Dockerfile`, `hooks/{pre-backup,post-restore}`, `deploy/modc/statera/`, `deploy/once/compose.yml`, `deploy/omarchy/{statera.pkg.toml,install.sh}` — Reproducible rootless multi-stage container + MODC, Omarchy Server & ONCE packaging.
 
 ## Quick Start
 
@@ -49,22 +51,28 @@ podman run -d --name statera \
 ```
 On **My Own Data Center (Omarchy Server)**: open **App Store › Stores**, enable **Modc** (or **Add by link** to the Statera PR), and install **Statera** with one click.
 
-### Option B: Native Binary (`dist/statera`)
+### Option B: Omarchy / Linux Native Install (`deploy/omarchy/install.sh`)
 
 ```bash
-# 1. Verify all 150 Lean 4 theorems (0 sorryAx, 0 warnings)
+# Inspectable 1-command local install (builds or copies binary, sets up systemd --user service, runs statera doctor)
+bash deploy/omarchy/install.sh
+```
+
+### Option C: Run Directly From Source / Binary
+
+```bash
+# 1. Verify all 210 Lean 4 theorems across 30 modules (0 sorryAx, 0 warnings)
 bash proof/check.sh
 
-# 2. Initialize & start the Stark Varg Dual-Mode Web Cockpit + /json/2/ API + /t.js
-./dist/statera --db ./company.db init --name "My GmbH" --country DE --preset hospitality
-./dist/statera --db ./company.db serve --port 8080
+# 2. Seed a rich multi-venue demo OR initialize a clean company & open the Guided Setup Wizard in browser
+statera --db ./company.db seed-demo
+statera --db ./company.db serve --host 127.0.0.1 --port 8432 --fiscal-mode dev_sandbox
 
-# 3. Auto-Sort & Auto-Rename a messy document inbox (100% standalone CPU or optional --ollama-url)
-./dist/statera --db ./company.db doc scan-dir --inbox-dir ./inbox --vault-dir ./vault
-./dist/statera --db ./company.db doc search --query "Rechnung"
-
-# 4. Growth CRM, Banking (CAMT.053 / SEPA GiroCode QR / DATEV), POS/TSE & Self-Proof
-./dist/statera --db ./company.db verify --json --lean-oracle proof/Oracle.lean   # 30/30 Rust <-> Lean 4 oracle match
-./dist/statera --db ./company.db mcp                                             # 21 stdio MCP tools
-./dist/statera --db ./company.db door                                            # Omarchy Server BBS door
+# 3. Modularity, Ground-Truth Diagnosis, POS KassenSichV & GoBD Operations
+statera --db ./company.db doctor                                             # Live health, host CLIs & open Agent Mini-Notes
+statera --db ./company.db module list                                        # Inspect Ring 0/1/2 modules & cartridges
+statera --db ./company.db module profile hospitality-de                      # Switch vertical profile cleanly
+statera --db ./company.db verify --json --lean-oracle proof/Oracle.lean      # 67/67 Rust <-> Lean 4 oracle match
+statera --db ./company.db mcp                                                # 21 stdio MCP tools
+statera --db ./company.db door                                               # Omarchy Server BBS door
 ```

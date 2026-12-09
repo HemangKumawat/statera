@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, UxMode } from '../types';
 import { fmtDateTime, fmtEur, fmtEurCompact, postJson } from '../api';
+import { ComplianceFlowStrip } from '../components/ComplianceFlowStrip';
 
 interface Props {
   data: BootstrapPayload;
@@ -131,6 +132,9 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
           </div>
         </div>
       )}
+
+      {/* Mini-Note 06: Live Compliance Dependency Chain & Reactive Assurance PROMPT Card */}
+      <ComplianceFlowStrip data={data} onNavigate={onNavigate} />
 
       {/* Ranked Hierarchy KPI Grid (3b1b: deciding metric largest) */}
       <div className="kpi-grid">

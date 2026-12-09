@@ -66,25 +66,31 @@ pub struct DoctorReport {
     pub open_agent_notes: Vec<AgentNoteRow>,
 }
 
-/// Detect whether a bare CLI executable (`claude`, `gemini`, `codex`, `ollama`) exists on host `$PATH`.
-pub fn detect_cli_on_host(bin: &str) -> bool {
+/// Resolve a bare CLI executable (`claude`, `gemini`, `codex`, `ollama`) on host `$PATH` or `~/.local/bin`.
+pub fn resolve_cli_path_on_host(bin: &str) -> Option<PathBuf> {
     let b = bin.trim();
     if b.is_empty() || !b.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return false;
+        return None;
     }
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path_var) {
-        if dir.join(b).is_file() {
-            return true;
+        let cand = dir.join(b);
+        if cand.is_file() {
+            return Some(cand);
         }
     }
-    // Also check ~/.local/bin where Omarchy/user CLIs commonly install
-    if let Ok(home) = std::env::var("HOME")
-        && Path::new(&home).join(".local/bin").join(b).is_file()
-    {
-        return true;
+    if let Ok(home) = std::env::var("HOME") {
+        let cand = Path::new(&home).join(".local/bin").join(b);
+        if cand.is_file() {
+            return Some(cand);
+        }
     }
-    false
+    None
+}
+
+/// Detect whether a bare CLI executable (`claude`, `gemini`, `codex`, `ollama`) exists on host `$PATH` or `~/.local/bin`.
+pub fn detect_cli_on_host(bin: &str) -> bool {
+    resolve_cli_path_on_host(bin).is_some()
 }
 
 /// External `0600` secrets file path (`<vault_dir>/connector_secrets.json`) — NEVER stored in SQLite.
@@ -143,6 +149,23 @@ struct InstalledSvcDbRow {
     updated_at: String,
 }
 
+impl InstalledSvcDbRow {
+    fn into_status(self, cli_detected_on_host: bool) -> ServiceConnectorStatusRow {
+        ServiceConnectorStatusRow {
+            manifest: self.manifest,
+            installed: true,
+            source_kind: self.source_kind,
+            source_url: self.source_url,
+            config_public_json: self.config_public_json,
+            has_secret: self.has_secret,
+            is_active_default: self.is_active_default,
+            cli_detected_on_host,
+            sig_verified: self.sig_verified,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 impl StateraDb {
     pub fn list_service_connectors_status(
         &self,
@@ -170,37 +193,17 @@ impl StateraDb {
         for row in rows {
             let (slug, source_kind, source_url, mj, config_public_json, has_secret, is_active_default, sig_verified, updated_at) = row?;
             if let Ok(manifest) = serde_json::from_str::<ServiceConnectorManifest>(&mj) {
-                map.insert(
-                    slug,
-                    InstalledSvcDbRow {
-                        source_kind,
-                        source_url,
-                        manifest,
-                        config_public_json,
-                        has_secret,
-                        is_active_default,
-                        sig_verified,
-                        updated_at,
-                    },
-                );
+                map.insert(slug, InstalledSvcDbRow {
+                    source_kind, source_url, manifest, config_public_json,
+                    has_secret, is_active_default, sig_verified, updated_at,
+                });
             }
         }
         let mut out = Vec::new();
         for m in builtin_service_connectors() {
             let cli_ok = detect_cli_on_host(&m.cli_binary);
             if let Some(inst) = map.remove(&m.slug) {
-                out.push(ServiceConnectorStatusRow {
-                    manifest: inst.manifest,
-                    installed: true,
-                    source_kind: inst.source_kind,
-                    source_url: inst.source_url,
-                    config_public_json: inst.config_public_json,
-                    has_secret: inst.has_secret,
-                    is_active_default: inst.is_active_default,
-                    cli_detected_on_host: cli_ok,
-                    sig_verified: inst.sig_verified,
-                    updated_at: inst.updated_at,
-                });
+                out.push(inst.into_status(cli_ok));
             } else {
                 out.push(ServiceConnectorStatusRow {
                     manifest: m,
@@ -218,18 +221,7 @@ impl StateraDb {
         }
         for (_, inst) in map {
             let cli_ok = detect_cli_on_host(&inst.manifest.cli_binary);
-            out.push(ServiceConnectorStatusRow {
-                manifest: inst.manifest,
-                installed: true,
-                source_kind: inst.source_kind,
-                source_url: inst.source_url,
-                config_public_json: inst.config_public_json,
-                has_secret: inst.has_secret,
-                is_active_default: inst.is_active_default,
-                cli_detected_on_host: cli_ok,
-                sig_verified: inst.sig_verified,
-                updated_at: inst.updated_at,
-            });
+            out.push(inst.into_status(cli_ok));
         }
         Ok(out)
     }

@@ -18,7 +18,7 @@ use statera_pqc::verify_detached;
 use statera_store::connectors_store::save_connector_secret_0600;
 
 use crate::v2_api::vault_dir_for_db;
-use crate::v3_api::ai_runner::run_byo_ai_draft;
+use crate::v3_api::ai_runner::{probe_service_connector, run_byo_ai_draft};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
@@ -215,6 +215,27 @@ pub async fn api_v3_remove_service(
         }
         Err(e) => store_err_response(&e),
     }
+}
+
+pub async fn api_v3_test_service(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let found = st.pool.read(|db| {
+        let svcs = db.list_service_connectors_status(cid)?;
+        Ok(svcs.into_iter().find(|s| s.manifest.slug == slug))
+    });
+    let Ok(Some(svc)) = found else {
+        return json_err(StatusCode::NOT_FOUND, format!("unknown service connector '{slug}'"));
+    };
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    let probe = probe_service_connector(&vault_dir, cid, &svc).await;
+    (StatusCode::OK, Json(json!({ "ok": probe.ok, "probe": probe }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]

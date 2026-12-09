@@ -3,6 +3,7 @@ import {
   ChefHat,
   Gift,
   Plus,
+  Printer,
   Receipt,
   ShieldAlert,
   ShieldCheck,
@@ -13,6 +14,7 @@ import type { BootstrapPayload, MenuItem, PosCheckItem, PosTable } from '../type
 import { fmtEur, parseEurToMinor, postJson } from '../api';
 import { PosCheckPane, type TseReceiptInfo } from './pos/PosCheckPane';
 import { PosKdsVouchersTab } from './pos/PosKdsVouchersTab';
+import { PosZCloseTab } from './pos/PosZCloseTab';
 
 interface Props {
   data: BootstrapPayload;
@@ -385,7 +387,11 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           </div>
         )}
 
-        {(subTab === 'kds' || subTab === 'sessions' || subTab === 'vouchers') && (
+        {subTab === 'sessions' && (
+          <PosZCloseTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
+        )}
+
+        {(subTab === 'kds' || subTab === 'vouchers') && (
           <PosKdsVouchersTab mode={subTab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
       </div>
@@ -443,7 +449,12 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <h3 className="card-title">Fiscal Receipt (KassenSichV)</h3>
-              <button className="btn btn-sm" onClick={() => setTseReceipt(null)}>Done</button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <a className="btn btn-sm btn-primary" href="/api/v3/pos/receipts/latest/print.html" target="_blank" rel="noreferrer">
+                  <Printer size={12} /> Print 80mm
+                </a>
+                <button className="btn btn-sm" onClick={() => setTseReceipt(null)}>Done</button>
+              </div>
             </div>
             <div className="card-pad mono" style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 14 }}>{data.company.name}</div>

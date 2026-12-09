@@ -1,0 +1,238 @@
+import { useState } from 'react';
+import {
+  Building2,
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  FileSpreadsheet,
+  ShieldCheck,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import type { BootstrapPayload } from '../types';
+import { postJson } from '../api';
+
+interface Props {
+  data: BootstrapPayload;
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+const FALLBACK_PROFILES = [
+  { slug: 'hospitality-de', name: 'Hospitality & Multi-Venue (POS + Banquet + CRM + HR)' },
+  { slug: 'retail-pos', name: 'Retail & POS (POS + Inventory + Accounting)' },
+  { slug: 'agency-crm', name: 'Marketing Agency / GoHighLevel Suite (CRM + Pipelines + Flows)' },
+  { slug: 'services-trades', name: 'Services & Trades (Projects + Quotes + Accounting)' },
+  { slug: 'manufacturing-mrp', name: 'Manufacturing & Inventory (MRP + FIFO + Accounting)' },
+  { slug: 'property-estate', name: 'Property & Rental Estate (Accounting + Documents + CRM)' },
+  { slug: 'minimal-books', name: 'Minimal GoBD Core Ledger Only (Ring-0)' },
+];
+
+export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
+  const activeEntity = data.company_entities.find((c) => c.id === data.company.id);
+  const profiles = (data.module_profiles && data.module_profiles.length > 0
+    ? data.module_profiles.map((p) => ({ slug: p.slug, name: `${p.name} — ${p.summary}` }))
+    : FALLBACK_PROFILES);
+  const [companyName, setCompanyName] = useState(activeEntity?.name ?? data.company.name);
+  const [legalForm, setLegalForm] = useState(activeEntity?.legal_form || 'GmbH');
+  const [vatId, setVatId] = useState(activeEntity?.vat_id || '');
+  const [city, setCity] = useState(activeEntity?.city || 'Berlin');
+  const [iban, setIban] = useState(activeEntity?.iban || data.company.iban || '');
+  const [profileSlug, setProfileSlug] = useState(profiles[0]?.slug ?? 'hospitality-de');
+  const [aiSlug, setAiSlug] = useState(() => {
+    const detected = (data.service_connectors ?? []).find(
+      (s) => s.manifest.category === 'ai_cli' && s.cli_detected_on_host
+    );
+    return detected?.manifest.slug ?? '';
+  });
+  const [saving, setSaving] = useState(false);
+  const [summary, setSummary] = useState<string | null>(null);
+
+  const aiOptions = (data.service_connectors ?? []).filter((s) =>
+    s.manifest.category.startsWith('ai_')
+  );
+
+  const applyOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await postJson<{
+        ok: boolean;
+        company: { name: string };
+        applied_profile?: string;
+        auto_installed_bank?: string;
+        activated_ai?: string;
+      }>('/api/v3/onboarding/apply', {
+        company_name: companyName.trim(),
+        legal_form: legalForm.trim(),
+        vat_id: vatId.trim(),
+        city: city.trim(),
+        iban: iban.trim(),
+        profile_slug: profileSlug,
+        ai_provider_slug: aiSlug,
+      });
+      const bits = [
+        `Saved ${res.company.name}`,
+        res.applied_profile ? `Profile: ${res.applied_profile}` : null,
+        res.auto_installed_bank ? `Auto-installed bank: ${res.auto_installed_bank}` : null,
+        res.activated_ai ? `AI: ${res.activated_ai}` : null,
+      ].filter(Boolean);
+      const msg = bits.join(' · ');
+      setSummary(msg);
+      onNotify(msg);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* 1. 60-Second Guided Owner Setup Wizard */}
+      <div className="card card-pad">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Wand2 size={16} style={{ color: 'var(--brand)' }} />
+            <h3 className="card-title">Guided Owner Setup Wizard (Zero CLI Required)</h3>
+          </div>
+          <span className="badge badge-ok">
+            <Building2 size={11} /> Active Entity #{data.company.id} · SKR03
+          </span>
+        </div>
+        <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+          Configure your real company identity, pick your industry modules, auto-detect &amp; install your German bank driver from your IBAN, and attach your own signed-in AI CLI or local Ollama in one step.
+        </p>
+
+        <form onSubmit={applyOnboarding} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+            <div>
+              <label className="field-label">Company Legal Name</label>
+              <input className="input" required value={companyName} onChange={(e) => setCompanyName(e.target.value)} />
+            </div>
+            <div>
+              <label className="field-label">Legal Form</label>
+              <select className="select" value={legalForm} onChange={(e) => setLegalForm(e.target.value)}>
+                <option value="GmbH">GmbH</option>
+                <option value="UG (haftungsbeschränkt)">UG (haftungsbeschränkt)</option>
+                <option value="GmbH & Co. KG">GmbH &amp; Co. KG</option>
+                <option value="Einzelunternehmen">Einzelunternehmen</option>
+                <option value="GbR">GbR</option>
+                <option value="OHG">OHG</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label">USt-IdNr / Tax ID</label>
+              <input className="input mono" placeholder="DE123456789" value={vatId} onChange={(e) => setVatId(e.target.value)} />
+            </div>
+            <div>
+              <label className="field-label">City</label>
+              <input className="input" placeholder="Berlin" value={city} onChange={(e) => setCity(e.target.value)} />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 10 }}>
+            <div>
+              <label className="field-label">Business IBAN (Auto-Detects &amp; Installs Bank Driver)</label>
+              <input
+                className="input mono"
+                placeholder="DE02 1005 0000 0000 0000 01 (Sparkasse / Commerzbank / any DE bank)"
+                value={iban}
+                onChange={(e) => setIban(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="field-label">Modular Industry Profile (Ring-1)</label>
+              <select className="select" value={profileSlug} onChange={(e) => setProfileSlug(e.target.value)}>
+                {profiles.map((p) => (
+                  <option key={p.slug} value={p.slug}>{p.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label">Default BYO-AI Assistant (Optional)</label>
+              <select className="select" value={aiSlug} onChange={(e) => setAiSlug(e.target.value)}>
+                <option value="">Local Deterministic KB &amp; Ops Engine (Zero External AI)</option>
+                {aiOptions.map((s) => (
+                  <option key={s.manifest.slug} value={s.manifest.slug}>
+                    {s.manifest.name}{s.cli_detected_on_host ? ' ✓ Detected on host' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              <Sparkles size={14} /> {saving ? 'Applying Setup…' : 'Apply Company Setup & Modules'}
+            </button>
+            {summary && (
+              <span className="badge badge-ok" style={{ padding: '6px 10px' }}>
+                <CheckCircle2 size={12} /> {summary}
+              </span>
+            )}
+          </div>
+        </form>
+      </div>
+
+      {/* 2. 1-Click Verified GoBD Backup & Tax Audit Export Vault */}
+      <div className="card card-pad">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <DatabaseBackup size={16} style={{ color: 'var(--brand)' }} />
+            <h3 className="card-title">1-Click Hot GoBD Backup &amp; German Fiscal Export Center</h3>
+          </div>
+          <span className="badge badge-ok">
+            <ShieldCheck size={11} /> {data.verification?.audit_entries_verified ?? 0} ML-DSA-65 Audit Links Verified
+          </span>
+        </div>
+        <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+          Zero lock-in, zero downtime: hot backups use SQLite <code>VACUUM INTO</code> with a live <code>SHA3-256</code> response header while POS keeps ringing. All statutory German exports are generated straight from your balanced ledger.
+        </p>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
+          <a className="btn btn-primary" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/backup/download" download>
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>Hot Verified SQLite Backup</div>
+              <div style={{ fontSize: 11, opacity: 0.85 }}>VACUUM INTO + SHA3-256 header</div>
+            </span>
+            <Download size={16} />
+          </a>
+
+          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/export/gobd-z3.zip" download>
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>GoBD Z3 Audit Package</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>index.xml + journal + accounts (.zip)</div>
+            </span>
+            <Download size={16} />
+          </a>
+
+          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/pos/dsfinvk.zip" download>
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>DSFinV-K 2.4 Till Export</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>KassenSichV TSE receipts (.zip)</div>
+            </span>
+            <Download size={16} />
+          </a>
+
+          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/export/elster/ustva.xml" download>
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>ELSTER UStVA XML</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>German monthly/quarterly VAT return</div>
+            </span>
+            <FileSpreadsheet size={16} />
+          </a>
+
+          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v1/export/datev.csv" download>
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>DATEV EXTF Buchungsstapel</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Direct Steuerberater import (.csv)</div>
+            </span>
+            <FileSpreadsheet size={16} />
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}

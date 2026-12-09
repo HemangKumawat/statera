@@ -31,3 +31,4 @@ Check `open_agent_notes` in `statera doctor` first — that is the live queue of
 - [03-debug-and-fix-playbook.md](.statera/notes/03-debug-and-fix-playbook.md) — Fast triage for POS/TSE, KDS, FinTS/EBICS, and WAL locks
 - [04-invariants-and-facts.md](.statera/notes/04-invariants-and-facts.md) — Executable ground-truth checks (`FACTS` discipline)
 - [05-agent-safety-envelope.md](.statera/notes/05-agent-safety-envelope.md) — Outbound gates, `AgentGate`, secret vault, and recovery
+- [06-problem-solution-ontology-and-reactive-assurance.md](.statera/notes/06-problem-solution-ontology-and-reactive-assurance.md) — First-principles conceptual lens: Problem → Solution ontology, Pareto niches, 3-band assurance gates, and reactive UIs

@@ -10,6 +10,7 @@ pub mod campaigns_inv;
 pub mod connectors_api;
 pub mod crm;
 pub mod modules_api;
+pub mod ops_daily_api;
 pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
@@ -422,5 +423,33 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route(
             "/api/v2/inbox/receive-test",
             post(team_admin::api_v3_receive_test_msg),
+        )
+        .route(
+            "/api/v3/connectors/services/{slug}/test",
+            post(connectors_api::api_v3_test_service),
+        )
+        .route(
+            "/api/v3/pos/receipts",
+            get(ops_daily_api::api_v3_list_pos_receipts),
+        )
+        .route(
+            "/api/v3/pos/receipts/{id}/print.html",
+            get(ops_daily_api::api_v3_print_pos_receipt),
+        )
+        .route(
+            "/api/v3/pos/sessions/z-close",
+            post(ops_daily_api::api_v3_pos_z_close),
+        )
+        .route(
+            "/api/v3/pos/sessions/{id}/z-report.html",
+            get(ops_daily_api::api_v3_print_z_report),
+        )
+        .route(
+            "/api/v3/backup/download",
+            get(ops_daily_api::api_v3_backup_download),
+        )
+        .route(
+            "/api/v3/onboarding/apply",
+            post(ops_daily_api::api_v3_onboarding_apply),
         )
 }
