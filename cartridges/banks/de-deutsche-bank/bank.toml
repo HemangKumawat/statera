@@ -1,0 +1,16 @@
+slug = "de-deutsche-bank"
+name = "Deutsche Bank AG"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "DEUTDEFFXXX"
+blz_examples = ["10070000", "10070024", "50070010"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://fints.deutsche-bank.de/"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["photoTAN", "EBICS A006"]
+notes = "Official Deutsche Bank FinTS 3.0 endpoint + corporate EBICS H005 CAMT.053."
+github_path = "cartridges/banks/de-deutsche-bank/bank.toml"

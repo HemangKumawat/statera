@@ -1,0 +1,16 @@
+slug = "de-ing"
+name = "ING Germany"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "INGDDEFFXXX"
+blz_examples = ["50010517"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "psd2_open_banking", "file_import"]
+fints_url = "https://fints.ing.de/fints/"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["ING App PSD2"]
+notes = "ING FinTS 3.0 supports automated statement fetch; outbound SEPA uses PSD2 or pain.001 batch upload."
+github_path = "cartridges/banks/de-ing/bank.toml"

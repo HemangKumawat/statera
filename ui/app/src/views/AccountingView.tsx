@@ -5,6 +5,7 @@ import {
   Building2,
   Download,
   FileSpreadsheet,
+  Landmark,
   Plus,
   QrCode,
   Trash2,
@@ -13,6 +14,7 @@ import {
 import type { BootstrapPayload } from '../types';
 import { fmtEur, parseEurToMinor, postJson } from '../api';
 import { BankReconcileTab } from './accounting/BankReconcileTab';
+import { BankDriversTab } from './accounting/BankDriversTab';
 import { InvoicesBillsTab } from './accounting/InvoicesBillsTab';
 import { AssetsReportsTab } from './accounting/AssetsReportsTab';
 
@@ -31,7 +33,7 @@ interface DraftLine {
 }
 
 export function AccountingView({ data, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'reconcile' | 'invoices' | 'bills' | 'assets' | 'reports' | 'ledger'>('reconcile');
+  const [tab, setTab] = useState<'reconcile' | 'drivers' | 'invoices' | 'bills' | 'assets' | 'reports' | 'ledger'>('reconcile');
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [showNewBill, setShowNewBill] = useState(false);
   const [showCamtModal, setShowCamtModal] = useState(false);
@@ -142,6 +144,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           <button className={`tab-btn ${tab === 'reconcile' ? 'active' : ''}`} onClick={() => setTab('reconcile')}>
             <ArrowLeftRight size={14} /> Bank ({data.kpis.unmatched_bank_count})
           </button>
+          <button className={`tab-btn ${tab === 'drivers' ? 'active' : ''}`} onClick={() => setTab('drivers')}>
+            <Landmark size={14} /> Bank Drivers ({(data.bank_rails ?? []).length})
+          </button>
           <button className={`tab-btn ${tab === 'invoices' ? 'active' : ''}`} onClick={() => setTab('invoices')}>
             <QrCode size={14} /> Invoices ({data.orders.length})
           </button>
@@ -183,6 +188,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
             onNotify={onNotify}
             onOpenCamt={() => setShowCamtModal(true)}
           />
+        )}
+        {tab === 'drivers' && (
+          <BankDriversTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
         {(tab === 'invoices' || tab === 'bills') && (
           <InvoicesBillsTab

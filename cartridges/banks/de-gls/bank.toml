@@ -1,0 +1,16 @@
+slug = "de-gls"
+name = "GLS Gemeinschaftsbank eG"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "GENODEM1GLS"
+blz_examples = ["43060967"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://fints1.atruvia.de/cgi-bin/hbciservlet"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["GLS SecureGo plus"]
+notes = "Atruvia-hosted FinTS 3.0 for GLS Bank (BLZ 43060967)."
+github_path = "cartridges/banks/de-gls/bank.toml"

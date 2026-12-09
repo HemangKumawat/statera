@@ -397,6 +397,18 @@ impl StateraDb {
             },
         );
 
+        // Pre-install Tier-1 German Bank Mini-Modules (Commerzbank + Berliner Sparkasse)
+        for drv in statera_core::bank_drivers::builtin_german_bank_drivers() {
+            if drv.slug == "de-commerzbank" || drv.slug == "de-sparkasse-berlin" {
+                let _ = self.install_bank_driver(1, &drv, "bundled", &drv.github_path, b"", true);
+                if drv.slug == "de-commerzbank" {
+                    let _ = self.connect_bank_account_with_driver(
+                        1, &drv, "Commerzbank Betriebskonto (Demo)", "DE89370400440532013000", Some("ebics_3"), None, "DEMO-CB", "CUST-01",
+                    );
+                }
+            }
+        }
+
         let docs: &[(&str, &str)] = &[
             ("scan_001.txt", "EINGANGSRECHNUNG Nr. RE-4481 vom 2026-12-05\nLieferant: Metro Cash & Carry Deutschland GmbH\nStandort: Seeblick Pavillon\nBruttobetrag: 1.420,50 EUR inkl. 7% / 19% MwSt."),
             ("ausgangsrechnung_nordstern.txt", "AUSGANGSRECHNUNG Nr. RE-2026-1042 vom 2026-12-06\nKunde: Nordstern Robotics GmbH\nSeeblick Gastro Group GmbH stellt in Rechnung für Seeblick Pavillon\nEndbetrag: 3.808,00 EUR"),

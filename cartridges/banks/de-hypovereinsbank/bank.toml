@@ -1,0 +1,16 @@
+slug = "de-hypovereinsbank"
+name = "UniCredit / HypoVereinsbank (HVB)"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "HYVEDEMMXXX"
+blz_examples = ["20030000", "70020270"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://hbci-01.hypovereinsbank.de/bank/hbci"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["HVB appTAN", "EBICS A006"]
+notes = "Official HVB FinTS 3.0 & Corporate EBICS H005."
+github_path = "cartridges/banks/de-hypovereinsbank/bank.toml"

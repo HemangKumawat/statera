@@ -1,0 +1,16 @@
+slug = "de-sparkasse-de"
+name = "Sparkassen-Finanzgruppe (All German Sparkassen)"
+country = "DE"
+version = "1.0.0"
+tier = "tier1_verified"
+bic_prefix = "SOLADE"
+blz_examples = ["20050550", "70150000", "37050198"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://banking-be3.s-fints-pt-be.de/fints30"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["pushTAN 2.0", "chipTAN QR"]
+notes = "Covers 350+ regional Sparkassen (override regional s-fints-pt-<state>.de URL or EBICS gateway per BLZ)."
+github_path = "cartridges/banks/de-sparkasse-de/bank.toml"

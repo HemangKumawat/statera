@@ -1,0 +1,16 @@
+slug = "de-n26"
+name = "N26 Bank AG"
+country = "DE"
+version = "1.0.0"
+tier = "fintech_psd2"
+bic_prefix = "NTSBDEB1XXX"
+blz_examples = ["10011001"]
+primary_rail = "psd2_open_banking"
+supported_rails = ["psd2_open_banking", "file_import"]
+fints_url = ""
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["OAuth2 PSD2"]
+notes = "N26 has no FinTS; use Berlin Group PSD2 AIS or CAMT.053/CSV."
+github_path = "cartridges/banks/de-n26/bank.toml"

@@ -5,6 +5,7 @@
 
 pub mod agent_gate;
 pub mod attribution;
+pub mod bank_drivers;
 pub mod banking;
 pub mod commerce;
 pub mod connectors;

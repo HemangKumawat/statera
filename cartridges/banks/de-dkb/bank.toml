@@ -1,0 +1,16 @@
+slug = "de-dkb"
+name = "DKB — Deutsche Kreditbank AG"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "BYLADEM1001"
+blz_examples = ["12030000"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "file_import"]
+fints_url = "https://fints.dkb.de/fints"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["DKB App TAN", "chipTAN"]
+notes = "Official DKB FinTS 3.0 endpoint for BLZ 12030000."
+github_path = "cartridges/banks/de-dkb/bank.toml"

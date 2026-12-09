@@ -74,3 +74,49 @@ export interface PosVoidAuditRow {
   actor_email: string;
   created_at: string;
 }
+
+export interface BankDriverManifest {
+  slug: string;
+  name: string;
+  country: string;
+  version: string;
+  tier: string;
+  bic_prefix: string;
+  blz_examples: string[];
+  primary_rail: string;
+  supported_rails: string[];
+  fints_url: string;
+  ebics_url: string;
+  ebics_host_id: string;
+  ebics_version: string;
+  tan_methods: string[];
+  notes: string;
+  github_path: string;
+}
+
+export interface BankDriverStatusRow {
+  manifest: BankDriverManifest;
+  installed: boolean;
+  source_kind: string;
+  source_url: string;
+  manifest_sha3_hex: string;
+  sig_verified: boolean;
+  installed_at: string;
+}
+
+export interface BankRailConfigRow {
+  id: number;
+  company_id: number;
+  account_label: string;
+  iban: string;
+  bic: string;
+  rail_kind: string;
+  endpoint: string;
+  bank_code: string;
+  user_id: string;
+  customer_id: string;
+  config_json: string;
+  last_sync_at?: string | null;
+  active: boolean;
+  created_at: string;
+}

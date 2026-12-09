@@ -1,0 +1,16 @@
+slug = "de-commerzbank"
+name = "Commerzbank AG"
+country = "DE"
+version = "1.0.0"
+tier = "tier1_verified"
+bic_prefix = "COBADEFFXXX"
+blz_examples = ["10040000", "37040044", "50040000"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://fints.commerzbank.de/fints"
+ebics_url = "https://ebicsveu.commerzbank.com/ebicsweb/ebicsweb"
+ebics_host_id = "CBKEBIX1"
+ebics_version = "H005"
+tan_methods = ["photoTAN", "EBICS A006"]
+notes = "Supports both FinTS 3.0 (photoTAN) and Corporate EBICS 3.0 H005 (Host-ID CBKEBIX1, CAMT.053 + intraday CAMT.052)."
+github_path = "cartridges/banks/de-commerzbank/bank.toml"

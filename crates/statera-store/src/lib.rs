@@ -3,6 +3,7 @@
 //! German `GoBD`/DATEV/`XRechnung`/CAMT.053 compliance, and `Pons` Tier-1 pack compiler.
 
 pub mod auth;
+pub mod bank_drivers_store;
 pub mod banking_rails;
 pub mod bridges;
 pub mod compliance;

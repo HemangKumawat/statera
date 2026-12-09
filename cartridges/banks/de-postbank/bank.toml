@@ -1,0 +1,16 @@
+slug = "de-postbank"
+name = "Postbank (Ndl. Deutsche Bank)"
+country = "DE"
+version = "1.0.0"
+tier = "german_major"
+bic_prefix = "PBNKDEFFXXX"
+blz_examples = ["10010010", "50010060", "70010080"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "file_import"]
+fints_url = "https://fints.postbank.de/fints/"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["BestSign App", "BestSign Seal One"]
+notes = "Use your Postbank-ID as User ID with BestSign 2FA."
+github_path = "cartridges/banks/de-postbank/bank.toml"

@@ -1,0 +1,16 @@
+slug = "de-finom"
+name = "Finom Business (DE)"
+country = "DE"
+version = "1.0.0"
+tier = "fintech_psd2"
+bic_prefix = "SOBKDEBBXXX"
+blz_examples = ["11010101"]
+primary_rail = "psd2_open_banking"
+supported_rails = ["psd2_open_banking", "file_import"]
+fints_url = ""
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["OAuth2 PSD2"]
+notes = "Connect via PSD2 Open Banking or CAMT.053 / MT940 import."
+github_path = "cartridges/banks/de-finom/bank.toml"

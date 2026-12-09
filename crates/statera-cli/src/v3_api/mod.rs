@@ -3,6 +3,7 @@
 //! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
 //! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
 
+pub mod bank_drivers_api;
 pub mod banquet_docs;
 pub mod campaigns_inv;
 pub mod crm;
@@ -321,6 +322,17 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/modules/cartridges/{slug}/remove",
             post(modules_api::api_v3_remove_cartridge),
         )
+        .route("/api/v3/banks/drivers", get(bank_drivers_api::api_v3_list_bank_drivers))
+        .route("/api/v3/banks/detect-iban", get(bank_drivers_api::api_v3_detect_iban))
+        .route(
+            "/api/v3/banks/drivers/install",
+            post(bank_drivers_api::api_v3_install_bank_driver),
+        )
+        .route(
+            "/api/v3/banks/drivers/{slug}/remove",
+            post(bank_drivers_api::api_v3_remove_bank_driver),
+        )
+        .route("/api/v3/banks/connect", post(bank_drivers_api::api_v3_connect_bank_account))
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
         .route(
             "/api/v2/sign/templates",

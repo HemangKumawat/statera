@@ -1,0 +1,16 @@
+slug = "de-sparkasse-berlin"
+name = "Berliner Sparkasse"
+country = "DE"
+version = "1.0.0"
+tier = "tier1_verified"
+bic_prefix = "BELADEBEXXX"
+blz_examples = ["10050000"]
+primary_rail = "fints_3_hbci"
+supported_rails = ["fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "https://banking-be3.s-fints-pt-be.de/fints30"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["pushTAN 2.0", "chipTAN QR"]
+notes = "Official Finanz Informatik FinTS 3.0 endpoint for BLZ 10050000; EBICS 3.0 H005 Host-ID from your Bankparameterblatt."
+github_path = "cartridges/banks/de-sparkasse-berlin/bank.toml"

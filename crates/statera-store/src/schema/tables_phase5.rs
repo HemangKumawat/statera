@@ -118,4 +118,18 @@ CREATE TABLE IF NOT EXISTS pos_void_audit (
     actor_email TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS installed_bank_drivers (
+    company_id INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT 'bundled',
+    source_url TEXT NOT NULL DEFAULT '',
+    manifest_json TEXT NOT NULL,
+    manifest_sha3_hex TEXT NOT NULL,
+    sig_verified INTEGER NOT NULL DEFAULT 0,
+    installed_at TEXT NOT NULL,
+    PRIMARY KEY(company_id, slug)
+);
 ";

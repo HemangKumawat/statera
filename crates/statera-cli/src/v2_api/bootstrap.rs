@@ -163,6 +163,8 @@ pub async fn api_v2_bootstrap(
         let modules = db.list_company_modules(cid).ok();
         let ops_pulse = db.compute_ops_live_pulse(cid).ok();
         let pos_voids = db.list_pos_void_audit(cid).unwrap_or_default();
+        let bank_drivers = db.list_bank_drivers_status(cid).unwrap_or_default();
+        let bank_rails = db.list_bank_rail_configs(cid).unwrap_or_default();
 
         let unmatched_bank_count = bank_transactions.iter().filter(|t| t.matched_ref.trim().is_empty()).count();
         let active_bookings_count = banquet_bookings.iter().filter(|b| b.state == "option" || b.state == "bestaetigt").count();
@@ -253,6 +255,8 @@ pub async fn api_v2_bootstrap(
         body.insert("module_profiles".to_owned(), json!(statera_core::modules::VERTICAL_PROFILES));
         body.insert("ops_pulse".to_owned(), json!(ops_pulse));
         body.insert("pos_voids".to_owned(), json!(pos_voids));
+        body.insert("bank_drivers".to_owned(), json!(bank_drivers));
+        body.insert("bank_rails".to_owned(), json!(bank_rails));
         Ok(serde_json::Value::Object(body))
     });
 
