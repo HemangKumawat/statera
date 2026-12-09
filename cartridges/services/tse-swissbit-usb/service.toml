@@ -1,0 +1,11 @@
+slug = "tse-swissbit-usb"
+name = "Swissbit USB Hardware TSE (Local Offline)"
+category = "tse"
+auth_mode = "usb_hardware"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = ""
+default_model = ""
+config_fields = ["mount_path", "admin_pin"]
+notes = "100% offline USB TSE stick for edge registers — works even when internet drops."
+github_path = "cartridges/services/tse-swissbit-usb/service.toml"

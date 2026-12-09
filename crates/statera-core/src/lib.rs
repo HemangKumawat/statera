@@ -24,6 +24,7 @@ pub mod pons_inspect;
 pub mod pos;
 pub mod reconcile;
 pub mod security;
+pub mod service_connectors;
 pub mod transports;
 pub mod valuation;
 pub mod wasm_ext;

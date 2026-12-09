@@ -18,7 +18,7 @@ import type {
   VenueSpace,
   VerificationReport,
 } from './core';
-import type { BankDriverStatusRow, BankRailConfigRow, ModuleOverview, OpsLivePulse, PosVoidAuditRow, VerticalProfileSpec } from './modules';
+import type { AgentNoteRow, BankDriverStatusRow, BankRailConfigRow, ModuleOverview, OpsLivePulse, PosVoidAuditRow, ServiceConnectorStatusRow, VerticalProfileSpec } from './modules';
 
 export interface PosSession {
   id: number;
@@ -433,4 +433,6 @@ export interface BootstrapPayload {
   pos_voids?: PosVoidAuditRow[];
   bank_drivers?: BankDriverStatusRow[];
   bank_rails?: BankRailConfigRow[];
+  service_connectors?: ServiceConnectorStatusRow[];
+  agent_notes?: AgentNoteRow[];
 }

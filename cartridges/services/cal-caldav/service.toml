@@ -1,0 +1,11 @@
+slug = "cal-caldav"
+name = "2-Way CalDAV Calendar Sync"
+category = "calendar"
+auth_mode = "smtp_credentials"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = ""
+default_model = ""
+config_fields = ["caldav_url", "username", "password"]
+notes = "2-way sync with Nextcloud, Apple iCloud, Baikal, or Fastmail calendars."
+github_path = "cartridges/services/cal-caldav/service.toml"

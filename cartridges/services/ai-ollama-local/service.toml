@@ -1,0 +1,11 @@
+slug = "ai-ollama-local"
+name = "Ollama Local LLM (100% DSGVO On-Prem)"
+category = "ai_local"
+auth_mode = "local_no_auth"
+version = "1.0.0"
+cli_binary = "ollama"
+endpoint_url = "http://127.0.0.1:11434/api/generate"
+default_model = "qwen2.5:7b"
+config_fields = ["endpoint_url", "model"]
+notes = "Zero cloud egress — runs locally on your own GPU or CPU for total DSGVO data residency."
+github_path = "cartridges/services/ai-ollama-local/service.toml"

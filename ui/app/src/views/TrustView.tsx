@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Boxes, Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
 import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
+import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -26,7 +27,7 @@ const LEAN_MODULES = [
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'modules' | 'v4' | 'security'>('modules');
+  const [tab, setTab] = useState<'modules' | 'services' | 'v4' | 'security'>('modules');
   const [role, setRole] = useState('waiter_pos');
   const [action, setAction] = useState('approve_sepa_batch');
   const [passkey, setPasskey] = useState(false);
@@ -66,9 +67,12 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="tabs" style={{ marginBottom: 0 }}>
+      <div className="tabs" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
         <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
           <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
+        </button>
+        <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
+          <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
         </button>
         <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
           <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
@@ -79,6 +83,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
       </div>
 
       {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+
+      {tab === 'services' && <ServicesAndNotesPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'v4' && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
 

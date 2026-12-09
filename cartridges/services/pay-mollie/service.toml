@@ -1,0 +1,11 @@
+slug = "pay-mollie"
+name = "Mollie EU Payments (SEPA / Giropay / Klarna)"
+category = "payments"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://api.mollie.com/v2"
+default_model = ""
+config_fields = ["api_key", "webhook_secret"]
+notes = "European payment rail ideal for German/DACH hospitality deposits and ticketing."
+github_path = "cartridges/services/pay-mollie/service.toml"

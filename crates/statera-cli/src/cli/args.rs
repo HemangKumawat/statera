@@ -241,6 +241,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: ModuleAction,
     },
+    /// Ground-truth self-diagnosis for owners and AI agents (ledger, modules, banks, CLIs, open notes)
+    Doctor {
+        #[arg(long, default_value_t = 1)]
+        company: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]

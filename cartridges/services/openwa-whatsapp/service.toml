@@ -1,0 +1,11 @@
+slug = "openwa-whatsapp"
+name = "Self-Hosted WhatsApp Gateway (OpenWA)"
+category = "messaging"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "http://127.0.0.1:2785/api"
+default_model = ""
+config_fields = ["endpoint_url", "api_key", "session_name"]
+notes = "Unified WhatsApp Business & personal inbox with DSGVO DND + quiet hours enforcement."
+github_path = "cartridges/services/openwa-whatsapp/service.toml"

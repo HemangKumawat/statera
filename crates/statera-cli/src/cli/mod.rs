@@ -443,6 +443,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
+        Commands::Doctor { company } => {
+            let db = StateraDb::open(&cli.db)?;
+            let rep = db.run_statera_doctor(company)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if !rep.ok {
+                return Err("statera doctor detected integrity failure".into());
+            }
+        }
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

@@ -1,0 +1,11 @@
+slug = "msg-sipgate-de"
+name = "Sipgate DE SIP / IVR / Missed-Call Text-Back"
+category = "messaging"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://api.sipgate.com/v2"
+default_model = ""
+config_fields = ["token_id", "api_key", "caller_id"]
+notes = "German business telephony with automatic 1-per-call missed-call WhatsApp/SMS text-back."
+github_path = "cartridges/services/msg-sipgate-de/service.toml"

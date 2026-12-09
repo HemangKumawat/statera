@@ -1,0 +1,11 @@
+slug = "tse-fiskaly-v2"
+name = "Fiskaly Cloud TSE v2 (BSI KassenSichV)"
+category = "tse"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://kassensichv-middleware.fiskaly.com/api/v2"
+default_model = ""
+config_fields = ["api_key", "api_secret", "tss_id"]
+notes = "BSI-certified German Cloud TSE per Kasse with DSFinV-K export."
+github_path = "cartridges/services/tse-fiskaly-v2/service.toml"

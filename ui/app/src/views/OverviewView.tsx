@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   Briefcase,
@@ -7,11 +8,12 @@ import {
   FileText,
   Inbox,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   UtensilsCrossed,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, UxMode } from '../types';
-import { fmtDateTime, fmtEur, fmtEurCompact } from '../api';
+import { fmtDateTime, fmtEur, fmtEurCompact, postJson } from '../api';
 
 interface Props {
   data: BootstrapPayload;
@@ -23,6 +25,8 @@ interface Props {
 const STAGES = ['Anfrage', 'Qualifiziert', 'Besichtigung', 'Angebot', 'Option', 'Gewonnen'];
 
 export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props) {
+  const [aiBrief, setAiBrief] = useState<{ provider: string; draft: string } | null>(null);
+  const [briefBusy, setBriefBusy] = useState(false);
   const bookings =
     selectedVenue === 'ALL'
       ? data.banquet_bookings
@@ -52,8 +56,33 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
     return { name: vn, rooms: rooms.length, activeBookings: active, occTables, guestsInside };
   });
 
+  const runOwnerBrief = async () => {
+    setBriefBusy(true);
+    try {
+      const res = await postJson<{ provider: string; draft: string }>('/api/v3/ai/assist', {
+        task: 'ops_brief',
+        prompt: 'Summarize today for the owner.',
+      });
+      setAiBrief(res);
+    } finally {
+      setBriefBusy(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {aiBrief && (
+        <div className="card card-pad" style={{ borderColor: 'var(--brand)', background: 'var(--surface-2)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <strong style={{ fontSize: 13 }}>
+              <Sparkles size={13} style={{ marginRight: 6, verticalAlign: '-2px', color: 'var(--brand)' }} />
+              AI Owner Brief (Draft-Only · {aiBrief.provider})
+            </strong>
+            <button type="button" className="btn btn-sm" onClick={() => setAiBrief(null)}>Dismiss</button>
+          </div>
+          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 12.5, lineHeight: 1.5 }}>{aiBrief.draft}</pre>
+        </div>
+      )}
       {/* Simple Owner Mode Quick-Action Hero */}
       {uxMode === 'simple' && (
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -164,7 +193,18 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
 
         <div className="card card-pad col-3" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-muted)' }}>Needs Attention</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-muted)' }}>Needs Attention</div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }}
+                disabled={briefBusy}
+                onClick={() => void runOwnerBrief()}
+              >
+                <Sparkles size={11} /> {briefBusy ? 'Briefing…' : 'AI Brief'}
+              </button>
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
               <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('accounting')}>
                 <span>Bank lines to reconcile</span>
@@ -372,7 +412,15 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
             </div>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={briefBusy}
+            onClick={() => void runOwnerBrief()}
+          >
+            <Sparkles size={14} /> {briefBusy ? 'Briefing…' : 'AI Owner Brief'}
+          </button>
           <button className="btn" onClick={() => onNavigate('sign')}>
             Open E-Sign
           </button>

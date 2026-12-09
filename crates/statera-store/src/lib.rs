@@ -7,6 +7,7 @@ pub mod bank_drivers_store;
 pub mod banking_rails;
 pub mod bridges;
 pub mod compliance;
+pub mod connectors_store;
 pub mod cutover;
 pub mod dag;
 pub mod db;

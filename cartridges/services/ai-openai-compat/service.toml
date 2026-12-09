@@ -1,0 +1,11 @@
+slug = "ai-openai-compat"
+name = "OpenAI / OpenRouter / Grok API (BYO Key)"
+category = "ai_api"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://api.openai.com/v1/chat/completions"
+default_model = "gpt-4.1-mini"
+config_fields = ["api_key", "endpoint_url", "model"]
+notes = "Works with OpenAI, OpenRouter, xAI Grok, Mistral, or any self-hosted vLLM endpoint."
+github_path = "cartridges/services/ai-openai-compat/service.toml"

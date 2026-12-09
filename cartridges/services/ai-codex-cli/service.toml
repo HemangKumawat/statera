@@ -1,0 +1,11 @@
+slug = "ai-codex-cli"
+name = "OpenAI Codex CLI (Your ChatGPT Login)"
+category = "ai_cli"
+auth_mode = "cli_login"
+version = "1.0.0"
+cli_binary = "codex"
+endpoint_url = ""
+default_model = "o4-mini"
+config_fields = ["model"]
+notes = "Runs on your own signed-in codex CLI login. Draft-only bounded by AgentGate."
+github_path = "cartridges/services/ai-codex-cli/service.toml"

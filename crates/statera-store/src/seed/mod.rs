@@ -409,6 +409,26 @@ impl StateraDb {
             }
         }
 
+        // Seed 2 starter Agent Mini-Notes so owners & coding agents share a live fix/idea queue
+        let _ = self.create_agent_note(
+            1,
+            "runbook",
+            "banking",
+            "Connect live Fiskaly TSE + Berliner Sparkasse pushTAN before go-live",
+            "Before switching --fiscal-mode from dev_sandbox to de_prod, enter Fiskaly Cloud TSE v2 credentials in Services and test a €0.01 receipt.",
+            "high",
+            "owner@statera.demo",
+        );
+        let _ = self.create_agent_note(
+            1,
+            "idea",
+            "pos",
+            "Optional 10% group discount preset for tables > 10 guests",
+            "Add a 1-tap group discount button in PosCheckPane for large banquet/birthday tables with GoBD audit trail.",
+            "normal",
+            "owner@statera.demo",
+        );
+
         let docs: &[(&str, &str)] = &[
             ("scan_001.txt", "EINGANGSRECHNUNG Nr. RE-4481 vom 2026-12-05\nLieferant: Metro Cash & Carry Deutschland GmbH\nStandort: Seeblick Pavillon\nBruttobetrag: 1.420,50 EUR inkl. 7% / 19% MwSt."),
             ("ausgangsrechnung_nordstern.txt", "AUSGANGSRECHNUNG Nr. RE-2026-1042 vom 2026-12-06\nKunde: Nordstern Robotics GmbH\nSeeblick Gastro Group GmbH stellt in Rechnung für Seeblick Pavillon\nEndbetrag: 3.808,00 EUR"),

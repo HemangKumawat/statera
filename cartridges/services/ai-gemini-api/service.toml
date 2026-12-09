@@ -1,0 +1,11 @@
+slug = "ai-gemini-api"
+name = "Google Gemini API (BYO Key)"
+category = "ai_api"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://generativelanguage.googleapis.com/v1beta"
+default_model = "gemini-2.5-flash"
+config_fields = ["api_key", "model"]
+notes = "Plug in your own Google AI Studio / Gemini API key."
+github_path = "cartridges/services/ai-gemini-api/service.toml"

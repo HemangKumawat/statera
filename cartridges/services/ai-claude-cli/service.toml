@@ -1,0 +1,11 @@
+slug = "ai-claude-cli"
+name = "Claude Code CLI (Your Subscription)"
+category = "ai_cli"
+auth_mode = "cli_login"
+version = "1.0.0"
+cli_binary = "claude"
+endpoint_url = ""
+default_model = "sonnet"
+config_fields = ["model"]
+notes = "Runs on your own signed-in claude CLI login ($0 extra API fees). Draft-only bounded by AgentGate."
+github_path = "cartridges/services/ai-claude-cli/service.toml"

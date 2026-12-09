@@ -165,6 +165,8 @@ pub async fn api_v2_bootstrap(
         let pos_voids = db.list_pos_void_audit(cid).unwrap_or_default();
         let bank_drivers = db.list_bank_drivers_status(cid).unwrap_or_default();
         let bank_rails = db.list_bank_rail_configs(cid).unwrap_or_default();
+        let service_connectors = db.list_service_connectors_status(cid).unwrap_or_default();
+        let agent_notes = db.list_agent_notes(cid).unwrap_or_default();
 
         let unmatched_bank_count = bank_transactions.iter().filter(|t| t.matched_ref.trim().is_empty()).count();
         let active_bookings_count = banquet_bookings.iter().filter(|b| b.state == "option" || b.state == "bestaetigt").count();
@@ -257,6 +259,8 @@ pub async fn api_v2_bootstrap(
         body.insert("pos_voids".to_owned(), json!(pos_voids));
         body.insert("bank_drivers".to_owned(), json!(bank_drivers));
         body.insert("bank_rails".to_owned(), json!(bank_rails));
+        body.insert("service_connectors".to_owned(), json!(service_connectors));
+        body.insert("agent_notes".to_owned(), json!(agent_notes));
         Ok(serde_json::Value::Object(body))
     });
 

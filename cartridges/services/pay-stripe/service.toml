@@ -1,0 +1,11 @@
+slug = "pay-stripe"
+name = "Stripe Payments & Webhooks"
+category = "payments"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://api.stripe.com/v1"
+default_model = ""
+config_fields = ["api_key", "webhook_secret"]
+notes = "Card, Apple Pay, SEPA Instant & 0%-platform-fee event ticket checkout with HMAC webhook verification."
+github_path = "cartridges/services/pay-stripe/service.toml"

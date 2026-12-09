@@ -132,4 +132,34 @@ CREATE TABLE IF NOT EXISTS installed_bank_drivers (
     installed_at TEXT NOT NULL,
     PRIMARY KEY(company_id, slug)
 );
+
+CREATE TABLE IF NOT EXISTS installed_service_connectors (
+    company_id INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT 'bundled',
+    source_url TEXT NOT NULL DEFAULT '',
+    manifest_json TEXT NOT NULL,
+    config_public_json TEXT NOT NULL DEFAULT '{}',
+    has_secret INTEGER NOT NULL DEFAULT 0,
+    is_active_default INTEGER NOT NULL DEFAULT 0,
+    sig_verified INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(company_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS agent_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'fix',
+    area TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL,
+    body_md TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'open',
+    author TEXT NOT NULL DEFAULT 'owner',
+    resolved_commit TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 ";

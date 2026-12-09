@@ -1,0 +1,11 @@
+slug = "ai-anthropic-api"
+name = "Anthropic Claude API (BYO Key)"
+category = "ai_api"
+auth_mode = "api_key"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://api.anthropic.com/v1/messages"
+default_model = "claude-sonnet-4-20250514"
+config_fields = ["api_key", "model"]
+notes = "Plug in your own Anthropic API key (stored in 0600 vault file, never plaintext SQLite)."
+github_path = "cartridges/services/ai-anthropic-api/service.toml"

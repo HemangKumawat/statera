@@ -1,0 +1,11 @@
+slug = "msg-smtp-imap"
+name = "Native TLS 1.3 SMTP / IMAP Mail"
+category = "messaging"
+auth_mode = "smtp_credentials"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = ""
+default_model = ""
+config_fields = ["smtp_host", "smtp_port", "imap_host", "username", "password"]
+notes = "Connect any German mail hoster (Hetzner, IONOS, Strato, All-Inkl, Gmail App Password)."
+github_path = "cartridges/services/msg-smtp-imap/service.toml"

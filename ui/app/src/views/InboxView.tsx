@@ -9,6 +9,7 @@ import {
   Phone,
   Search,
   Send,
+  Sparkles,
   Star,
   StickyNote,
   Tag,
@@ -35,6 +36,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [isInternalNote, setIsInternalNote] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [aiDrafting, setAiDrafting] = useState(false);
   const [showSnippets, setShowSnippets] = useState(false);
 
   // Build threads grouped by contact
@@ -101,6 +103,25 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
       onNotify(String(err), true);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAiDraft = async () => {
+    if (!activeContact) return;
+    setAiDrafting(true);
+    try {
+      const lastMsg = activeThread?.msgs[activeThread.msgs.length - 1]?.body ?? '';
+      const prompt = `Draft a warm, concise ${replyChannel.toUpperCase()} reply to guest ${activeContact.name} (venue: ${activeContact.preferred_venue}). Latest message: "${lastMsg}"`;
+      const res = await postJson<{ ok: boolean; draft: string; provider: string; fallback_note?: string }>(
+        '/api/v3/ai/assist',
+        { task: 'inbox_reply', prompt }
+      );
+      if (res.draft) setDraft(res.draft);
+      onNotify(`Draft ready via ${res.provider}${res.fallback_note ? ` (${res.fallback_note})` : ''}`);
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setAiDrafting(false);
     }
   };
 
@@ -284,6 +305,16 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                       <option value="gmb">Google Review Reply</option>
                     </select>
                   )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={aiDrafting}
+                    onClick={() => void handleAiDraft()}
+                    title="Draft reply using your connected CLI login (Claude/Gemini/Codex), local Ollama, BYO API key, or local KB"
+                  >
+                    <Sparkles size={13} />
+                    {aiDrafting ? 'Drafting…' : 'AI Draft'}
+                  </button>
                   <button
                     type="button"
                     className="btn btn-sm"

@@ -120,3 +120,45 @@ export interface BankRailConfigRow {
   active: boolean;
   created_at: string;
 }
+
+export interface ServiceConnectorManifest {
+  slug: string;
+  name: string;
+  category: string;
+  auth_mode: string;
+  version: string;
+  cli_binary: string;
+  endpoint_url: string;
+  default_model: string;
+  config_fields: string[];
+  notes: string;
+  github_path: string;
+}
+
+export interface ServiceConnectorStatusRow {
+  manifest: ServiceConnectorManifest;
+  installed: boolean;
+  source_kind: string;
+  source_url: string;
+  config_public_json: string;
+  has_secret: boolean;
+  is_active_default: boolean;
+  cli_detected_on_host: boolean;
+  sig_verified: boolean;
+  updated_at: string;
+}
+
+export interface AgentNoteRow {
+  id: number;
+  company_id: number;
+  kind: string;
+  area: string;
+  title: string;
+  body_md: string;
+  severity: string;
+  status: string;
+  author: string;
+  resolved_commit: string;
+  created_at: string;
+  updated_at: string;
+}

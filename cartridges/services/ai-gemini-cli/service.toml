@@ -1,0 +1,11 @@
+slug = "ai-gemini-cli"
+name = "Gemini CLI (Your Google Subscription)"
+category = "ai_cli"
+auth_mode = "cli_login"
+version = "1.0.0"
+cli_binary = "gemini"
+endpoint_url = ""
+default_model = "gemini-2.5-pro"
+config_fields = ["model"]
+notes = "Runs on your own signed-in gemini CLI login ($0 extra API fees). Draft-only bounded by AgentGate."
+github_path = "cartridges/services/ai-gemini-cli/service.toml"

@@ -3,9 +3,11 @@
 //! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
 //! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
 
+pub mod ai_runner;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
 pub mod campaigns_inv;
+pub mod connectors_api;
 pub mod crm;
 pub mod modules_api;
 pub mod orders_bills;
@@ -333,6 +335,25 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             post(bank_drivers_api::api_v3_remove_bank_driver),
         )
         .route("/api/v3/banks/connect", post(bank_drivers_api::api_v3_connect_bank_account))
+        .route("/api/v3/connectors/services", get(connectors_api::api_v3_list_services))
+        .route(
+            "/api/v3/connectors/services/install",
+            post(connectors_api::api_v3_install_service),
+        )
+        .route(
+            "/api/v3/connectors/services/{slug}/remove",
+            post(connectors_api::api_v3_remove_service),
+        )
+        .route("/api/v3/ai/assist", post(connectors_api::api_v3_ai_assist))
+        .route("/api/v3/agent/doctor", get(connectors_api::api_v3_agent_doctor))
+        .route(
+            "/api/v3/agent/notes",
+            get(connectors_api::api_v3_list_agent_notes).post(connectors_api::api_v3_create_agent_note),
+        )
+        .route(
+            "/api/v3/agent/notes/{id}/resolve",
+            post(connectors_api::api_v3_resolve_agent_note),
+        )
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
         .route(
             "/api/v2/sign/templates",

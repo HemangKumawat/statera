@@ -1,0 +1,354 @@
+//! Swappable Service & BYO-AI Connector Store (`GitHub`-syncable), Draft-Only BYO-AI Runner
+//! (runs on user's own `claude`/`gemini`/`codex` CLI login, local `Ollama`, or BYO API key),
+//! plus **`statera doctor`** & **Agent Mini-Notes** HTTP endpoints.
+
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::service_connectors::{
+    ServiceConnectorManifest, builtin_service_connectors, validate_service_manifest,
+};
+use statera_pqc::verify_detached;
+use statera_store::connectors_store::save_connector_secret_0600;
+
+use crate::v2_api::vault_dir_for_db;
+use crate::v3_api::ai_runner::run_byo_ai_draft;
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+const DEFAULT_GITHUB_REPO: &str = "Hemang-Kumawat/Statera";
+
+fn valid_repo(repo: &str) -> bool {
+    let parts: Vec<&str> = repo.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 80
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        })
+}
+
+async fn fetch_service_from_github(
+    repo: &str,
+    slug: &str,
+) -> Result<(ServiceConnectorManifest, String, bool), String> {
+    if !valid_repo(repo) {
+        return Err("Invalid GitHub repository format (expected owner/repo)".to_owned());
+    }
+    let url = format!(
+        "https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let resp = client
+        .get(&url)
+        .header("User-Agent", "Statera-Service-Registry/0.4")
+        .send()
+        .await
+        .map_err(|e| format!("github fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub returned HTTP {} for {url}", resp.status()));
+    }
+    let raw = resp.bytes().await.map_err(|e| format!("body: {e}"))?.to_vec();
+    let text = String::from_utf8(raw.clone()).map_err(|e| format!("utf8: {e}"))?;
+    let manifest: ServiceConnectorManifest =
+        toml::from_str(&text).map_err(|e| format!("invalid service.toml: {e}"))?;
+    validate_service_manifest(&manifest)?;
+
+    let mut sig_verified = false;
+    let sig_url = format!("{url}.sig");
+    let pub_url = format!(
+        "https://raw.githubusercontent.com/{repo}/main/cartridges/services/release-pubkey.ml-dsa-65.hex"
+    );
+    if let (Ok(sr), Ok(pr)) = (client.get(&sig_url).send().await, client.get(&pub_url).send().await)
+        && sr.status().is_success()
+        && pr.status().is_success()
+        && let (Ok(sig_hex), Ok(pub_hex)) = (sr.text().await, pr.text().await)
+    {
+        if verify_detached(pub_hex.trim(), &raw, sig_hex.trim()).unwrap_or(false) {
+            sig_verified = true;
+        } else {
+            return Err("ML-DSA-65 signature check FAILED on downloaded service.toml".to_owned());
+        }
+    }
+    Ok((manifest, url, sig_verified))
+}
+
+pub async fn api_v3_list_services(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_service_connectors_status(cid)) {
+        Ok(services) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "default_github_repo": DEFAULT_GITHUB_REPO, "services": services })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallServiceBody {
+    pub slug: String,
+    #[serde(default)]
+    pub prefer_github: bool,
+    #[serde(default)]
+    pub github_repo: Option<String>,
+    #[serde(default = "default_obj")]
+    pub config_public_json: String,
+    #[serde(default)]
+    pub secret_value: Option<String>,
+    #[serde(default)]
+    pub set_as_ai_default: bool,
+}
+fn default_obj() -> String { "{}".to_owned() }
+
+pub async fn api_v3_install_service(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<InstallServiceBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let slug = b.slug.trim().to_ascii_lowercase();
+    let repo = b
+        .github_repo
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_GITHUB_REPO);
+
+    let mut github_note: Option<String> = None;
+    let (manifest, source_kind, source_url, sig_ok) = if b.prefer_github {
+        match fetch_service_from_github(repo, &slug).await {
+            Ok((m, url, sv)) => (m, "github".to_owned(), url, sv),
+            Err(err) => {
+                github_note = Some(err);
+                let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) else {
+                    return json_err(StatusCode::BAD_REQUEST, github_note.unwrap_or_default());
+                };
+                (
+                    local,
+                    "bundled_fallback".to_owned(),
+                    format!("https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"),
+                    true,
+                )
+            }
+        }
+    } else if let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) {
+        (
+            local,
+            "bundled".to_owned(),
+            format!("https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"),
+            true,
+        )
+    } else {
+        return json_err(StatusCode::NOT_FOUND, format!("unknown service connector '{slug}'"));
+    };
+
+    let has_secret = if let Some(sec) = b.secret_value.as_deref()
+        && !sec.trim().is_empty()
+    {
+        let vault_dir = vault_dir_for_db(&st.db_path);
+        if let Err(e) = save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec) {
+            return store_err_response(&e);
+        }
+        true
+    } else {
+        false
+    };
+
+    match st.pool.write(|db| {
+        db.upsert_service_connector(
+            cid,
+            &manifest,
+            &source_kind,
+            &source_url,
+            &b.config_public_json,
+            has_secret,
+            b.set_as_ai_default,
+            sig_ok,
+        )
+    }) {
+        Ok(row) => {
+            st.emit("security", &format!("Configured service connector '{}'", row.manifest.slug));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "service": row, "github_note": github_note })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_remove_service(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    let _ = save_connector_secret_0600(&vault_dir, cid, &slug, "");
+    match st.pool.write(|db| db.remove_service_connector(cid, &slug)) {
+        Ok(()) => {
+            st.emit("security", &format!("Removed service connector '{slug}'"));
+            (StatusCode::OK, Json(json!({ "ok": true, "removed": slug }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiAssistBody {
+    pub task: String, // "inbox_reply" | "ops_brief" | "doc_summary"
+    pub prompt: String,
+    #[serde(default)]
+    pub provider_slug: Option<String>,
+}
+
+/// Safe, draft-only BYO-AI runner (bounded by `AgentGate`: never posts ledger moves or sends messages).
+/// Uses the user's configured subscription CLI (`claude`, `gemini`, `codex`), local `Ollama`,
+/// BYO API key (`0600` vault), or deterministic local FTS5 KB fallback.
+pub async fn api_v3_ai_assist(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<AiAssistBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let ctx_data = st.pool.read(|db| {
+        let svcs = db.list_service_connectors_status(cid)?;
+        let pulse = db.compute_ops_live_pulse(cid)?;
+        let kb = db.search_ai_kb(cid, &b.prompt, 3).unwrap_or_default();
+        Ok((svcs, pulse, kb))
+    });
+    let Ok((svcs, pulse, kb)) = ctx_data else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let active = b
+        .provider_slug
+        .as_deref()
+        .and_then(|s| svcs.iter().find(|r| r.manifest.slug == s))
+        .or_else(|| svcs.iter().find(|r| r.installed && r.is_active_default && r.manifest.category.starts_with("ai_")))
+        .or_else(|| svcs.iter().find(|r| r.installed && r.manifest.category.starts_with("ai_")));
+
+    let kb_pairs: Vec<(String, String)> = kb.into_iter().map(|h| (h.title, h.snippet)).collect();
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    let out = run_byo_ai_draft(&vault_dir, cid, active, &b.task, &b.prompt, &pulse, &kb_pairs).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "provider": out.provider,
+            "mode": out.mode,
+            "draft": out.draft,
+            "fallback_note": out.fallback_note,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn api_v3_agent_doctor(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(|db| db.run_statera_doctor(session.active_company_id)) {
+        Ok(report) => (StatusCode::OK, Json(json!({ "ok": true, "doctor": report }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_list_agent_notes(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(|db| db.list_agent_notes(session.active_company_id)) {
+        Ok(notes) => (StatusCode::OK, Json(json!({ "ok": true, "notes": notes }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateAgentNoteBody {
+    #[serde(default = "default_fix")]
+    pub kind: String,
+    #[serde(default = "default_gen")]
+    pub area: String,
+    pub title: String,
+    #[serde(default)]
+    pub body_md: String,
+    #[serde(default = "default_norm")]
+    pub severity: String,
+}
+fn default_fix() -> String { "fix".to_owned() }
+fn default_gen() -> String { "general".to_owned() }
+fn default_norm() -> String { "normal".to_owned() }
+
+pub async fn api_v3_create_agent_note(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<CreateAgentNoteBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let author = session.user_email;
+    match st.pool.write(|db| {
+        db.create_agent_note(cid, &b.kind, &b.area, &b.title, &b.body_md, &b.severity, &author)
+    }) {
+        Ok(note) => (StatusCode::OK, Json(json!({ "ok": true, "note": note }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveAgentNoteBody {
+    #[serde(default)]
+    pub resolved_commit: String,
+}
+
+pub async fn api_v3_resolve_agent_note(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<ResolveAgentNoteBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    match st
+        .pool
+        .write(|db| db.resolve_agent_note(session.active_company_id, id, &b.resolved_commit))
+    {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "resolved_id": id }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
