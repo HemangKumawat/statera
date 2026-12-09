@@ -11,6 +11,7 @@ pub mod db;
 pub mod edge_hr;
 pub mod enterprise_acct;
 pub mod german;
+pub mod growth_v4;
 pub mod migrate_odoo;
 pub mod ops;
 pub mod pons;

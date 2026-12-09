@@ -1,0 +1,212 @@
+//! Phase 4 `GoHighLevel` Complete Growth & Agency Parity HTTP API (`#1–#36`).
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::ghl_parity::DomainAst;
+use statera_store::growth_v4::AdversarialGhlContact;
+use statera_store::growth_v4::agency_ai::SignedAgencySnapshot;
+use statera_store::growth_v4::comms_cal::{LIVECHAT_WIDGET_JS, SipCallWebhookInput};
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+
+pub async fn public_livechat_widget_js() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        LIVECHAT_WIDGET_JS,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PublicChatMsgBody {
+    pub visitor_uid: String,
+    pub message: String,
+    #[serde(default = "default_cid")]
+    pub company_id: u64,
+}
+const fn default_cid() -> u64 { 1 }
+
+pub async fn api_v3_public_chat_message(
+    State(st): State<AppState>,
+    Json(b): Json<PublicChatMsgBody>,
+) -> impl IntoResponse {
+    match st.pool.write(|db| db.record_chat_widget_message(b.company_id, &b.visitor_uid, &b.message)) {
+        Ok(cnt) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "message_count": cnt, "reply": "Vielen Dank! Unser Team meldet sich sofort." })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn webhook_sip_provider(
+    State(st): State<AppState>,
+    AxumPath(provider): AxumPath<String>,
+    Json(mut b): Json<SipCallWebhookInput>,
+) -> impl IntoResponse {
+    if b.provider.is_empty() {
+        b.provider = provider;
+    }
+    match st.pool.write(|db| db.ingest_sip_call_event(1, &b)) {
+        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "call": res }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SmartListBody {
+    pub name: String,
+    pub domain: DomainAst,
+}
+
+pub async fn api_v3_smart_list_eval(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<SmartListBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    match st.pool.write(|db| db.upsert_and_eval_smart_list(session.active_company_id, &b.name, &b.domain)) {
+        Ok(ids) => (StatusCode::OK, Json(json!({ "ok": true, "matched_contact_ids": ids }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkflowDispatchBody {
+    pub contact_id: u64,
+    pub trigger_id: String,
+    pub action_id: String,
+    #[serde(default)]
+    pub visits: u64,
+    #[serde(default = "default_max_v")]
+    pub max_visits: u64,
+}
+const fn default_max_v() -> u64 { 5 }
+
+pub async fn api_v3_workflow_registry_dispatch(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<WorkflowDispatchBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    match st.pool.read(|db| {
+        db.dispatch_typed_workflow_action(
+            session.active_company_id,
+            b.contact_id,
+            &b.trigger_id,
+            &b.action_id,
+            b.visits,
+            b.max_visits,
+        )
+    }) {
+        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "dispatch": res }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_ghl_import_adversarial(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(contacts): Json<Vec<AdversarialGhlContact>>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    match st.pool.write(|db| db.import_adversarial_ghl_batch(session.active_company_id, &contacts)) {
+        Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiKbIndexBody {
+    pub source_url: String,
+    pub title: String,
+    pub body_text: String,
+}
+
+pub async fn api_v3_ai_kb_index(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<AiKbIndexBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    match st.pool.write(|db| db.index_ai_kb_doc(session.active_company_id, &b.source_url, &b.title, &b.body_text)) {
+        Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "doc_id": id }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiKbQueryBody {
+    pub query: String,
+}
+
+pub async fn api_v3_ai_kb_search(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<AiKbQueryBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(|db| db.search_ai_kb(session.active_company_id, &b.query, 5)) {
+        Ok(hits) => (StatusCode::OK, Json(json!({ "ok": true, "hits": hits }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyAgencySnapBody {
+    pub snapshot: SignedAgencySnapshot,
+    #[serde(default)]
+    pub explicit_override: bool,
+}
+
+pub async fn api_v3_agency_snapshot_apply(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ApplyAgencySnapBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    match st.pool.write(|db| {
+        db.apply_signed_agency_snapshot(session.active_company_id, &b.snapshot, b.explicit_override)
+    }) {
+        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "audit": res }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub fn attach_growth_v4_public_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/widget.js", get(public_livechat_widget_js))
+        .route("/api/v3/public/chat/message", post(api_v3_public_chat_message))
+        .route("/webhooks/sip/{provider}", post(webhook_sip_provider))
+}
+
+pub fn attach_growth_v4_protected_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/api/v3/crm/smart-lists/eval", post(api_v3_smart_list_eval))
+        .route("/api/v3/workflows/registry/dispatch", post(api_v3_workflow_registry_dispatch))
+        .route("/api/v3/ghl/import-adversarial", post(api_v3_ghl_import_adversarial))
+        .route("/api/v3/ai/kb/index", post(api_v3_ai_kb_index))
+        .route("/api/v3/ai/kb/search", post(api_v3_ai_kb_search))
+        .route("/api/v3/agency/snapshots/apply", post(api_v3_agency_snapshot_apply))
+}

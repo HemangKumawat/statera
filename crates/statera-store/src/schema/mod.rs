@@ -10,6 +10,7 @@ mod tables_crm_ops;
 mod tables_phase1;
 mod tables_phase2;
 mod tables_phase3;
+mod tables_phase4;
 
 use std::path::Path;
 
@@ -33,10 +34,12 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase1::PHASE1_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase2::PHASE2_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase3::PHASE3_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase4::PHASE4_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
     migrations::record_migration(conn, 3, "phase2_ops_cms_ticketing_compliance")?;
     migrations::record_migration(conn, 4, "phase3_odoo_enterprise_parity")?;
+    migrations::record_migration(conn, 5, "phase4_ghl_growth_and_agency_parity")?;
     Ok(())
 }

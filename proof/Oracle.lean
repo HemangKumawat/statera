@@ -4,11 +4,13 @@ import ArbzgMilogCompliance
 import AttributionAndCapi
 import AvcoFifoGlEquality
 import BankingAndSecurity
+import BegIvDsgvoShredding
 import BridgeSafety
 import CashBasisVatConservation
 import Commerce
 import ConsolidationControlGate
 import ExtensionSafety
+import FintsEbicsIdempotency
 import FxRevaluationBalance
 import GrowthAndWorkflows
 import HospitalityAndDocs
@@ -16,6 +18,7 @@ import Idempotency
 import Inventory
 import Ledger
 import MinijobCrossEntityAlert
+import MultiTenantSnapshotIsolation
 import PonsStaticSafety
 import PosTse
 import ReconcileAndLocks
@@ -469,6 +472,36 @@ def checkMinijob (cap warn w1 w2 : Nat) : String :=
   | .nearCapWarning rem => s!"near,{rem}"
   | .breachCrossEntityCap ex => s!"breach,{ex}"
 
+def checkTenantSnap (destVer expVer : Nat) (sigValid onlyTmpl ov : Bool) : String :=
+  let d : Statera.MultiTenantSnapshotIsolation.TenantState :=
+    { tenantId := 2, configVersion := destVer, configHash := "h0", priorConfigHash := "", operationalContacts := 5, secretKeysCount := 1 }
+  let s : Statera.MultiTenantSnapshotIsolation.SignedSnapshot :=
+    { sourceTenantId := 1, targetVersion := expVer + 1, expectedBaseVersion := expVer, newConfigHash := "h1", signatureValidMlDsa65 := sigValid, containsOnlyTemplates := onlyTmpl }
+  match (Statera.MultiTenantSnapshotIsolation.applyAgencySnapshot d s ov).2 with
+  | .applied => "applied"
+  | .rejectedUnsigned => "rejected_unsigned"
+  | .rejectedContainsTenantData => "rejected_contains_tenant_data"
+  | .rejectedStaleVersion => "rejected_stale_version"
+
+def checkBegIv (ageYears : Nat) (isVoucher : Bool) : String :=
+  let r : Statera.BegIvDsgvoShredding.ArchivedRecord :=
+    { retention := if isVoucher then .voucher8yBegIv else .books10y, ageYears := ageYears, piiCleared := false, glDebitMinor := 1000, glCreditMinor := 1000 }
+  match Statera.BegIvDsgvoShredding.evaluateHardDelete r with
+  | .hardDeleted => "hard_deleted"
+  | .cryptoShreddedPiiOnly => "crypto_shredded"
+  | .blockedActiveRetention => "blocked_active_retention"
+
+def checkBankFeed (isBooked seen : Bool) (amt : Nat) : String :=
+  let st : Statera.FintsEbicsIdempotency.BankFeedState :=
+    { seenRefs := if seen then ["REF-1"] else [], importedCount := 0, totalBookedMinor := 0 }
+  let ln : Statera.FintsEbicsIdempotency.BankLine :=
+    { entryRef := "REF-1", status := if isBooked then .booked else .pending, amountMinor := amt }
+  match (Statera.FintsEbicsIdempotency.admitBankLine st ln).2 with
+  | .admitted => "admitted"
+  | .skippedNotBooked => "skipped_not_booked"
+  | .duplicateNoop => "duplicate_noop"
+  | .rejectedZeroAmount => "rejected_zero_amount"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -539,6 +572,12 @@ def evalLine (line : String) : String :=
       checkArbzg (w.toNat?.getD 0) (b.toNat?.getD 0) (r.toNat?.getD 0) (h.toNat?.getD 0) (l.toNat?.getD 0)
   | ["minijob", cap, warn, w1, w2] =>
       checkMinijob (cap.toNat?.getD 0) (warn.toNat?.getD 0) (w1.toNat?.getD 0) (w2.toNat?.getD 0)
+  | ["tenant_snap", dv, ev, sv, ot, ov] =>
+      checkTenantSnap (dv.toNat?.getD 0) (ev.toNat?.getD 0) (parseBool sv) (parseBool ot) (parseBool ov)
+  | ["beg_iv", age, iv] =>
+      checkBegIv (age.toNat?.getD 0) (parseBool iv)
+  | ["bank_feed", bk, sn, amt] =>
+      checkBankFeed (parseBool bk) (parseBool sn) (amt.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

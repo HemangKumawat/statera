@@ -6,6 +6,7 @@ pub mod compliance_api;
 pub mod door;
 pub mod enterprise_api;
 pub mod fiscal_api;
+pub mod growth_v4_api;
 pub mod json2;
 pub mod mcp;
 pub mod ops_api;

@@ -7,6 +7,11 @@ use statera_core::enterprise_math::{
     evaluate_shift_compliance, release_vat_on_payment, EliminationDecision,
 };
 
+use statera_core::ghl_parity::{
+    BankLineStatus, RetentionClass, evaluate_agency_snapshot, evaluate_bank_line_admit,
+    evaluate_hard_delete,
+};
+
 pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
     vec![
         (
@@ -129,6 +134,38 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
                 MinijobVerdict::NearCapWarning(r) => format!("near,{r}"),
                 MinijobVerdict::BreachCrossEntityCap(e) => format!("breach,{e}"),
             },
+        ),
+        (
+            "tenant_snap|2|1|1|1|0".to_owned(),
+            evaluate_agency_snapshot(2, 1, true, true, false).as_str().to_owned(),
+        ),
+        (
+            "tenant_snap|2|1|1|1|1".to_owned(),
+            evaluate_agency_snapshot(2, 1, true, true, true).as_str().to_owned(),
+        ),
+        (
+            "tenant_snap|1|1|1|0|0".to_owned(),
+            evaluate_agency_snapshot(1, 1, true, false, false).as_str().to_owned(),
+        ),
+        (
+            "beg_iv|7|1".to_owned(),
+            evaluate_hard_delete(RetentionClass::Voucher8yBegIv, 7).as_str().to_owned(),
+        ),
+        (
+            "beg_iv|8|1".to_owned(),
+            evaluate_hard_delete(RetentionClass::Voucher8yBegIv, 8).as_str().to_owned(),
+        ),
+        (
+            "bank_feed|0|0|5000".to_owned(),
+            evaluate_bank_line_admit(BankLineStatus::Pending, false, 5_000).as_str().to_owned(),
+        ),
+        (
+            "bank_feed|1|1|5000".to_owned(),
+            evaluate_bank_line_admit(BankLineStatus::Booked, true, 5_000).as_str().to_owned(),
+        ),
+        (
+            "bank_feed|1|0|5000".to_owned(),
+            evaluate_bank_line_admit(BankLineStatus::Booked, false, 5_000).as_str().to_owned(),
         ),
     ]
 }
