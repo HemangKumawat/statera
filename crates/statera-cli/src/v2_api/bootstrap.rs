@@ -1,0 +1,256 @@
+//! Company-scoped unified workspace bootstrap (`GET /api/v2/bootstrap`).
+
+use std::collections::{HashMap, HashSet};
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_store::slice9::ContactMetaRow;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+
+pub async fn api_v2_bootstrap(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let allowed = session.allowed_companies.clone();
+    let seq = st.current_seq();
+    let fiscal_mode = st.fiscal_mode;
+    let sess_clone = session;
+
+    let payload = st.pool.read(move |db| {
+        let comp = db.get_company(cid).ok();
+        let company_name = comp
+            .as_ref()
+            .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
+        let company_iban = comp
+            .as_ref()
+            .map(|c| c.iban.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("STATERA_COMPANY_IBAN").ok())
+            .unwrap_or_else(|| "DE89370400440532013000".to_owned());
+        let company_country = comp
+            .as_ref()
+            .map_or_else(|| "DE".to_owned(), |c| c.country.clone());
+
+        let verification = db.verify_all().ok();
+        let venues = db.list_venue_spaces(cid).unwrap_or_default();
+        let default_venue = venues
+            .first()
+            .map_or_else(|| "Main Venue".to_owned(), |v| v.venue_name.clone());
+        let menu_items = db.list_menu_items(cid).unwrap_or_default();
+        let contacts_raw = db.list_crm_contacts(cid).unwrap_or_default();
+        let metas: HashMap<u64, ContactMetaRow> = db
+            .list_contact_metas()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| (m.contact_id, m))
+            .collect();
+        let contacts: Vec<serde_json::Value> = contacts_raw
+            .into_iter()
+            .map(|c| {
+                let meta = metas.get(&c.id);
+                let attr = db.get_attribution(c.id).ok().flatten();
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "email_lower": c.email_lower,
+                    "phone_e164": c.phone_e164,
+                    "global_dnd": c.global_dnd,
+                    "email_dnd": c.email_dnd,
+                    "sms_dnd": c.sms_dnd,
+                    "whatsapp_dnd": c.whatsapp_dnd,
+                    "tags": c.tags,
+                    "source_utm": c.source_utm,
+                    "lead_score": meta.map_or(55, |m| m.lead_score),
+                    "segment": meta.map_or("Lead", |m| m.segment.as_str()),
+                    "company_name": meta.map_or("", |m| m.company_name.as_str()),
+                    "preferred_venue": meta.map_or(default_venue.as_str(), |m| m.preferred_venue.as_str()),
+                    "notes": meta.map_or("", |m| m.notes.as_str()),
+                    "attribution": attr,
+                })
+            })
+            .collect();
+        let opp_extras = db.list_opp_extras().unwrap_or_default();
+        let opportunities_raw = db.list_crm_opportunities(cid).unwrap_or_default();
+        let pipeline_open_minor: u64 = opportunities_raw
+            .iter()
+            .filter(|o| o.status == statera_core::growth::OppStatus::Open)
+            .map(|o| o.monetary_value_minor)
+            .sum();
+        let opportunities: Vec<serde_json::Value> = opportunities_raw
+            .into_iter()
+            .map(|o| {
+                let ex = opp_extras.get(&o.id);
+                let mut val = json!(o);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("expected_close".to_owned(), json!(ex.map_or("", |e| e.0.as_str())));
+                    obj.insert("lost_reason".to_owned(), json!(ex.map_or("", |e| e.1.as_str())));
+                }
+                val
+            })
+            .collect();
+
+        let inbox_messages = db.list_inbox_messages(cid, 200).unwrap_or_default();
+        let inbox_snippets = db.list_inbox_snippets(cid).unwrap_or_default();
+        let banquet_bookings = db.list_banquet_bookings(cid).unwrap_or_default();
+        let orders = db.list_sales_orders(cid).unwrap_or_default();
+        let order_ids: HashSet<u64> = orders.iter().map(|o| o.id).collect();
+        let order_lines: Vec<_> = db
+            .list_all_order_lines()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| order_ids.contains(&l.order_id))
+            .collect();
+        let vendor_bills = db.list_vendor_bills(cid).unwrap_or_default();
+        let pos_sessions = db.list_pos_sessions(cid).unwrap_or_default();
+        let pos_tables = db.list_pos_tables(cid).unwrap_or_default();
+        let kitchen_tickets = db.list_kitchen_tickets(cid).unwrap_or_default();
+        let gift_vouchers = db.list_gift_vouchers(cid).unwrap_or_default();
+        let bank_transactions = db.list_bank_transactions(cid).unwrap_or_default();
+        let sepa_batches = db.list_sepa_batches(cid).unwrap_or_default();
+        let trial_balance = db.trial_balance(cid).unwrap_or_default();
+        let journal_moves = db.list_journal_moves_detailed(cid).unwrap_or_default();
+        let documents = db.list_doc_vault(cid).unwrap_or_default();
+        let sign_templates = db.list_sign_templates(cid).unwrap_or_default();
+        let sign_extras = db.list_sign_extras().unwrap_or_default();
+        let sign_requests_raw = db.list_sign_requests(cid).unwrap_or_default();
+        let pending_sign_count = sign_requests_raw.iter().filter(|s| s.status != "signed").count();
+        let sign_requests: Vec<serde_json::Value> = sign_requests_raw
+            .into_iter()
+            .map(|s| {
+                let ex = sign_extras.get(&s.id);
+                let mut val = json!(s);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("signature_image_b64".to_owned(), json!(ex.map_or("", |e| e.signature_image_b64.as_str())));
+                    obj.insert("countersigner_name".to_owned(), json!(ex.map_or("", |e| e.countersigner_name.as_str())));
+                    obj.insert("countersigned_at".to_owned(), json!(ex.and_then(|e| e.countersigned_at.as_deref())));
+                }
+                val
+            })
+            .collect();
+        let workflow_rules = db.list_workflow_rules(cid).unwrap_or_default();
+        let trigger_links = db.list_trigger_links(cid).unwrap_or_default();
+        let capi_outbox = db.list_capi_outbox(cid, 100).unwrap_or_default();
+        let roas = db.compute_cash_roas_summary(cid).ok();
+        let employees = db.list_staff_employees(cid).unwrap_or_default();
+        let shifts = db.list_staff_shifts(cid).unwrap_or_default();
+        let approvals = db.list_proposals().unwrap_or_default();
+        let project_tasks = db.list_project_tasks(cid).unwrap_or_default();
+        let campaigns = db.list_campaigns(cid).unwrap_or_default();
+        let custom_forms = db.list_custom_forms(cid).unwrap_or_default();
+        let stock_levels = db.list_stock_levels(cid).unwrap_or_default();
+        let purchase_orders = db.list_purchase_orders(cid).unwrap_or_default();
+        let fixed_assets = db.list_fixed_assets(cid).unwrap_or_default();
+        let subscriptions = db.list_subscriptions(cid).unwrap_or_default();
+        let loyalty_accounts = db.list_loyalty_accounts(cid).unwrap_or_default();
+        let users = db.list_app_users().unwrap_or_default();
+        let company_entities: Vec<_> = db
+            .list_company_entities()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| allowed.contains(&c.id))
+            .collect();
+        let transport_outbox = db.list_transport_outbox(cid).unwrap_or_default();
+
+        let unmatched_bank_count = bank_transactions.iter().filter(|t| t.matched_ref.trim().is_empty()).count();
+        let active_bookings_count = banquet_bookings.iter().filter(|b| b.state == "option" || b.state == "bestaetigt").count();
+        let open_kds_count = kitchen_tickets.iter().filter(|k| k.status != "served").count();
+        let open_tasks_count = project_tasks.iter().filter(|t| t.stage != "done").count();
+
+        let mut body = serde_json::Map::new();
+        body.insert("ok".to_owned(), json!(true));
+        body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+        body.insert("lean_theorems".to_owned(), json!(152));
+        body.insert("event_seq".to_owned(), json!(seq));
+        body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
+        body.insert("session".to_owned(), json!(sess_clone));
+        body.insert(
+            "transports".to_owned(),
+            json!({
+                "mode": if std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1") { "live_smtp" } else { "safe_outbox" },
+                "smtp_configured": std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1"),
+                "openwa_configured": std::env::var("STATERA_LIVE_OPENWA").as_deref() == Ok("1"),
+            }),
+        );
+        body.insert(
+            "company".to_owned(),
+            json!({
+                "id": cid,
+                "name": company_name,
+                "country": company_country,
+                "iban": company_iban,
+                "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_else(|_| "BELADEBEXXX".to_owned()),
+            }),
+        );
+        body.insert(
+            "kpis".to_owned(),
+            json!({
+                "pipeline_open_minor": pipeline_open_minor,
+                "unmatched_bank_count": unmatched_bank_count,
+                "pending_sign_count": pending_sign_count,
+                "active_bookings_count": active_bookings_count,
+                "documents_count": documents.len(),
+                "inbox_count": inbox_messages.len(),
+                "open_kds_count": open_kds_count,
+                "open_tasks_count": open_tasks_count,
+                "vendor_bills_count": vendor_bills.len(),
+                "stock_skus_count": stock_levels.len(),
+            }),
+        );
+        body.insert("verification".to_owned(), json!(verification));
+        body.insert("venues".to_owned(), json!(venues));
+        body.insert("menu_items".to_owned(), json!(menu_items));
+        body.insert("contacts".to_owned(), json!(contacts));
+        body.insert("opportunities".to_owned(), json!(opportunities));
+        body.insert("inbox_messages".to_owned(), json!(inbox_messages));
+        body.insert("inbox_snippets".to_owned(), json!(inbox_snippets));
+        body.insert("banquet_bookings".to_owned(), json!(banquet_bookings));
+        body.insert("orders".to_owned(), json!(orders));
+        body.insert("order_lines".to_owned(), json!(order_lines));
+        body.insert("vendor_bills".to_owned(), json!(vendor_bills));
+        body.insert("pos_sessions".to_owned(), json!(pos_sessions));
+        body.insert("pos_tables".to_owned(), json!(pos_tables));
+        body.insert("kitchen_tickets".to_owned(), json!(kitchen_tickets));
+        body.insert("gift_vouchers".to_owned(), json!(gift_vouchers));
+        body.insert("bank_transactions".to_owned(), json!(bank_transactions));
+        body.insert("sepa_batches".to_owned(), json!(sepa_batches));
+        body.insert("trial_balance".to_owned(), json!(trial_balance));
+        body.insert("journal_moves".to_owned(), json!(journal_moves));
+        body.insert("documents".to_owned(), json!(documents));
+        body.insert("sign_templates".to_owned(), json!(sign_templates));
+        body.insert("sign_requests".to_owned(), json!(sign_requests));
+        body.insert("workflow_rules".to_owned(), json!(workflow_rules));
+        body.insert("trigger_links".to_owned(), json!(trigger_links));
+        body.insert("capi_outbox".to_owned(), json!(capi_outbox));
+        body.insert("roas".to_owned(), json!(roas));
+        body.insert("employees".to_owned(), json!(employees));
+        body.insert("shifts".to_owned(), json!(shifts));
+        body.insert("approvals".to_owned(), json!(approvals));
+        body.insert("project_tasks".to_owned(), json!(project_tasks));
+        body.insert("campaigns".to_owned(), json!(campaigns));
+        body.insert("custom_forms".to_owned(), json!(custom_forms));
+        body.insert("stock_levels".to_owned(), json!(stock_levels));
+        body.insert("purchase_orders".to_owned(), json!(purchase_orders));
+        body.insert("fixed_assets".to_owned(), json!(fixed_assets));
+        body.insert("subscriptions".to_owned(), json!(subscriptions));
+        body.insert("loyalty_accounts".to_owned(), json!(loyalty_accounts));
+        body.insert("users".to_owned(), json!(users));
+        body.insert("company_entities".to_owned(), json!(company_entities));
+        body.insert("transport_outbox".to_owned(), json!(transport_outbox));
+        Ok(serde_json::Value::Object(body))
+    });
+
+    match payload {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

@@ -2,25 +2,25 @@ manifestVersion: 1
 id: statera
 name: "Statera"
 tagline: "Formally verified Rust ERP & Growth CRM (Odoo + GoHighLevel, Omarchy native)"
-icon: https://raw.githubusercontent.com/HemangKumawat/statera/v0.1.2/assets/icon.png
+icon: https://raw.githubusercontent.com/HemangKumawat/statera/v0.3.0/assets/icon.png
 category: finance
-version: "0.1.2"
+version: "0.3.0"
 port: 8432
 web:
   service: web
   port: 8080
 description: >-
-  Statera is a single-container, post-quantum (X25519MLKEM768 + ML-DSA-65 + age1pq1),
-  150-theorem Lean 4 verified Rust ERP and Growth CRM uniting Odoo-style double-entry
-  accounting, FIFO stock, Order-to-Cash, German POS/TSE, Open Banking (ISO 20022 CAMT.053,
-  SEPA pain.001 dual-control, 0%-fee SEPA GiroCode QR, DATEV EXTF), Cedar-compatible policy,
-  and GoHighLevel-style CRM pipelines, 6-channel inbox, first-party attribution, DSGVO-proved
-  Meta CAPI/Google Offline Conversions, hospitality multi-venue menus & gift vouchers, and a
-  built-in server-native auto-sorting & auto-renaming GoBD Document Vault (SQLite FTS5).
+  Statera is a single-container, post-quantum (TLS 1.3 X25519MLKEM768 + ML-DSA-65 + age1pq1),
+  152-theorem Lean 4 verified Rust ERP and Growth CRM uniting Odoo-style double-entry
+  accounting, multi-entity HGB § 290/§ 311 consolidation, FIFO stock, Order-to-Cash, German
+  POS/TSE, Open Banking (ISO 20022 CAMT.053, SEPA pain.001 WebAuthn dual-control, 0%-fee SEPA
+  GiroCode QR, DATEV EXTF), Argon2id + WebAuthn auth, Cedar-compatible RBAC, and GoHighLevel-style
+  CRM pipelines, 6-channel inbox, consent-gated attribution, DSGVO-proved Meta CAPI/Google Offline
+  Conversions, multi-venue menus & gift vouchers, and an auto-sorting GoBD Document Vault (FTS5).
 
-  Stark Varg Dual-Mode UI (Simple Owner Mode + Pro/Engineer Mode in Obsidian & Chalk),
-  zero root, zero Enterprise paywall, SQLite WAL storage under APP_DATA_DIR, Odoo 19/20 /json/2/
-  API parity, and 21-tool MCP server for AI agents.
+  Dual-Mode UI (Owner Mode + Pro/Engineer Mode in Obsidian & Chalk), zero root, zero Enterprise
+  paywall, persistent SQLite WAL storage under APP_DATA_DIR, Odoo 19/20 /json/2/ API parity,
+  SSE live sync, and 21-tool MCP server for AI agents.
 developer: "Hemang Kumawat"
 website: https://github.com/HemangKumawat/statera
 repo: https://github.com/HemangKumawat/statera

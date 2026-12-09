@@ -1,0 +1,313 @@
+//! v3 Banquet Edit, BEO PDF, RFC 5545 `Europe/Berlin` `.ics` Feeds (`D18`),
+//! Public Slot Picker, Document Edit/Bill & `GoBD` Steuerberater Bundle.
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+pub async fn api_v3_edit_banquet(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<UpdateBookingFields>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
+        Ok(booking) => {
+            st.emit("banquet", &format!("Updated booking #{id} ({})", booking.title));
+            (StatusCode::OK, Json(json!({ "ok": true, "booking": booking }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_banquet_beo_pdf(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.read(|db| {
+        let bookings = db.list_banquet_bookings(cid)?;
+        let tasks = db.list_project_tasks(cid)?;
+        Ok((bookings, tasks))
+    });
+    let Ok((bookings, all_tasks)) = res else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tasks: Vec<_> = all_tasks
+        .into_iter()
+        .filter(|t| t.linked_booking_id == Some(id))
+        .collect();
+    let mut lines = vec![
+        format!("Veranstaltung: {}  (#{})", bk.title, bk.id),
+        format!("Venue / Raum: {} — {}", bk.venue_name, bk.room_name),
+        format!(
+            "Ansprechpartner: {}   Event-Typ: {}   Gaeste: {}",
+            bk.contact_name, bk.event_type, bk.guests
+        ),
+        format!("Status: {}", bk.state.to_ascii_uppercase()),
+        "------------------------------------------------------------------------".to_owned(),
+        format!("Raumbelegung (Aufbau bis Abbau): {}  ->  {}", bk.occ_from, bk.occ_until),
+        format!("Event-Zeit (Gaeste):             {}  ->  {}", bk.event_start, bk.event_end),
+        "------------------------------------------------------------------------".to_owned(),
+        "Ablauf, Aufbau & Kuechenhinweise:".to_owned(),
+        if bk.notes.trim().is_empty() {
+            "Standard Bankett-Bestuhlung, Sektempfang, 3-Gang-Menue + Technik.".to_owned()
+        } else {
+            bk.notes.clone()
+        },
+        String::new(),
+        "Verknuepfte Checklisten / Team-Aufgaben:".to_owned(),
+    ];
+    if tasks.is_empty() {
+        lines.push("- [ ] Raumaufbau & Bestuhlung pruefen".to_owned());
+        lines.push("- [ ] Kuechen-Timing & Allergene abstimmen".to_owned());
+        lines.push("- [ ] Technik, Licht & Sektempfang vorbereiten".to_owned());
+    } else {
+        for t in tasks {
+            let mark = if t.stage == "done" { "x" } else { " " };
+            lines.push(format!(
+                "- [{mark}] {} (Zustaendig: {}, Faellig: {})",
+                t.title, t.assignee, t.due_date
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("Erstellt mit Statera — Formal verifiziertes ERP (Cross-Entity Overlap Guard)".to_owned());
+    let pdf = render_simple_pdf(&format!("BANKETT EVENT ORDER (BEO) — {}", bk.title), &lines);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf"),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-beo.pdf\""),
+        ],
+        pdf,
+    )
+        .into_response()
+}
+
+pub async fn api_v3_banquet_ics_all(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.render_banquet_ics(cid, None)) {
+        Ok(ics) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
+                (header::CONTENT_DISPOSITION, "inline; filename=\"statera-banquet.ics\""),
+            ],
+            ics,
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_banquet_ics_one(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.render_banquet_ics(cid, Some(id))) {
+        Ok(ics) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"booking.ics\""),
+            ],
+            ics,
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PublicSlotsQuery {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
+    pub company_id: Option<u64>,
+}
+
+pub async fn api_v3_public_slots(
+    State(st): State<AppState>,
+    Query(q): Query<PublicSlotsQuery>,
+) -> impl IntoResponse {
+    let cid = q.company_id.unwrap_or(1);
+    let date = if q.date.trim().is_empty() {
+        Utc::now().format("%Y-%m-%d").to_string()
+    } else {
+        q.date.trim().to_owned()
+    };
+    let res = st.pool.read(|db| {
+        let venues = db.list_venue_spaces(cid)?;
+        let bookings = db.list_banquet_bookings(cid)?;
+        Ok((venues, bookings))
+    });
+    let Ok((all_venues, bookings)) = res else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let venues: Vec<_> = all_venues
+        .into_iter()
+        .filter(|v| q.venue.trim().is_empty() || v.venue_name.eq_ignore_ascii_case(q.venue.trim()))
+        .collect();
+    let windows = [("10:00", "14:00"), ("14:00", "18:00"), ("18:00", "23:00")];
+    let mut slots = Vec::new();
+    for v in &venues {
+        for (start, end) in windows {
+            let cand_from = format!("{date}T{start}");
+            let cand_until = format!("{date}T{end}");
+            let busy = bookings.iter().any(|b| {
+                (b.state == "option" || b.state == "bestaetigt")
+                    && b.venue_name.eq_ignore_ascii_case(&v.venue_name)
+                    && b.room_name.eq_ignore_ascii_case(&v.room_name)
+                    && b.occ_from < cand_until
+                    && cand_from < b.occ_until
+            });
+            slots.push(json!({
+                "venue_name": v.venue_name,
+                "room_name": v.room_name,
+                "capacity_seated": v.capacity_seated,
+                "capacity_standing": v.capacity_standing,
+                "date": date,
+                "start": start,
+                "end": end,
+                "available": !busy,
+            }));
+        }
+    }
+    (StatusCode::OK, Json(json!({ "ok": true, "date": date, "slots": slots }))).into_response()
+}
+
+pub async fn api_v3_edit_doc(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<UpdateDocMeta>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.update_doc_metadata(cid, id, &b)) {
+        Ok(()) => {
+            st.emit("docs", &format!("Re-filed document #{id} -> {}", b.folder.trim()));
+            (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_doc_to_vendor_bill(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let due = (Utc::now() + chrono::Duration::days(14))
+        .format("%Y-%m-%d")
+        .to_string();
+    let res = st.pool.write(|db| {
+        let Some((doc, _)) = db.get_doc_with_text(cid, id)? else {
+            return Err(statera_store::db::StoreError::NotFound(format!("document #{id}")));
+        };
+        let ref_code = if doc.doc_ref.trim().is_empty() {
+            format!("ER-DOC-{id}")
+        } else {
+            format!("ER-{}-{}", id, doc.doc_ref.trim())
+        };
+        let net_minor = if doc.amount_minor > 0 {
+            doc.amount_minor.saturating_mul(100) / 119
+        } else {
+            15_000
+        };
+        let bill_date = if doc.doc_date.trim().is_empty() {
+            today
+        } else {
+            doc.doc_date
+        };
+        db.create_vendor_bill(
+            cid,
+            &NewVendorBill {
+                reference: ref_code,
+                supplier_name: doc.counterparty,
+                venue_name: doc.venue,
+                bill_date,
+                due_date: due,
+                net_minor: net_minor.max(100),
+                vat_rate_bps: 1900,
+                doc_vault_id: Some(doc.id),
+            },
+        )
+    });
+    match res {
+        Ok(bill) => {
+            st.emit(
+                "accounting",
+                &format!("Created vendor bill {} from doc #{id}", bill.reference),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "bill": bill }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_gobd_bundle(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.build_gobd_steuerberater_bundle(cid)) {
+        Ok(bundle) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"statera-gobd-steuerberater-bundle.json\"",
+                ),
+            ],
+            bundle.to_string(),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

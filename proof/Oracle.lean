@@ -1,182 +1,390 @@
-/-!
-# Statera.Oracle — Executable Lean 4 Differential Reference Oracle
+import AgentGate
+import ApprovalAndUstva
+import AttributionAndCapi
+import BankingAndSecurity
+import BridgeSafety
+import Commerce
+import ExtensionSafety
+import GrowthAndWorkflows
+import HospitalityAndDocs
+import Idempotency
+import Inventory
+import Ledger
+import PonsStaticSafety
+import PosTse
+import ReconcileAndLocks
+import SecurityPqc
+import SubscriptionsAndRental
+import ValuationAndMrp
 
-Runs directly via `lean --run proof/Oracle.lean` (zero external dependencies)
-and evaluates canonical test vectors against the kernel-checked decision
-functions so `cargo test` in Rust verifies 100% bit-for-bit agreement with Lean 4.
+/-!
+# Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
+
+Directly imports all 18 kernel-checked proof modules (zero hand-copied mirror
+predicates; any drift between proved theorems and the differential oracle is a
+compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/
 
 namespace Statera.Oracle
 
--- Self-contained mirror of the exact proved transition predicates so `lean --run`
--- executes with zero lake/olean precompilation latency.
+def parseBool (s : String) : Bool := s == "1" || s == "true"
 
 def checkLedgerPost (isDraft isEmpty periodLocked sameCompany linesExcl : Bool)
     (debit credit : Nat) : String :=
-  if !isDraft then "not_draft"
-  else if isEmpty then "empty_lines"
-  else if periodLocked then "period_locked"
-  else if !sameCompany then "company_mismatch"
-  else if !linesExcl then "invalid_line_sign"
-  else if debit != credit then "unbalanced"
-  else "ok"
+  let lines : List Statera.Ledger.JournalLine :=
+    if isEmpty then []
+    else if !linesExcl then
+      [{ companyId := 1, accountId := 1200, debit := if debit == 0 then 1 else debit, credit := if credit == 0 then 1 else credit }]
+    else
+      [ { companyId := 1, accountId := 1200, debit := debit, credit := 0 },
+        { companyId := if sameCompany then 1 else 2, accountId := 8400, debit := 0, credit := credit } ]
+  let m : Statera.Ledger.JournalMove := {
+    id := 1
+    companyId := 1
+    periodId := 1
+    state := if isDraft then .draft else .posted
+    lines := lines
+  }
+  let locked : List Nat := if periodLocked then [1] else []
+  match Statera.Ledger.postMove locked m with
+  | .ok _ => "ok"
+  | .error .notDraft => "not_draft"
+  | .error .emptyLines => "empty_lines"
+  | .error .periodLocked => "period_locked"
+  | .error .companyMismatch => "company_mismatch"
+  | .error .invalidLineSign => "invalid_line_sign"
+  | .error .unbalanced => "unbalanced"
 
 def checkStockMove (isAssigned : Bool) (qty srcLoc destLoc srcComp mvComp srcQty : Nat) : String :=
-  if !isAssigned then "invalid_state"
-  else if qty == 0 then "zero_qty"
-  else if srcLoc == destLoc then "same_location"
-  else if mvComp != srcComp then "company_mismatch"
-  else if srcQty < qty then "insufficient_stock"
-  else "ok"
+  let st : Statera.Inventory.TwoLocState := {
+    companyId := srcComp, srcLoc := srcLoc, destLoc := destLoc, srcQty := srcQty, destQty := 0
+  }
+  let m : Statera.Inventory.StockMove := {
+    id := 1, companyId := mvComp, productId := 1, srcLoc := srcLoc, destLoc := destLoc,
+    qty := qty, state := if isAssigned then .assigned else .draft
+  }
+  match Statera.Inventory.finalizeMove st m with
+  | .ok _ => "ok"
+  | .error .invalidState => "invalid_state"
+  | .error .zeroQty => "zero_qty"
+  | .error .sameLocation => "same_location"
+  | .error .companyMismatch => "company_mismatch"
+  | .error .insufficientStock => "insufficient_stock"
 
 def checkAgentGate (revoked compAllowed modelAllowed lockedMut simOnly liveEnabled cosigned : Bool)
     (amount cap : Nat) : String :=
-  if revoked then "deny_revoked"
-  else if !compAllowed then "deny_company"
-  else if !modelAllowed then "deny_model"
-  else if lockedMut then "deny_posted_immutable"
-  else if simOnly then "allow_simulate"
-  else if !liveEnabled then "deny_commit_disabled"
-  else if (amount > cap) && !cosigned then "deny_needs_human_cosign"
-  else "allow_commit"
+  let capObj : Statera.AgentGate.AgentCapability := {
+    agentId := "a"
+    revoked := revoked
+    allowedCompanies := if compAllowed then [1] else [2]
+    allowedModels := if modelAllowed then ["m"] else ["other"]
+    maxAutoCommitMinor := cap
+    allowLiveCommit := liveEnabled
+  }
+  let actObj : Statera.AgentGate.AgentAction := {
+    companyId := 1
+    model := "m"
+    kind := if lockedMut then .mutateExisting else .post
+    targetStatus := if lockedMut then .posted else .draft
+    amountMinor := amount
+    simulateOnly := simOnly
+    humanCosigned := cosigned
+  }
+  match Statera.AgentGate.evaluateAgentAction capObj actObj with
+  | .allowSimulate => "allow_simulate"
+  | .allowCommit => "allow_commit"
+  | .denyRevoked => "deny_revoked"
+  | .denyCompany => "deny_company"
+  | .denyModel => "deny_model"
+  | .denyPostedImmutable => "deny_posted_immutable"
+  | .denyNeedsHumanCosign => "deny_needs_human_cosign"
+  | .denyCommitDisabled => "deny_commit_disabled"
 
 def checkIdempotency (seen balanced : Bool) : String :=
-  if seen then "duplicate_noop"
-  else if !balanced then "rejected_unbalanced"
-  else "committed"
+  let st : Statera.Idempotency.LedgerSnapshot := {
+    seenCommands := if seen then ["k"] else []
+    postedCount := 0
+    totalBookedMinor := 0
+  }
+  let cmd : Statera.Idempotency.ExternalCommand := {
+    idempotencyKey := "k", amountMinor := 100, balanced := balanced
+  }
+  match (Statera.Idempotency.applyCmd st cmd).2 with
+  | .committed => "committed"
+  | .duplicateNoop => "duplicate_noop"
+  | .rejectedUnbalanced => "rejected_unbalanced"
 
 def checkDeVat (net19 net7 net0 : Nat) : String :=
-  let v19 := (net19 * 1900 + 5000) / 10000
-  let v7 := (net7 * 700 + 5000) / 10000
-  let gross := net19 + v19 + net7 + v7 + net0
-  s!"{v19},{v7},{gross}"
+  let s := Statera.Idempotency.summarizeDeInvoice [
+    { netMinor := net19, rateBps := 1900 },
+    { netMinor := net7, rateBps := 700 },
+    { netMinor := net0, rateBps := 0 }
+  ]
+  s!"{s.vat19},{s.vat7},{s.grossTotal}"
 
 def checkWebhook (hmacValid seen : Bool) : String :=
-  if !hmacValid then "rejected_bad_hmac"
-  else if seen then "duplicate_noop"
-  else "ingested"
+  let log : Statera.ApprovalAndUstva.ThreadLog := {
+    seenEventIds := if seen then ["e1"] else []
+    entryCount := 0
+  }
+  let w : Statera.ApprovalAndUstva.InboundWebhook := { eventId := "e1", hmacValid := hmacValid }
+  match (Statera.ApprovalAndUstva.ingestWebhook log w).2 with
+  | .ingested => "ingested"
+  | .duplicateNoop => "duplicate_noop"
+  | .rejectedBadHmac => "rejected_bad_hmac"
 
 def checkUstva (out19 out7 in19 in7 : Int) : String :=
-  let outTot := out19 + out7
-  let inTot := in19 + in7
-  let zahllast := outTot - inTot
-  s!"{outTot},{inTot},{zahllast}"
+  let b : Statera.ApprovalAndUstva.VatAccountBalances := {
+    acct1776Output19 := out19
+    acct1771Output7 := out7
+    acct1576Input19 := in19
+    acct1571Input7 := in7
+  }
+  s!"{Statera.ApprovalAndUstva.ustvaOutputVat b},{Statera.ApprovalAndUstva.ustvaInputVat b},{Statera.ApprovalAndUstva.ustvaZahllast b}"
 
 def checkCommerceInvoice (isConfirmed alreadyInvoiced : Bool) : String :=
-  if !isConfirmed then "rejected_not_confirmed"
-  else if alreadyInvoiced then "already_done_noop"
-  else "transitioned"
+  let o : Statera.Commerce.SalesOrder := {
+    id := 1, companyId := 1,
+    state := if isConfirmed then .confirmed else .draft,
+    orderedQty := 1, grossTotalMinor := 1000,
+    delivered := false, invoiced := alreadyInvoiced, invoiceCount := 0, deliveryCount := 0
+  }
+  match (Statera.Commerce.invoiceOrder o).2 with
+  | .transitioned => "transitioned"
+  | .alreadyDoneNoop => "already_done_noop"
+  | .rejectedNotConfirmed => "rejected_not_confirmed"
+  | .rejectedZeroQty => "rejected_zero_qty"
 
 def checkPosTse (sessionOpen deMode hasBsiTse : Bool) (amt : Nat) : String :=
-  if !sessionOpen then "rejected_session_not_open"
-  else if amt == 0 then "rejected_zero_amount"
-  else if deMode && !hasBsiTse then "rejected_missing_bsi_tse"
-  else "recorded"
+  let s : Statera.PosTse.PosSession := {
+    id := 1, state := if sessionOpen then .opened else .closed,
+    openingCashMinor := 0, cashSalesMinor := 0, cardSalesMinor := 0,
+    zReportPosted := false, zReportCount := 0
+  }
+  let r : Statera.PosTse.PosReceiptInput := {
+    amountMinor := amt, method := .cash, isGermanFiscal := deMode,
+    tse := if hasBsiTse then some { tseSerial := "TSE-1", signatureCounter := 1, certifiedBsi := true } else none
+  }
+  match (Statera.PosTse.recordSale s r).2 with
+  | .recorded => "recorded"
+  | .closedAndBooked => "closed_and_booked"
+  | .alreadyClosedNoop => "already_closed_noop"
+  | .rejectedSessionNotOpen => "rejected_session_not_open"
+  | .rejectedZeroAmount => "rejected_zero_amount"
+  | .rejectedMissingBsiTse => "rejected_missing_bsi_tse"
 
 def checkLockDate (hardLock taxLock fiscalLock postDate : Nat) (hasTax : Bool) : String :=
-  if hardLock > 0 && postDate ≤ hardLock then "rejected_hard_lock"
-  else if hasTax && taxLock > 0 && postDate ≤ taxLock then "rejected_tax_lock"
-  else if fiscalLock > 0 && postDate ≤ fiscalLock then "rejected_fiscal_lock"
-  else "allowed"
+  let l : Statera.ReconcileAndLocks.LockDates := {
+    fiscalyearLock := fiscalLock, taxLock := taxLock,
+    saleLock := 0, purchaseLock := 0, hardLock := hardLock
+  }
+  match Statera.ReconcileAndLocks.checkPostDate l postDate .general hasTax with
+  | .allowed => "allowed"
+  | .rejectedHardLock => "rejected_hard_lock"
+  | .rejectedTaxLock => "rejected_tax_lock"
+  | .rejectedFiscalLock => "rejected_fiscal_lock"
+  | .rejectedSaleLock => "rejected_sale_lock"
+  | .rejectedPurchaseLock => "rejected_purchase_lock"
 
 def checkReconcile (bankOpen invOpen amt : Nat) (isProvider : Bool) : String :=
-  if amt == 0 then "rejected_zero"
-  else if amt > bankOpen || amt > invOpen then "rejected_exceeds_open"
-  else if isProvider && amt != bankOpen then "rejected_provider_must_match_full"
-  else s!"matched,{bankOpen - amt},{invOpen - amt}"
+  let s : Statera.ReconcileAndLocks.ReconcileState := {
+    bankOpenMinor := bankOpen, invoiceOpenMinor := invOpen, partials := [], nextId := 1
+  }
+  let (next, out) := Statera.ReconcileAndLocks.applyPartialMatch s 1 1 amt isProvider
+  match out with
+  | .matched => s!"matched,{next.bankOpenMinor},{next.invoiceOpenMinor}"
+  | .rejectedZero => "rejected_zero"
+  | .rejectedExceedsOpen => "rejected_exceeds_open"
+  | .rejectedProviderMustMatchFull => "rejected_provider_must_match_full"
 
 def checkDeprecLast (base periods : Nat) : String :=
-  if periods == 0 then "0,0"
-  else
-    let q := base / periods
-    let r := base % periods
-    s!"{q},{q + r}"
+  let sc := Statera.ReconcileAndLocks.straightLineSchedule base periods
+  match sc.head?, sc.getLast? with
+  | some first, some last => s!"{first},{last}"
+  | _, _ => "0,0"
 
 def checkFifoTake (remQty remVal takeQty : Nat) : String :=
-  if takeQty == 0 then "rejected_zero_qty"
-  else if remQty == 0 || takeQty > remQty then "rejected_insufficient_layer"
-  else
-    let tv := if takeQty == remQty then remVal else (remVal * takeQty) / remQty
-    s!"applied,{tv},{remVal - tv}"
+  let st : Statera.ValuationAndMrp.ValuationState := {
+    layers := [{ layerId := 1, companyId := 1, remQty := remQty, remValMinor := remVal }],
+    glStockValMinor := remVal
+  }
+  let (next, tv, out) := Statera.ValuationAndMrp.issueFromHeadLayer st 1 takeQty
+  match out with
+  | .applied => s!"applied,{tv},{next.glStockValMinor}"
+  | .rejectedZeroQty => "rejected_zero_qty"
+  | .rejectedInsufficientLayer => "rejected_insufficient_layer"
+  | .rejectedCrossCompany => "rejected_cross_company"
 
 def checkRentalOverlap (s1 e1 s2 e2 : Nat) : String :=
-  if e2 ≤ s2 then "rejected_invalid_range"
-  else if s1 < e2 && e1 > s2 then "rejected_overlap"
-  else "confirmed"
+  let existing : List Statera.SubscriptionsAndRental.Reservation :=
+    [{ companyId := 1, assetId := 1, startMs := s1, endMs := e1 }]
+  let req : Statera.SubscriptionsAndRental.Reservation :=
+    { companyId := 1, assetId := 1, startMs := s2, endMs := e2 }
+  match (Statera.SubscriptionsAndRental.confirmReservation existing req).2 with
+  | .confirmed => "confirmed"
+  | .rejectedInvalidRange => "rejected_invalid_range"
+  | .rejectedOverlap => "rejected_overlap"
 
 def checkPonsJson2 (tokenValid tokenReadonly methodMutates : Bool) : String :=
-  if !tokenValid then "deny_unauthorized"
-  else if tokenReadonly && methodMutates then "deny_readonly_scope"
-  else "allow"
+  match Statera.PonsStaticSafety.checkJson2Auth tokenValid tokenReadonly methodMutates with
+  | .allow => "allow"
+  | .denyUnauthorized => "deny_unauthorized"
+  | .denyReadonlyScope => "deny_readonly_scope"
 
 def checkGhlSend (globalDnd chPerm promo hasConsent inQuiet knownPrice : Bool) : String :=
-  if globalDnd || chPerm || (promo && !hasConsent) then "deny_blocked_dnd_or_consent"
-  else if !knownPrice then "hold_needs_carrier_price"
-  else if promo && inQuiet then "defer_quiet_window"
-  else "allow_send"
+  let ch : Statera.Growth.DndStatus := if chPerm then .permanent else .inactive
+  let purpose : Statera.Growth.SendPurpose := if promo then .promo else .transactional
+  match Statera.Growth.evaluateSendIntent globalDnd ch purpose hasConsent inQuiet knownPrice with
+  | .allowSend => "allow_send"
+  | .deferQuietWindow => "defer_quiet_window"
+  | .holdNeedsCarrierPrice => "hold_needs_carrier_price"
+  | .denyBlockedDndOrConsent => "deny_blocked_dnd_or_consent"
 
 def checkGhlGoto (visits maxVisits : Nat) : String :=
-  if maxVisits == 0 then "rejected_zero_budget"
-  else if visits ≥ maxVisits then "stopped_budget"
-  else "fired"
+  if !Statera.Growth.admitWorkflowEdge true maxVisits then "rejected_zero_budget"
+  else
+    match (Statera.Growth.evalGotoStep visits maxVisits).2 with
+    | .fired => "fired"
+    | .stoppedBudget => "stopped_budget"
+    | .duplicateNoop => "duplicate_noop"
 
 def checkGhlSnapshot (destVer expectedVer : Nat) (explicitOverride : Bool) : String :=
-  if destVer > expectedVer && !explicitOverride then "rejected_stale_version"
-  else "applied"
+  let v : Statera.Growth.VaultState := { operationalRows := 10, assetVersion := destVer }
+  match (Statera.Growth.applySnapshotAsset v expectedVer (expectedVer + 1) explicitOverride).2 with
+  | .applied => "applied"
+  | .rejectedStaleVersion => "rejected_stale_version"
 
 def checkCapi (consent gdnd hashed seen reqRev posted rev pqc : Bool) : String :=
-  if seen then "duplicate_noop"
-  else if gdnd then "deny_global_dnd"
-  else if !consent then "deny_no_consent"
-  else if !hashed then "deny_unhashed_pii"
-  else if reqRev && (!posted || !rev) then "deny_unverified_revenue"
-  else if !pqc then "deny_unsigned_pqc"
-  else "admitted"
+  let inp : Statera.AttributionAndCapi.CapiInput := {
+    hasTrackingConsent := consent, globalDnd := gdnd, piiHashed := hashed,
+    eventIdSeen := seen, requiresPostedRevenue := reqRev, sourcePosted := posted,
+    revenueMinor := if rev then 1000 else 0, pqcSigned := pqc
+  }
+  match Statera.AttributionAndCapi.evaluateCapiDispatch inp with
+  | .admitted => "admitted"
+  | .denyNoConsent => "deny_no_consent"
+  | .denyGlobalDnd => "deny_global_dnd"
+  | .denyUnHashedPii => "deny_unhashed_pii"
+  | .denyUnverifiedRevenue => "deny_unverified_revenue"
+  | .denyUnsignedPqc => "deny_unsigned_pqc"
+  | .duplicateNoop => "duplicate_noop"
 
 def checkRoas (rev spend : Nat) : String :=
-  if spend == 0 then "0"
-  else s!"{(rev * 10000) / spend}"
+  s!"{Statera.AttributionAndCapi.computeRoasBps rev spend}"
 
 def checkInboxReply (gdnd chActive chPerm : Bool) : String :=
-  if gdnd || chActive || chPerm then "blocked" else "allowed"
+  let ch : Statera.AttributionAndCapi.ChannelDnd :=
+    if chPerm then .permanent else if chActive then .active else .inactive
+  if Statera.AttributionAndCapi.canSendInboxReply gdnd ch then "allowed" else "blocked"
 
 def checkSepaBatch (amt thr : Nat) (locked passkey pqc : Bool) : String :=
-  if amt == 0 then "rejected_zero"
-  else if locked then "rejected_locked_period"
-  else if amt > thr && !passkey then "rejected_needs_dual_control"
-  else if !pqc then "rejected_unsigned_pqc"
-  else "admitted"
+  match Statera.BankingAndSecurity.evaluateSepaBatch amt thr locked passkey pqc with
+  | .admitted => "admitted"
+  | .rejectedZero => "rejected_zero"
+  | .rejectedLockedPeriod => "rejected_locked_period"
+  | .rejectedNeedsDualControl => "rejected_needs_dual_control"
+  | .rejectedUnsignedPqc => "rejected_unsigned_pqc"
 
 def checkCedar (hasPermit hasForbid : Bool) : String :=
-  if hasForbid then "deny"
-  else if hasPermit then "allow"
-  else "deny"
+  match Statera.BankingAndSecurity.evalCedar hasPermit hasForbid with
+  | .allow => "allow"
+  | .deny => "deny"
+
+def checkRolePolicy (roleStr actStr : String) (pv : Bool) : String :=
+  let role : Option Statera.BankingAndSecurity.Role := match roleStr with
+    | "owner" => some .owner
+    | "manager" => some .manager
+    | "waiter_pos" => some .waiterPos
+    | "tax_advisor" => some .taxAdvisor
+    | "ai_agent" => some .aiAgent
+    | _ => none
+  let act : Option Statera.BankingAndSecurity.Action := match actStr with
+    | "read_ledger" => some .readLedger
+    | "ring_pos" => some .ringPos
+    | "book_table" => some .bookTable
+    | "edit_crm" => some .editCrm
+    | "export_pii" => some .exportPii
+    | "mutate_ledger" => some .mutateLedger
+    | "change_lock_date" => some .changeLockDate
+    | "approve_sepa_batch" => some .approveSepaBatch
+    | "rotate_keys" => some .rotateKeys
+    | _ => none
+  match role, act with
+  | some r, some a =>
+      match Statera.BankingAndSecurity.evalRolePolicy r a pv with
+      | .allow => "allow"
+      | .deny => "deny"
+  | _, _ => "invalid_query"
 
 def checkPasskeyCount (stored next : Nat) : String :=
-  if next > stored then "ok" else "replay_rejected"
+  if Statera.BankingAndSecurity.checkPasskeySignCount stored next then "ok" else "replay_rejected"
 
 def checkVoucherRedeem (bal amt : Nat) : String :=
-  if amt == 0 then "rejected_zero"
-  else if amt > bal then "rejected_insufficient"
-  else s!"redeemed,{bal - amt}"
+  match Statera.HospitalityAndDocs.redeemVoucher bal amt with
+  | .redeemed rem => s!"redeemed,{rem}"
+  | .rejectedZero => "rejected_zero"
+  | .rejectedInsufficient => "rejected_insufficient"
 
 def checkDocIngest (seen pathSafe pqc : Bool) : String :=
-  if !pathSafe then "rejected_unsafe_path"
-  else if seen then "duplicate_existing"
-  else if !pqc then "rejected_unsigned_pqc"
-  else "stored"
+  match Statera.HospitalityAndDocs.evaluateDocIngest seen pathSafe pqc with
+  | .stored => "stored"
+  | .duplicateExisting => "duplicate_existing"
+  | .rejectedUnsafePath => "rejected_unsafe_path"
+  | .rejectedUnsignedPqc => "rejected_unsigned_pqc"
 
 def checkDocMut (gobdLocked pqc isSupersede : Bool) : String :=
-  if isSupersede then (if pqc then "allowed" else "deny_unsigned_pqc")
-  else if gobdLocked then "deny_gobd_immutable"
-  else "allowed"
+  let op : Statera.HospitalityAndDocs.DocMutation := if isSupersede then .supersede else .delete
+  match Statera.HospitalityAndDocs.evaluateDocMutation gobdLocked pqc op with
+  | .allowed => "allowed"
+  | .denyGobdImmutable => "deny_gobd_immutable"
+  | .denyUnsignedPqc => "deny_unsigned_pqc"
 
 def checkHospVat (mode : String) : String :=
-  if mode == "dine_in" then "1900"
-  else if mode == "takeaway" then "700"
-  else "0"
+  let m : Statera.HospitalityAndDocs.DiningMode :=
+    if mode == "dine_in" then .dineIn
+    else if mode == "takeaway" then .takeaway
+    else .taxExempt
+  s!"{Statera.HospitalityAndDocs.hospitalityVatBps m}"
 
-def parseBool (s : String) : Bool := s == "1" || s == "true"
+def checkPqcProfile (pqTls pqSig pqBak zeroCve : Bool) : String :=
+  let c : Statera.SecurityPqc.CryptoProfile := {
+    tlsKem := if pqTls then .x25519MlKem768 else .x25519Only
+    auditSig := if pqSig then .mlDsa65 else .ed25519Only
+    backupCipher := if pqBak then .age1pq1MlKem768 else .plaintext
+    zeroCveGatePass := zeroCve
+  }
+  if Statera.SecurityPqc.admitCryptoProfile c then "admitted" else "rejected"
+
+def checkBridge (opStr : String) : String :=
+  let op : Statera.BridgeSafety.BridgeOp := match opStr with
+    | "raw_sql" => .rawSql
+    | "mutate_posted" => .rpcMutatePosted
+    | "post_entry" => .rpcPostEntry
+    | _ => .rpcRead
+  let call : Statera.BridgeSafety.BridgeCall := {
+    pluginName := "sidecar", pluginCompany := 1, targetCompany := 1,
+    op := op, debitTotal := 100, creditTotal := 100, auditSignedMlDsa65 := true
+  }
+  match Statera.BridgeSafety.checkBridgeCall call with
+  | .admit => "admitted"
+  | .denyRawSql => "deny_raw_sql"
+  | .denyCrossCompany => "deny_cross_company"
+  | .denyMutatePosted => "deny_mutate_posted"
+  | .denyUnbalanced => "deny_unbalanced"
+  | .denyUnsignedAudit => "deny_unsigned_audit"
+
+def checkExtension (ns : String) (rawSql : Bool) : String :=
+  let ext : Statera.ExtensionSafety.ExtensionManifest := {
+    name := "ext", namespacePrefix := ns,
+    requestedCaps := if rawSql then [.rawSqlBypass] else [.readModel],
+    addedFields := ["x_custom"], droppedNonEmptyFields := [], signedMlDsa65 := true
+  }
+  match Statera.ExtensionSafety.checkExtension ext with
+  | .admit => "admitted"
+  | .rejectUnsigned => "reject_unsigned"
+  | .rejectProtectedNamespace => "reject_protected_namespace"
+  | .rejectForbiddenCap => "reject_forbidden_cap"
+  | .rejectDestructiveDrop => "reject_destructive_drop"
 
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
@@ -190,57 +398,45 @@ def evalLine (line : String) : String :=
   | ["agent", rev, ca, ma, lm, sim, live, cos, amt, cap] =>
       checkAgentGate (parseBool rev) (parseBool ca) (parseBool ma) (parseBool lm)
         (parseBool sim) (parseBool live) (parseBool cos) (amt.toNat?.getD 0) (cap.toNat?.getD 0)
-  | ["idem", seen, bal] =>
-      checkIdempotency (parseBool seen) (parseBool bal)
-  | ["vat", n19, n7, n0] =>
-      checkDeVat (n19.toNat?.getD 0) (n7.toNat?.getD 0) (n0.toNat?.getD 0)
-  | ["webhook", hm, sn] =>
-      checkWebhook (parseBool hm) (parseBool sn)
+  | ["idem", seen, bal] => checkIdempotency (parseBool seen) (parseBool bal)
+  | ["vat", n19, n7, n0] => checkDeVat (n19.toNat?.getD 0) (n7.toNat?.getD 0) (n0.toNat?.getD 0)
+  | ["webhook", hm, sn] => checkWebhook (parseBool hm) (parseBool sn)
   | ["ustva", o19, o7, i19, i7] =>
       checkUstva (o19.toInt?.getD 0) (o7.toInt?.getD 0) (i19.toInt?.getD 0) (i7.toInt?.getD 0)
-  | ["commerce", c, inv] =>
-      checkCommerceInvoice (parseBool c) (parseBool inv)
+  | ["commerce", c, inv] => checkCommerceInvoice (parseBool c) (parseBool inv)
   | ["pos", op, de, tse, amt] =>
       checkPosTse (parseBool op) (parseBool de) (parseBool tse) (amt.toNat?.getD 0)
   | ["lock", hl, tl, fl, pd, ht] =>
       checkLockDate (hl.toNat?.getD 0) (tl.toNat?.getD 0) (fl.toNat?.getD 0) (pd.toNat?.getD 0) (parseBool ht)
   | ["reconcile", bo, io, amt, prov] =>
       checkReconcile (bo.toNat?.getD 0) (io.toNat?.getD 0) (amt.toNat?.getD 0) (parseBool prov)
-  | ["deprec", base, n] =>
-      checkDeprecLast (base.toNat?.getD 0) (n.toNat?.getD 0)
-  | ["fifo", rq, rv, tq] =>
-      checkFifoTake (rq.toNat?.getD 0) (rv.toNat?.getD 0) (tq.toNat?.getD 0)
+  | ["deprec", base, n] => checkDeprecLast (base.toNat?.getD 0) (n.toNat?.getD 0)
+  | ["fifo", rq, rv, tq] => checkFifoTake (rq.toNat?.getD 0) (rv.toNat?.getD 0) (tq.toNat?.getD 0)
   | ["rental", s1, e1, s2, e2] =>
       checkRentalOverlap (s1.toNat?.getD 0) (e1.toNat?.getD 0) (s2.toNat?.getD 0) (e2.toNat?.getD 0)
-  | ["json2", tv, tro, mm] =>
-      checkPonsJson2 (parseBool tv) (parseBool tro) (parseBool mm)
+  | ["json2", tv, tro, mm] => checkPonsJson2 (parseBool tv) (parseBool tro) (parseBool mm)
   | ["ghl_send", gd, cp, pr, hc, qw, kp] =>
       checkGhlSend (parseBool gd) (parseBool cp) (parseBool pr) (parseBool hc) (parseBool qw) (parseBool kp)
-  | ["ghl_goto", v, mv] =>
-      checkGhlGoto (v.toNat?.getD 0) (mv.toNat?.getD 0)
-  | ["ghl_snap", dv, ev, ov] =>
-      checkGhlSnapshot (dv.toNat?.getD 0) (ev.toNat?.getD 0) (parseBool ov)
+  | ["ghl_goto", v, mv] => checkGhlGoto (v.toNat?.getD 0) (mv.toNat?.getD 0)
+  | ["ghl_snap", dv, ev, ov] => checkGhlSnapshot (dv.toNat?.getD 0) (ev.toNat?.getD 0) (parseBool ov)
   | ["capi", c, gd, h, sn, rr, p, rv, pq] =>
       checkCapi (parseBool c) (parseBool gd) (parseBool h) (parseBool sn)
         (parseBool rr) (parseBool p) (parseBool rv) (parseBool pq)
-  | ["roas", rev, spend] =>
-      checkRoas (rev.toNat?.getD 0) (spend.toNat?.getD 0)
-  | ["inbox_reply", gd, ca, cp] =>
-      checkInboxReply (parseBool gd) (parseBool ca) (parseBool cp)
+  | ["roas", rev, spend] => checkRoas (rev.toNat?.getD 0) (spend.toNat?.getD 0)
+  | ["inbox_reply", gd, ca, cp] => checkInboxReply (parseBool gd) (parseBool ca) (parseBool cp)
   | ["sepa", amt, thr, lk, pk, pq] =>
       checkSepaBatch (amt.toNat?.getD 0) (thr.toNat?.getD 0) (parseBool lk) (parseBool pk) (parseBool pq)
-  | ["cedar", hp, hf] =>
-      checkCedar (parseBool hp) (parseBool hf)
-  | ["passkey", st, nx] =>
-      checkPasskeyCount (st.toNat?.getD 0) (nx.toNat?.getD 0)
-  | ["voucher", bal, amt] =>
-      checkVoucherRedeem (bal.toNat?.getD 0) (amt.toNat?.getD 0)
-  | ["doc_ingest", sn, ps, pq] =>
-      checkDocIngest (parseBool sn) (parseBool ps) (parseBool pq)
-  | ["doc_mut", lk, pq, sp] =>
-      checkDocMut (parseBool lk) (parseBool pq) (parseBool sp)
-  | ["hosp_vat", mode] =>
-      checkHospVat mode
+  | ["cedar", hp, hf] => checkCedar (parseBool hp) (parseBool hf)
+  | ["role_policy", r, a, pv] => checkRolePolicy r a (parseBool pv)
+  | ["passkey", st, nx] => checkPasskeyCount (st.toNat?.getD 0) (nx.toNat?.getD 0)
+  | ["voucher", bal, amt] => checkVoucherRedeem (bal.toNat?.getD 0) (amt.toNat?.getD 0)
+  | ["doc_ingest", sn, ps, pq] => checkDocIngest (parseBool sn) (parseBool ps) (parseBool pq)
+  | ["doc_mut", lk, pq, sp] => checkDocMut (parseBool lk) (parseBool pq) (parseBool sp)
+  | ["hosp_vat", mode] => checkHospVat mode
+  | ["pqc", tls, sig, bak, cve] =>
+      checkPqcProfile (parseBool tls) (parseBool sig) (parseBool bak) (parseBool cve)
+  | ["bridge", op] => checkBridge op
+  | ["ext", ns, sql] => checkExtension ns (parseBool sql)
   | _ => "invalid_query"
 
 end Statera.Oracle

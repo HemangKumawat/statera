@@ -12,6 +12,7 @@ statera-core = { path = "../statera-core" }
 statera-pqc = { path = "../statera-pqc" }
 chrono.workspace = true
 csv.workspace = true
+hex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

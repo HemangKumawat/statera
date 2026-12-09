@@ -20,8 +20,13 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
   const [filterProj, setFilterProj] = useState('ALL');
   const [showNew, setShowNew] = useState(false);
 
+  const venueOptions = useMemo(() => {
+    const names = Array.from(new Set(data.venues.map((v) => v.venue_name).filter(Boolean)));
+    return names.length > 0 ? names : ['Main Venue'];
+  }, [data.venues]);
+
   const [projectName, setProjectName] = useState('Event Checklists');
-  const [venueName, setVenueName] = useState('Tegeler Seeterrassen');
+  const [venueName, setVenueName] = useState(venueOptions[0]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assignee, setAssignee] = useState(data.employees[0]?.name ?? 'Team');
@@ -173,16 +178,16 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                   <label className="field-label">Board / Project</label>
                   <select className="select" value={projectName} onChange={(e) => setProjectName(e.target.value)}>
                     <option value="Event Checklists">Event Checklists (BEO)</option>
-                    <option value="Staff Requests">Staff Requests (sodi_staff_requests)</option>
+                    <option value="Staff Requests">Staff Requests</option>
                     <option value="Maintenance">Facility &amp; Maintenance</option>
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Venue</label>
                   <select className="select" value={venueName} onChange={(e) => setVenueName(e.target.value)}>
-                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
-                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
-                    <option value="Neffes">Neffes</option>
+                    {venueOptions.map((vn) => (
+                      <option key={vn} value={vn}>{vn}</option>
+                    ))}
                   </select>
                 </div>
               </div>

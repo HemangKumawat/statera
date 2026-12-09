@@ -1,78 +1,58 @@
-//! Slice S7 Web & Webhook Endpoints: First-Party `<2 KB` Tracking Snippet (`/t.js`),
-//! Attribution Collector (`POST /t/collect`), Tracked Trigger Links (`GET /r/{slug}`),
-//! `HMAC-SHA256`-Verified Meta Lead Ads & `GBP` Review Webhooks, and Interactive
-//! Stark Varg Form Handlers (`/ui/inbox/reply`, `/ui/capi/queue`, `/ui/links/create`, `/ui/spend/add`).
+//! Slice S7 Web & Webhook Endpoints:
+//! - Consent-gated `<2 KB` § 25 TDDDG tracking snippet (`GET /t.js`, `D19`)
+//! - Signed / authenticated attribution collector (`POST /t/collect`, `D15`)
+//! - Tracked Trigger Links (`GET /r/{slug}`)
+//! - `HMAC-SHA256`-verified Meta Lead Ads & GBP review webhooks
+//! - Posted-Cash ROAS (`GET /api/v1/roas`, protected & company-scoped)
 
+use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Form, Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::attribution::{AdDestination, AttributionTouch, SixChannel};
+use statera_core::attribution::AttributionTouch;
+use statera_core::banking::Action;
 use statera_pqc::{sha3_256_hex, verify_hmac_sha256_hex};
-use statera_store::db::StateraDb;
-use statera_store::slice7::{CapiDispatchRequest, MetaLeadFormPayload};
+use statera_store::slice7::MetaLeadFormPayload;
 
 use crate::web::AppState;
+use crate::web::auth::{
+    AuthCtx, enforce_cedar, json_err, resolve_session_from_headers, store_err_response,
+};
 
+/// § 25 TDDDG-compliant `<1.6 KB` first-party tracking snippet (`D19`):
+/// Zero `localStorage` writes and zero `_fbc`/`_fbp` cookie reads execute before explicit
+/// `window.StateraGrantConsent()` opt-in.
 const TRACKING_SNIPPET_JS: &str = r"(function(){
   try{
+    var consent=false;
     var p=new URLSearchParams(location.search);
     var keys=['utm_source','utm_medium','utm_campaign','utm_content','gclid','wbraid','gbraid','fbclid','msclikid','dclid'];
     var d={url:location.href,referrer:document.referrer||'',user_agent:navigator.userAgent||''};
     keys.forEach(function(k){var v=p.get(k);if(v){d[k==='utm_campaign'?'campaign':k]=v;}});
-    var ck=document.cookie||'';
-    var m1=ck.match(/(?:^|;\s*)_fbc=([^;]+)/); if(m1) d.fbc=decodeURIComponent(m1[1]);
-    var m2=ck.match(/(?:^|;\s*)_fbp=([^;]+)/); if(m2) d.fbp=decodeURIComponent(m2[1]);
-    if(!localStorage.getItem('statera_ft')) localStorage.setItem('statera_ft',JSON.stringify(d));
-    localStorage.setItem('statera_lt',JSON.stringify(d));
-    window.StateraTrack=function(contactId,extra){
+    window.StateraGrantConsent=function(){
+      consent=true;
+      var ck=document.cookie||'';
+      var m1=ck.match(/(?:^|;\s*)_fbc=([^;]+)/); if(m1) d.fbc=decodeURIComponent(m1[1]);
+      var m2=ck.match(/(?:^|;\s*)_fbp=([^;]+)/); if(m2) d.fbp=decodeURIComponent(m2[1]);
+      if(!localStorage.getItem('statera_ft')) localStorage.setItem('statera_ft',JSON.stringify(d));
+      localStorage.setItem('statera_lt',JSON.stringify(d));
+    };
+    window.StateraTrack=function(contactId,trackSig,extra){
+      if(!consent) return Promise.resolve({ok:false,skipped:'no_consent'});
       var payload=Object.assign({contact_id:contactId},d,extra||{});
-      return fetch('/t/collect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),keepalive:true});
+      var hdr={'content-type':'application/json'};
+      if(trackSig) hdr['x-statera-track-sig']=trackSig;
+      return fetch('/t/collect',{method:'POST',headers:hdr,body:JSON.stringify(payload),keepalive:true});
     };
   }catch(_){}
 })();
 ";
 
-fn parse_eur_to_minor(raw: &str) -> u64 {
-    let clean = raw.trim().replace(',', ".");
-    let mut parts = clean.split('.');
-    let euros: u64 = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let cents: u64 = match parts.next() {
-        Some(c) if c.len() >= 2 => c[..2].parse::<u64>().unwrap_or(0),
-        Some(c) if c.len() == 1 => c.parse::<u64>().unwrap_or(0).saturating_mul(10),
-        _ => 0,
-    };
-    euros.saturating_mul(100).saturating_add(cents)
-}
-
-fn redirect_with_ctx(theme: &str, mode: &str, msg: &str) -> Redirect {
-    let mut enc = String::with_capacity(msg.len() + 48);
-    enc.push_str("/?theme=");
-    enc.push_str(if theme == "chalk" { "chalk" } else { "obsidian" });
-    enc.push_str("&mode=");
-    enc.push_str(if mode == "pro" { "pro" } else { "simple" });
-    enc.push_str("&msg=");
-    for b in msg.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => enc.push(char::from(b)),
-            b' ' => enc.push('+'),
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(enc, "%{b:02X}");
-            }
-        }
-    }
-    Redirect::to(&enc)
-}
-
-/// Serve `<1 KB` zero-dependency first-party tracking snippet (`GET /t.js`).
-pub(crate) async fn tracking_js() -> impl IntoResponse {
+/// Serve `<2 KB` zero-dependency, consent-gated § 25 TDDDG tracking snippet (`GET /t.js`).
+pub async fn tracking_js() -> impl IntoResponse {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
@@ -81,50 +61,76 @@ pub(crate) async fn tracking_js() -> impl IntoResponse {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct CollectTouchBody {
-    contact_id: u64,
+pub struct CollectTouchBody {
+    pub contact_id: u64,
     #[serde(default)]
-    url: String,
+    pub company_id: Option<u64>,
     #[serde(default)]
-    campaign: String,
+    pub url: String,
     #[serde(default)]
-    utm_source: String,
+    pub campaign: String,
     #[serde(default)]
-    utm_medium: String,
+    pub utm_source: String,
     #[serde(default)]
-    utm_content: String,
+    pub utm_medium: String,
     #[serde(default)]
-    referrer: String,
+    pub utm_content: String,
     #[serde(default)]
-    campaign_id: String,
+    pub referrer: String,
     #[serde(default)]
-    fbclid: String,
+    pub campaign_id: String,
     #[serde(default)]
-    gclid: String,
+    pub fbclid: String,
     #[serde(default)]
-    wbraid: String,
+    pub gclid: String,
     #[serde(default)]
-    gbraid: String,
+    pub wbraid: String,
     #[serde(default)]
-    msclikid: String,
+    pub gbraid: String,
     #[serde(default)]
-    dclid: String,
+    pub msclikid: String,
     #[serde(default)]
-    fbc: String,
+    pub dclid: String,
     #[serde(default)]
-    fbp: String,
+    pub fbc: String,
     #[serde(default)]
-    fb_event_id: String,
+    pub fbp: String,
     #[serde(default)]
-    user_agent: String,
+    pub fb_event_id: String,
+    #[serde(default)]
+    pub user_agent: String,
 }
 
-/// Ingest first-party attribution touch (`POST /t/collect`); hashes client IP with `SHA3-256`.
-pub(crate) async fn tracking_collect(
+/// Signed / authenticated attribution touch collector (`POST /t/collect`, `D15`).
+///
+/// Requires either a valid `X-Statera-Track-Sig` `HMAC-SHA256` over the request body OR an
+/// authenticated user session so anonymous callers cannot pollute arbitrary contacts.
+pub async fn tracking_collect(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CollectTouchBody>,
+    raw_body: Bytes,
 ) -> impl IntoResponse {
+    let sig = headers
+        .get("x-statera-track-sig")
+        .or_else(|| headers.get("x-statera-signature"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sig_valid = !sig.is_empty() && verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &raw_body, sig);
+    let session = resolve_session_from_headers(&st, &headers);
+    if !sig_valid && session.is_none() {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "signed X-Statera-Track-Sig or authenticated session required",
+        );
+    }
+
+    let Ok(body) = serde_json::from_slice::<CollectTouchBody>(&raw_body) else {
+        return json_err(StatusCode::BAD_REQUEST, "invalid attribution touch JSON");
+    };
+    let cid = session
+        .map(|s| s.active_company_id)
+        .or(body.company_id)
+        .unwrap_or(1);
     let raw_ip = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -149,32 +155,29 @@ pub(crate) async fn tracking_collect(
         user_agent: body.user_agent,
         ip_hash: sha3_256_hex(raw_ip.as_bytes()),
     };
-    match StateraDb::open(&st.db_path)
-        .and_then(|mut db| db.record_attribution_touch(1, body.contact_id, &touch))
+    match st
+        .pool
+        .write(|db| db.record_attribution_touch(cid, body.contact_id, &touch))
     {
         Ok(rec) => (StatusCode::OK, Json(json!({ "ok": true, "attribution": rec }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub(crate) struct TriggerClickQuery {
+pub struct TriggerClickQuery {
     #[serde(default)]
-    cid: Option<u64>,
+    pub cid: Option<u64>,
     #[serde(default)]
-    utm_source: String,
+    pub utm_source: String,
     #[serde(default)]
-    gclid: String,
+    pub gclid: String,
     #[serde(default)]
-    fbclid: String,
+    pub fbclid: String,
 }
 
 /// Tracked Trigger Link redirect (`GET /r/{slug}` -> `303 See Other`).
-pub(crate) async fn trigger_link_redirect(
+pub async fn trigger_link_redirect(
     State(st): State<AppState>,
     AxumPath(slug): AxumPath<String>,
     Query(q): Query<TriggerClickQuery>,
@@ -189,8 +192,9 @@ pub(crate) async fn trigger_link_redirect(
         fbclid: q.fbclid,
         ..AttributionTouch::default()
     };
-    match StateraDb::open(&st.db_path)
-        .and_then(|mut db| db.record_trigger_link_click(1, &slug, q.cid, &touch))
+    match st
+        .pool
+        .write(|db| db.record_trigger_link_click(1, &slug, q.cid, &touch))
     {
         Ok(link) => Redirect::to(&link.target_url).into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "Trigger link not found").into_response(),
@@ -198,7 +202,7 @@ pub(crate) async fn trigger_link_redirect(
 }
 
 /// `HMAC-SHA256`-authenticated Meta Lead Ads Instant Form webhook (`POST /webhooks/meta/lead`).
-pub(crate) async fn webhook_meta_lead(
+pub async fn webhook_meta_lead(
     State(st): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
@@ -208,26 +212,14 @@ pub(crate) async fn webhook_meta_lead(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &body, sig) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "invalid_hmac_signature" })),
-        )
-            .into_response();
+        return json_err(StatusCode::UNAUTHORIZED, "invalid_hmac_signature");
     }
     let Ok(lead) = serde_json::from_slice::<MetaLeadFormPayload>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "invalid_meta_lead_json" })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "invalid_meta_lead_json");
     };
-    match StateraDb::open(&st.db_path).and_then(|mut db| db.ingest_meta_lead_form(1, &lead)) {
+    match st.pool.write(|db| db.ingest_meta_lead_form(1, &lead)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "ingested": res }))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => store_err_response(&e),
     }
 }
 
@@ -241,7 +233,7 @@ struct GbpReviewWebhook {
 }
 
 /// `HMAC-SHA256`-authenticated Google Business Profile (`GBP`) review webhook (`POST /webhooks/gbp/review`).
-pub(crate) async fn webhook_gbp_review(
+pub async fn webhook_gbp_review(
     State(st): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
@@ -251,178 +243,30 @@ pub(crate) async fn webhook_gbp_review(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &body, sig) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "invalid_hmac_signature" })),
-        )
-            .into_response();
+        return json_err(StatusCode::UNAUTHORIZED, "invalid_hmac_signature");
     }
     let Ok(rev) = serde_json::from_slice::<GbpReviewWebhook>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "invalid_gbp_review_json" })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "invalid_gbp_review_json");
     };
-    match StateraDb::open(&st.db_path).and_then(|mut db| {
+    match st.pool.write(|db| {
         db.ingest_gbp_review(1, &rev.reviewer_name, rev.rating, &rev.text, &rev.external_ref)
     }) {
         Ok(msg) => (StatusCode::OK, Json(json!({ "ok": true, "message": msg }))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => store_err_response(&e),
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct InboxReplyForm {
-    contact_id: u64,
-    channel: String,
-    body: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    mode: String,
-}
-
-pub(crate) async fn ui_inbox_reply(
+/// Protected, company-scoped Posted-Cash ROAS summary (`GET /api/v1/roas`).
+pub async fn api_cash_roas(
     State(st): State<AppState>,
-    Form(f): Form<InboxReplyForm>,
+    AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    let ch = SixChannel::parse(&f.channel);
-    let mtype = if ch == SixChannel::Gmb {
-        "review_reply"
-    } else {
-        "reply"
-    };
-    let res = StateraDb::open(&st.db_path)
-        .and_then(|mut db| db.send_inbox_reply(1, f.contact_id, ch, mtype, &f.body));
-    match res {
-        Ok(r) if r.sent => redirect_with_ctx(
-            &f.theme,
-            &f.mode,
-            &format!("Reply sent via {} to contact #{}", ch.as_str(), f.contact_id),
-        ),
-        Ok(r) => redirect_with_ctx(
-            &f.theme,
-            &f.mode,
-            &format!("Blocked by Lean 4 DND guard: {}", r.reason),
-        ),
-        Err(e) => redirect_with_ctx(&f.theme, &f.mode, &format!("Error: {e}")),
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct CapiQueueForm {
-    contact_id: u64,
-    destination: String,
-    event_name: String,
-    event_id: String,
-    source_doc: String,
-    revenue_eur: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    mode: String,
-}
-
-pub(crate) async fn ui_capi_queue(
-    State(st): State<AppState>,
-    Form(f): Form<CapiQueueForm>,
-) -> impl IntoResponse {
-    let rev = parse_eur_to_minor(&f.revenue_eur);
-    let req = CapiDispatchRequest {
-        company_id: 1,
-        contact_id: f.contact_id,
-        destination: AdDestination::parse(&f.destination),
-        event_name: f.event_name,
-        event_id: f.event_id,
-        source_doc: f.source_doc,
-        requires_posted_revenue: rev > 0,
-        source_posted: rev > 0,
-        revenue_minor: rev,
-    };
-    let res = StateraDb::open(&st.db_path).and_then(|mut db| db.queue_capi_conversion(&req));
-    match res {
-        Ok(row) => redirect_with_ctx(
-            &f.theme,
-            &f.mode,
-            &format!(
-                "CAPI [{}] {}: {} (ML-DSA-65 {}...)",
-                row.destination.as_str(),
-                row.event_id,
-                row.decision.as_str(),
-                row.ml_dsa_sig_prefix
-            ),
-        ),
-        Err(e) => redirect_with_ctx(&f.theme, &f.mode, &format!("Error: {e}")),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct TriggerLinkForm {
-    slug: String,
-    name: String,
-    target_url: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    mode: String,
-}
-
-pub(crate) async fn ui_create_trigger_link(
-    State(st): State<AppState>,
-    Form(f): Form<TriggerLinkForm>,
-) -> impl IntoResponse {
-    let res = StateraDb::open(&st.db_path)
-        .and_then(|mut db| db.create_trigger_link(1, &f.slug, &f.name, &f.target_url));
-    match res {
-        Ok(l) => redirect_with_ctx(
-            &f.theme,
-            &f.mode,
-            &format!("Trigger Link /r/{} ready -> {}", l.slug, l.target_url),
-        ),
-        Err(e) => redirect_with_ctx(&f.theme, &f.mode, &format!("Error: {e}")),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct AdSpendForm {
-    platform: String,
-    campaign: String,
-    spend_eur: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    mode: String,
-}
-
-pub(crate) async fn ui_record_ad_spend(
-    State(st): State<AppState>,
-    Form(f): Form<AdSpendForm>,
-) -> impl IntoResponse {
-    let spend = parse_eur_to_minor(&f.spend_eur);
-    let res = StateraDb::open(&st.db_path)
-        .and_then(|mut db| db.record_ad_spend(1, &f.platform, &f.campaign, spend, "2026-12"));
-    match res {
-        Ok(id) => redirect_with_ctx(
-            &f.theme,
-            &f.mode,
-            &format!("Recorded ad spend #{id} ({} EUR) for Cash ROAS", f.spend_eur),
-        ),
-        Err(e) => redirect_with_ctx(&f.theme, &f.mode, &format!("Error: {e}")),
-    }
-}
-
-pub(crate) async fn api_cash_roas(State(st): State<AppState>) -> impl IntoResponse {
-    match StateraDb::open(&st.db_path).and_then(|db| db.compute_cash_roas_summary(1)) {
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.compute_cash_roas_summary(cid)) {
         Ok(rep) => (StatusCode::OK, Json(json!(rep))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => store_err_response(&e),
     }
 }

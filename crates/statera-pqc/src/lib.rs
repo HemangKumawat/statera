@@ -5,6 +5,15 @@
 //!   chained over `SHA3-256` hashes for GoBD-ready tamper-evidence.
 //! - **Encrypted Backups:** `age1pq1` (`ML-KEM-768 + X25519`) recipient enforcement (classical `age1...` rejected).
 
+mod crypto_ops;
+
+pub use crypto_ops::{
+    WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor,
+    build_tls13_pqc_server_config, constant_time_eq, hash_password_argon2, load_audit_keypair_file,
+    probe_age_pq_available, random_token_b64url, random_token_hex, save_audit_keypair_0600,
+    verify_password_argon2, verify_totp_sha1, verify_webauthn_assertion,
+};
+
 use std::path::Path;
 use std::process::Command;
 
@@ -235,17 +244,65 @@ pub fn verify_hmac_sha256_hex(secret: &[u8], body: &[u8], signature_hex: &str) -
     aws_lc_rs::hmac::verify(&key, body, &sig_bytes).is_ok()
 }
 
-/// Verify that `rustls` + `aws-lc-rs` exposes hybrid post-quantum `X25519MLKEM768`.
-pub fn rustls_supports_x25519_mlkem768() -> bool {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider
-        .kx_groups
-        .iter()
-        .any(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768)
+/// Runtime PQC probe details (honestly probed from active crypto provider, DB, and host binaries).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePqcProbe {
+    pub tls13_only_compiled: bool,
+    pub tls_x25519_mlkem768_supported: bool,
+    pub age_pq_binary_available: bool,
+    pub audit_sig_alg: SigAlg,
+    pub profile: CryptoProfile,
 }
 
-/// Evaluate live `IWinter` PQC posture against `SecurityPqc.lean::admitCryptoProfile`.
+/// Verify that `rustls` + `aws-lc-rs` exposes hybrid post-quantum `X25519MLKEM768` and is TLS 1.3 only.
+pub fn rustls_supports_x25519_mlkem768() -> bool {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let only_tls13 = rustls::ALL_VERSIONS.len() == 1
+        && rustls::ALL_VERSIONS[0].version == rustls::ProtocolVersion::TLSv1_3;
+    only_tls13
+        && provider
+            .kx_groups
+            .iter()
+            .any(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768)
+}
+
+/// Honestly probe live PQC posture against active TLS KEM, active DB audit algorithm, and host `age -pq`.
+pub fn probe_live_pqc(zero_cve_gate_pass: bool, audit_sig_alg: SigAlg) -> LivePqcProbe {
+    let tls_ok = rustls_supports_x25519_mlkem768();
+    let age_ok = probe_age_pq_available();
+    let profile = CryptoProfile {
+        tls_kem: if tls_ok {
+            TlsKem::X25519MlKem768
+        } else {
+            TlsKem::X25519Only
+        },
+        audit_sig: audit_sig_alg,
+        backup_cipher: if age_ok {
+            BackupCipher::Age1Pq1MlKem768
+        } else {
+            BackupCipher::Plaintext
+        },
+        zero_cve_gate_pass,
+    };
+    LivePqcProbe {
+        tls13_only_compiled: rustls::ALL_VERSIONS.len() == 1,
+        tls_x25519_mlkem768_supported: tls_ok,
+        age_pq_binary_available: age_ok,
+        audit_sig_alg,
+        profile,
+    }
+}
+
+/// Evaluate enforced `IWinter` PQC profile (for compile-time/DB-enforced algorithm verification).
 pub fn evaluate_live_pqc_profile(zero_cve_gate_pass: bool) -> CryptoProfile {
+    evaluate_live_pqc_profile_for_alg(zero_cve_gate_pass, SigAlg::MlDsa65)
+}
+
+/// Evaluate `IWinter` PQC profile using the actual active `audit_keys` signature algorithm from DB.
+pub fn evaluate_live_pqc_profile_for_alg(
+    zero_cve_gate_pass: bool,
+    audit_sig: SigAlg,
+) -> CryptoProfile {
     let tls_kem = if rustls_supports_x25519_mlkem768() {
         TlsKem::X25519MlKem768
     } else {
@@ -253,7 +310,7 @@ pub fn evaluate_live_pqc_profile(zero_cve_gate_pass: bool) -> CryptoProfile {
     };
     CryptoProfile {
         tls_kem,
-        audit_sig: SigAlg::MlDsa65,
+        audit_sig,
         backup_cipher: BackupCipher::Age1Pq1MlKem768,
         zero_cve_gate_pass,
     }
@@ -302,6 +359,11 @@ pub fn encrypt_backup_pq(
         return Err(PqcError::PolicyRejected(
             "classical or invalid age recipient rejected; age1pq1 required by SecurityPqc.lean"
                 .to_owned(),
+        ));
+    }
+    if !probe_age_pq_available() {
+        return Err(PqcError::BackupFailed(
+            "age binary with -pq support (age >= 1.3.0) not found on PATH".to_owned(),
         ));
     }
     let profile = evaluate_live_pqc_profile(true);

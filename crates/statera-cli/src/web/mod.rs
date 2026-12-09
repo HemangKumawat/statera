@@ -1,0 +1,443 @@
+//! Axum router, persistent WAL [`DbPool`], default-deny auth boundary, `O(1)` `/up` healthcheck,
+//! live SSE broadcast channel, and optional native `TLS 1.3` `X25519MLKEM768` transport.
+
+pub mod auth;
+pub mod tls;
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::connectors::{ThreadWebhookEvent, WebhookOutcome, default_dhh_connector_suite};
+use statera_store::pool::DbPool;
+use statera_store::slice9::FiscalMode;
+use tokio::sync::broadcast;
+
+use crate::web::auth::{
+    AuthCtx, api_auth_login, api_auth_logout, api_auth_me, api_auth_switch_company,
+    api_auth_totp_stepup, api_auth_webauthn_challenge, api_auth_webauthn_verify, enforce_cedar,
+    json_err, require_auth, store_err_response,
+};
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveEvent {
+    pub seq: u64,
+    pub topic: String,
+    pub summary: String,
+    pub ts: String,
+}
+
+#[derive(Debug, Default)]
+pub struct LiveEventLog {
+    pub seq: u64,
+    pub recent: VecDeque<LiveEvent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppState {
+    pub db_path: Arc<PathBuf>,
+    pub pool: Arc<DbPool>,
+    pub webhook_secret: Arc<String>,
+    pub fiscal_mode: FiscalMode,
+    pub tls_enabled: bool,
+    pub events: Arc<Mutex<LiveEventLog>>,
+    pub tx_live: broadcast::Sender<LiveEvent>,
+}
+
+impl AppState {
+    pub fn open(
+        db_path: PathBuf,
+        webhook_secret: String,
+        fiscal_mode: FiscalMode,
+        tls_enabled: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let pool = DbPool::open(&db_path, 4)?;
+        let (tx_live, _) = broadcast::channel(256);
+        Ok(Self {
+            db_path: Arc::new(db_path),
+            pool: Arc::new(pool),
+            webhook_secret: Arc::new(webhook_secret),
+            fiscal_mode,
+            tls_enabled,
+            events: Arc::new(Mutex::new(LiveEventLog::default())),
+            tx_live,
+        })
+    }
+
+    pub fn emit(&self, topic: &str, summary: &str) {
+        if let Ok(mut guard) = self.events.lock() {
+            guard.seq = guard.seq.saturating_add(1);
+            let ts_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let ev = LiveEvent {
+                seq: guard.seq,
+                topic: topic.to_owned(),
+                summary: summary.to_owned(),
+                ts: ts_secs.to_string(),
+            };
+            guard.recent.push_back(ev.clone());
+            while guard.recent.len() > 80 {
+                let _ = guard.recent.pop_front();
+            }
+            let _ = self.tx_live.send(ev);
+        }
+    }
+
+    pub fn current_seq(&self) -> u64 {
+        self.events.lock().map_or(0, |g| g.seq)
+    }
+
+    pub fn events_since(&self, since: u64) -> (u64, Vec<LiveEvent>) {
+        self.events.lock().map_or_else(
+            |_| (0, Vec::new()),
+            |g| {
+                let items = g
+                    .recent
+                    .iter()
+                    .filter(|e| e.seq > since)
+                    .cloned()
+                    .collect();
+                (g.seq, items)
+            },
+        )
+    }
+}
+
+/// Fast `O(1)` readiness check (`GET /up`): checks persistent WAL reader + latest `ML-DSA-65` tip.
+async fn health_up(State(st): State<AppState>) -> impl IntoResponse {
+    match st.pool.read(statera_store::db::StateraDb::verify_tip_fast) {
+        Ok((true, _)) => (StatusCode::OK, "ok"),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "degraded"),
+    }
+}
+
+async fn api_verify(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(statera_store::db::StateraDb::verify_all) {
+        Ok(rep) => (StatusCode::OK, Json(json!(rep))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_connectors() -> impl IntoResponse {
+    Json(default_dhh_connector_suite())
+}
+
+async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let rep = st.pool.read(statera_store::db::StateraDb::verify_all).ok();
+    Json(json!({
+        "product": "Statera",
+        "version": env!("CARGO_PKG_VERSION"),
+        "fiscal_mode": st.fiscal_mode.as_str(),
+        "once_compatible": true,
+        "omarchy_server_door": "statera door",
+        "mcp_entrypoint": "statera mcp",
+        "thread_hook_route": "POST /threads/hooks/{source}",
+        "auth_routes": [
+            "POST /api/v3/auth/login",
+            "POST /api/v3/auth/logout",
+            "GET /api/v3/auth/me",
+            "POST /api/v3/auth/switch-company",
+            "POST /api/v3/auth/webauthn/challenge",
+            "POST /api/v3/auth/webauthn/verify",
+            "POST /api/v3/auth/totp/stepup"
+        ],
+        "stream_route": "GET /api/v3/stream",
+        "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
+        "web_version_route": "GET /web/version",
+        "lean_theorems": 152,
+        "verification": rep,
+    }))
+    .into_response()
+}
+
+async fn thread_webhook_ingest(
+    State(st): State<AppState>,
+    AxumPath(source): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let sig = headers
+        .get("x-statera-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let Ok(mut event) = serde_json::from_slice::<ThreadWebhookEvent>(&body) else {
+        return json_err(StatusCode::BAD_REQUEST, "invalid statera.thread/1 JSON payload");
+    };
+    if event.source.is_empty() {
+        event.source = source;
+    }
+    match st
+        .pool
+        .write(|db| db.ingest_thread_webhook(&body, sig, st.webhook_secret.as_bytes(), &event))
+    {
+        Ok(res) if res.outcome == WebhookOutcome::RejectedBadHmac => {
+            (StatusCode::UNAUTHORIZED, Json(json!(res))).into_response()
+        }
+        Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(statera_store::db::StateraDb::list_thread_events) {
+        Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_approvals(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(statera_store::db::StateraDb::list_proposals) {
+        Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_approve_proposal(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    match st.pool.write(|db| db.approve_proposal(id)) {
+        Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_moves(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_journal_moves(cid)) {
+        Ok(moves) => (
+            StatusCode::OK,
+            Json(json!({ "model": "account.move", "count": moves.len(), "records": moves })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_trial_balance(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.trial_balance(cid)) {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({ "model": "account.trial_balance", "count": rows.len(), "records": rows })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_products(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_products(cid)) {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({ "model": "product.product", "count": rows.len(), "records": rows })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_orders(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_sales_orders(cid)) {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({ "model": "sale.order", "count": rows.len(), "records": rows })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_pos_sessions(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_pos_sessions(cid)) {
+        Ok(rows) => (
+            StatusCode::OK,
+            Json(json!({ "model": "pos.session", "count": rows.len(), "records": rows })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn odoo_json1_stock_quant(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_stock_quants(cid)) {
+        Ok(rows) => {
+            let records: Vec<_> = rows
+                .into_iter()
+                .map(|(product_id, location_id, qty)| {
+                    json!({ "product_id": product_id, "location_id": location_id, "quantity": qty })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(json!({ "model": "stock.quant", "count": records.len(), "records": records })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// Build the full Axum [`Router`] with explicit public vs default-deny authenticated split (`D1`).
+///
+/// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
+pub fn build_router(state: AppState) -> Router {
+    let public = crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
+        Router::new()
+            .route("/", get(crate::v2_api::serve_spa_index))
+            .route("/up", get(health_up))
+            .route("/web/version", get(crate::json2::web_version))
+            .route(
+                "/xmlrpc",
+                post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc),
+            )
+            .route(
+                "/jsonrpc",
+                post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc),
+            )
+            .route("/json/2/{model}/{method}", post(crate::json2::json2_dispatch))
+            .route("/t.js", get(crate::s7_web::tracking_js))
+            .route("/t/collect", post(crate::s7_web::tracking_collect))
+            .route("/r/{slug}", get(crate::s7_web::trigger_link_redirect))
+            .route("/webhooks/meta/lead", post(crate::s7_web::webhook_meta_lead))
+            .route("/webhooks/gbp/review", post(crate::s7_web::webhook_gbp_review))
+            .route("/threads/hooks/{source}", post(thread_webhook_ingest))
+            .route("/api/v3/auth/login", post(api_auth_login))
+            .route("/api/v3/auth/logout", post(api_auth_logout))
+            .route("/api/v3/auth/me", get(api_auth_me)),
+    ));
+
+    let protected =
+        crate::v3_api::attach_v3_protected_routes(crate::v2_api::attach_v2_protected_routes(
+            Router::new()
+                .route("/api/v3/auth/switch-company", post(api_auth_switch_company))
+                .route(
+                    "/api/v3/auth/webauthn/challenge",
+                    post(api_auth_webauthn_challenge),
+                )
+                .route("/api/v3/auth/webauthn/verify", post(api_auth_webauthn_verify))
+                .route("/api/v3/auth/totp/stepup", post(api_auth_totp_stepup))
+                .route("/api/v1/verify", get(api_verify))
+                .route("/api/v1/connectors", get(api_connectors))
+                .route("/api/v1/describe", get(api_describe))
+                .route("/api/v1/threads", get(api_threads))
+                .route("/api/v1/approvals", get(api_approvals))
+                .route("/api/v1/approvals/{id}/approve", post(api_approve_proposal))
+                .route("/api/v1/roas", get(crate::s7_web::api_cash_roas))
+                .route("/api/v1/docs", get(crate::s8_web::api_docs_list))
+                .route("/api/v1/docs/ingest", post(crate::s8_web::api_docs_ingest))
+                .route(
+                    "/api/v1/orders/{id}/girocode.svg",
+                    get(crate::s8_web::order_girocode_svg),
+                )
+                .route(
+                    "/api/v2/orders/{id}/girocode.svg",
+                    get(crate::s8_web::order_girocode_svg),
+                )
+                .route(
+                    "/api/v1/export/datev.csv",
+                    get(crate::s8_web::api_export_datev_csv),
+                )
+                .route("/json/1/account.move", get(odoo_json1_moves))
+                .route("/json/1/account.trial_balance", get(odoo_json1_trial_balance))
+                .route("/json/1/stock.quant", get(odoo_json1_stock_quant))
+                .route("/json/1/product.product", get(odoo_json1_products))
+                .route("/json/1/sale.order", get(odoo_json1_orders))
+                .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+        ))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
+    public.merge(protected).with_state(state)
+}
+
+/// Start Statera HTTP or native `TLS 1.3` `X25519MLKEM768` server.
+pub async fn run_server(
+    db_path: PathBuf,
+    host: &str,
+    port: u16,
+    webhook_secret: String,
+    fiscal_mode: FiscalMode,
+    tls_cert: Option<&Path>,
+    tls_key: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tls_enabled = tls_cert.is_some() && tls_key.is_some();
+    let state = AppState::open(db_path, webhook_secret, fiscal_mode, tls_enabled)?;
+    let app = build_router(state);
+    let addr: SocketAddr = format!("{host}:{port}").parse()?;
+
+    match (tls_cert, tls_key) {
+        (Some(cert), Some(key)) => {
+            let listener = tls::Tls13PqcListener::bind(addr, cert, key).await?;
+            axum::serve(listener, app).await?;
+        }
+        (None, None) => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            axum::serve(listener, app).await?;
+        }
+        _ => {
+            return Err("both --tls-cert and --tls-key must be provided together".into());
+        }
+    }
+    Ok(())
+}

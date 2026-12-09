@@ -1,5 +1,6 @@
 # Build artifacts & local release binaries (rebuilt reproducibly on ROG)
 /target/
+/proof/.build/
 /ui/rune/target/
 /ui/app/node_modules/
 /ui/app/dist/

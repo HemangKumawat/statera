@@ -1,7 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 DB="${STATERA_DB:-/storage/statera.db}"
+RECIPIENT="${STATERA_BACKUP_RECIPIENT:-}"
 if [ -f "$DB" ]; then
+  if [ -z "$RECIPIENT" ]; then
+    echo "ERROR: STATERA_BACKUP_RECIPIENT (age1pq1...) is required; refusing to store private .agekey next to encrypted backup in /storage" >&2
+    exit 1
+  fi
   /usr/local/bin/statera --db "$DB" verify --json >/dev/null
-  /usr/local/bin/statera --db "$DB" backup --out /storage/statera-latest.age --key-out /storage/statera-backup.agekey >/dev/null
+  /usr/local/bin/statera --db "$DB" backup --out /storage/statera-latest.age --recipient "$RECIPIENT" >/dev/null
 fi

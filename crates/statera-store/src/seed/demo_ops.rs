@@ -1,0 +1,282 @@
+//! Second half of the zero-PII hospitality demo seeder: E-Sign, Workflows, HR/Shifts,
+//! Multi-line Orders, Vendor Bills, KDS, Inventory/FIFO, Multi-Entity HGB § 290/§ 311,
+//! and Argon2id Demo Users.
+
+use std::path::Path;
+
+use statera_core::banking::Role;
+use statera_core::operations::ProductKind;
+use statera_core::security::ConsolidationMode;
+
+use crate::db::{StateraDb, StoreError};
+use crate::slice34::NewProduct;
+use crate::slice10::{NewOrderLine, NewVendorBill};
+
+impl StateraDb {
+    pub(super) fn seed_hospitality_demo_ops(
+        &mut self,
+        vault_root: &Path,
+        cids: &[u64],
+        opp_ids: &[u64],
+        table_ids: &[u64],
+    ) -> Result<(), StoreError> {
+        // 10. 3 German E-Sign Templates + 2 Signing Requests
+        let t1 = self.upsert_sign_template(
+            1,
+            "Bankettvertrag Seeblick Pavillon",
+            "Banquet",
+            "BANKETTVERTRAG — SEEBLICK PAVILLON\n\nZwischen Seeblick Gastro Group GmbH (Seestraße 1, 10115 Berlin) und dem Veranstalter wird die verbindliche Raumbelegung samt Bewirtung vereinbart.\n\n1. Anzahlung: 30% bei Vertragsabschluss per SEPA GiroCode.\n2. Finale Gästezahl: verbindlich bis 7 Werktage vor Veranstaltungsbeginn.\n3. Stornierungsbedingungen gemäß Gastro-AGB.",
+            r#"[{"label":"Unterschrift Veranstalter","required":true},{"label":"Datum","required":true}]"#,
+        )?;
+        let _ = self.upsert_sign_template(
+            1,
+            "Catering-AGB & Anzahlungsvereinbarung",
+            "Catering",
+            "CATERING-VEREINBARUNG — SEEBLICK GASTRO GROUP GMBH\n\nLieferung, Aufbau, Servicepersonal und Geschirr gemäß vereinbartem Angebot.",
+            r#"[{"label":"Unterschrift Auftraggeber","required":true}]"#,
+        )?;
+        let _ = self.upsert_sign_template(
+            1,
+            "Mitarbeiter-Vertraulichkeit & DSGVO-Verpflichtung",
+            "HR",
+            "VERPFLICHTUNG AUF DAS DATENGEHEIMNIS (Art. 28 / 32 DSGVO)\n\nHiermit verpflichte ich mich zur strikten Vertraulichkeit hinsichtlich aller Gäste-, Kassen- und Buchhaltungsdaten.",
+            r#"[{"label":"Unterschrift Mitarbeiter/in","required":true}]"#,
+        )?;
+        let _ = self.create_sign_request(
+            1,
+            t1.id,
+            "Bankettvertrag Nordstern Jahresauftakt (85p)",
+            "Nordstern Robotics GmbH (Demo)",
+            "events.nordstern@example.de",
+            opp_ids.get(1).copied(),
+        );
+        if let Ok(req2) = self.create_sign_request(
+            1,
+            t1.id,
+            "Bankettvertrag Hochzeit Becker (110p)",
+            "Anna & Lukas Becker (Demo)",
+            "becker.demo@example.de",
+            opp_ids.first().copied(),
+        ) {
+            let _ = self.complete_sign_request(
+                &req2.token,
+                "Anna & Lukas Becker (Demo)",
+                "Anna & Lukas Becker",
+                Some(vault_root),
+            );
+        }
+
+        // 11. 4 Visual Workflow Automations + Trigger Links + Ad Spend
+        let wf_specs = [
+            (
+                "Banquet Enquiry Instant Concierge",
+                "Replies via WhatsApp within 30s when an event enquiry lands, creates CRM deal & alerts manager.",
+                "banquet.enquiry_created",
+                "DSGVO Consent == Granted AND Global DND == False",
+                r#"[{"kind":"action","label":"Send WhatsApp welcome snippet"},{"kind":"action","label":"Create Deal in Anfrage"},{"kind":"action","label":"Notify Bankettleitung"}]"#,
+            ),
+            (
+                "Post-Event 5-Star Google Review Request",
+                "Waits 24h after confirmed banquet, checks anti-storm guard, sends personalized Google Review link.",
+                "event.completed",
+                "1 Invite Max per Event · DND Check",
+                r#"[{"kind":"wait","label":"Wait 24 hours"},{"kind":"action","label":"Send GBP Review Invite via WhatsApp"}]"#,
+            ),
+            (
+                "EN 16931 Invoice -> Meta CAPI True Cash Signal",
+                "Fires SHA-256 hashed server-side conversion to Meta CAPI ONLY after real invoice posting in SKR03.",
+                "invoice.posted",
+                "Consent Verified · Posted Revenue > 0",
+                r#"[{"kind":"action","label":"Hash PII (SHA-256)"},{"kind":"action","label":"Dispatch Meta CAPI Purchase Event"}]"#,
+            ),
+            (
+                "Document Drop -> GoBD Auto-Sort & Draft Bill",
+                "Extracts supplier/EUR/date from dropped PDF, files into 01_Eingangsrechnungen, prepares draft bill.",
+                "doc.autosorted",
+                "GoBD Lock + ML-DSA-65 Audit Signature",
+                r#"[{"kind":"action","label":"Auto-Rename Canonical GoBD Path"},{"kind":"action","label":"Notify Buchhaltung"}]"#,
+            ),
+        ];
+        for (name, desc, trig, cond, steps) in wf_specs {
+            let _ = self.upsert_workflow_rule(1, name, desc, trig, cond, steps, true);
+        }
+        let _ = self.create_trigger_link(1, "hochzeit-2027", "Seeblick Pavillon Hochzeiten 2027", "https://seeblick.example.de/hochzeit");
+        let _ = self.create_trigger_link(1, "kaminhaus-tisch", "Kaminhaus Tischreservierung", "https://kaminhaus.example.de");
+        let _ = self.record_ad_spend(1, "meta_ads", "Seeblick Hochzeiten 2027", 95_000, "2026-12");
+        let _ = self.record_ad_spend(1, "google_ads", "Tagung Berlin Nord", 62_000, "2026-12");
+
+        // 12. Team Roster, Weekly Shift Gantt & Attendance Clock
+        let emps: &[(&str, &str, &str, &str, u64, bool)] = &[
+            ("Laura Bergmann", "Bankettleitung", "Seeblick Pavillon", "laura@example.de", 2400, true),
+            ("Daniel Schuster", "Küchenchef", "Seeblick Pavillon", "daniel@example.de", 2600, true),
+            ("Mina Demir", "Serviceleitung", "Kaminhaus Bistro", "mina@example.de", 2100, false),
+            ("Jonas Richter", "Chef de Rang", "Kaminhaus Bistro", "jonas@example.de", 1850, false),
+            ("Sofia Lindner", "Bar & Schichtleitung", "Ecklokal Nord", "sofia@example.de", 1950, false),
+            ("Leon Wagner", "Service & Bankett", "Seeblick Pavillon", "leon@example.de", 1650, false),
+        ];
+        let mut eids = Vec::new();
+        for (name, role, venue, email, rate, clock_in) in emps {
+            let eid = self.upsert_staff_employee(1, name, role, venue, email, *rate)?;
+            if *clock_in {
+                let _ = self.clock_staff_attendance(1, eid);
+            }
+            eids.push(eid);
+        }
+        let shifts: &[(usize, &str, &str, &str, &str, &str)] = &[
+            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-09", "08:00", "16:30"),
+            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-10", "08:30", "18:00"),
+            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-12", "12:00", "23:30"),
+            (1, "Seeblick Pavillon", "Küche", "2026-12-10", "09:00", "21:00"),
+            (1, "Seeblick Pavillon", "Küche", "2026-12-12", "11:00", "23:00"),
+            (2, "Kaminhaus Bistro", "Serviceleitung", "2026-12-11", "16:00", "23:30"),
+            (2, "Kaminhaus Bistro", "Serviceleitung", "2026-12-12", "16:00", "23:30"),
+            (3, "Kaminhaus Bistro", "Service", "2026-12-11", "17:00", "23:30"),
+            (4, "Ecklokal Nord", "Bar", "2026-12-11", "17:00", "01:00"),
+            (4, "Ecklokal Nord", "Bar", "2026-12-13", "16:00", "23:30"),
+            (5, "Seeblick Pavillon", "Bankett", "2026-12-12", "13:00", "23:30"),
+            (5, "Seeblick Pavillon", "Bankett", "2026-12-14", "14:00", "21:30"),
+        ];
+        for (eidx, venue, role, date, s, e) in shifts {
+            let _ = self.create_staff_shift(1, eids.get(*eidx).copied(), venue, role, date, s, e, "");
+        }
+
+        // 13. Multi-Line Quote, Vendor Bills, KDS, Inventory/FIFO, Fixed Assets, Subscriptions, Projects, Campaigns, Forms
+        let _ = self.create_multiline_order(
+            1,
+            "QT-2026-8801",
+            "Markus & Elena Vogt (Demo)",
+            "",
+            &[
+                NewOrderLine { description: "Seesaal Raummiete Wochenende".to_owned(), qty: 1, unit_net_minor: 100_000, vat_rate_bps: 1900, discount_bps: 0 },
+                NewOrderLine { description: "Hochzeitsbuffet Deluxe (140 Personen)".to_owned(), qty: 140, unit_net_minor: 7500, vat_rate_bps: 1900, discount_bps: 500 },
+                NewOrderLine { description: "Getränkepauschale 6h (140 Personen)".to_owned(), qty: 140, unit_net_minor: 4500, vat_rate_bps: 1900, discount_bps: 0 },
+                NewOrderLine { description: "Kuchenbox zum Mitnehmen (7% MwSt)".to_owned(), qty: 20, unit_net_minor: 1100, vat_rate_bps: 700, discount_bps: 0 },
+            ],
+        );
+        if let Ok(vb1) = self.create_vendor_bill(
+            1,
+            &NewVendorBill {
+                reference: "RE-4481".to_owned(),
+                supplier_name: "Metro Cash & Carry Berlin".to_owned(),
+                venue_name: "Seeblick Pavillon".to_owned(),
+                bill_date: "2026-12-05".to_owned(),
+                due_date: "2026-12-19".to_owned(),
+                net_minor: 119_370,
+                vat_rate_bps: 1900,
+                doc_vault_id: Some(1),
+            },
+        ) {
+            let _ = self.post_vendor_bill(1, vb1.id);
+        }
+        let _ = self.create_vendor_bill(
+            1,
+            &NewVendorBill {
+                reference: "FP-2026-712".to_owned(),
+                supplier_name: "Frischeparadies Berlin".to_owned(),
+                venue_name: "Kaminhaus Bistro".to_owned(),
+                bill_date: "2026-12-08".to_owned(),
+                due_date: "2026-12-22".to_owned(),
+                net_minor: 64_000,
+                vat_rate_bps: 700,
+                doc_vault_id: None,
+            },
+        );
+        if let Some(&t1) = table_ids.first() {
+            let _ = self.fire_kitchen_ticket(1, t1, "Hauptgang", "Schnitzel ohne Preiselbeeren, extra Zitrone");
+        }
+        if let Some(&t6) = table_ids.get(5) {
+            let _ = self.fire_kitchen_ticket(1, t6, "Vorspeise", "Burrata zuerst, Zander nach Abruf");
+        }
+        for (sku, bc, name, price, cost, qty) in [
+            ("BEV-RIESLING-075", "4006381333948", "Riesling Grauburgunder 0.75l", 3400, 890, 48_i64),
+            ("BEV-PILS-KEG30", "4006381333955", "Pilsner 30L Fass", 18_500, 7200, 14_i64),
+            ("FOOD-KALB-KG", "4006381333962", "Kalbsrücken Frisch (kg)", 4200, 2450, 22_i64),
+            ("SUP-SERVIETTE", "4006381333979", "Stoffservietten Bankett Weiß", 250, 110, 320_i64),
+        ] {
+            if let Ok(p) = self.create_product(&NewProduct {
+                company_id: 1,
+                sku,
+                barcode_gs1: bc,
+                name,
+                unit_price_minor: price,
+                vat_rate_bps: 1900,
+                standard_cost_minor: cost,
+            }) {
+                let _ = self.adjust_stock_and_fifo(1, p.id, qty, cost);
+            }
+        }
+        let _ = self.create_purchase_order(1, "PO-2026-301", "Getränke Fachhandel Berlin", "BEV-PILS-KEG30", "Pilsner 30L Fass", 10, 7200);
+        let _ = self.create_purchase_order(1, "PO-2026-302", "Frischeparadies Berlin", "FOOD-KALB-KG", "Kalbsrücken Frisch (kg)", 15, 2450);
+        let _ = self.create_fixed_asset(1, "Rational iCombi Pro 10-1/1 (Hauptküche)", 1_450_000, 50_000, 60);
+        let _ = self.create_fixed_asset(1, "Seeterrasse Sonnenschirme & Bestuhlung", 680_000, 20_000, 48);
+        let _ = self.create_subscription(1, "Havel Consult Partners (Demo)", "Monatliche Tagungs-Flatrate (4 Termine)", ProductKind::Service, 180_000, 1900);
+        let _ = self.create_subscription(1, "Nordstern Robotics GmbH (Demo)", "Team-Lunch Abo Kaminhaus", ProductKind::Service, 125_000, 1900);
+        for (idx, stamps, pts) in [(0_usize, 7_u64, 340_u64), (2, 4, 180), (6, 9, 520)] {
+            if let Some(&cid) = cids.get(idx) {
+                let _ = self.award_loyalty_points(1, cid, stamps, pts);
+            }
+        }
+        for (proj, venue, title, desc, assignee, prio, due) in [
+            ("Hochzeit Becker", "Seeblick Pavillon", "Sitzplan Großer Saal finalisieren", "110 Gäste inkl. Kindertisch & DJ-Pult", "Laura Bergmann", "high", "2026-12-10"),
+            ("Hochzeit Becker", "Seeblick Pavillon", "Vegane Vorspeisen-Vorbereitung bestätigen", "Zutaten über Frischeparadies bestellen", "Daniel Schuster", "high", "2026-12-11"),
+            ("Mitarbeiteranfragen", "Kaminhaus Bistro", "Urlaubsantrag Weihnachten prüfen (Staff Request)", "Schichtübergabe mit Jonas abstimmen", "Mina Demir", "normal", "2026-12-12"),
+            ("Mitarbeiteranfragen", "Ecklokal Nord", "Neue Espressomühle Wartung anfragen", "Siebträger-Druck schwankt leicht", "Sofia Lindner", "normal", "2026-12-13"),
+            ("Jahresabschluss 2026", "Seeblick Pavillon", "DATEV EXTF & GoBD Belege für Steuerberater prüfen", "Alle 9 Ordner vollständig signiert", "Laura Bergmann", "normal", "2026-12-20"),
+        ] {
+            let _ = self.create_project_task(1, proj, venue, title, desc, assignee, prio, due, None);
+        }
+        let _ = self.create_and_send_campaign_with_quiet(
+            1,
+            "Wintermenü & Weihnachtsfeiern 2026",
+            "email",
+            "All",
+            "Exklusive Termine für Ihre Weihnachtsfeier am See",
+            "Sichern Sie sich jetzt die letzten freien Termine im Kaminzimmer oder Seesaal.",
+            Some(false),
+        );
+        let _ = self.upsert_custom_form(
+            1,
+            "banquet-enquiry",
+            "Bankett- & Veranstaltungsanfrage",
+            "Offizielle Anfrage für Hochzeiten, Firmenfeiern & Tagungen.",
+            r#"[{"name":"name","label":"Name","type":"text","required":true},{"name":"email","label":"E-Mail","type":"email","required":true},{"name":"guests","label":"Gästezahl","type":"number","required":true}]"#,
+        );
+        let _ = self.upsert_custom_form(
+            1,
+            "staff-request",
+            "Mitarbeiteranfrage / Staff Request",
+            "Interne Dienstplan-, Urlaubs- und Materialanfragen für alle Betriebe.",
+            r#"[{"name":"name","label":"Mitarbeiter/in","type":"text","required":true},{"name":"venue","label":"Betrieb","type":"text","required":true},{"name":"message","label":"Anliegen","type":"textarea","required":true}]"#,
+        );
+
+        // Multi-Entity HGB § 290 / § 311 Group Showcase (3 controlled + 1 29% minority associate excluded from consolidation)
+        let mut all_cids = vec![1_u64];
+        for (name, lf, vat, iban, mode, bps) in [
+            ("Seeblick Gastro Group GmbH", "Holding GmbH", "DE299112233", "DE89370400440532013000", ConsolidationMode::ControlledFull, 10_000_u32),
+            ("Seeblick Pavillon Events GmbH", "GmbH", "DE299112244", "DE89370400440532013001", ConsolidationMode::ControlledFull, 10_000_u32),
+            ("Kaminhaus Gastronomie GmbH", "GmbH", "DE299112255", "DE89370400440532013002", ConsolidationMode::ControlledFull, 10_000_u32),
+            ("Hafen-Beteiligung Nord GmbH (29% Associate)", "GmbH", "DE299112266", "DE89370400440532013003", ConsolidationMode::EquityExcluded, 2_900_u32),
+        ] {
+            if let Ok(co) = self.upsert_company_entity(name, lf, vat, iban, "Berlin", mode, bps)
+                && !all_cids.contains(&co.id)
+            {
+                all_cids.push(co.id);
+            }
+        }
+
+        // Seed Argon2id Demo Users (password configurable via STATERA_DEMO_PASSWORD, fallback "statera-demo-2026")
+        let demo_pw = std::env::var("STATERA_DEMO_PASSWORD")
+            .ok()
+            .filter(|s| s.len() >= 8)
+            .unwrap_or_else(|| "statera-demo-2026".to_owned());
+        for (email, dn, role, comps) in [
+            ("owner@statera.demo", "Inhaber / Owner (Passkey)", Role::Owner, all_cids.as_slice()),
+            ("manager@statera.demo", "Laura Bergmann · Bankettleitung", Role::Manager, &[1_u64, 2_u64][..]),
+            ("pos@statera.demo", "Jonas Richter · Service / POS", Role::WaiterPos, &[1_u64][..]),
+            ("steuerberater@statera.demo", "Steuerberater (Read-Only GoBD)", Role::TaxAdvisor, all_cids.as_slice()),
+        ] {
+            let _ = self.upsert_auth_user(email, dn, role, Some(&demo_pw), comps);
+        }
+        Ok(())
+    }
+}

@@ -29,7 +29,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
   const [tTitle, setTTitle] = useState('');
   const [tCategory, setTCategory] = useState('Bankettvertrag');
   const [tBody, setTBody] = useState(
-    '## Vereinbarung\n\nZwischen der Sodhi Gastro Group GmbH und dem Kunden wird folgende Leistung vereinbart:\n\n- Veranstaltungsort & Raum\n- Stornierungsfrist: 14 Tage vor Termin\n- Zahlungsziel: 50% Anzahlung bei Buchung'
+    `## Vereinbarung\n\nZwischen ${data.company.name} und dem Kunden wird folgende Leistung vereinbart:\n\n- Veranstaltungsort & Raum\n- Stornierungsfrist: 14 Tage vor Termin\n- Zahlungsziel: 50% Anzahlung bei Buchung`
   );
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -188,7 +188,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
                           onClick={async () => {
                             try {
                               await postJson(`/api/v2/sign/requests/${req.id}/countersign`, {
-                                countersigner_name: 'Geschäftsführung Sodhi Gastro Group',
+                                countersigner_name: `Geschäftsführung ${data.company.name}`,
                               });
                               onNotify(`Countersigned contract #${req.id}`);
                               await onRefresh();

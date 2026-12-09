@@ -14,8 +14,8 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [venue, setVenue] = useState('Tegeler Seeterrassen');
-  const [room, setRoom] = useState('Palais + Galerie');
+  const [venue, setVenue] = useState('Seeblick Pavillon');
+  const [room, setRoom] = useState('Seesaal');
   const [eventType, setEventType] = useState('Hochzeit');
   const [guests, setGuests] = useState('100');
   const [date, setDate] = useState('2027-06-12');
@@ -141,7 +141,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
             <div>
               <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Bankett- &amp; Veranstaltungsanfrage</h1>
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                Sodhi Gastro Group · Tegeler Seeterrassen · Restaurant Neumanns · Neffes
+                Direkte Online-Anfrage · Echtzeit-Prüfung &amp; DSGVO-konforme CRM-Übergabe
               </div>
             </div>
           </div>
@@ -190,20 +190,19 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
                 <div>
                   <label className="field-label">Standort</label>
                   <select className="select" value={venue} onChange={(e) => setVenue(e.target.value)}>
-                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
-                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
-                    <option value="Neffes">Neffes</option>
+                    <option value="Seeblick Pavillon">Seeblick Pavillon</option>
+                    <option value="Kaminhaus Bistro">Kaminhaus Bistro</option>
+                    <option value="Ecklokal Nord">Ecklokal Nord</option>
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Wunschraum</label>
                   <select className="select" value={room} onChange={(e) => setRoom(e.target.value)}>
-                    <option value="Palais + Galerie">Palais + Galerie (bis 750 Pers.)</option>
-                    <option value="Kleiner Saal">Kleiner Saal (bis 250 Pers.)</option>
-                    <option value="Humboldtsaal">Humboldtsaal (bis 160 Pers.)</option>
-                    <option value="Konferenzraum">Konferenzraum (bis 90 Pers.)</option>
-                    <option value="Kaminzimmer">Kaminzimmer (Neumanns)</option>
-                    <option value="Gastraum">Gastraum (Neffes)</option>
+                    <option value="Seesaal">Seesaal (bis 280 Pers.)</option>
+                    <option value="Gartensaal">Gartensaal (bis 120 Pers.)</option>
+                    <option value="Konferenzraum">Konferenzraum (bis 60 Pers.)</option>
+                    <option value="Kaminzimmer">Kaminzimmer</option>
+                    <option value="Gastraum">Gastraum</option>
                   </select>
                 </div>
               </div>

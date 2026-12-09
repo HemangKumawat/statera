@@ -4,7 +4,7 @@
 # Evaluation (`Forbid` Overrides `Permit`, Default Deny), and `WebAuthn` Passkey
 # Monotonic Sign-Count Anti-Replay.
 
-All 12 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
+All 14 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
 
 namespace Statera.BankingAndSecurity
@@ -40,6 +40,7 @@ inductive Action where
   | readLedger
   | ringPos
   | bookTable
+  | editCrm
   | exportPii
   | mutateLedger
   | changeLockDate
@@ -82,9 +83,9 @@ def requiresPasskey (act : Action) : Bool :=
 def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : PolicyDecision :=
   let hasForbid :=
     (requiresPasskey act && !passkeyVerified) ||
-    (role == .waiterPos && (act == .exportPii || act == .changeLockDate || act == .approveSepaBatch || act == .rotateKeys || act == .mutateLedger)) ||
+    (role == .waiterPos && (act == .editCrm || act == .exportPii || act == .changeLockDate || act == .approveSepaBatch || act == .rotateKeys || act == .mutateLedger)) ||
     (role == .taxAdvisor && act != .readLedger) ||
-    (role == .aiAgent && (act == .rotateKeys || act == .changeLockDate || act == .approveSepaBatch))
+    (role == .aiAgent && (act == .editCrm || act == .rotateKeys || act == .changeLockDate || act == .approveSepaBatch))
   let hasPermit :=
     match role, act with
     | .owner, _ => true
@@ -105,7 +106,7 @@ def checkPasskeySignCount (storedCount newCount : Nat) : Bool :=
   newCount > storedCount
 
 -- ============================================================================
--- 12 Kernel-Checked Theorems (Zero sorryAx)
+-- 14 Kernel-Checked Theorems (Zero sorryAx)
 -- ============================================================================
 
 theorem bank_import_idempotent (amt : Nat) (hPos : amt > 0) :
@@ -164,6 +165,14 @@ theorem policy_waiter_cannot_export_pii (pv : Bool) :
     evalRolePolicy .waiterPos .exportPii pv = .deny := by
   cases pv <;> rfl
 
+theorem policy_waiter_cannot_edit_crm (pv : Bool) :
+    evalRolePolicy .waiterPos .editCrm pv = .deny := by
+  cases pv <;> rfl
+
+theorem policy_ai_agent_cannot_edit_crm (pv : Bool) :
+    evalRolePolicy .aiAgent .editCrm pv = .deny := by
+  cases pv <;> rfl
+
 theorem policy_tax_advisor_read_only (act : Action) (pv : Bool) (hNe : act ≠ .readLedger) :
     evalRolePolicy .taxAdvisor act pv = .deny := by
   cases act <;> cases pv <;> first | contradiction | rfl
@@ -192,6 +201,8 @@ theorem passkey_replay_always_rejected (stored next : Nat) (hLe : next ≤ store
 #print axioms policy_default_deny
 #print axioms policy_forbid_overrides_permit
 #print axioms policy_waiter_cannot_export_pii
+#print axioms policy_waiter_cannot_edit_crm
+#print axioms policy_ai_agent_cannot_edit_crm
 #print axioms policy_tax_advisor_read_only
 #print axioms policy_passkey_required_for_admin_ops
 #print axioms passkey_sign_count_strictly_monotonic

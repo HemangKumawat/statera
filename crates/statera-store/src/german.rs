@@ -23,6 +23,7 @@ pub struct SkrAccount {
 /// Clean-room minimal German SKR03 core chart (public HGB/DATEV standard numbering).
 pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
     vec![
+        SkrAccount { code: 200, parent_code: None, name_en: "Accumulated Depreciation".to_owned(), name_de: "Kumulierte Abschreibungen".to_owned(), kind: "asset".to_owned() },
         SkrAccount { code: 1000, parent_code: None, name_en: "Cash".to_owned(), name_de: "Kasse".to_owned(), kind: "asset_cash".to_owned() },
         SkrAccount { code: 1200, parent_code: None, name_en: "Bank".to_owned(), name_de: "Bank".to_owned(), kind: "asset_cash".to_owned() },
         SkrAccount { code: 1400, parent_code: None, name_en: "Accounts Receivable".to_owned(), name_de: "Forderungen aus Lieferungen und Leistungen".to_owned(), kind: "asset_receivable".to_owned() },
@@ -32,9 +33,12 @@ pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
         SkrAccount { code: 1718, parent_code: Some(1710), name_en: "Gift Vouchers & Deposits".to_owned(), name_de: "Erhaltene Anzahlungen und Gutscheine".to_owned(), kind: "liability_current".to_owned() },
         SkrAccount { code: 1771, parent_code: Some(1770), name_en: "Output VAT 7%".to_owned(), name_de: "Umsatzsteuer 7%".to_owned(), kind: "liability_current".to_owned() },
         SkrAccount { code: 1776, parent_code: Some(1770), name_en: "Output VAT 19%".to_owned(), name_de: "Umsatzsteuer 19%".to_owned(), kind: "liability_current".to_owned() },
+        SkrAccount { code: 3000, parent_code: None, name_en: "Cost of Goods Sold".to_owned(), name_de: "Wareneinsatz".to_owned(), kind: "expense".to_owned() },
         SkrAccount { code: 3400, parent_code: None, name_en: "Goods Purchased 19%".to_owned(), name_de: "Wareneingang 19% Vorsteuer".to_owned(), kind: "expense".to_owned() },
+        SkrAccount { code: 3980, parent_code: None, name_en: "Inventory Stock Valuation".to_owned(), name_de: "Bestand Waren".to_owned(), kind: "asset".to_owned() },
         SkrAccount { code: 4120, parent_code: None, name_en: "Wages and Salaries".to_owned(), name_de: "Gehaelter".to_owned(), kind: "expense".to_owned() },
         SkrAccount { code: 4210, parent_code: None, name_en: "Rent".to_owned(), name_de: "Miete".to_owned(), kind: "expense".to_owned() },
+        SkrAccount { code: 4830, parent_code: None, name_en: "Depreciation Expense".to_owned(), name_de: "Abschreibungen auf Sachanlagen".to_owned(), kind: "expense".to_owned() },
         SkrAccount { code: 4980, parent_code: None, name_en: "Operating Expenses".to_owned(), name_de: "Betriebsbedarf".to_owned(), kind: "expense".to_owned() },
         SkrAccount { code: 8100, parent_code: Some(8000), name_en: "Tax-Exempt Revenue 0%".to_owned(), name_de: "Steuerfreie Umsaetze".to_owned(), kind: "income".to_owned() },
         SkrAccount { code: 8300, parent_code: Some(8000), name_en: "Revenue 7% VAT".to_owned(), name_de: "Erloese 7% USt".to_owned(), kind: "income".to_owned() },
@@ -426,7 +430,7 @@ mod tests {
             issue_date: "2026-12-06".to_owned(),
             seller_name: "Statera GmbH".to_owned(),
             seller_vat_id: "DE123456789".to_owned(),
-            buyer_name: "Tegeler Seeterrassen GmbH".to_owned(),
+            buyer_name: "Beispiel Gastro GmbH".to_owned(),
             buyer_vat_id: "DE987654321".to_owned(),
             buyer_reference: "LEITWEG-04011000".to_owned(),
             lines: vec![InvoiceLine {

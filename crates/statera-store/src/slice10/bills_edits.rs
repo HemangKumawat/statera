@@ -1,0 +1,393 @@
+//! Vendor bills (SKR03 3400/1576/1571/1600) and inline record edits (`D2`, `D6`).
+
+use chrono::Utc;
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use statera_core::CompanyId;
+use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
+use statera_core::ledger::{JournalLine, JournalMove, MoveState};
+
+use crate::db::{StateraDb, StoreError, to_i64, to_u64};
+use crate::slice2::current_period_id;
+use crate::slice10::{
+    NewVendorBill, UpdateBookingFields, UpdateDealFields, UpdateDocMeta, VendorBillRow,
+};
+
+impl StateraDb {
+    pub fn create_vendor_bill(
+        &mut self,
+        company_id: CompanyId,
+        spec: &NewVendorBill,
+    ) -> Result<VendorBillRow, StoreError> {
+        let summary = summarize_de_invoice(&[InvoiceLine {
+            description: spec.reference.clone(),
+            net_minor: spec.net_minor,
+            rate_bps: spec.vat_rate_bps,
+        }]);
+        let gross = summary.gross_total;
+        let now = Utc::now().to_rfc3339();
+        self.conn_ref().execute(
+            "INSERT INTO vendor_bills
+             (company_id, reference, supplier_name, venue_name, bill_date, due_date, net_minor, vat_rate_bps, gross_minor, state, doc_vault_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'draft', ?10, ?11)",
+            params![
+                to_i64(company_id)?,
+                spec.reference.trim(),
+                spec.supplier_name.trim(),
+                spec.venue_name.trim(),
+                spec.bill_date.trim(),
+                spec.due_date.trim(),
+                to_i64(spec.net_minor)?,
+                to_i64(spec.vat_rate_bps)?,
+                to_i64(gross)?,
+                spec.doc_vault_id.map(to_i64).transpose()?,
+                now
+            ],
+        )?;
+        let id = to_u64(self.conn_ref().last_insert_rowid())?;
+        Ok(VendorBillRow {
+            id,
+            company_id,
+            reference: spec.reference.clone(),
+            supplier_name: spec.supplier_name.clone(),
+            venue_name: spec.venue_name.clone(),
+            bill_date: spec.bill_date.clone(),
+            due_date: spec.due_date.clone(),
+            net_minor: spec.net_minor,
+            vat_rate_bps: spec.vat_rate_bps,
+            gross_minor: gross,
+            state: "draft".to_owned(),
+            doc_vault_id: spec.doc_vault_id,
+            move_id: None,
+            created_at: now,
+        })
+    }
+
+    pub fn post_vendor_bill(
+        &mut self,
+        company_id: CompanyId,
+        bill_id: u64,
+    ) -> Result<VendorBillRow, StoreError> {
+        let bill = self
+            .list_vendor_bills(company_id)?
+            .into_iter()
+            .find(|b| b.id == bill_id)
+            .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))?;
+        if bill.state == "posted" {
+            return Ok(bill);
+        }
+        let vat = bill.gross_minor.saturating_sub(bill.net_minor);
+        let input_vat_acct = if bill.vat_rate_bps == 700 { 1571 } else { 1576 };
+        let mut lines = vec![
+            JournalLine {
+                company_id,
+                account_id: 3400,
+                debit: bill.net_minor,
+                credit: 0,
+                label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference),
+            },
+            JournalLine {
+                company_id,
+                account_id: 1600,
+                debit: 0,
+                credit: bill.gross_minor,
+                label: format!("Verbindlichkeit {}", bill.supplier_name),
+            },
+        ];
+        if vat > 0 {
+            lines.push(JournalLine {
+                company_id,
+                account_id: input_vat_acct,
+                debit: vat,
+                credit: 0,
+                label: format!("Vorsteuer {}", bill.reference),
+            });
+        }
+        let jm = JournalMove {
+            id: 0,
+            company_id,
+            period_id: current_period_id(),
+            state: MoveState::Draft,
+            reference: format!("BILL-{}", bill.reference),
+            lines,
+        };
+        let post = self.post_journal_move(&format!("vendor-bill:{company_id}:{bill_id}"), &jm)?;
+        let mid = post.move_id.unwrap_or(0);
+        self.conn_ref().execute(
+            "UPDATE vendor_bills SET state = 'posted', move_id = ?1 WHERE company_id = ?2 AND id = ?3",
+            params![to_i64(mid)?, to_i64(company_id)?, to_i64(bill_id)?],
+        )?;
+        self.list_vendor_bills(company_id)?
+            .into_iter()
+            .find(|b| b.id == bill_id)
+            .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))
+    }
+
+    pub fn list_vendor_bills(&self, company_id: CompanyId) -> Result<Vec<VendorBillRow>, StoreError> {
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT id, reference, supplier_name, venue_name, bill_date, due_date, net_minor,
+                    vat_rate_bps, gross_minor, state, doc_vault_id, move_id, created_at
+             FROM vendor_bills WHERE company_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+                r.get::<_, Option<i64>>(11)?,
+                r.get::<_, String>(12)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, reference, supplier_name, venue_name, bill_date, due_date, net, vat, gross, state, doc_id, move_id, created_at) = item?;
+            out.push(VendorBillRow {
+                id: to_u64(id)?,
+                company_id,
+                reference,
+                supplier_name,
+                venue_name,
+                bill_date,
+                due_date,
+                net_minor: to_u64(net)?,
+                vat_rate_bps: to_u64(vat)?,
+                gross_minor: to_u64(gross)?,
+                state,
+                doc_vault_id: doc_id.map(to_u64).transpose()?,
+                move_id: move_id.map(to_u64).transpose()?,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Update opportunity directly on unified `crm_opportunities` (`D6`).
+    pub fn update_crm_opportunity_full(
+        &mut self,
+        company_id: CompanyId,
+        opp_id: u64,
+        upd: &UpdateDealFields,
+    ) -> Result<crate::slice6::CrmOpportunityRow, StoreError> {
+        let status = upd.status.as_deref().unwrap_or_else(|| {
+            if upd.stage_name.eq_ignore_ascii_case("gewonnen")
+                || upd.stage_name.eq_ignore_ascii_case("won")
+            {
+                "won"
+            } else if upd.stage_name.eq_ignore_ascii_case("verloren")
+                || upd.stage_name.eq_ignore_ascii_case("lost")
+            {
+                "lost"
+            } else {
+                "open"
+            }
+        });
+        let signer = self.audit_signer()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "UPDATE crm_opportunities
+             SET title = ?1, stage_name = ?2, monetary_value_minor = ?3, status = ?4,
+                 lost_reason = ?5, expected_close = ?6
+             WHERE company_id = ?7 AND id = ?8",
+            params![
+                upd.title.trim(),
+                upd.stage_name.trim(),
+                to_i64(upd.monetary_value_minor)?,
+                status,
+                upd.lost_reason.trim(),
+                upd.expected_close.trim(),
+                to_i64(company_id)?,
+                to_i64(opp_id)?
+            ],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("opportunity {opp_id}")));
+        }
+        let audit = format!(
+            "crm.opp.edit|id={opp_id}|title={}|stage={}|val={}",
+            upd.title, upd.stage_name, upd.monetary_value_minor
+        );
+        signer.append_tx(&tx, "crm.opp.edit", audit.as_bytes())?;
+        tx.commit()?;
+        self.get_crm_opportunity(opp_id)
+    }
+
+    pub fn update_crm_contact_full(
+        &mut self,
+        company_id: CompanyId,
+        contact_id: u64,
+        name: &str,
+        email: &str,
+        phone: &str,
+        source_utm: &str,
+    ) -> Result<crate::slice6::CrmContactRow, StoreError> {
+        let email_lower = email.trim().to_ascii_lowercase();
+        let signer = self.audit_signer()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "UPDATE crm_contacts SET name = ?1, email_lower = ?2, phone_e164 = ?3, source_utm = ?4
+             WHERE company_id = ?5 AND id = ?6",
+            params![
+                name.trim(),
+                email_lower,
+                phone.trim(),
+                source_utm.trim(),
+                to_i64(company_id)?,
+                to_i64(contact_id)?
+            ],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("contact {contact_id}")));
+        }
+        signer.append_tx(&tx, "crm.contact.edit", format!("id={contact_id}|name={name}").as_bytes())?;
+        tx.commit()?;
+        self.get_crm_contact(contact_id)
+    }
+
+    /// Update banquet booking enforcing cross-entity shared-room overlap guard (`D2`).
+    pub fn update_banquet_booking(
+        &mut self,
+        company_id: CompanyId,
+        booking_id: u64,
+        upd: &UpdateBookingFields,
+    ) -> Result<crate::slice9::BanquetBookingRow, StoreError> {
+        if upd.occ_until <= upd.occ_from {
+            return Err(StoreError::Integrity("End time must be after start time".to_owned()));
+        }
+        let blocking = matches!(upd.state.as_str(), "option" | "bestaetigt");
+        let space_key = format!(
+            "{}::{}",
+            upd.venue_name.trim().to_ascii_lowercase(),
+            upd.room_name.trim().to_ascii_lowercase()
+        );
+        let signer = self.audit_signer()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if blocking {
+            let conflict: Option<(i64, String, String, String)> = tx
+                .query_row(
+                    "SELECT company_id, title, occ_from, occ_until FROM banquet_bookings
+                     WHERE id != ?1
+                       AND (shared_space_key = ?2
+                            OR (LOWER(TRIM(venue_name)) = LOWER(TRIM(?3)) AND LOWER(TRIM(room_name)) = LOWER(TRIM(?4))))
+                       AND state IN ('option', 'bestaetigt') AND occ_from < ?6 AND occ_until > ?5 LIMIT 1",
+                    params![
+                        to_i64(booking_id)?,
+                        space_key,
+                        upd.venue_name,
+                        upd.room_name,
+                        upd.occ_from,
+                        upd.occ_until
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            if let Some((owner_co, ct, cf, cu)) = conflict {
+                return Err(StoreError::Conflict(format!(
+                    "Shared room conflict in {} / {} (company #{owner_co}): overlaps '{ct}' ({cf} - {cu})",
+                    upd.venue_name, upd.room_name
+                )));
+            }
+        }
+        let n = tx.execute(
+            "UPDATE banquet_bookings
+             SET shared_space_key=?1, venue_name=?2, room_name=?3, title=?4, contact_name=?5,
+                 event_type=?6, guests=?7, occ_from=?8, occ_until=?9, event_start=?10,
+                 event_end=?11, state=?12, notes=?13
+             WHERE company_id=?14 AND id=?15",
+            params![
+                space_key,
+                upd.venue_name,
+                upd.room_name,
+                upd.title,
+                upd.contact_name,
+                upd.event_type,
+                to_i64(upd.guests)?,
+                upd.occ_from,
+                upd.occ_until,
+                upd.event_start,
+                upd.event_end,
+                upd.state,
+                upd.notes,
+                to_i64(company_id)?,
+                to_i64(booking_id)?
+            ],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("booking {booking_id}")));
+        }
+        signer.append_tx(&tx, "banquet.edit", format!("id={booking_id}|room={}", upd.room_name).as_bytes())?;
+        tx.commit()?;
+        self.list_banquet_bookings(company_id)?
+            .into_iter()
+            .find(|b| b.id == booking_id)
+            .ok_or_else(|| StoreError::NotFound(format!("booking {booking_id}")))
+    }
+
+    pub fn update_doc_metadata(
+        &mut self,
+        company_id: CompanyId,
+        doc_id: u64,
+        upd: &UpdateDocMeta,
+    ) -> Result<(), StoreError> {
+        let signer = self.audit_signer()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "UPDATE doc_vault
+             SET folder=?1, venue=?2, counterparty=?3, doc_date=?4, doc_ref=?5, amount_minor=?6, summary=?7
+             WHERE company_id=?8 AND id=?9",
+            params![
+                upd.folder.trim(),
+                upd.venue.trim(),
+                upd.counterparty.trim(),
+                upd.doc_date.trim(),
+                upd.doc_ref.trim(),
+                to_i64(upd.amount_minor)?,
+                upd.summary.trim(),
+                to_i64(company_id)?,
+                to_i64(doc_id)?
+            ],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("doc {doc_id}")));
+        }
+        let audit = format!("doc.meta.update|id={doc_id}|folder={}|cp={}", upd.folder, upd.counterparty);
+        signer.append_tx(&tx, "doc.meta.update", audit.as_bytes())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_staff_shift(&mut self, company_id: CompanyId, shift_id: u64) -> Result<(), StoreError> {
+        self.conn_ref().execute(
+            "DELETE FROM staff_shifts WHERE company_id = ?1 AND id = ?2",
+            params![to_i64(company_id)?, to_i64(shift_id)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn claim_open_shift(
+        &mut self,
+        company_id: CompanyId,
+        shift_id: u64,
+        employee_id: u64,
+    ) -> Result<(), StoreError> {
+        self.conn_ref().execute(
+            "UPDATE staff_shifts SET employee_id = ?1 WHERE company_id = ?2 AND id = ?3",
+            params![to_i64(employee_id)?, to_i64(company_id)?, to_i64(shift_id)?],
+        )?;
+        Ok(())
+    }
+}

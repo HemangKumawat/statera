@@ -1,0 +1,341 @@
+//! Statera v3 REST API: SSE live stream, paginated workspace reads (`D16`),
+//! HGB § 290/§ 311 consolidated trial balance (`D2`), multi-line invoices, credit notes,
+//! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
+//! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
+
+pub mod banquet_docs;
+pub mod campaigns_inv;
+pub mod crm;
+pub mod orders_bills;
+pub mod pos_sign;
+pub mod team_admin;
+
+use std::convert::Infallible;
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::routing::{get, post};
+use axum::Router;
+use futures_util::stream::{self, Stream};
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+pub(crate) fn fmt_eur(minor: u64) -> String {
+    format!("{}.{:02} EUR", minor / 100, minor % 100)
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    since: u64,
+}
+
+async fn api_v3_events(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<EventsQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let (seq, events) = st.events_since(q.since);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "seq": seq, "events": events })),
+    )
+        .into_response()
+}
+
+/// Real-time Server-Sent Events stream (`GET /api/v3/stream`) replacing full-DB polling (`D16`).
+async fn api_v3_stream(
+    State(st): State<AppState>,
+    AuthCtx(_session): AuthCtx,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = st.tx_live.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let payload = serde_json::to_string(&ev).unwrap_or_default();
+                    let sse_ev = Event::default().event(ev.topic).data(payload);
+                    return Some((Ok(sse_ev), rx));
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Deserialize)]
+struct PageQuery {
+    #[serde(default = "default_limit")]
+    limit: usize,
+    #[serde(default)]
+    offset: usize,
+}
+
+const fn default_limit() -> usize {
+    50
+}
+
+fn paginate<T: serde::Serialize>(rows: Vec<T>, offset: usize, limit: usize) -> serde_json::Value {
+    let total = rows.len();
+    let capped = limit.clamp(1, 200);
+    let page: Vec<T> = rows.into_iter().skip(offset).take(capped).collect();
+    json!({
+        "ok": true,
+        "total": total,
+        "offset": offset,
+        "limit": capped,
+        "items": page,
+    })
+}
+
+/// Paginated, company-scoped workspace reads (`GET /api/v3/workspace/{section}?limit=&offset=`, `D16`).
+async fn api_v3_workspace(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(section): AxumPath<String>,
+    Query(q): Query<PageQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.read(|db| match section.as_str() {
+        "contacts" => Ok(Some(paginate(db.list_crm_contacts(cid)?, q.offset, q.limit))),
+        "opportunities" => Ok(Some(paginate(db.list_crm_opportunities(cid)?, q.offset, q.limit))),
+        "orders" => Ok(Some(paginate(db.list_sales_orders(cid)?, q.offset, q.limit))),
+        "vendor_bills" => Ok(Some(paginate(db.list_vendor_bills(cid)?, q.offset, q.limit))),
+        "banquet_bookings" => Ok(Some(paginate(db.list_banquet_bookings(cid)?, q.offset, q.limit))),
+        "documents" => Ok(Some(paginate(db.list_doc_vault(cid)?, q.offset, q.limit))),
+        "bank_transactions" => Ok(Some(paginate(db.list_bank_transactions(cid)?, q.offset, q.limit))),
+        "journal_moves" => Ok(Some(paginate(db.list_journal_moves_detailed(cid)?, q.offset, q.limit))),
+        "inbox" => Ok(Some(paginate(db.list_inbox_messages(cid, 500)?, q.offset, q.limit))),
+        "pos_tables" => Ok(Some(paginate(db.list_pos_tables(cid)?, q.offset, q.limit))),
+        "stock_levels" => Ok(Some(paginate(db.list_stock_levels(cid)?, q.offset, q.limit))),
+        "employees" => Ok(Some(paginate(db.list_staff_employees(cid)?, q.offset, q.limit))),
+        "shifts" => Ok(Some(paginate(db.list_staff_shifts(cid)?, q.offset, q.limit))),
+        "tasks" => Ok(Some(paginate(db.list_project_tasks(cid)?, q.offset, q.limit))),
+        _ => Ok(None),
+    });
+    match res {
+        Ok(Some(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, format!("unknown workspace section '{section}'")),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// HGB § 290 controlled-only consolidated trial balance (`GET /api/v3/consolidated/trial-balance`, `D2`).
+async fn api_v3_consolidated_tb(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let allowed = session.allowed_companies;
+    match st.pool.read(|db| {
+        let rows = db.consolidated_trial_balance(&allowed)?;
+        let included_ids: Vec<u64> = db
+            .controlled_company_ids()?
+            .into_iter()
+            .filter(|id| allowed.contains(id))
+            .collect();
+        Ok((included_ids, rows))
+    }) {
+        Ok((included_company_ids, rows)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "standard": "HGB § 290 Vollkonsolidierung (excludes <=50% / EquityExcluded / StandalonePersonal)",
+                "included_company_ids": included_company_ids,
+                "rows": rows,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/book", get(crate::v2_api::serve_spa_index))
+        .route(
+            "/api/v2/public/slots",
+            get(banquet_docs::api_v3_public_slots),
+        )
+        .route(
+            "/api/v2/public/forms/{slug}",
+            get(campaigns_inv::api_v3_public_get_form),
+        )
+        .route(
+            "/api/v2/public/forms/{slug}/submit",
+            post(campaigns_inv::api_v3_public_submit_form),
+        )
+}
+
+pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/api/v2/events", get(api_v3_events))
+        .route("/api/v3/stream", get(api_v3_stream))
+        .route("/api/v3/workspace/{section}", get(api_v3_workspace))
+        .route(
+            "/api/v3/consolidated/trial-balance",
+            get(api_v3_consolidated_tb),
+        )
+        .route("/api/v2/opportunities/{id}/edit", post(crm::api_v3_edit_opp))
+        .route("/api/v2/contacts/{id}/edit", post(crm::api_v3_edit_contact))
+        .route("/api/v2/contacts/merge", post(crm::api_v3_merge_contacts))
+        .route("/api/v2/contacts/import-ghl", post(crm::api_v3_import_ghl))
+        .route("/api/v2/contacts/import-csv", post(crm::api_v3_import_csv))
+        .route(
+            "/api/v2/contacts/export.csv",
+            get(crm::api_v3_export_contacts_csv),
+        )
+        .route(
+            "/api/v2/orders/multiline",
+            post(orders_bills::api_v3_create_multiline_order),
+        )
+        .route(
+            "/api/v2/orders/{id}/credit-note",
+            post(orders_bills::api_v3_credit_note),
+        )
+        .route(
+            "/api/v2/orders/{id}/invoice.pdf",
+            get(orders_bills::api_v3_order_invoice_pdf),
+        )
+        .route(
+            "/api/v2/vendor-bills",
+            post(orders_bills::api_v3_create_vendor_bill),
+        )
+        .route(
+            "/api/v2/vendor-bills/{id}/post",
+            post(orders_bills::api_v3_post_vendor_bill),
+        )
+        .route("/api/v2/assets", post(orders_bills::api_v3_create_asset))
+        .route(
+            "/api/v2/assets/{id}/depreciate",
+            post(orders_bills::api_v3_depreciate_asset),
+        )
+        .route(
+            "/api/v2/subscriptions",
+            post(orders_bills::api_v3_create_subscription),
+        )
+        .route(
+            "/api/v2/subscriptions/{id}/bill",
+            post(orders_bills::api_v3_bill_subscription),
+        )
+        .route(
+            "/api/v2/approvals/{id}/approve",
+            post(orders_bills::api_v3_approve_proposal),
+        )
+        .route(
+            "/api/v2/banquet/bookings/{id}/edit",
+            post(banquet_docs::api_v3_edit_banquet),
+        )
+        .route(
+            "/api/v2/banquet/bookings/{id}/beo.pdf",
+            get(banquet_docs::api_v3_banquet_beo_pdf),
+        )
+        .route(
+            "/api/v2/banquet/calendar.ics",
+            get(banquet_docs::api_v3_banquet_ics_all),
+        )
+        .route(
+            "/api/v2/banquet/bookings/{id}/ics",
+            get(banquet_docs::api_v3_banquet_ics_one),
+        )
+        .route("/api/v2/docs/{id}/edit", post(banquet_docs::api_v3_edit_doc))
+        .route(
+            "/api/v2/docs/{id}/to-vendor-bill",
+            post(banquet_docs::api_v3_doc_to_vendor_bill),
+        )
+        .route(
+            "/api/v2/export/gobd-bundle.json",
+            get(banquet_docs::api_v3_gobd_bundle),
+        )
+        .route(
+            "/api/v2/pos/tables/{id}/fire-kds",
+            post(pos_sign::api_v3_fire_kds),
+        )
+        .route(
+            "/api/v2/pos/kds/{id}/status",
+            post(pos_sign::api_v3_kds_status),
+        )
+        .route(
+            "/api/v2/pos/tables/{id}/transfer",
+            post(pos_sign::api_v3_transfer_table),
+        )
+        .route(
+            "/api/v2/pos/tables/{id}/checkout-items",
+            post(pos_sign::api_v3_checkout_table_items),
+        )
+        .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
+        .route(
+            "/api/v2/sign/templates",
+            post(pos_sign::api_v3_upsert_sign_template),
+        )
+        .route(
+            "/api/v2/sign/requests/{id}/countersign",
+            post(pos_sign::api_v3_countersign),
+        )
+        .route(
+            "/api/v2/sign/requests/{id}/certificate.pdf",
+            get(pos_sign::api_v3_sign_certificate_pdf),
+        )
+        .route(
+            "/api/v2/workflows/{id}/steps",
+            post(campaigns_inv::api_v3_update_workflow_steps),
+        )
+        .route(
+            "/api/v2/projects/tasks",
+            post(campaigns_inv::api_v3_create_project_task),
+        )
+        .route(
+            "/api/v2/projects/tasks/{id}/stage",
+            post(campaigns_inv::api_v3_move_project_task),
+        )
+        .route(
+            "/api/v2/campaigns",
+            post(campaigns_inv::api_v3_create_campaign),
+        )
+        .route("/api/v2/forms", post(campaigns_inv::api_v3_upsert_form))
+        .route(
+            "/api/v2/inventory/products",
+            post(team_admin::api_v3_create_product),
+        )
+        .route(
+            "/api/v2/inventory/adjust",
+            post(team_admin::api_v3_adjust_stock),
+        )
+        .route("/api/v2/inventory/po", post(team_admin::api_v3_create_po))
+        .route(
+            "/api/v2/team/shifts/{id}/delete",
+            post(team_admin::api_v3_delete_shift),
+        )
+        .route(
+            "/api/v2/team/shifts/{id}/claim",
+            post(team_admin::api_v3_claim_shift),
+        )
+        .route(
+            "/api/v2/team/payroll.csv",
+            get(team_admin::api_v3_payroll_csv),
+        )
+        .route("/api/v2/users", post(team_admin::api_v3_upsert_user))
+        .route("/api/v2/companies", post(team_admin::api_v3_upsert_company))
+        .route(
+            "/api/v2/inbox/receive-test",
+            post(team_admin::api_v3_receive_test_msg),
+        )
+}

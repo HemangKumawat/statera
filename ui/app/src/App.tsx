@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   CalendarDays,
@@ -9,6 +9,7 @@ import {
   FileText,
   Inbox,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   Menu,
   Moon,
@@ -20,9 +21,17 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type { AppRoute, BootstrapPayload, RoleKey, ThemeMode, UxMode } from './types';
-import { fetchBootstrap, fetchLiveEvents, getActiveRole, setActiveRole } from './api';
+import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
+import {
+  UnauthorizedError,
+  fetchBootstrap,
+  fetchMe,
+  logoutSession,
+  subscribeLiveStream,
+  switchActiveCompany,
+} from './api';
 import { CommandPalette } from './components/CommandPalette';
+import { LoginGate } from './components/LoginGate';
 import { OverviewView } from './views/OverviewView';
 import { InboxView } from './views/InboxView';
 import { PipelineView } from './views/PipelineView';
@@ -42,11 +51,11 @@ import { PublicEnquiryView } from './views/PublicEnquiryView';
 import { PublicBookView } from './views/PublicBookView';
 
 const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
-  overview: { title: 'Overview', subtitle: 'Executive command center · Odoo 19 Enterprise + GoHighLevel unified' },
-  inbox: { title: 'Inbox & Conversations', subtitle: '3-pane WhatsApp, Email, SMS, FB/IG & Google Reviews' },
+  overview: { title: 'Overview', subtitle: 'Executive command center · ERP + Growth CRM unified' },
+  inbox: { title: 'Inbox & Conversations', subtitle: '3-pane WhatsApp, Email, SMS, FB/IG & Reviews' },
   pipeline: { title: 'CRM Pipeline', subtitle: '6-stage drag-and-drop Kanban · inline deal edit · chatter' },
-  banquet: { title: 'Banquet & Calendar', subtitle: 'Room Gantt · BEO PDF · .ics feed · half-open overlap guard' },
-  documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD 9-folder archive · re-file · Steuerberater export' },
+  banquet: { title: 'Banquet & Calendar', subtitle: 'Room Gantt · BEO PDF · Europe/Berlin .ics · cross-entity guard' },
+  documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD 9-folder archive · Steuerberater export' },
   accounting: { title: 'Accounting & Banking', subtitle: 'Multi-line invoices · Vendor Bills · Credit Notes · Assets · Bank' },
   pos: { title: 'Restaurant POS & KDS', subtitle: 'Floor plan · Kitchen Display · split-bill · BSI TSE & Loyalty' },
   inventory: { title: 'Inventory & Purchases', subtitle: 'Warehouse SKUs · Lean-proved FIFO valuation · Supplier POs' },
@@ -54,8 +63,8 @@ const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   contacts: { title: 'Contacts & Smart Lists', subtitle: '360° directory · edit · merge · GHL/CSV import & loyalty' },
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
-  team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '150 Lean 4 proofs · live Cedar RBAC · Safe Outbox · GmbH entities' },
+  team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
+  trust: { title: 'Trust, Proofs & API', subtitle: '152 Lean 4 proofs · Argon2id + WebAuthn · Safe Outbox · Legal Entities' },
 };
 
 function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute } {
@@ -94,15 +103,15 @@ function WorkspaceApp() {
   const [uxMode, setUxMode] = useState<UxMode>(init.mode);
   const [route, setRoute] = useState<AppRoute>(init.route);
   const [selectedVenue, setSelectedVenue] = useState<string>('ALL');
-  const [activeEntity, setActiveEntity] = useState<string>('');
-  const [role, setRole] = useState<RoleKey>(() => getActiveRole());
+  const [authChecked, setAuthChecked] = useState(false);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [fiscalMode, setFiscalMode] = useState<string>('de_prod');
   const [focusRecord, setFocusRecord] = useState<{ route: AppRoute; id: number } | null>(null);
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [error, setError] = useState<string>('');
   const [cmdOpen, setCmdOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
-  const seqRef = useRef<number>(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -135,20 +144,46 @@ function WorkspaceApp() {
     try {
       const payload = await fetchBootstrap();
       setData(payload);
-      seqRef.current = payload.event_seq ?? 0;
+      if (payload.session) setSession(payload.session);
+      if (payload.fiscal_mode) setFiscalMode(payload.fiscal_mode);
       document.title = `${payload.company.name} — Statera`;
       setError('');
     } catch (err) {
-      setError(String(err));
+      if (err instanceof UnauthorizedError) {
+        setSession(null);
+        setData(null);
+      } else {
+        setError(String(err));
+      }
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    void fetchMe()
+      .then((res) => {
+        if (!active) return;
+        if (res) {
+          setSession(res.session);
+          setFiscalMode(res.fiscal_mode);
+        }
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  // Live Cross-Tab & Multi-Device Sync (BroadcastChannel + lightweight event cursor poll)
   useEffect(() => {
+    if (session) void refresh();
+  }, [session?.active_company_id, session?.user_email, refresh]);
+
+  // Live Cross-Tab & Multi-Device Sync via SSE (`/api/v3/stream`) + BroadcastChannel (`D16`)
+  useEffect(() => {
+    if (!session) return;
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
@@ -158,20 +193,14 @@ function WorkspaceApp() {
     } catch {
       bc = null;
     }
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void fetchLiveEvents(seqRef.current).then((res) => {
-        if (res.seq > seqRef.current) {
-          seqRef.current = res.seq;
-          void refresh();
-        }
-      });
-    }, 6000);
+    const unsubscribeSse = subscribeLiveStream(() => {
+      if (!document.hidden) void refresh();
+    });
     return () => {
-      window.clearInterval(timer);
+      unsubscribeSse();
       bc?.close();
     };
-  }, [refresh]);
+  }, [session, refresh]);
 
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
@@ -187,14 +216,22 @@ function WorkspaceApp() {
 
   const clearFocus = useCallback(() => setFocusRecord(null), []);
 
-  const handleRoleChange = (nextRole: RoleKey) => {
-    setActiveRole(nextRole);
-    setRole(nextRole);
-    notify(
-      nextRole === 'accountant_readonly'
-        ? 'Switched to Steuerberater (Read-Only) — Cedar Lean 4 blocks all writes'
-        : `Active Cedar RBAC role: ${nextRole}`
-    );
+  const handleCompanySwitch = async (companyId: number) => {
+    try {
+      const updated = await switchActiveCompany(companyId);
+      setSession(updated);
+      setSelectedVenue('ALL');
+      await refresh();
+      notify(`Switched legal entity to #${companyId}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logoutSession();
+    setSession(null);
+    setData(null);
   };
 
   const venueNames = useMemo(() => {
@@ -204,7 +241,22 @@ function WorkspaceApp() {
 
   const navGroups = useMemo(() => {
     const d = data;
-    const simpleOnly = uxMode === 'simple';
+    // Owner Simple Mode strictly obeys <= 6 stations (`overview`, `inbox`, `banquet`, `accounting`, `documents`, `pos`)
+    if (uxMode === 'simple') {
+      return [
+        {
+          label: 'Owner Essentials',
+          items: [
+            { route: 'overview' as AppRoute, label: 'Overview', Icon: LayoutDashboard },
+            { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
+            { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
+            { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
+            { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
+            { route: 'pos' as AppRoute, label: 'Restaurant POS', Icon: UtensilsCrossed },
+          ],
+        },
+      ];
+    }
     return [
       {
         label: 'Daily Operations',
@@ -213,9 +265,7 @@ function WorkspaceApp() {
           { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
           { route: 'pipeline' as AppRoute, label: 'Pipeline Deals', Icon: Briefcase, badge: d?.opportunities.filter((o) => o.status === 'open').length },
           { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
-          ...(!simpleOnly
-            ? [{ route: 'projects' as AppRoute, label: 'Projects & Tasks', Icon: CheckSquare, badge: d?.kpis.open_tasks_count }]
-            : []),
+          { route: 'projects' as AppRoute, label: 'Projects & Tasks', Icon: CheckSquare, badge: d?.kpis.open_tasks_count },
         ],
       },
       {
@@ -223,38 +273,44 @@ function WorkspaceApp() {
         items: [
           { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
           { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
-          ...(!simpleOnly
-            ? [
-                { route: 'inventory' as AppRoute, label: 'Inventory & POs', Icon: Package, badge: d?.kpis.stock_skus_count },
-                { route: 'sign' as AppRoute, label: 'E-Sign Contracts', Icon: FileSignature, badge: d?.kpis.pending_sign_count },
-              ]
-            : []),
+          { route: 'inventory' as AppRoute, label: 'Inventory & POs', Icon: Package, badge: d?.kpis.stock_skus_count },
+          { route: 'sign' as AppRoute, label: 'E-Sign Contracts', Icon: FileSignature, badge: d?.kpis.pending_sign_count },
         ],
       },
-      ...(!simpleOnly
-        ? [
-            {
-              label: 'Hospitality & Growth',
-              items: [
-                { route: 'pos' as AppRoute, label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: d?.kpis.open_kds_count || d?.pos_tables.filter((t) => t.items.length > 0).length },
-                { route: 'contacts' as AppRoute, label: 'Contacts & Lists', Icon: Users, badge: d?.contacts.length },
-                { route: 'marketing' as AppRoute, label: 'Marketing & Flows', Icon: Megaphone, badge: d?.workflow_rules.filter((w) => w.active).length },
-                { route: 'team' as AppRoute, label: 'Team & Shifts', Icon: Clock, badge: d?.employees.length },
-              ],
-            },
-            {
-              label: 'Platform',
-              items: [{ route: 'trust' as AppRoute, label: 'Trust, Proofs & API', Icon: ShieldCheck, badge: d?.lean_theorems }],
-            },
-          ]
-        : [
-            {
-              label: 'Service',
-              items: [{ route: 'pos' as AppRoute, label: 'Restaurant POS', Icon: UtensilsCrossed }],
-            },
-          ]),
+      {
+        label: 'Hospitality & Growth',
+        items: [
+          { route: 'pos' as AppRoute, label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: d?.kpis.open_kds_count || d?.pos_tables.filter((t) => t.items.length > 0).length },
+          { route: 'contacts' as AppRoute, label: 'Contacts & Lists', Icon: Users, badge: d?.contacts.length },
+          { route: 'marketing' as AppRoute, label: 'Marketing & Flows', Icon: Megaphone, badge: d?.workflow_rules.filter((w) => w.active).length },
+          { route: 'team' as AppRoute, label: 'Team & Shifts', Icon: Clock, badge: d?.employees.length },
+        ],
+      },
+      {
+        label: 'Platform',
+        items: [{ route: 'trust' as AppRoute, label: 'Trust, Proofs & API', Icon: ShieldCheck, badge: d?.lean_theorems }],
+      },
     ];
   }, [data, uxMode]);
+
+  if (!authChecked) {
+    return (
+      <div className="auth-gate">
+        <div className="skeleton" style={{ width: 420, height: 280 }} />
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <LoginGate
+        onSignedIn={(nextSession, nextFiscal) => {
+          setSession(nextSession);
+          setFiscalMode(nextFiscal);
+        }}
+      />
+    );
+  }
 
   const meta = ROUTE_TITLES[route];
 
@@ -267,7 +323,7 @@ function WorkspaceApp() {
             <div>
               <div>Statera</div>
               <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)', lineHeight: 1.1 }}>
-                {activeEntity || data?.company.name || 'Loading workspace…'}
+                {data?.company.name ?? 'Workspace'}
               </div>
             </div>
           </div>
@@ -277,32 +333,29 @@ function WorkspaceApp() {
         </div>
 
         <div className="venue-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {(data?.company_entities?.length ?? 0) > 1 && (
+            <select
+              className="venue-select"
+              value={session.active_company_id}
+              onChange={(e) => void handleCompanySwitch(Number(e.target.value))}
+              aria-label="Active legal entity"
+            >
+              {(data?.company_entities ?? []).map((ent) => (
+                <option key={ent.id} value={ent.id}>{ent.name}</option>
+              ))}
+            </select>
+          )}
           <select
             className="venue-select"
             value={selectedVenue}
             onChange={(e) => setSelectedVenue(e.target.value)}
             aria-label="Filter by venue"
           >
-            <option value="ALL">All Venues ({venueNames.length || 3})</option>
+            <option value="ALL">All Venues ({venueNames.length})</option>
             {venueNames.map((v) => (
               <option key={v} value={v}>{v}</option>
             ))}
           </select>
-
-          {uxMode === 'pro' && (data?.company_entities?.length ?? 0) > 0 && (
-            <select
-              className="venue-select"
-              value={activeEntity}
-              onChange={(e) => setActiveEntity(e.target.value)}
-              aria-label="Legal GmbH entity"
-              style={{ fontSize: 11.5 }}
-            >
-              <option value="">Group Consolidated (4 GmbHs)</option>
-              {(data?.company_entities ?? []).map((ent) => (
-                <option key={ent.id} value={ent.name}>{ent.name}</option>
-              ))}
-            </select>
-          )}
         </div>
 
         <nav className="nav-scroll">
@@ -327,22 +380,21 @@ function WorkspaceApp() {
           ))}
         </nav>
 
-        <div className="sidebar-footer" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <select
-            className="venue-select"
-            value={role}
-            onChange={(e) => handleRoleChange(e.target.value as RoleKey)}
-            aria-label="Active Cedar RBAC role"
-            style={{ fontSize: 11.5 }}
-          >
-            <option value="owner">Role: Owner (Full)</option>
-            <option value="manager">Role: Manager</option>
-            <option value="waiter_pos">Role: Waiter / POS</option>
-            <option value="accountant_readonly">Role: Steuerberater (RO)</option>
-          </select>
+        <div className="sidebar-footer">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{session.user_email}</div>
+              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                {session.role} · {fiscalMode}
+              </div>
+            </div>
+            <button className="btn btn-icon" onClick={() => void handleSignOut()} title="Sign out" aria-label="Sign out">
+              <LogOut size={14} />
+            </button>
+          </div>
           <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
             <ShieldCheck size={15} />
-            <span>{data?.lean_theorems ?? 150} Lean Proofs · ML-DSA-65</span>
+            <span>{data?.lean_theorems ?? 152} Lean Proofs · ML-DSA-65</span>
           </button>
         </div>
       </aside>
@@ -350,16 +402,10 @@ function WorkspaceApp() {
       <div className="main-col">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="btn btn-icon mobile-menu-btn"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation"
-            >
+            <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
               <Menu size={17} />
             </button>
-            <div>
-              <h1 className="topbar-title">{meta.title}</h1>
-            </div>
+            <h1 className="topbar-title">{meta.title}</h1>
             <span className="topbar-sub">{meta.subtitle}</span>
           </div>
 
@@ -369,26 +415,14 @@ function WorkspaceApp() {
               <span>Search</span>
               <kbd>⌘K</kbd>
             </button>
-
             <div className="seg-toggle" title="Switch Owner Simple vs Full Pro Mode">
-              <button
-                className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
-                onClick={() => setUxMode('simple')}
-              >
-                Owner
-              </button>
-              <button
-                className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
-                onClick={() => setUxMode('pro')}
-              >
-                Full Pro
-              </button>
+              <button className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`} onClick={() => setUxMode('simple')}>Owner</button>
+              <button className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`} onClick={() => setUxMode('pro')}>Full Pro</button>
             </div>
-
             <button
               className="btn btn-icon"
               onClick={() => setTheme((t) => (t === 'chalk' ? 'obsidian' : 'chalk'))}
-              title={`Switch to Stark ${theme === 'chalk' ? 'Obsidian' : 'Chalk'}`}
+              title={`Switch to ${theme === 'chalk' ? 'Obsidian' : 'Chalk'}`}
               aria-label="Toggle theme"
             >
               {theme === 'chalk' ? <Moon size={16} /> : <Sun size={16} />}
@@ -397,15 +431,6 @@ function WorkspaceApp() {
         </header>
 
         <main className="workspace">
-          {role !== 'owner' && (
-            <div style={{ marginBottom: 14, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--warn)', fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>
-                <strong>Cedar RBAC Active:</strong> Running as <span className="mono">{role}</span> — Lean-4 policy enforces allowed/forbidden API actions live.
-              </span>
-              <button className="btn btn-sm" onClick={() => handleRoleChange('owner')}>Switch to Owner</button>
-            </div>
-          )}
-
           {error && (
             <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>
               <strong>Connection error:</strong> {error}
@@ -421,89 +446,36 @@ function WorkspaceApp() {
             </div>
           ) : (
             <>
-              {route === 'overview' && (
-                <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />
-              )}
-              {route === 'inbox' && (
-                <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
-              )}
+              {route === 'overview' && <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />}
+              {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
               {route === 'pipeline' && (
-                <PipelineView
-                  data={data}
-                  focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null}
-                  onClearFocus={clearFocus}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                  onNavigate={navigate}
-                />
+                <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
               )}
               {route === 'banquet' && (
-                <BanquetView
-                  data={data}
-                  selectedVenue={selectedVenue}
-                  focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null}
-                  onClearFocus={clearFocus}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
+                <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
               )}
               {route === 'documents' && (
-                <DocumentsView
-                  data={data}
-                  focusId={focusRecord?.route === 'documents' ? focusRecord.id : null}
-                  onClearFocus={clearFocus}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
+                <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
               )}
-              {route === 'accounting' && (
-                <AccountingView data={data} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'pos' && (
-                <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'inventory' && (
-                <InventoryView data={data} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'projects' && (
-                <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />
-              )}
+              {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
+              {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+              {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
+              {route === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
               {route === 'contacts' && (
-                <ContactsView
-                  data={data}
-                  focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null}
-                  onClearFocus={clearFocus}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
+                <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
               )}
-              {route === 'sign' && (
-                <SignView data={data} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'marketing' && (
-                <MarketingView data={data} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'team' && (
-                <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'trust' && (
-                <TrustView data={data} activeRole={role} onRefresh={refresh} onNotify={notify} />
-              )}
+              {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
+              {route === 'marketing' && <MarketingView data={data} onRefresh={refresh} onNotify={notify} />}
+              {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+              {route === 'trust' && <TrustView data={data} activeRole={session.role} onRefresh={refresh} onNotify={notify} />}
             </>
           )}
         </main>
       </div>
 
       {data && (
-        <CommandPalette
-          open={cmdOpen}
-          onClose={() => setCmdOpen(false)}
-          data={data}
-          onNavigate={navigate}
-          onSelectRecord={handleSelectRecord}
-        />
+        <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} onNavigate={navigate} onSelectRecord={handleSelectRecord} />
       )}
-
       {toast && (
         <div className={`toast ${toast.isError ? 'error' : ''}`} role="status">
           <span>{toast.msg}</span>

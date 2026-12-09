@@ -1,0 +1,315 @@
+//! Real server-side authentication, `Argon2id` passwords, `HttpOnly` sessions,
+//! `WebAuthn`/FIDO2 challenge-response verification, and single-use server-minted
+//! step-up tokens bound to `(user_email, action, payload_hash)`.
+
+mod stepup;
+
+use chrono::{Duration, Utc};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use statera_core::CompanyId;
+use statera_core::banking::Role;
+use statera_pqc::{
+    hash_password_argon2, random_token_hex, sha3_256_hex, verify_password_argon2,
+};
+
+use crate::db::{StateraDb, StoreError, to_i64, to_u64};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthenticatedSession {
+    pub user_id: u64,
+    pub user_email: String,
+    pub role: Role,
+    pub active_company_id: CompanyId,
+    pub allowed_companies: Vec<CompanyId>,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthUserRow {
+    pub id: u64,
+    pub email: String,
+    pub display_name: String,
+    pub role: Role,
+    pub allowed_companies: Vec<CompanyId>,
+    pub default_company_id: CompanyId,
+    pub passkey_enabled: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebAuthnStepupProof {
+    pub challenge_b64url: String,
+    pub credential_id: String,
+    pub origin: String,
+    pub rp_id: String,
+    pub authenticator_data_hex: String,
+    pub client_data_json_utf8: String,
+    pub signature_hex: String,
+}
+
+impl StateraDb {
+    /// Create or update an application user with an `Argon2id` password hash and allowed companies.
+    pub fn upsert_auth_user(
+        &mut self,
+        email: &str,
+        display_name: &str,
+        role: Role,
+        password_plain: Option<&str>,
+        allowed_companies: &[CompanyId],
+    ) -> Result<AuthUserRow, StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        if email_norm.is_empty() {
+            return Err(StoreError::Integrity("user email required".to_owned()));
+        }
+        let companies = if allowed_companies.is_empty() {
+            vec![1_u64]
+        } else {
+            allowed_companies.to_vec()
+        };
+        let default_cid = companies[0];
+        let companies_json = serde_json::to_string(&companies)?;
+        let now = Utc::now().to_rfc3339();
+        let new_hash = match password_plain {
+            Some(pw) if !pw.is_empty() => Some(hash_password_argon2(pw)?),
+            _ => None,
+        };
+
+        self.conn_ref().execute(
+            "INSERT INTO app_users
+             (email, display_name, role, password_hash, allowed_companies_json, default_company_id, passkey_enabled, active, created_at)
+             VALUES (?1, ?2, ?3, COALESCE(?4, ''), ?5, ?6, 1, 1, ?7)
+             ON CONFLICT(email) DO UPDATE SET
+               display_name = excluded.display_name,
+               role = excluded.role,
+               password_hash = CASE WHEN ?4 IS NOT NULL THEN ?4 ELSE app_users.password_hash END,
+               allowed_companies_json = excluded.allowed_companies_json,
+               default_company_id = excluded.default_company_id,
+               active = 1",
+            params![
+                email_norm,
+                display_name,
+                role.as_str(),
+                new_hash,
+                companies_json,
+                to_i64(default_cid)?,
+                now
+            ],
+        )?;
+        self.get_auth_user_by_email(&email_norm)?
+            .ok_or_else(|| StoreError::NotFound(format!("user {email_norm}")))
+    }
+
+    pub fn set_user_totp_secret(&mut self, email: &str, secret_hex: &str) -> Result<(), StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        let n = self.conn_ref().execute(
+            "UPDATE app_users SET totp_secret_hex = ?1 WHERE email = ?2",
+            params![secret_hex.trim(), email_norm],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("user {email_norm}")));
+        }
+        Ok(())
+    }
+
+    pub fn get_auth_user_by_email(&self, email: &str) -> Result<Option<AuthUserRow>, StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        self.conn_ref()
+            .query_row(
+                "SELECT id, email, display_name, role, allowed_companies_json, default_company_id, passkey_enabled, active
+                 FROM app_users WHERE email = ?1",
+                params![email_norm],
+                |r| {
+                    let id: i64 = r.get(0)?;
+                    let em: String = r.get(1)?;
+                    let name: String = r.get(2)?;
+                    let role_s: String = r.get(3)?;
+                    let comps_j: String = r.get(4)?;
+                    let def_c: i64 = r.get(5)?;
+                    let pk: i64 = r.get(6)?;
+                    let act: i64 = r.get(7)?;
+                    let allowed_companies: Vec<u64> =
+                        serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+                    Ok(AuthUserRow {
+                        id: u64::try_from(id).unwrap_or(0),
+                        email: em,
+                        display_name: name,
+                        role: Role::parse(&role_s).unwrap_or(Role::WaiterPos),
+                        allowed_companies,
+                        default_company_id: u64::try_from(def_c).unwrap_or(1),
+                        passkey_enabled: pk != 0,
+                        active: act != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    /// Authenticate email + password via `Argon2id` and issue a server-backed session token.
+    pub fn login_with_password(
+        &mut self,
+        email: &str,
+        password_plain: &str,
+        requested_company_id: Option<CompanyId>,
+    ) -> Result<(String, AuthenticatedSession), StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        let row: Option<(i64, String, String, String, i64, i64)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT id, role, password_hash, allowed_companies_json, default_company_id, active
+                 FROM app_users WHERE email = ?1",
+                params![email_norm],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((uid, role_s, pw_hash, comps_j, def_c, active)) = row else {
+            return Err(StoreError::Forbidden("invalid credentials".to_owned()));
+        };
+        if active == 0 || pw_hash.is_empty() || !verify_password_argon2(password_plain, &pw_hash) {
+            return Err(StoreError::Forbidden("invalid credentials".to_owned()));
+        }
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+        let active_company_id = match requested_company_id {
+            Some(cid) if allowed_companies.contains(&cid) => cid,
+            Some(_) => {
+                return Err(StoreError::Forbidden(
+                    "company not in user allowed_companies".to_owned(),
+                ));
+            }
+            None => to_u64(def_c)?,
+        };
+        let role = Role::parse(&role_s).unwrap_or(Role::WaiterPos);
+        self.create_auth_session(
+            to_u64(uid)?,
+            &email_norm,
+            role,
+            active_company_id,
+            &allowed_companies,
+        )
+    }
+
+    pub fn create_auth_session(
+        &mut self,
+        user_id: u64,
+        user_email: &str,
+        role: Role,
+        active_company_id: CompanyId,
+        allowed_companies: &[CompanyId],
+    ) -> Result<(String, AuthenticatedSession), StoreError> {
+        let raw_token = random_token_hex(32)?;
+        let hash = sha3_256_hex(raw_token.as_bytes());
+        let now = Utc::now();
+        let expires = now + Duration::hours(12);
+        let comps_json = serde_json::to_string(allowed_companies)?;
+        self.conn_ref().execute(
+            "INSERT INTO auth_sessions
+             (session_sha3_hex, user_id, user_email, role, active_company_id, allowed_companies_json, created_at, expires_at, revoked)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                hash,
+                to_i64(user_id)?,
+                user_email,
+                role.as_str(),
+                to_i64(active_company_id)?,
+                comps_json,
+                now.to_rfc3339(),
+                expires.to_rfc3339()
+            ],
+        )?;
+        Ok((
+            raw_token,
+            AuthenticatedSession {
+                user_id,
+                user_email: user_email.to_owned(),
+                role,
+                active_company_id,
+                allowed_companies: allowed_companies.to_vec(),
+                expires_at: expires.to_rfc3339(),
+            },
+        ))
+    }
+
+    pub fn verify_auth_session(&self, raw_token: &str) -> Result<Option<AuthenticatedSession>, StoreError> {
+        if raw_token.trim().is_empty() {
+            return Ok(None);
+        }
+        let hash = sha3_256_hex(raw_token.trim().as_bytes());
+        let now = Utc::now().to_rfc3339();
+        let row: Option<(i64, String, String, i64, String, String, i64)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT user_id, user_email, role, active_company_id, allowed_companies_json, expires_at, revoked
+                 FROM auth_sessions WHERE session_sha3_hex = ?1",
+                params![hash],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((uid, email, role_s, cid, comps_j, exp, rev)) = row else {
+            return Ok(None);
+        };
+        if rev != 0 || exp <= now {
+            return Ok(None);
+        }
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+        Ok(Some(AuthenticatedSession {
+            user_id: to_u64(uid)?,
+            user_email: email,
+            role: Role::parse(&role_s).unwrap_or(Role::WaiterPos),
+            active_company_id: to_u64(cid)?,
+            allowed_companies,
+            expires_at: exp,
+        }))
+    }
+
+    pub fn switch_session_company(
+        &mut self,
+        raw_token: &str,
+        target_company_id: CompanyId,
+    ) -> Result<AuthenticatedSession, StoreError> {
+        let Some(mut sess) = self.verify_auth_session(raw_token)? else {
+            return Err(StoreError::Forbidden("invalid or expired session".to_owned()));
+        };
+        if !sess.allowed_companies.contains(&target_company_id) {
+            return Err(StoreError::Forbidden(format!(
+                "user '{}' is not permitted to access company #{target_company_id}",
+                sess.user_email
+            )));
+        }
+        let hash = sha3_256_hex(raw_token.trim().as_bytes());
+        self.conn_ref().execute(
+            "UPDATE auth_sessions SET active_company_id = ?1 WHERE session_sha3_hex = ?2",
+            params![to_i64(target_company_id)?, hash],
+        )?;
+        sess.active_company_id = target_company_id;
+        Ok(sess)
+    }
+
+    pub fn revoke_auth_session(&mut self, raw_token: &str) -> Result<(), StoreError> {
+        let hash = sha3_256_hex(raw_token.trim().as_bytes());
+        self.conn_ref().execute(
+            "UPDATE auth_sessions SET revoked = 1 WHERE session_sha3_hex = ?1",
+            params![hash],
+        )?;
+        Ok(())
+    }
+}

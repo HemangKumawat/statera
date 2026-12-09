@@ -1,9 +1,9 @@
-# Reproducible multi-stage build for Statera v2 (My Own Data Center & ONCE compatible).
-# Stage 1: Build embedded React/TypeScript Stark Varg multi-app UI (0 Node runtime in final image).
+# Reproducible multi-stage build for Statera (My Own Data Center & ONCE compatible).
+# Stage 1: Build embedded React/TypeScript UI (0 Node runtime in final image).
 # Stage 2: Build single static Rust binary embedding ui/app/dist via build.rs.
 # Stage 3: Hardened non-root Alpine 3.25.0 runtime with age v1.4.0 (age1pq1), zero CVEs.
 
-FROM node:22-alpine AS ui-builder
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS ui-builder
 WORKDIR /ui
 COPY ui/app/package.json ui/app/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -20,7 +20,7 @@ RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --b
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.title="Statera" \
-      org.opencontainers.image.description="Formally verified (150 Lean 4 proofs), post-quantum (X25519MLKEM768 + ML-DSA-65 + age1pq1) Rust ERP & Growth CRM" \
+      org.opencontainers.image.description="Formally verified (152 Lean 4 proofs), post-quantum (X25519MLKEM768 + ML-DSA-65 + age1pq1) Rust ERP & Growth CRM" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
@@ -37,7 +37,8 @@ COPY hooks/post-restore /hooks/post-restore
 RUN chmod +x /usr/local/bin/statera /hooks/pre-backup /hooks/post-restore
 USER 1000:1000
 ENV STATERA_DB=/storage/statera.db
+ENV STATERA_FISCAL_MODE=de_prod
 ENV PORT=8080
 EXPOSE 8080
-HEALTHCHECK --interval=15s --timeout=3s CMD ["/usr/local/bin/statera", "verify", "--json"]
+HEALTHCHECK --interval=15s --timeout=3s CMD ["wget", "-qO-", "http://127.0.0.1:8080/up"]
 CMD ["/bin/sh", "-c", "test -f \"${STATERA_DB}\" || /usr/local/bin/statera init --name \"${STATERA_COMPANY:-Statera GmbH}\" --country \"${STATERA_COUNTRY:-DE}\"; exec /usr/local/bin/statera serve --host 0.0.0.0 --port \"${PORT:-8080}\""]

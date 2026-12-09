@@ -1,0 +1,260 @@
+//! v2 Cross-Entity Banquet Bookings (`D2`) & `GoBD` Document Vault handlers.
+
+use std::fs;
+use std::path::Path;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_store::slice34::NewSalesOrder;
+use statera_store::slice8::DocIngestRequest;
+use statera_store::slice9::NewBanquetBooking;
+
+use crate::v2_api::vault_dir_for_db;
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+pub async fn api_v2_create_banquet(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<NewBanquetBooking>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.create_banquet_booking(cid, &b)) {
+        Ok(row) => {
+            st.emit("banquet", &format!("Created booking #{} ({})", row.id, row.title));
+            (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BanquetStateBody {
+    pub state: String,
+}
+
+pub async fn api_v2_transition_banquet(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<BanquetStateBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.transition_banquet_booking(cid, id, &b.state))
+    {
+        Ok(row) => {
+            st.emit("banquet", &format!("Booking #{id} -> {}", row.state));
+            (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocSearchQuery {
+    #[serde(default)]
+    pub q: String,
+}
+
+pub async fn api_v2_search_docs(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<DocSearchQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.search_doc_vault(cid, &q.q)) {
+        Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "documents": rows }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocUploadQuery {
+    #[serde(default = "default_upload_name")]
+    pub filename: String,
+}
+
+fn default_upload_name() -> String {
+    "document.txt".to_owned()
+}
+
+pub async fn api_v2_upload_doc(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<DocUploadQuery>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    if body.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Uploaded file is empty");
+    }
+    let cid = session.active_company_id;
+    let vault_root = vault_dir_for_db(&st.db_path);
+    let safe_name: String = q
+        .filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let req = DocIngestRequest {
+        original_filename: if safe_name.trim().is_empty() {
+            "upload.bin".to_owned()
+        } else {
+            safe_name
+        },
+        raw_bytes: body.to_vec(),
+        text_override: None,
+        hint: None,
+        classifier_source: "builtin-v2-upload".to_owned(),
+    };
+    match st.pool.write(|db| {
+        let res = db.ingest_and_autosort_document(cid, Some(&vault_root), &req)?;
+        let _ = db.fire_event_workflows(cid, "document_ingested", None);
+        Ok(res)
+    }) {
+        Ok(res) => {
+            st.emit(
+                "docs",
+                &format!("Auto-sorted document {}", res.document.canonical_filename),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v2_get_doc(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.get_doc_with_text(cid, id)) {
+        Ok(Some((doc, extracted_text))) => {
+            let file_path = vault_dir_for_db(&st.db_path).join(&doc.canonical_rel_path);
+            let has_binary = file_path.is_file();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "document": doc,
+                    "extracted_text": extracted_text,
+                    "has_binary": has_binary,
+                })),
+            )
+                .into_response()
+        }
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "Document not found"),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v2_serve_doc_file(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let Ok(Some((doc, extracted_text))) = st.pool.read(|db| db.get_doc_with_text(cid, id)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let vault_root = vault_dir_for_db(&st.db_path);
+    let file_path = vault_root.join(&doc.canonical_rel_path);
+    let ext = Path::new(&doc.canonical_filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let content_type = match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
+        _ => "text/plain; charset=utf-8",
+    };
+    let bytes = if file_path.is_file() {
+        fs::read(&file_path).unwrap_or_else(|_| extracted_text.into_bytes())
+    } else {
+        extracted_text.into_bytes()
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, "sandbox"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub async fn api_v2_doc_to_order(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.write(|db| {
+        let Some((doc, _)) = db.get_doc_with_text(cid, id)? else {
+            return Err(statera_store::db::StoreError::NotFound(format!("document #{id}")));
+        };
+        let ref_code = if doc.doc_ref.trim().is_empty() {
+            format!("DOC-{id}")
+        } else {
+            format!("DOC-{}-{}", id, doc.doc_ref.trim())
+        };
+        let net_minor = if doc.amount_minor > 0 {
+            doc.amount_minor.saturating_mul(100) / 119
+        } else {
+            10_000
+        };
+        db.create_sales_order(&NewSalesOrder {
+            company_id: cid,
+            reference: &ref_code,
+            buyer_name: &doc.counterparty,
+            buyer_vat: "",
+            product_id: 1,
+            qty: 1,
+            unit_net_minor: net_minor.max(100),
+            vat_rate_bps: 1900,
+        })
+    });
+    match res {
+        Ok(ord) => (StatusCode::OK, Json(json!({ "ok": true, "order": ord }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

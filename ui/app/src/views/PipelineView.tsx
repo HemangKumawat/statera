@@ -14,6 +14,7 @@ import {
 import type { AppRoute, BootstrapPayload, Opportunity } from '../types';
 import { fmtEur, fmtEurCompact, parseEurToMinor, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
+import { NewDealModal, PIPELINE_STAGES } from './pipeline/DealModal';
 
 interface Props {
   data: BootstrapPayload;
@@ -24,15 +25,6 @@ interface Props {
   onNavigate: (route: AppRoute) => void;
 }
 
-const STAGES = [
-  { key: 'Anfrage', label: 'Anfrage', prob: 15 },
-  { key: 'Qualifiziert', label: 'Qualifiziert', prob: 30 },
-  { key: 'Besichtigung', label: 'Besichtigung', prob: 50 },
-  { key: 'Angebot', label: 'Angebot', prob: 65 },
-  { key: 'Option', label: 'Option', prob: 85 },
-  { key: 'Gewonnen', label: 'Gewonnen', prob: 100 },
-];
-
 export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify, onNavigate }: Props) {
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [dragId, setDragId] = useState<number | null>(null);
@@ -40,11 +32,6 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
   const [selectedDeal, setSelectedDeal] = useState<Opportunity | null>(null);
   const [editing, setEditing] = useState(false);
   const [showNew, setShowNew] = useState(false);
-
-  const [newContactId, setNewContactId] = useState<number>(data.contacts[0]?.id ?? 1);
-  const [newTitle, setNewTitle] = useState('');
-  const [newStage, setNewStage] = useState('Anfrage');
-  const [newVal, setNewVal] = useState('4500.00');
 
   const [edTitle, setEdTitle] = useState('');
   const [edVal, setEdVal] = useState('0.00');
@@ -110,26 +97,6 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
     }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim()) return;
-    try {
-      await postJson('/api/v2/opportunities', {
-        contact_id: newContactId,
-        pipeline_name: 'Events & Banquets',
-        stage_name: newStage,
-        title: newTitle.trim(),
-        monetary_value_minor: parseEurToMinor(newVal),
-      });
-      setNewTitle('');
-      setShowNew(false);
-      onNotify(`Deal '${newTitle.trim()}' created in ${newStage}`);
-      await onRefresh();
-    } catch (err) {
-      onNotify(String(err), true);
-    }
-  };
-
   const convertToOrder = async (opp: Opportunity) => {
     try {
       const res = await postJson<{ order?: { reference: string } }>(`/api/v2/opportunities/${opp.id}/convert`);
@@ -168,7 +135,7 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
     .filter((o) => o.status === 'open')
     .reduce((s, o) => s + o.monetary_value_minor, 0);
   const weightedForecast = data.opportunities.reduce((s, o) => {
-    const st = STAGES.find((x) => x.key === o.stage_name);
+    const st = PIPELINE_STAGES.find((x) => x.key === o.stage_name);
     const prob = o.status === 'won' ? 100 : o.status === 'lost' ? 0 : (st?.prob ?? 30);
     return s + Math.round((o.monetary_value_minor * prob) / 100);
   }, 0);
@@ -212,7 +179,7 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
 
       {viewMode === 'kanban' ? (
         <div className="kanban-board">
-          {STAGES.map((stage) => {
+          {PIPELINE_STAGES.map((stage) => {
             const items = data.opportunities.filter((o) => o.stage_name === stage.key);
             const sum = items.reduce((s, o) => s + o.monetary_value_minor, 0);
             const isOver = dropStage === stage.key;
@@ -260,7 +227,7 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
                       >
                         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>{opp.title}</div>
                         <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                          {c?.name ?? `Contact #${opp.contact_id}`} · {c?.preferred_venue ?? 'Tegeler Seeterrassen'}
+                          {c?.name ?? `Contact #${opp.contact_id}`} · {c?.preferred_venue ?? 'Main Venue'}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <strong className="num" style={{ fontSize: 13.5 }}>
@@ -335,54 +302,13 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
         </div>
       )}
 
-      {showNew && (
-        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="card-head">
-              <h3 className="card-title">Create Pipeline Opportunity</h3>
-              <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
-            </div>
-            <form onSubmit={handleCreate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div>
-                <label className="field-label">Deal title</label>
-                <input
-                  className="input"
-                  required
-                  placeholder="e.g. Sommerfest Spree Robotics (140p)"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                />
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="field-label">Guest / Contact</label>
-                  <select className="select" value={newContactId} onChange={(e) => setNewContactId(Number(e.target.value))}>
-                    {data.contacts.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label">Stage</label>
-                  <select className="select" value={newStage} onChange={(e) => setNewStage(e.target.value)}>
-                    {STAGES.map((s) => (
-                      <option key={s.key} value={s.key}>{s.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="field-label">Expected value (EUR)</label>
-                <input className="input num" value={newVal} onChange={(e) => setNewVal(e.target.value)} />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-                <button type="button" className="btn" onClick={() => setShowNew(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Create Deal</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <NewDealModal
+        open={showNew}
+        data={data}
+        onClose={() => setShowNew(false)}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
 
       <ChatterDrawer
         open={selectedDeal !== null}
@@ -426,7 +352,7 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
                   <div>
                     <label className="field-label">Stage</label>
                     <select className="select" value={edStage} onChange={(e) => setEdStage(e.target.value)}>
-                      {STAGES.map((s) => (
+                      {PIPELINE_STAGES.map((s) => (
                         <option key={s.key} value={s.key}>{s.label}</option>
                       ))}
                     </select>
@@ -453,7 +379,7 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
             ) : (
               <div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {STAGES.map((st) => (
+                  {PIPELINE_STAGES.map((st) => (
                     <button
                       key={st.key}
                       type="button"

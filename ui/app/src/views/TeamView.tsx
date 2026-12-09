@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Clock, Download, LogIn, LogOut, Plus, Trash2, UserCheck, UserPlus, Users } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { downloadWithRole, fmtEur, parseEurToMinor, postJson } from '../api';
@@ -16,8 +16,13 @@ const DAY_NAMES = ['Tue 08', 'Wed 09', 'Thu 10', 'Fri 11', 'Sat 12', 'Sun 13', '
 export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [showNewShift, setShowNewShift] = useState(false);
   const [showNewEmp, setShowNewEmp] = useState(false);
+  const venueOptions = useMemo(() => {
+    const names = Array.from(new Set(data.venues.map((v) => v.venue_name).filter(Boolean)));
+    return names.length > 0 ? names : ['Main Venue'];
+  }, [data.venues]);
+
   const [empId, setEmpId] = useState<string>(String(data.employees[0]?.id ?? ''));
-  const [venue, setVenue] = useState('Tegeler Seeterrassen');
+  const [venue, setVenue] = useState(venueOptions[0]);
   const [role, setRole] = useState('Service');
   const [shiftDate, setShiftDate] = useState('2026-12-12');
   const [startTime, setStartTime] = useState('14:00');
@@ -25,7 +30,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
   const [newEmpName, setNewEmpName] = useState('');
   const [newEmpRole, setNewEmpRole] = useState('Service & Bankett');
-  const [newEmpVenue, setNewEmpVenue] = useState('Tegeler Seeterrassen');
+  const [newEmpVenue, setNewEmpVenue] = useState(venueOptions[0]);
   const [newEmpEmail, setNewEmpEmail] = useState('');
   const [newEmpRate, setNewEmpRate] = useState('18.50');
 
@@ -288,9 +293,9 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                 <div>
                   <label className="field-label">Venue</label>
                   <select className="select" value={venue} onChange={(e) => setVenue(e.target.value)}>
-                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
-                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
-                    <option value="Neffes">Neffes</option>
+                    {venueOptions.map((vn) => (
+                      <option key={vn} value={vn}>{vn}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -344,9 +349,9 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                 <div>
                   <label className="field-label">Venue</label>
                   <select className="select" value={newEmpVenue} onChange={(e) => setNewEmpVenue(e.target.value)}>
-                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
-                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
-                    <option value="Neffes">Neffes</option>
+                    {venueOptions.map((vn) => (
+                      <option key={vn} value={vn}>{vn}</option>
+                    ))}
                   </select>
                 </div>
                 <div>

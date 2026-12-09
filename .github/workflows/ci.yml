@@ -9,8 +9,36 @@ permissions:
   contents: read
 
 jobs:
-  rust-and-trivy:
-    name: Rust Clippy, Tests & Zero-CVE Trivy
+  code-hygiene:
+    name: Source File Size (<= 500 LOC) & UI Typecheck/Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce <= 500 LOC per source file (.rs/.ts/.tsx/.css)
+        run: |
+          bad=$(find crates ui/app/src -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' \) -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print $1, $2 }')
+          if [ -n "$bad" ]; then
+            echo "ERROR: files exceeding 500 LOC:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/app/package-lock.json
+
+      - name: Build & Typecheck Embedded UI
+        working-directory: ui/app
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc -b
+          npm run build
+
+  rust-lean-and-trivy:
+    name: Rust Clippy, Tests, Lean 4 Proofs + Oracle & Zero-CVE Trivy
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -21,11 +49,31 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install Elan & Lean 4
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Kernel-Check All 19 Proof Modules (152 Theorems, 0 sorryAx)
+        run: bash proof/check.sh
+
       - name: Strict Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Workspace Unit Tests
+      - name: Workspace Tests
         run: cargo test --workspace --locked
+
+      - name: Release Build, Binary Size (< 35 MB) & Live Lean Differential Oracle
+        run: |
+          cargo build --release --locked --bin statera
+          strip target/release/statera
+          sz=$(stat -c%s target/release/statera)
+          echo "Stripped release binary: $sz bytes"
+          test "$sz" -lt 36700160
+          tmpdb=$(mktemp -u /tmp/statera-ci-XXXXXX.db)
+          ./target/release/statera --db "$tmpdb" init --name "CI GmbH"
+          ./target/release/statera --db "$tmpdb" verify --lean-oracle proof/Oracle.lean
+          rm -f "$tmpdb"*
 
       - name: Trivy Zero-CVE Audit (UNKNOWN..CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -35,17 +83,3 @@ jobs:
           scanners: vuln,secret
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           exit-code: "1"
-
-  lean-proofs:
-    name: Lean 4 Formal Proofs (150 Theorems, 0 sorryAx)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Elan & Lean 4
-        run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Kernel-Check All 19 Proof Modules
-        run: bash proof/check.sh

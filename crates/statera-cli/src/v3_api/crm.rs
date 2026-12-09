@@ -1,0 +1,293 @@
+//! v3 CRM Deal/Contact Edits, Contact Merge, GHL/CSV Import & Contact CSV Export (`D15`).
+
+use std::fmt::Write as _;
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::growth::{Channel, ConsentBasis, DndStatus};
+use statera_store::slice6::GhlExportBundle;
+use statera_store::slice9::ContactMetaRow;
+use statera_store::slice10::UpdateDealFields;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+pub async fn api_v3_edit_opp(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<UpdateDealFields>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.update_crm_opportunity_full(cid, id, &b)) {
+        Ok(o) => {
+            st.emit("pipeline", &format!("Edited deal #{id} ({})", o.title));
+            (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContactEditBody {
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub source_utm: String,
+    #[serde(default)]
+    pub lead_score: Option<u64>,
+    #[serde(default)]
+    pub segment: Option<String>,
+    #[serde(default)]
+    pub company_name: Option<String>,
+    #[serde(default)]
+    pub preferred_venue: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub global_dnd: Option<bool>,
+}
+
+pub async fn api_v3_edit_contact(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<ContactEditBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.write(|db| {
+        let _ = db.update_crm_contact_full(
+            cid,
+            id,
+            b.name.trim(),
+            b.email.trim(),
+            b.phone.trim(),
+            b.source_utm.trim(),
+        )?;
+        if let Some(tags) = b.tags {
+            let _ = db.update_contact_tags(cid, id, &tags);
+        }
+        if let Some(dnd) = b.global_dnd {
+            let d = if dnd {
+                DndStatus::Permanent
+            } else {
+                DndStatus::Inactive
+            };
+            let _ = db.set_contact_dnd(id, dnd, d, d, d);
+        }
+        let existing = db
+            .list_contact_metas()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|m| m.contact_id == id);
+        let merged = ContactMetaRow {
+            contact_id: id,
+            lead_score: b
+                .lead_score
+                .unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
+            segment: b.segment.unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())
+            }),
+            company_name: b.company_name.unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map_or_else(String::new, |m| m.company_name.clone())
+            }),
+            preferred_venue: b.preferred_venue.unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())
+            }),
+            notes: b
+                .notes
+                .unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
+            custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
+        };
+        db.upsert_contact_meta(&merged)
+    });
+    match res {
+        Ok(()) => {
+            st.emit("contacts", &format!("Edited contact #{id} ({})", b.name.trim()));
+            (StatusCode::OK, Json(json!({ "ok": true, "contact_id": id }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContactMergeBody {
+    pub survivor_id: u64,
+    pub loser_id: u64,
+}
+
+pub async fn api_v3_merge_contacts(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ContactMergeBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    if b.survivor_id == b.loser_id {
+        return json_err(StatusCode::BAD_REQUEST, "Cannot merge a contact into itself");
+    }
+    match st
+        .pool
+        .write(|db| db.merge_crm_contacts(b.survivor_id, b.loser_id))
+    {
+        Ok(survivor) => {
+            st.emit(
+                "contacts",
+                &format!("Merged contact #{} into #{}", b.loser_id, b.survivor_id),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "survivor": survivor }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_import_ghl(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(bundle): Json<GhlExportBundle>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.import_ghl_bundle(cid, &bundle)) {
+        Ok(rep) => {
+            st.emit(
+                "contacts",
+                &format!(
+                    "Imported GHL bundle: {} contacts, {} deals",
+                    rep.contacts_imported, rep.opportunities_imported
+                ),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvImportBody {
+    pub csv_text: String,
+}
+
+pub async fn api_v3_import_csv(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<CsvImportBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.write(|db| {
+        let mut imported = 0_u64;
+        for (idx, line) in b.csv_text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split([',', ';']).map(str::trim).collect();
+            if idx == 0 && cols.first().is_some_and(|h| h.eq_ignore_ascii_case("name")) {
+                continue;
+            }
+            let name = cols.first().copied().unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let email = cols.get(1).copied().unwrap_or("");
+            let phone = cols.get(2).copied().unwrap_or("");
+            let venue = cols.get(3).copied().unwrap_or("Main Venue");
+            if let Ok(c) = db.upsert_crm_contact(cid, name, email, phone, "csv-import", None) {
+                let _ = db.record_crm_consent(
+                    c.id,
+                    Channel::Email,
+                    ConsentBasis::Consent,
+                    true,
+                    "csv-import",
+                );
+                let _ = db.upsert_contact_meta(&ContactMetaRow {
+                    contact_id: c.id,
+                    lead_score: 65,
+                    segment: "CSV Import".to_owned(),
+                    company_name: String::new(),
+                    preferred_venue: venue.to_owned(),
+                    notes: "Imported via Statera CSV".to_owned(),
+                    custom_fields_json: "{}".to_owned(),
+                });
+                imported = imported.saturating_add(1);
+            }
+        }
+        Ok(imported)
+    });
+    match res {
+        Ok(imported) => {
+            st.emit("contacts", &format!("Imported {imported} contacts from CSV"));
+            (StatusCode::OK, Json(json!({ "ok": true, "imported": imported }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_export_contacts_csv(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let contacts = match st.pool.read(|db| db.list_crm_contacts(cid)) {
+        Ok(c) => c,
+        Err(e) => return store_err_response(&e),
+    };
+    let mut csv = String::from("id,name,email,phone,global_dnd,tags,source_utm\n");
+    for c in contacts {
+        let tags = c.tags.join("|");
+        let _ = writeln!(
+            csv,
+            "{},\"{}\",\"{}\",\"{}\",{},\"{}\",\"{}\"",
+            c.id,
+            c.name.replace('"', "\"\""),
+            c.email_lower.replace('"', "\"\""),
+            c.phone_e164.replace('"', "\"\""),
+            c.global_dnd,
+            tags.replace('"', "\"\""),
+            c.source_utm.replace('"', "\"\"")
+        );
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"statera-contacts.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}

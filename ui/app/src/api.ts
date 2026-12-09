@@ -1,15 +1,4 @@
-import type { BootstrapPayload, ChatterItem, DocVaultRow, RoleKey } from './types';
-
-let activeRole: RoleKey = (localStorage.getItem('statera_role') as RoleKey | null) ?? 'owner';
-
-export function getActiveRole(): RoleKey {
-  return activeRole;
-}
-
-export function setActiveRole(role: RoleKey): void {
-  activeRole = role;
-  localStorage.setItem('statera_role', role);
-}
+import type { AuthSession, BootstrapPayload, ChatterItem, DocVaultRow } from './types';
 
 function broadcastChange(): void {
   try {
@@ -23,31 +12,97 @@ function broadcastChange(): void {
   }
 }
 
-function roleHeaders(extra: Record<string, string> = {}): Record<string, string> {
+export class UnauthorizedError extends Error {
+  constructor(message = 'Authentication required') {
+    super(message);
+    this.name = 'UnauthorizedError';
+  }
+}
+
+export async function fetchMe(): Promise<{ session: AuthSession; fiscal_mode: string } | null> {
+  const res = await fetch('/api/v3/auth/me', { credentials: 'same-origin' });
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error(`Auth check failed (${res.status})`);
+  const data = (await res.json()) as { ok: boolean; session: AuthSession; fiscal_mode?: string };
+  return { session: data.session, fiscal_mode: data.fiscal_mode ?? 'de_prod' };
+}
+
+export async function loginWithPassword(
+  email: string,
+  password: string,
+  companyId?: number
+): Promise<{ session: AuthSession; fiscal_mode: string }> {
+  const res = await fetch('/api/v3/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, company_id: companyId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(String(data.error ?? `Login failed (${res.status})`));
+  }
+  broadcastChange();
   return {
-    'X-Statera-Role': activeRole,
-    ...extra,
+    session: data.session as AuthSession,
+    fiscal_mode: String(data.fiscal_mode ?? 'de_prod'),
   };
 }
 
-export async function fetchBootstrap(): Promise<BootstrapPayload> {
-  const res = await fetch('/api/v2/bootstrap', {
-    credentials: 'same-origin',
-    headers: roleHeaders(),
+export async function logoutSession(): Promise<void> {
+  await fetch('/api/v3/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  broadcastChange();
+}
+
+export async function switchActiveCompany(companyId: number): Promise<AuthSession> {
+  const data = await postJson<{ ok: boolean; session: AuthSession }>('/api/v3/auth/switch-company', {
+    company_id: companyId,
   });
+  return data.session;
+}
+
+export async function fetchBootstrap(): Promise<BootstrapPayload> {
+  const res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
+  if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
   return res.json() as Promise<BootstrapPayload>;
 }
 
-export async function fetchLiveEvents(
-  since: number
-): Promise<{ seq: number; events: { seq: number; topic: string; summary: string; ts: string }[] }> {
-  const res = await fetch(`/api/v2/events?since=${since}`, {
-    credentials: 'same-origin',
-    headers: roleHeaders(),
+/** Subscribe to Server-Sent Events (`/api/v3/stream`) for real-time cross-device sync (`D16`). */
+export function subscribeLiveStream(onEvent: (topic: string) => void): () => void {
+  if (typeof EventSource === 'undefined') return () => {};
+  const es = new EventSource('/api/v3/stream');
+  const topics = [
+    'auth',
+    'inbox',
+    'pipeline',
+    'contacts',
+    'banquet',
+    'docs',
+    'accounting',
+    'pos',
+    'kds',
+    'sign',
+    'workflows',
+    'projects',
+    'marketing',
+    'inventory',
+    'team',
+    'security',
+    'approvals',
+  ];
+  const handlers: Array<[string, EventListener]> = topics.map((t) => {
+    const fn: EventListener = () => onEvent(t);
+    es.addEventListener(t, fn);
+    return [t, fn];
   });
-  if (!res.ok) return { seq: since, events: [] };
-  return res.json() as Promise<{ seq: number; events: { seq: number; topic: string; summary: string; ts: string }[] }>;
+  es.onmessage = () => onEvent('message');
+  return () => {
+    for (const [t, fn] of handlers) {
+      es.removeEventListener(t, fn);
+    }
+    es.close();
+  };
 }
 
 export async function postJson<T = Record<string, unknown>>(
@@ -57,9 +112,10 @@ export async function postJson<T = Record<string, unknown>>(
   const res = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: roleHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+  if (res.status === 401) throw new UnauthorizedError();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Request failed (${res.status})`));
@@ -68,14 +124,17 @@ export async function postJson<T = Record<string, unknown>>(
   return data as T;
 }
 
-export async function uploadDocumentFile(file: File): Promise<{ result: { outcome: string; document: DocVaultRow } }> {
+export async function uploadDocumentFile(
+  file: File
+): Promise<{ result: { outcome: string; document: DocVaultRow } }> {
   const url = `/api/v2/docs/upload?filename=${encodeURIComponent(file.name)}`;
   const res = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: roleHeaders({ 'Content-Type': file.type || 'application/octet-stream' }),
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
   });
+  if (res.status === 401) throw new UnauthorizedError();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Upload failed (${res.status})`));
@@ -85,10 +144,8 @@ export async function uploadDocumentFile(file: File): Promise<{ result: { outcom
 }
 
 export async function downloadWithRole(url: string, filename: string): Promise<void> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: roleHeaders(),
-  });
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     throw new Error(String(err.error ?? `Export failed (${res.status})`));
@@ -107,10 +164,8 @@ export async function downloadWithRole(url: string, filename: string): Promise<v
 export async function fetchDocDetail(
   id: number
 ): Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }> {
-  const res = await fetch(`/api/v2/docs/${id}`, {
-    credentials: 'same-origin',
-    headers: roleHeaders(),
-  });
+  const res = await fetch(`/api/v2/docs/${id}`, { credentials: 'same-origin' });
+  if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`Doc fetch failed (${res.status})`);
   return res.json() as Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }>;
 }
@@ -118,7 +173,6 @@ export async function fetchDocDetail(
 export async function fetchChatter(recordType: string, recordId: number): Promise<ChatterItem[]> {
   const res = await fetch(`/api/v2/chatter/${encodeURIComponent(recordType)}/${recordId}`, {
     credentials: 'same-origin',
-    headers: roleHeaders(),
   });
   if (!res.ok) return [];
   const data = (await res.json()) as { items?: ChatterItem[] };

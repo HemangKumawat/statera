@@ -13,7 +13,7 @@ interface Props {
 const LEAN_MODULES = [
   { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL DND, DSGVO consent, workflow budget, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
-  { name: 'BankingAndSecurity.lean', theorems: 12, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC' },
+  { name: 'BankingAndSecurity.lean', theorems: 14, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + EditCrm' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
   { name: 'ReconcileAndLocks.lean', theorems: 10, scope: 'Period locks, bank reconciliation conservation' },
   { name: 'SubscriptionsAndRental.lean', theorems: 10, scope: 'Half-open overlap guard, recurring billing idempotency' },
@@ -174,7 +174,7 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
                 <option value="owner">owner</option>
                 <option value="manager">manager</option>
                 <option value="waiter_pos">waiter_pos</option>
-                <option value="accountant_readonly">accountant</option>
+                <option value="tax_advisor">tax_advisor</option>
               </select>
               <button type="submit" className="btn btn-primary btn-sm">Add</button>
             </form>
@@ -208,6 +208,7 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
                   <option value="ring_pos">ring_pos</option>
                   <option value="book_table">book_table</option>
                   <option value="export_pii">export_pii</option>
+                  <option value="edit_crm">edit_crm</option>
                   <option value="mutate_ledger">mutate_ledger</option>
                   <option value="approve_sepa_batch">approve_sepa_batch</option>
                   <option value="change_lock_date">change_lock_date</option>

@@ -1,0 +1,33 @@
+//! Canonical unified `SQLite` schema and versioned `schema_migrations` runner.
+//!
+//! Runs ONCE per `StateraDb::open` / `open_in_memory` call (eliminating per-request DDL
+//! and retiring all 8 legacy shadow table pairs losslessly).
+
+mod migrations;
+mod tables_commerce;
+mod tables_core;
+mod tables_crm_ops;
+
+use std::path::Path;
+
+use rusqlite::Connection;
+
+use crate::db::StoreError;
+
+/// Initialize canonical schema and run any pending versioned migrations once.
+pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<(), StoreError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        );",
+    )?;
+    migrations::migrate_legacy_tables_if_present(conn, key_path)?;
+    conn.execute_batch(tables_core::CORE_SCHEMA_SQL)?;
+    conn.execute_batch(tables_commerce::COMMERCE_SCHEMA_SQL)?;
+    conn.execute_batch(tables_crm_ops::CRM_OPS_SCHEMA_SQL)?;
+    migrations::ensure_canonical_columns(conn)?;
+    migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
+    Ok(())
+}

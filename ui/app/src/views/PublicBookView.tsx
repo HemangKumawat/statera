@@ -15,7 +15,7 @@ interface SlotItem {
 
 export function PublicBookView() {
   const [date, setDate] = useState('2026-12-18');
-  const [venue, setVenue] = useState('Tegeler Seeterrassen');
+  const [venue, setVenue] = useState('Seeblick Pavillon');
   const [slots, setSlots] = useState<SlotItem[]>([]);
   const [selected, setSelected] = useState<SlotItem | null>(null);
   const [name, setName] = useState('');
@@ -68,7 +68,7 @@ export function PublicBookView() {
             <div>
               <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Live Raum- &amp; Bankett-Verfügbarkeit</h1>
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                Sodhi Gastro Group · Echtzeit-Abgleich mit sodi_banquet Overlap Guard
+                Statera Live-Kalender · Cross-Entity Overlap Guard
               </div>
             </div>
           </div>
@@ -91,9 +91,9 @@ export function PublicBookView() {
                 <div>
                   <label className="field-label">Standort</label>
                   <select className="select" value={venue} onChange={(e) => setVenue(e.target.value)}>
-                    <option value="Tegeler Seeterrassen">Tegeler Seeterrassen</option>
-                    <option value="Restaurant Neumanns">Restaurant Neumanns</option>
-                    <option value="Neffes">Neffes</option>
+                    <option value="Seeblick Pavillon">Seeblick Pavillon</option>
+                    <option value="Kaminhaus Bistro">Kaminhaus Bistro</option>
+                    <option value="Ecklokal Nord">Ecklokal Nord</option>
                   </select>
                 </div>
                 <div>

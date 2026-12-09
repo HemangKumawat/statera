@@ -1,0 +1,285 @@
+import { useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import type { BootstrapPayload } from '../../types';
+import { fmtEur, parseEurToMinor, postJson } from '../../api';
+
+interface Props {
+  mode: 'assets' | 'reports' | 'ledger';
+  data: BootstrapPayload;
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
+  const [assetName, setAssetName] = useState('');
+  const [assetAcq, setAssetAcq] = useState('12000.00');
+  const [assetPeriods, setAssetPeriods] = useState('60');
+  const [subCust, setSubCust] = useState('');
+  const [subPlan, setSubPlan] = useState('');
+  const [subPrice, setSubPrice] = useState('950.00');
+
+  const totalRevenue = data.trial_balance
+    .filter((a) => a.code >= 8000 && a.code < 9000)
+    .reduce((s, a) => s + Math.max(0, a.credit_minor - a.debit_minor), 0);
+  const totalVatOut = data.trial_balance
+    .filter((a) => a.code === 1776 || a.code === 1771)
+    .reduce((s, a) => s + Math.max(0, a.credit_minor - a.debit_minor), 0);
+  const totalBankCash = data.trial_balance
+    .filter((a) => a.code === 1000 || a.code === 1200)
+    .reduce((s, a) => s + Math.max(0, a.debit_minor - a.credit_minor), 0);
+  const totalAr = data.trial_balance
+    .filter((a) => a.code === 1400)
+    .reduce((s, a) => s + Math.max(0, a.debit_minor - a.credit_minor), 0);
+
+  if (mode === 'assets') {
+    return (
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16 }}>
+        <div className="card">
+          <div className="card-head">
+            <h3 className="card-title">Fixed Assets &amp; AfA Depreciation (SKR03 4830/200)</h3>
+          </div>
+          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {(data.fixed_assets ?? []).map((a) => (
+              <div key={a.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{a.name}</strong>
+                  <span className="badge badge-info">{a.periods_posted}/{a.periods_total} mo</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                  <span className="num" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                    Acq {fmtEur(a.acquisition_minor)} · Monthly {fmtEur(a.schedule_minor[a.periods_posted] ?? 0)}
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      try {
+                        await postJson(`/api/v2/assets/${a.id}/depreciate`);
+                        onNotify(`Posted monthly AfA depreciation for ${a.name}`);
+                        await onRefresh();
+                      } catch (err) {
+                        onNotify(String(err), true);
+                      }
+                    }}
+                  >
+                    Post Monthly AfA
+                  </button>
+                </div>
+              </div>
+            ))}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await postJson('/api/v2/assets', {
+                    name: assetName.trim(),
+                    acquisition_minor: parseEurToMinor(assetAcq),
+                    periods_total: Number.parseInt(assetPeriods, 10) || 60,
+                  });
+                  setAssetName('');
+                  onNotify(`Registered asset '${assetName.trim()}'`);
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+              style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
+            >
+              <input className="input" style={{ flex: 2, minWidth: 140 }} required placeholder="New kitchen equipment..." value={assetName} onChange={(e) => setAssetName(e.target.value)} />
+              <input className="input num" style={{ width: 95 }} value={assetAcq} onChange={(e) => setAssetAcq(e.target.value)} />
+              <input className="input num" style={{ width: 65 }} value={assetPeriods} onChange={(e) => setAssetPeriods(e.target.value)} title="Months" />
+              <button type="submit" className="btn btn-primary btn-sm">Add Asset</button>
+            </form>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <h3 className="card-title">Recurring Retainers &amp; Catering Contracts</h3>
+          </div>
+          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {(data.subscriptions ?? []).map((s) => (
+              <div key={s.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <strong>{s.plan_name}</strong>
+                  <span className="num" style={{ fontWeight: 700 }}>{fmtEur(s.recurring_minor)}/mo</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    {s.customer_name} · Billed: {s.billed_periods.join(', ') || 'none'}
+                  </span>
+                  <button
+                    className="btn btn-sm btn-ok"
+                    onClick={async () => {
+                      try {
+                        const nextPeriod = s.billed_periods.includes(202612) ? 202701 : 202612;
+                        await postJson(`/api/v2/subscriptions/${s.id}/bill`, { period_id: nextPeriod });
+                        onNotify(`Billed ${s.plan_name} for ${nextPeriod}`);
+                        await onRefresh();
+                      } catch (err) {
+                        onNotify(String(err), true);
+                      }
+                    }}
+                  >
+                    <RefreshCw size={12} /> Bill Period
+                  </button>
+                </div>
+              </div>
+            ))}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await postJson('/api/v2/subscriptions', {
+                    customer_name: subCust.trim(),
+                    plan_name: subPlan.trim(),
+                    recurring_minor: parseEurToMinor(subPrice),
+                  });
+                  setSubCust('');
+                  setSubPlan('');
+                  onNotify('Created recurring contract');
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+              style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
+            >
+              <input className="input" style={{ flex: 1, minWidth: 110 }} required placeholder="Client" value={subCust} onChange={(e) => setSubCust(e.target.value)} />
+              <input className="input" style={{ flex: 1, minWidth: 120 }} required placeholder="Plan name" value={subPlan} onChange={(e) => setSubPlan(e.target.value)} />
+              <input className="input num" style={{ width: 85 }} value={subPrice} onChange={(e) => setSubPrice(e.target.value)} />
+              <button type="submit" className="btn btn-primary btn-sm">Add</button>
+            </form>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <h3 className="card-title">Draft Proposals &amp; Approvals Queue</h3>
+          </div>
+          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {(data.approvals ?? []).map((p) => (
+              <div key={p.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{p.summary}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{p.agent_name} · {p.kind}</div>
+                </div>
+                {p.status === 'approved' ? (
+                  <span className="badge badge-ok">Approved</span>
+                ) : (
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={async () => {
+                      try {
+                        await postJson(`/api/v2/approvals/${p.id}/approve`);
+                        onNotify(`Approved proposal #${p.id}`);
+                        await onRefresh();
+                      } catch (err) {
+                        onNotify(String(err), true);
+                      }
+                    }}
+                  >
+                    Approve
+                  </button>
+                )}
+              </div>
+            ))}
+            {(data.approvals ?? []).length === 0 && (
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                All draft agent/manager proposals are cleared.
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'reports') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="kpi-grid">
+          {[
+            { label: 'Net Revenue (SKR03 8xxx)', val: totalRevenue },
+            { label: 'Bank & Cash (1000 / 1200)', val: totalBankCash },
+            { label: 'Accounts Receivable (1400)', val: totalAr },
+            { label: 'VAT Output Liability (UStVA)', val: totalVatOut },
+          ].map((m) => (
+            <div key={m.label} className="card card-pad col-3">
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 600 }}>{m.label}</div>
+              <div className="num" style={{ fontSize: 22, fontWeight: 800, marginTop: 6 }}>{fmtEur(m.val)}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <h3 className="card-title">SKR03 Trial Balance (Summen- und Saldenliste)</h3>
+            <span className="badge badge-ok">
+              Balanced: Debit {fmtEur(data.verification?.total_debit_minor ?? 0)} = Credit {fmtEur(data.verification?.total_credit_minor ?? 0)}
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Name</th>
+                  <th style={{ textAlign: 'right' }}>Debit (Soll)</th>
+                  <th style={{ textAlign: 'right' }}>Credit (Haben)</th>
+                  <th style={{ textAlign: 'right' }}>Net Balance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.trial_balance.map((r) => (
+                  <tr key={r.account_id}>
+                    <td className="mono" style={{ fontWeight: 700 }}>{r.code}</td>
+                    <td>{r.name}</td>
+                    <td className="num" style={{ textAlign: 'right' }}>{fmtEur(r.debit_minor)}</td>
+                    <td className="num" style={{ textAlign: 'right' }}>{fmtEur(r.credit_minor)}</td>
+                    <td className="num" style={{ textAlign: 'right', fontWeight: 700 }}>
+                      {fmtEur(Math.abs(r.debit_minor - r.credit_minor))} {r.debit_minor >= r.credit_minor ? 'S' : 'H'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {data.journal_moves.map((mv) => (
+        <div key={mv.id} className="card">
+          <div className="card-head" style={{ padding: '10px 16px' }}>
+            <div>
+              <strong className="mono">#{mv.id} · {mv.reference}</strong>
+              <span className="badge badge-ok" style={{ marginLeft: 8 }}>{mv.state}</span>
+            </div>
+            <span className="num" style={{ fontWeight: 700 }}>
+              {fmtEur(mv.total_debit_minor)} = {fmtEur(mv.total_credit_minor)}
+            </span>
+          </div>
+          <table className="data-table">
+            <tbody>
+              {mv.lines.map((l, idx) => (
+                <tr key={idx}>
+                  <td className="mono" style={{ width: 90 }}>{l.account_code}</td>
+                  <td>{l.account_name}</td>
+                  <td className="num" style={{ textAlign: 'right', width: 130 }}>
+                    {l.debit_minor > 0 ? fmtEur(l.debit_minor) : ''}
+                  </td>
+                  <td className="num" style={{ textAlign: 'right', width: 130 }}>
+                    {l.credit_minor > 0 ? fmtEur(l.credit_minor) : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  );
+}

@@ -93,6 +93,42 @@ pub fn backup_is_post_quantum(b: BackupCipher) -> bool {
     matches!(b, BackupCipher::Age1Pq1MlKem768)
 }
 
+/// HGB § 290 / § 311 consolidation classification for multi-entity corporate groups.
+///
+/// Only controlled subsidiaries (`ownership_bps > 5000` or binding control agreement) enter
+/// full consolidation (`Vollkonsolidierung`). Minority/associate stakes (e.g. 29% per § 311 HGB)
+/// and standalone personal portfolios are strictly excluded from controlled group rollups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsolidationMode {
+    ControlledFull,
+    EquityExcluded,
+    StandalonePersonal,
+}
+
+impl ConsolidationMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "equity_excluded" | "associate" | "minority" => Self::EquityExcluded,
+            "standalone_personal" | "personal" | "sole_trader" => Self::StandalonePersonal,
+            _ => Self::ControlledFull,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ControlledFull => "controlled_full",
+            Self::EquityExcluded => "equity_excluded",
+            Self::StandalonePersonal => "standalone_personal",
+        }
+    }
+
+    /// Returns `true` iff this entity is legally admissible into HGB § 290 `Vollkonsolidierung`.
+    pub const fn included_in_full_consolidation(self, ownership_bps: u32) -> bool {
+        matches!(self, Self::ControlledFull) && ownership_bps > 5000
+    }
+}
+
 /// Mirrors `Statera.SecurityPqc.admitCryptoProfile` 1-to-1.
 pub fn admit_crypto_profile(c: CryptoProfile) -> bool {
     tls_is_post_quantum(c.tls_kem)

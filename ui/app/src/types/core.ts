@@ -1,0 +1,249 @@
+export type AppRoute =
+  | 'overview'
+  | 'inbox'
+  | 'pipeline'
+  | 'banquet'
+  | 'documents'
+  | 'accounting'
+  | 'pos'
+  | 'inventory'
+  | 'projects'
+  | 'contacts'
+  | 'sign'
+  | 'marketing'
+  | 'team'
+  | 'trust';
+
+export type ThemeMode = 'chalk' | 'obsidian';
+export type UxMode = 'simple' | 'pro';
+export type RoleKey = 'owner' | 'manager' | 'waiter_pos' | 'tax_advisor' | 'ai_agent';
+
+export interface AuthSession {
+  user_id: number;
+  user_email: string;
+  role: RoleKey;
+  active_company_id: number;
+  allowed_companies: number[];
+  expires_at: string;
+}
+
+export interface CompanyInfo {
+  id: number;
+  name: string;
+  country: string;
+  iban: string;
+  bic: string;
+}
+
+export interface TransportsStatus {
+  mode: string;
+  smtp_configured: boolean;
+  openwa_configured: boolean;
+}
+
+export interface VerificationReport {
+  ok: boolean;
+  company_count: number;
+  posted_moves_checked: number;
+  total_debit_minor: number;
+  total_credit_minor: number;
+  audit_entries_verified: number;
+  stock_quants_checked: number;
+  pqc_admitted: boolean;
+  audit_private_key_external?: boolean;
+  age_pq_binary_available?: boolean;
+  issues: string[];
+}
+
+export interface VenueSpace {
+  id: number;
+  venue_name: string;
+  room_name: string;
+  capacity_seated: number;
+  capacity_standing: number;
+  notes: string;
+}
+
+export interface MenuItem {
+  id: number;
+  venue_name: string;
+  category: string;
+  name: string;
+  price_minor: number;
+  dining_mode: string;
+  vat_bps: number;
+  allergens: string;
+}
+
+export interface ContactAttribution {
+  first_source?: string;
+  first_campaign?: string;
+  last_source?: string;
+  last_campaign?: string;
+  gclid?: string;
+  fbclid?: string;
+}
+
+export interface Contact {
+  id: number;
+  name: string;
+  email_lower: string;
+  phone_e164: string;
+  global_dnd: boolean;
+  email_dnd: string;
+  sms_dnd: string;
+  whatsapp_dnd: string;
+  tags: string[];
+  source_utm: string;
+  lead_score: number;
+  segment: string;
+  company_name: string;
+  preferred_venue: string;
+  notes: string;
+  attribution?: ContactAttribution | null;
+}
+
+export interface Opportunity {
+  id: number;
+  contact_id: number;
+  pipeline_name: string;
+  stage_name: string;
+  title: string;
+  monetary_value_minor: number;
+  status: 'open' | 'won' | 'lost' | string;
+  converted_order_id?: number | null;
+  expected_close?: string;
+  lost_reason?: string;
+}
+
+export interface InboxMessage {
+  id: number;
+  contact_id: number;
+  channel: string;
+  direction: string;
+  message_type: string;
+  body: string;
+  external_ref: string;
+  created_at: string;
+}
+
+export interface InboxSnippet {
+  id: number;
+  title: string;
+  channel: string;
+  body: string;
+}
+
+export interface BanquetBooking {
+  id: number;
+  venue_name: string;
+  room_name: string;
+  title: string;
+  contact_id?: number | null;
+  opportunity_id?: number | null;
+  contact_name: string;
+  event_type: string;
+  guests: number;
+  occ_from: string;
+  occ_until: string;
+  event_start: string;
+  event_end: string;
+  state: 'anfrage' | 'option' | 'bestaetigt' | 'storniert';
+  notes: string;
+  created_at: string;
+}
+
+export interface SalesOrder {
+  id: number;
+  reference: string;
+  buyer_name: string;
+  buyer_vat: string;
+  product_id: number;
+  qty: number;
+  unit_net_minor: number;
+  vat_rate_bps: number;
+  gross_total_minor: number;
+  state: string;
+  delivered: boolean;
+  invoiced: boolean;
+  invoice_move_id?: number | null;
+}
+
+export interface OrderLine {
+  id: number;
+  order_id: number;
+  description: string;
+  qty: number;
+  unit_net_minor: number;
+  vat_rate_bps: number;
+  discount_bps: number;
+  line_net_minor: number;
+  line_gross_minor: number;
+}
+
+export interface VendorBill {
+  id: number;
+  company_id: number;
+  reference: string;
+  supplier_name: string;
+  venue_name: string;
+  bill_date: string;
+  due_date: string;
+  net_minor: number;
+  vat_rate_bps: number;
+  gross_minor: number;
+  state: string;
+  doc_vault_id?: number | null;
+  move_id?: number | null;
+  created_at: string;
+}
+
+export interface BankTransaction {
+  id: number;
+  bank_account: string;
+  bank_tx_id: string;
+  booking_date: string;
+  amount_minor: number;
+  is_credit: boolean;
+  remittance_info: string;
+  matched_ref: string;
+  move_id?: number | null;
+  imported_at: string;
+}
+
+export interface SepaBatch {
+  id: number;
+  msg_id: string;
+  creditor_name: string;
+  creditor_iban: string;
+  amount_minor: number;
+  outcome: string;
+  passkey_cosigned: boolean;
+  ml_dsa_sig_prefix: string;
+  created_at: string;
+}
+
+export interface TrialBalanceRow {
+  account_id: number;
+  code: number;
+  name: string;
+  debit_minor: number;
+  credit_minor: number;
+}
+
+export interface LedgerLineDetail {
+  account_code: number;
+  account_name: string;
+  debit_minor: number;
+  credit_minor: number;
+}
+
+export interface LedgerMoveDetail {
+  id: number;
+  reference: string;
+  state: string;
+  total_debit_minor: number;
+  total_credit_minor: number;
+  created_at: string;
+  lines: LedgerLineDetail[];
+}
