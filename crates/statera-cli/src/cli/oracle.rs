@@ -43,6 +43,9 @@ use statera_core::reconcile::{
     apply_partial_match, check_post_date, straight_line_schedule,
 };
 use statera_core::security::{BackupCipher, CryptoProfile, SigAlg, TlsKem, admit_crypto_profile};
+use statera_core::transports::{
+    PaymentEventKind, decide_dag_step, decide_outbox_dispatch, evaluate_payment_webhook,
+};
 use statera_core::valuation::{
     ValOutcome, ValuationLayer, ValuationState, issue_from_head_layer,
 };
@@ -382,6 +385,30 @@ fn build_differential_cases() -> Vec<(String, String)> {
                 ExtensionVerdict::RejectProtectedNamespace => "reject_protected_namespace".to_owned(),
                 _ => "other".to_owned(),
             },
+        ),
+        (
+            "pay_webhook|1|0|10000|290".to_owned(),
+            evaluate_payment_webhook(true, false, PaymentEventKind::Capture, 10_000, 290).as_str().to_owned(),
+        ),
+        (
+            "pay_webhook|1|1|10000|290".to_owned(),
+            evaluate_payment_webhook(true, true, PaymentEventKind::Capture, 10_000, 290).as_str().to_owned(),
+        ),
+        (
+            "pay_webhook|0|0|10000|290".to_owned(),
+            evaluate_payment_webhook(false, false, PaymentEventKind::Capture, 10_000, 290).as_str().to_owned(),
+        ),
+        (
+            "outbox_dispatch|1|0|0|5".to_owned(),
+            decide_outbox_dispatch(true, false, 0, 5).as_str().to_owned(),
+        ),
+        (
+            "outbox_dispatch|0|0|5|5".to_owned(),
+            decide_outbox_dispatch(false, false, 5, 5).as_str().to_owned(),
+        ),
+        (
+            "dag_step|0|0|64|64".to_owned(),
+            decide_dag_step(false, false, 64, 64).as_str().to_owned(),
         ),
     ]
 }

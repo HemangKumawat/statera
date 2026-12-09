@@ -1,0 +1,367 @@
+//! Wave 1.3a Open-Standard German & EU Fiscal, Banking, E-Invoice, and `PAdES` E-Sign Suite
+//! (100% MIT/Apache-2.0 pure Rust — zero LGPL/proprietary code):
+//! - Full SKR03 + SKR04 + Personenkonten (`10000–69999` Debitoren, `70000–99999` Kreditoren)
+//! - Standalone & `Organschaft` (`§ 2 Abs. 2 Nr. 2 UStG`, `L3`) `UStVA` computation
+//! - KoSIT-compliant `XRechnung 3.0.2` (`UBL 2.1`) & `ZUGFeRD 2.3` (`CII` + `PDF/A-3b`)
+//! - `DATEV EXTF v700` + format linter, `GoBD Z3 IDEA ZIP` (`gdpdu-01-08-2002.dtd`), `ELSTER` XML
+//! - Namespace-safe `quick-xml` `camt.053`/`054` (`BOOK` vs `PDNG`), multi-tx `pain.001` & `pain.008`
+//! - `PAdES` eIDAS SES/AES signed PDF (`ML-DSA-65` seal + optional RFC 3161 TSA)
+
+pub mod datev_gobd_elster;
+pub mod pades;
+pub mod pdf_zugferd;
+pub mod sepa_camt;
+pub mod xrechnung;
+#[cfg(test)]
+mod tests;
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use statera_core::idempotency::{DocumentTaxSummary, InvoiceLine, summarize_de_invoice};
+use statera_core::ledger::{JournalLine, JournalMove, MoveState};
+use statera_core::{CompanyId, MinorUnits, PeriodId};
+
+use crate::db::{StateraDb, StoreError, to_i64};
+
+pub use datev_gobd_elster::{
+    ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, build_gobd_z3_zip,
+    lint_datev_extf_csv, render_datev_extf_csv, render_elster_kasse_146a_xml,
+    render_elster_oss_xml, render_elster_ustva_xml, render_elster_zm_xml, render_gobd_index_xml,
+};
+pub use pades::{PadesSignSpec, render_pades_signed_pdf};
+pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
+pub use sepa_camt::{
+    Camt053Entry, SepaCreditTransfer, SepaDirectDebitItem, SepaMandateRow, StandingOrderRow,
+    parse_camt053_entries, render_sepa_pain001_batch_xml, render_sepa_pain001_xml,
+    render_sepa_pain008_batch_xml,
+};
+pub use xrechnung::{
+    DeInvoiceExtended, render_facturx_cii_xml, render_xrechnung_ubl_extended,
+    render_xrechnung_ubl_xml,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkrAccount {
+    pub code: u64,
+    pub parent_code: Option<u64>,
+    pub name_en: String,
+    pub name_de: String,
+    pub kind: String,
+}
+
+fn acc(code: u64, parent_code: Option<u64>, en: &str, de: &str, kind: &str) -> SkrAccount {
+    SkrAccount {
+        code,
+        parent_code,
+        name_en: en.to_owned(),
+        name_de: de.to_owned(),
+        kind: kind.to_owned(),
+    }
+}
+
+/// Clean-room full German SKR03 SMB/Hospitality chart of accounts (HGB/DATEV standard numbering).
+pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
+    vec![
+        acc(200, None, "Accumulated Depreciation", "Kumulierte Abschreibungen", "asset"),
+        acc(210, Some(200), "Machinery & Kitchen Equipment", "Maschinen und Kuechenanlagen", "asset"),
+        acc(410, Some(200), "Office & Dining Furniture", "Geschaeftsausstattung", "asset"),
+        acc(480, Some(200), "Low-Value Assets (GWG)", "Geringwertige Wirtschaftsgueter", "asset"),
+        acc(1000, None, "Cash Register", "Kasse", "asset_cash"),
+        acc(1200, None, "Bank Main Account", "Bank", "asset_cash"),
+        acc(1360, None, "Payment Transit / PSP Clearing", "Geldtransit", "asset_cash"),
+        acc(1400, None, "Accounts Receivable", "Forderungen aus Lieferungen und Leistungen", "asset_receivable"),
+        acc(1460, Some(1400), "Disputed / Chargeback Receivables", "Zweifelhafte Forderungen", "asset_receivable"),
+        acc(1571, Some(1570), "Input VAT 7%", "Abziehbare Vorsteuer 7%", "asset_current"),
+        acc(1576, Some(1570), "Input VAT 19%", "Abziehbare Vorsteuer 19%", "asset_current"),
+        acc(1590, None, "Transit Items", "Durchlaufende Posten", "asset_current"),
+        acc(1600, None, "Accounts Payable", "Verbindlichkeiten aus Lieferungen und Leistungen", "liability_payable"),
+        acc(1718, Some(1710), "Gift Vouchers & Customer Deposits", "Erhaltene Anzahlungen und Gutscheine", "liability_current"),
+        acc(1740, Some(1740), "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
+        acc(1741, Some(1740), "Wage Tax Payable", "Verbindlichkeiten aus Lohn- und Kirchensteuer", "liability_current"),
+        acc(1742, Some(1740), "Social Security Payable", "Verbindlichkeiten im Rahmen der sozialen Sicherheit", "liability_current"),
+        acc(1771, Some(1770), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
+        acc(1776, Some(1770), "Output VAT 19%", "Umsatzsteuer 19%", "liability_current"),
+        acc(1780, Some(1770), "VAT Prepayments", "Umsatzsteuer-Vorauszahlungen", "liability_current"),
+        acc(1790, Some(1770), "VAT Previous Year", "Umsatzsteuer Vorjahr", "liability_current"),
+        acc(3000, None, "Cost of Goods Sold", "Wareneinsatz", "expense"),
+        acc(3300, Some(3000), "Goods Purchased 7% VAT", "Wareneingang 7% Vorsteuer", "expense"),
+        acc(3400, Some(3000), "Goods Purchased 19% VAT", "Wareneingang 19% Vorsteuer", "expense"),
+        acc(3980, None, "Inventory Stock Valuation", "Bestand Waren", "asset"),
+        acc(4110, Some(4100), "Hourly Wages", "Loehne", "expense"),
+        acc(4120, Some(4100), "Salaries", "Gehaelter", "expense"),
+        acc(4130, Some(4100), "Employer Social Security", "Gesetzliche soziale Aufwendungen", "expense"),
+        acc(4195, Some(4100), "Minijob Wages", "Loehne fuer Minijobs", "expense"),
+        acc(4210, Some(4200), "Rent & Lease", "Miete", "expense"),
+        acc(4240, Some(4200), "Gas, Electricity & Water", "Gas, Strom, Wasser", "expense"),
+        acc(4600, None, "Marketing & Advertising", "Werbekosten", "expense"),
+        acc(4805, None, "Repairs & Maintenance", "Reparaturen und Instandhaltungen", "expense"),
+        acc(4830, None, "Depreciation Expense (AfA)", "Abschreibungen auf Sachanlagen", "expense"),
+        acc(4970, Some(4900), "Bank & PSP Fees", "Nebenkosten des Geldverkehrs", "expense"),
+        acc(4980, Some(4900), "Operating Supplies", "Betriebsbedarf", "expense"),
+        acc(8100, Some(8000), "Tax-Exempt Revenue 0%", "Steuerfreie Umsaetze", "income"),
+        acc(8120, Some(8000), "Export Revenue 0% (§ 4 Nr. 1a UStG)", "Steuerfreie Ausfuhrlieferungen", "income"),
+        acc(8125, Some(8000), "EU Intra-Community B2B 0% (§ 4 Nr. 1b)", "Steuerfreie innergemeinschaftliche Lieferungen", "income"),
+        acc(8300, Some(8000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
+        acc(8400, Some(8000), "Revenue 19% VAT", "Erloese 19% USt", "income"),
+        acc(8736, Some(8000), "Cash Discounts Granted (Skonto 19%)", "Gewaehrte Skonti 19% USt", "income"),
+    ]
+}
+
+/// Clean-room full German SKR04 chart of accounts (Abschlussgliederungsprinzip).
+pub fn clean_room_de_skr04_accounts() -> Vec<SkrAccount> {
+    vec![
+        acc(440, None, "Machinery & Equipment", "Maschinen und Anlagen", "asset"),
+        acc(650, None, "Office & Dining Equipment", "Buero- und Geschaeftsausstattung", "asset"),
+        acc(1200, None, "Accounts Receivable", "Forderungen aus Lieferungen und Leistungen", "asset_receivable"),
+        acc(1401, Some(1400), "Input VAT 7%", "Abziehbare Vorsteuer 7%", "asset_current"),
+        acc(1406, Some(1400), "Input VAT 19%", "Abziehbare Vorsteuer 19%", "asset_current"),
+        acc(1460, None, "Payment Transit / PSP Clearing", "Geldtransit", "asset_cash"),
+        acc(1600, None, "Cash Register", "Kasse", "asset_cash"),
+        acc(1800, None, "Bank Main Account", "Bank", "asset_cash"),
+        acc(3272, None, "Gift Vouchers & Deposits", "Erhaltene Anzahlungen und Gutscheine", "liability_current"),
+        acc(3300, None, "Accounts Payable", "Verbindlichkeiten aus Lieferungen und Leistungen", "liability_payable"),
+        acc(3720, None, "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
+        acc(3801, Some(3800), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
+        acc(3806, Some(3800), "Output VAT 19%", "Umsatzsteuer 19%", "liability_current"),
+        acc(4100, Some(4000), "Tax-Exempt Revenue 0%", "Steuerfreie Umsaetze", "income"),
+        acc(4125, Some(4000), "EU Intra-Community B2B 0%", "Steuerfreie innergemeinschaftliche Lieferungen", "income"),
+        acc(4300, Some(4000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
+        acc(4400, Some(4000), "Revenue 19% VAT", "Erloese 19% USt", "income"),
+        acc(5300, Some(5000), "Goods Purchased 7% VAT", "Wareneingang 7% Vorsteuer", "expense"),
+        acc(5400, Some(5000), "Goods Purchased 19% VAT", "Wareneingang 19% Vorsteuer", "expense"),
+        acc(6020, Some(6000), "Salaries", "Gehaelter", "expense"),
+        acc(6220, None, "Depreciation Expense (AfA)", "Abschreibungen auf Sachanlagen", "expense"),
+        acc(6310, None, "Rent & Lease", "Miete", "expense"),
+        acc(6600, None, "Marketing & Advertising", "Werbekosten", "expense"),
+        acc(6855, None, "Bank & PSP Fees", "Nebenkosten des Geldverkehrs", "expense"),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeInvoiceSpec {
+    pub invoice_number: String,
+    pub issue_date: String,
+    pub seller_name: String,
+    pub seller_vat_id: String,
+    pub buyer_name: String,
+    pub buyer_vat_id: String,
+    pub buyer_reference: String,
+    pub lines: Vec<InvoiceLine>,
+}
+
+/// Build a guaranteed-balanced double-entry sales invoice move from the canonical EN 16931 summary.
+pub fn build_de_invoice_move(
+    move_id: u64,
+    company_id: CompanyId,
+    period_id: PeriodId,
+    spec: &DeInvoiceSpec,
+) -> (JournalMove, DocumentTaxSummary) {
+    let summary = summarize_de_invoice(&spec.lines);
+    let mut lines = Vec::new();
+    if summary.gross_total > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 1400,
+            debit: summary.gross_total,
+            credit: 0,
+            label: format!("AR {} ({})", spec.invoice_number, spec.buyer_name),
+        });
+    }
+    if summary.net_19 > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 8400,
+            debit: 0,
+            credit: summary.net_19,
+            label: "Revenue 19%".to_owned(),
+        });
+    }
+    if summary.vat_19 > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 1776,
+            debit: 0,
+            credit: summary.vat_19,
+            label: "USt 19%".to_owned(),
+        });
+    }
+    if summary.net_7 > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 8300,
+            debit: 0,
+            credit: summary.net_7,
+            label: "Revenue 7%".to_owned(),
+        });
+    }
+    if summary.vat_7 > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 1771,
+            debit: 0,
+            credit: summary.vat_7,
+            label: "USt 7%".to_owned(),
+        });
+    }
+    if summary.net_0 > 0 {
+        lines.push(JournalLine {
+            company_id,
+            account_id: 8100,
+            debit: 0,
+            credit: summary.net_0,
+            label: "Revenue 0%".to_owned(),
+        });
+    }
+    let mv = JournalMove {
+        id: move_id,
+        company_id,
+        period_id,
+        state: MoveState::Draft,
+        reference: spec.invoice_number.clone(),
+        lines,
+    };
+    (mv, summary)
+}
+
+pub(crate) fn format_eur(minor: MinorUnits) -> String {
+    format!("{}.{:02}", minor / 100, minor % 100)
+}
+
+pub(crate) fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// German monthly VAT return (`UStVA` / ELSTER Kennzahlen) mirroring `proof/ApprovalAndUstva.lean`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UstvaReturn {
+    pub period_id: u64,
+    pub kz81_net19_minor: i128,
+    pub kz86_net7_minor: i128,
+    pub output_vat_minor: i128,
+    pub kz66_input_vat_minor: i128,
+    pub zahllast_minor: i128,
+}
+
+impl StateraDb {
+    /// Load full `de_skr03` or `de_skr04` chart of accounts for a company and allocate a `Personenkonto`
+    /// (`10000..=69999` for debtors / customers, `70000..=99999` for creditors / suppliers).
+    pub fn seed_chart_preset(&mut self, company_id: CompanyId, preset: &str) -> Result<usize, StoreError> {
+        let accounts = if preset.eq_ignore_ascii_case("de_skr04") {
+            clean_room_de_skr04_accounts()
+        } else {
+            clean_room_de_skr03_accounts()
+        };
+        let cid = to_i64(company_id)?;
+        let mut count = 0usize;
+        for a in &accounts {
+            let parent_i = a.parent_code.map(to_i64).transpose()?;
+            self.conn_ref().execute(
+                "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![cid, to_i64(a.code)?, parent_i, a.name_en, a.name_de, a.kind],
+            )?;
+            count += 1;
+        }
+        self.conn_ref().execute(
+            "UPDATE companies SET preset = ?1 WHERE id = ?2",
+            params![preset, cid],
+        )?;
+        Ok(count)
+    }
+
+    /// Allocate the next sequential German `Personenkonto` (`10000–69999` debtor or `70000–99999` creditor).
+    pub fn allocate_personenkonto(
+        &mut self,
+        company_id: CompanyId,
+        is_creditor: bool,
+        partner_name: &str,
+    ) -> Result<u64, StoreError> {
+        let (min_c, max_c, kind) = if is_creditor {
+            (70_000_i64, 99_999_i64, "liability_payable")
+        } else {
+            (10_000_i64, 69_999_i64, "asset_receivable")
+        };
+        let cid = to_i64(company_id)?;
+        let max_existing: Option<i64> = self.conn_ref().query_row(
+            "SELECT MAX(code) FROM accounts WHERE company_id = ?1 AND code BETWEEN ?2 AND ?3",
+            params![cid, min_c, max_c],
+            |r| r.get(0),
+        )?;
+        let next_code = max_existing.map_or(min_c, |m| m + 1);
+        if next_code > max_c {
+            return Err(StoreError::Integrity("Personenkonto range exhausted".to_owned()));
+        }
+        self.conn_ref().execute(
+            "INSERT INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![
+                cid,
+                next_code,
+                if is_creditor { 1600_i64 } else { 1400_i64 },
+                partner_name.trim(),
+                kind
+            ],
+        )?;
+        Ok(u64::try_from(next_code).unwrap_or(10_000))
+    }
+
+    /// Configure `umsatzsteuerliche Organschaft` (`L3`): assign an Organgesellschaft to its Organträger.
+    pub fn set_tax_group_parent(
+        &mut self,
+        subsidiary_id: CompanyId,
+        organtraeger_id: Option<CompanyId>,
+    ) -> Result<(), StoreError> {
+        let parent_i = organtraeger_id.map(to_i64).transpose()?;
+        self.conn_ref().execute(
+            "UPDATE companies SET tax_group_parent_id = ?1 WHERE id = ?2",
+            params![parent_i, to_i64(subsidiary_id)?],
+        )?;
+        Ok(())
+    }
+
+    /// Compute standalone OR consolidated `Organschaft` (`§ 2 Abs. 2 Nr. 2 UStG`, `L3`) `UStVA` return.
+    pub fn compute_organschaft_ustva(
+        &self,
+        company_id: CompanyId,
+        period_id: u64,
+        include_organschaft: bool,
+    ) -> Result<(Vec<CompanyId>, UstvaReturn), StoreError> {
+        let mut ids = vec![company_id];
+        if include_organschaft {
+            let mut stmt = self.conn_ref().prepare(
+                "SELECT id FROM companies WHERE tax_group_parent_id = ?1 ORDER BY id ASC",
+            )?;
+            let children: Vec<i64> = stmt
+                .query_map(params![to_i64(company_id)?], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for ch in children {
+                if let Ok(u) = u64::try_from(ch)
+                    && !ids.contains(&u)
+                {
+                    ids.push(u);
+                }
+            }
+        }
+        let mut agg = UstvaReturn {
+            period_id,
+            kz81_net19_minor: 0,
+            kz86_net7_minor: 0,
+            output_vat_minor: 0,
+            kz66_input_vat_minor: 0,
+            zahllast_minor: 0,
+        };
+        for cid in &ids {
+            let r = self.compute_ustva(*cid, period_id)?;
+            agg.kz81_net19_minor += r.kz81_net19_minor;
+            agg.kz86_net7_minor += r.kz86_net7_minor;
+            agg.output_vat_minor += r.output_vat_minor;
+            agg.kz66_input_vat_minor += r.kz66_input_vat_minor;
+            agg.zahllast_minor += r.zahllast_minor;
+        }
+        Ok((ids, agg))
+    }
+}

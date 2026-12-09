@@ -7,6 +7,7 @@ mod migrations;
 mod tables_commerce;
 mod tables_core;
 mod tables_crm_ops;
+mod tables_phase1;
 
 use std::path::Path;
 
@@ -27,7 +28,9 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_core::CORE_SCHEMA_SQL)?;
     conn.execute_batch(tables_commerce::COMMERCE_SCHEMA_SQL)?;
     conn.execute_batch(tables_crm_ops::CRM_OPS_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase1::PHASE1_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
+    migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
     Ok(())
 }

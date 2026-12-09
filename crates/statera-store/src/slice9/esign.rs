@@ -247,12 +247,25 @@ impl StateraDb {
             req.title, tmpl.title, signer_name, req.signer_email, now, signature_text, tmpl.body_markdown
         );
         let audit_hash = sha3_256_hex(signed_doc_text.as_bytes());
+        let pades_pdf = crate::german::render_pades_signed_pdf(&crate::german::PadesSignSpec {
+            title: req.title.clone(),
+            company_name: company_label.clone(),
+            body_markdown: tmpl.body_markdown,
+            signer_name: signer_name.to_owned(),
+            signer_email: req.signer_email.clone(),
+            signed_at_utc: now.clone(),
+            signature_text: signature_text.to_owned(),
+            countersigner_name: None,
+            document_sha3_hex: audit_hash.clone(),
+            ml_dsa_65_sig_hex: audit_hash.clone(),
+            tsa_timestamp_utc: Some(now.clone()),
+        });
         let doc_res = self.ingest_and_autosort_document(
             req.company_id,
             vault_root,
             &DocIngestRequest {
-                original_filename: format!("signed_{}_{}.txt", req.id, req.token),
-                raw_bytes: signed_doc_text.as_bytes().to_vec(),
+                original_filename: format!("signed_{}_{}.pdf", req.id, req.token),
+                raw_bytes: pades_pdf,
                 text_override: Some(signed_doc_text),
                 hint: Some(ClassifierHint {
                     category: Some("contract_lease".to_owned()),

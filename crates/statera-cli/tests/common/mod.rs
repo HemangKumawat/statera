@@ -51,17 +51,30 @@ pub(crate) async fn send_req(
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> (StatusCode, String, Vec<String>) {
+    let mut hdrs = headers.to_vec();
+    let payload = match body {
+        Some(v) => {
+            hdrs.push(("content-type", "application/json"));
+            v.to_string().into_bytes()
+        }
+        None => Vec::new(),
+    };
+    let (status, bytes, set_cookies) = send_raw_req_with_cookies(app, method, uri, &hdrs, payload).await;
+    (status, String::from_utf8_lossy(&bytes).into_owned(), set_cookies)
+}
+
+pub(crate) async fn send_raw_req_with_cookies(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (StatusCode, Vec<u8>, Vec<String>) {
     let mut builder = Request::builder().method(method).uri(uri);
     for (k, v) in headers {
         builder = builder.header(*k, *v);
     }
-    let req = match body {
-        Some(v) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(v.to_string()))
-            .expect("build json request"),
-        None => builder.body(Body::empty()).expect("build empty request"),
-    };
+    let req = builder.body(Body::from(body)).expect("build raw request");
     let resp = app.clone().oneshot(req).await.expect("oneshot request");
     let status = resp.status();
     let set_cookies: Vec<String> = resp
@@ -70,11 +83,10 @@ pub(crate) async fn send_req(
         .iter()
         .filter_map(|hv| hv.to_str().ok().map(str::to_owned))
         .collect();
-    let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024)
+    let bytes = to_bytes(resp.into_body(), 8 * 1024 * 1024)
         .await
         .expect("read body");
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    (status, text, set_cookies)
+    (status, bytes.to_vec(), set_cookies)
 }
 
 pub(crate) async fn login_cookie(

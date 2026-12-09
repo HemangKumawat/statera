@@ -9,7 +9,8 @@ mod crypto_ops;
 
 pub use crypto_ops::{
     WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor,
-    build_tls13_pqc_server_config, constant_time_eq, hash_password_argon2, load_audit_keypair_file,
+    build_tls13_pqc_client_config, build_tls13_pqc_server_config, constant_time_eq,
+    ensure_aws_lc_crypto_provider, hash_password_argon2, load_audit_keypair_file,
     probe_age_pq_available, random_token_b64url, random_token_hex, save_audit_keypair_0600,
     verify_password_argon2, verify_totp_sha1, verify_webauthn_assertion,
 };
@@ -254,16 +255,15 @@ pub struct LivePqcProbe {
     pub profile: CryptoProfile,
 }
 
-/// Verify that `rustls` + `aws-lc-rs` exposes hybrid post-quantum `X25519MLKEM768` and is TLS 1.3 only.
+/// Verify that `rustls` + `aws-lc-rs` exposes hybrid post-quantum `X25519MLKEM768` and can
+/// construct our strict TLS 1.3-only client/server configuration.
 pub fn rustls_supports_x25519_mlkem768() -> bool {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let only_tls13 = rustls::ALL_VERSIONS.len() == 1
-        && rustls::ALL_VERSIONS[0].version == rustls::ProtocolVersion::TLSv1_3;
-    only_tls13
-        && provider
-            .kx_groups
-            .iter()
-            .any(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768)
+    let has_hybrid = provider
+        .kx_groups
+        .iter()
+        .any(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768);
+    has_hybrid && build_tls13_pqc_client_config().is_ok()
 }
 
 /// Honestly probe live PQC posture against active TLS KEM, active DB audit algorithm, and host `age -pq`.

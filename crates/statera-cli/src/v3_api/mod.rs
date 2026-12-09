@@ -28,10 +28,6 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
-pub(crate) fn fmt_eur(minor: u64) -> String {
-    format!("{}.{:02} EUR", minor / 100, minor % 100)
-}
-
 #[derive(Debug, Deserialize)]
 struct EventsQuery {
     #[serde(default)]
@@ -297,6 +293,18 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route(
             "/api/v2/workflows/{id}/steps",
             post(campaigns_inv::api_v3_update_workflow_steps),
+        )
+        .route(
+            "/api/v3/workflows/{id}/enroll",
+            post(campaigns_inv::api_v3_enroll_workflow_dag),
+        )
+        .route(
+            "/api/v3/workflows/enrollments",
+            get(campaigns_inv::api_v3_list_workflow_enrollments),
+        )
+        .route(
+            "/api/v3/workflows/timers/process",
+            post(campaigns_inv::api_v3_process_workflow_timers),
         )
         .route(
             "/api/v2/projects/tasks",

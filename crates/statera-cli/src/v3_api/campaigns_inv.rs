@@ -294,3 +294,73 @@ pub async fn api_v3_public_submit_form(
         Err(e) => store_err_response(&e),
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct EnrollDagBody {
+    pub contact_id: u64,
+    #[serde(default = "default_vars")]
+    pub vars_json: String,
+    #[serde(default)]
+    pub quiet_override: Option<bool>,
+}
+
+fn default_vars() -> String {
+    "{}".to_owned()
+}
+
+pub async fn api_v3_enroll_workflow_dag(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(rule_id): AxumPath<u64>,
+    Json(b): Json<EnrollDagBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        db.enroll_workflow_dag(cid, rule_id, b.contact_id, &b.vars_json, b.quiet_override)
+    }) {
+        Ok(enrollment) => {
+            st.emit(
+                "workflows",
+                &format!("Enrolled contact #{} in DAG rule #{rule_id} -> {}", b.contact_id, enrollment.status),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "enrollment": enrollment }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_list_workflow_enrollments(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st
+        .pool
+        .read(|db| db.list_workflow_enrollments(session.active_company_id))
+    {
+        Ok(enrollments) => {
+            (StatusCode::OK, Json(json!({ "ok": true, "enrollments": enrollments }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_process_workflow_timers(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
+        return resp;
+    }
+    match st.pool.write(|db| db.process_due_workflow_timers(100, Some(false))) {
+        Ok(resumed) => {
+            (StatusCode::OK, Json(json!({ "ok": true, "resumed": resumed }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}

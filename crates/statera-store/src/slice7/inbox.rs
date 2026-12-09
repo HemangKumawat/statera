@@ -48,6 +48,16 @@ impl StateraDb {
             message_type.trim()
         );
         signer.append_tx(&tx, "crm.inbox.inbound", audit.as_bytes())?;
+        let _ = tx.execute(
+            "UPDATE outbox_jobs SET status = 'cancelled_answered', last_error = 'retired: inbound reply received'
+             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('pending', 'retrying')",
+            params![to_i64(company_id)?, to_i64(contact_id)?],
+        )?;
+        let _ = tx.execute(
+            "UPDATE workflow_enrollments SET status = 'cancelled_answered', updated_at = ?3
+             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('active', 'waiting')",
+            params![to_i64(company_id)?, to_i64(contact_id)?, now],
+        )?;
         tx.commit()?;
         Ok(InboxMessageRow {
             id,

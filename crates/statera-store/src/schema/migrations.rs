@@ -122,6 +122,11 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         ("city", "TEXT NOT NULL DEFAULT ''"),
         ("consolidation_mode", "TEXT NOT NULL DEFAULT 'controlled_full'"),
         ("ownership_bps", "INTEGER NOT NULL DEFAULT 10000"),
+        ("tax_group_parent_id", "INTEGER"),
+        ("street", "TEXT NOT NULL DEFAULT ''"),
+        ("postal_code", "TEXT NOT NULL DEFAULT ''"),
+        ("email", "TEXT NOT NULL DEFAULT ''"),
+        ("phone", "TEXT NOT NULL DEFAULT ''"),
         ("source_model", "TEXT"),
         ("source_id", "TEXT"),
     ] {

@@ -10,12 +10,12 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
 use statera_core::operations::ProductKind;
+use statera_store::german::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
 use statera_store::slice2::current_period_id;
-use statera_store::slice10::{NewOrderLine, NewVendorBill, render_simple_pdf};
+use statera_store::slice10::{NewOrderLine, NewVendorBill};
 
-use crate::v3_api::fmt_eur;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct MultiLineOrderBody {
@@ -102,92 +102,28 @@ pub async fn api_v3_order_invoice_pdf(
         return resp;
     }
     let cid = session.active_company_id;
-    let res = st.pool.read(|db| {
-        let comp = db.get_company(cid).ok();
-        let orders = db.list_sales_orders(cid)?;
-        let lines = db.list_all_order_lines()?;
-        Ok((comp, orders, lines))
-    });
-    let Ok((comp, orders, all_lines)) = res else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
-    };
-    let seller = comp
-        .as_ref()
-        .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-    let vat_id = comp
-        .as_ref()
-        .map(|c| c.vat_id.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "DE000000000".to_owned());
-    let iban = comp
-        .as_ref()
-        .map(|c| c.iban.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "DE89 3704 0044 0532 0130 00".to_owned());
-    let Some(ord) = orders.into_iter().find(|o| o.id == id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let my_lines: Vec<_> = all_lines.into_iter().filter(|l| l.order_id == id).collect();
-    let today = Utc::now().format("%Y-%m-%d").to_string();
-    let mut lines = vec![
-        format!("Aussteller: {seller} | USt-IdNr: {vat_id}"),
-        format!("Rechnung / Angebot: {}   Datum: {today}   Status: {:?}", ord.reference, ord.state),
-        format!(
-            "Empfaenger: {} {}",
-            ord.buyer_name,
-            if ord.buyer_vat.is_empty() {
-                String::new()
-            } else {
-                format!("({})", ord.buyer_vat)
-            }
-        ),
-        "------------------------------------------------------------------------".to_owned(),
-        "Pos | Beschreibung                           | Menge | MwSt | Brutto".to_owned(),
-        "------------------------------------------------------------------------".to_owned(),
-    ];
-    if my_lines.is_empty() {
-        lines.push(format!(
-            "01  | Leistung / Service                     | {:>5} | {:>3}% | {}",
-            ord.qty,
-            ord.vat_rate_bps / 100,
-            fmt_eur(ord.gross_total_minor)
-        ));
-    } else {
-        for (idx, l) in my_lines.iter().enumerate() {
-            let desc: String = l.description.chars().take(36).collect();
-            let disc_tag = if l.discount_bps > 0 {
-                format!(" (-{}%)", l.discount_bps / 100)
-            } else {
-                String::new()
-            };
-            lines.push(format!(
-                "{:02}  | {:<36} | {:>5} | {:>3}% | {}{}",
-                idx + 1,
-                desc,
-                l.qty,
-                l.vat_rate_bps / 100,
-                fmt_eur(l.line_gross_minor),
-                disc_tag
-            ));
+    match st
+        .pool
+        .read(|db| crate::fiscal_api::build_order_invoice_extended(db, cid, id))
+    {
+        Ok(Some(ext)) => {
+            let pdf = render_din5008_zugferd_pdfa3(&ext, QuoteDisplayMode::Itemized);
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/pdf"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "inline; filename=\"statera-invoice.pdf\"",
+                    ),
+                ],
+                pdf,
+            )
+                .into_response()
         }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => store_err_response(&e),
     }
-    lines.push("------------------------------------------------------------------------".to_owned());
-    lines.push(format!("GESAMTBETRAG BRUTTO: {}", fmt_eur(ord.gross_total_minor)));
-    lines.push(String::new());
-    lines.push("Zahlung per 0%-Fee SEPA Ueberweisung / GiroCode QR:".to_owned());
-    lines.push(format!("IBAN: {iban}   BIC: BELADEBEXXX"));
-    lines.push(format!("Verwendungszweck: {}", ord.reference));
-    lines.push("GoBD / EN 16931 XRechnung 3.0 XML verfuegbar unter /api/v2/orders/{id}/xrechnung.xml".to_owned());
-    let pdf = render_simple_pdf(&format!("DIN 5008 RECHNUNG — {}", ord.reference), &lines);
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (header::CONTENT_DISPOSITION, "inline; filename=\"statera-invoice.pdf\""),
-        ],
-        pdf,
-    )
-        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

@@ -356,6 +356,25 @@ pub fn build_tls13_pqc_server_config(
     Ok(Arc::new(cfg))
 }
 
+/// Ensure the process-wide `rustls` default crypto provider is `aws-lc-rs` (`X25519MLKEM768`).
+pub fn ensure_aws_lc_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// Build an outbound `TLS 1.3` `X25519MLKEM768` `rustls::ClientConfig` backed by `webpki-roots`.
+pub fn build_tls13_pqc_client_config() -> Result<Arc<rustls::ClientConfig>, PqcError> {
+    ensure_aws_lc_crypto_provider();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| PqcError::PolicyRejected(format!("TLS 1.3 client config rejected: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
+}
+
 #[cfg(test)]
 mod tests {
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};

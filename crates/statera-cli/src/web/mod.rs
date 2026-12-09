@@ -161,7 +161,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 152,
+        "lean_theorems": 164,
         "verification": rep,
     }))
     .into_response()
@@ -343,7 +343,8 @@ async fn odoo_json1_stock_quant(
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
+    let public = crate::transports::attach_transport_public_routes(
+        crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
         Router::new()
             .route("/", get(crate::v2_api::serve_spa_index))
             .route("/up", get(health_up))
@@ -366,11 +367,15 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v3/auth/login", post(api_auth_login))
             .route("/api/v3/auth/logout", post(api_auth_logout))
             .route("/api/v3/auth/me", get(api_auth_me)),
-    ));
+    )));
 
-    let protected =
-        crate::v3_api::attach_v3_protected_routes(crate::v2_api::attach_v2_protected_routes(
-            Router::new()
+    let protected = crate::banking_live::attach_banking_protected_routes(
+        crate::tse_live::attach_tse_protected_routes(
+            crate::fiscal_api::attach_fiscal_protected_routes(
+                crate::transports::attach_transport_protected_routes(
+                    crate::v3_api::attach_v3_protected_routes(
+                        crate::v2_api::attach_v2_protected_routes(
+                            Router::new()
                 .route("/api/v3/auth/switch-company", post(api_auth_switch_company))
                 .route(
                     "/api/v3/auth/webauthn/challenge",
@@ -404,8 +409,13 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/json/1/stock.quant", get(odoo_json1_stock_quant))
                 .route("/json/1/product.product", get(odoo_json1_products))
                 .route("/json/1/sale.order", get(odoo_json1_orders))
-                .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
-        ))
+                                .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public.merge(protected).with_state(state)
@@ -423,6 +433,7 @@ pub async fn run_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tls_enabled = tls_cert.is_some() && tls_key.is_some();
     let state = AppState::open(db_path, webhook_secret, fiscal_mode, tls_enabled)?;
+    crate::transports::dispatcher::spawn_background_workers(state.clone());
     let app = build_router(state);
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
 

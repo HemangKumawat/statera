@@ -15,6 +15,7 @@ import PosTse
 import ReconcileAndLocks
 import SecurityPqc
 import SubscriptionsAndRental
+import TransportsAndPayments
 import ValuationAndMrp
 
 /-!
@@ -386,6 +387,38 @@ def checkExtension (ns : String) (rawSql : Bool) : String :=
   | .rejectForbiddenCap => "reject_forbidden_cap"
   | .rejectDestructiveDrop => "reject_destructive_drop"
 
+def checkPayWebhook (sigValid seen : Bool) (gross fee : Nat) : String :=
+  let st : Statera.TransportsAndPayments.PaymentWebhookState := {
+    seenEventIds := if seen then ["evt_1"] else []
+    postedMoves := 0
+  }
+  let inp : Statera.TransportsAndPayments.PaymentWebhookInput := {
+    eventId := "evt_1"
+    signatureValid := sigValid
+    kind := .capture
+    grossMinor := gross
+    feeMinor := fee
+  }
+  match (Statera.TransportsAndPayments.applyPaymentWebhook st inp).2 with
+  | .posted => "posted"
+  | .duplicateNoop => "duplicate_noop"
+  | .rejectedSignature => "rejected_signature"
+  | .rejectedInvalidAmount => "rejected_invalid_amount"
+
+def checkOutboxDispatch (answered dnd : Bool) (attempts maxAttempts : Nat) : String :=
+  match Statera.TransportsAndPayments.decideOutboxDispatch answered dnd attempts maxAttempts with
+  | .dispatchNow => "dispatch_now"
+  | .cancelledAnswered => "cancelled_answered"
+  | .blockedDnd => "blocked_dnd"
+  | .deadLetter => "dead_letter"
+
+def checkDagStep (dnd answered : Bool) (steps maxSteps : Nat) : String :=
+  match Statera.TransportsAndPayments.decideDagStep dnd answered steps maxSteps with
+  | .executeNode => "execute_node"
+  | .haltedStepLimit => "halted_step_limit"
+  | .cancelledDnd => "cancelled_dnd"
+  | .cancelledAnswered => "cancelled_answered"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -437,6 +470,12 @@ def evalLine (line : String) : String :=
       checkPqcProfile (parseBool tls) (parseBool sig) (parseBool bak) (parseBool cve)
   | ["bridge", op] => checkBridge op
   | ["ext", ns, sql] => checkExtension ns (parseBool sql)
+  | ["pay_webhook", sv, sn, g, f] =>
+      checkPayWebhook (parseBool sv) (parseBool sn) (g.toNat?.getD 0) (f.toNat?.getD 0)
+  | ["outbox_dispatch", ans, dnd, att, mx] =>
+      checkOutboxDispatch (parseBool ans) (parseBool dnd) (att.toNat?.getD 0) (mx.toNat?.getD 0)
+  | ["dag_step", dnd, ans, stp, mx] =>
+      checkDagStep (parseBool dnd) (parseBool ans) (stp.toNat?.getD 0) (mx.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

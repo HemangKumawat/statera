@@ -12,7 +12,8 @@ use statera_pqc::{sha3_256_hex, sign_detached};
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::german::{
-    SepaCreditTransfer, parse_camt053_entries, render_datev_extf_csv, render_sepa_pain001_xml,
+    Camt053Entry, SepaCreditTransfer, parse_camt053_entries, render_datev_extf_csv,
+    render_sepa_pain001_xml,
 };
 use crate::slice8::{
     BankImportReport, BankTxRow, PasskeyRow, PolicyCheckResult, SepaBatchRequest, SepaBatchRow,
@@ -28,7 +29,18 @@ impl StateraDb {
         bank_account: &str,
         xml: &str,
     ) -> Result<BankImportReport, StoreError> {
-        let parsed = parse_camt053_entries(xml);
+        self.import_bank_entries(company_id, period_id, bank_account, parse_camt053_entries(xml))
+    }
+
+    /// Idempotent multi-rail bank statement entry importer (`CAMT.053`, `MT940`, `FinTS`, `EBICS`, `PSD2`)
+    /// with automatic invoice reference matching and balanced `SKR03` GL posting.
+    pub fn import_bank_entries(
+        &mut self,
+        company_id: CompanyId,
+        period_id: PeriodId,
+        bank_account: &str,
+        parsed: Vec<Camt053Entry>,
+    ) -> Result<BankImportReport, StoreError> {
         let acct = if bank_account.trim().is_empty() {
             "DE-MAIN-BANK"
         } else {

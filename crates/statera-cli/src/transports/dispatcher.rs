@@ -1,0 +1,390 @@
+//! Durable Tokio + `SQLite` Outbox Dispatcher (`Wave 1.1`):
+//! Sends queued jobs live over SMTP, `OpenWA` / `WhatsApp` Cloud API, BYO SMS, Meta CAPI,
+//! Google Ads Offline Conversions, GA4 Measurement Protocol, and HMAC-signed outbound webhooks,
+//! enforcing Lean-proved `retire_answered`, DND halt, bounded exponential backoff, and dead-lettering.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use statera_core::transports::OutboxDecision;
+use statera_pqc::{
+    build_tls13_pqc_client_config, compute_hmac_sha256_hex, ensure_aws_lc_crypto_provider,
+};
+use statera_store::pool::DbPool;
+use statera_store::transports::{OutboxJobRow, TransportConfigRow};
+
+use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail};
+use crate::web::AppState;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DispatchBatchReport {
+    pub inspected: u64,
+    pub sent: u64,
+    pub safe_outbox_skipped: u64,
+    pub cancelled_answered: u64,
+    pub blocked_dnd: u64,
+    pub retrying: u64,
+    pub dead_lettered: u64,
+    pub dead_letters: Vec<(u64, String)>,
+}
+
+/// Build an outbound `reqwest::Client` strictly enforcing `TLS 1.3` + `X25519MLKEM768` (`aws-lc-rs`).
+pub fn build_pqc_http_client() -> Result<reqwest::Client, String> {
+    ensure_aws_lc_crypto_provider();
+    let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+    reqwest::Client::builder()
+        .use_preconfigured_tls((*tls_cfg).clone())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("http client build failed: {e}"))
+}
+
+fn parse_host_port(endpoint: &str, default_port: u16) -> (String, u16) {
+    let trimmed = endpoint
+        .trim()
+        .trim_start_matches("smtp://")
+        .trim_start_matches("smtps://")
+        .trim_start_matches("imap://")
+        .trim_start_matches("imaps://");
+    if let Some((h, p)) = trimmed.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h.to_owned(), port);
+    }
+    (trimmed.to_owned(), default_port)
+}
+
+async fn send_live_channel(
+    client: &reqwest::Client,
+    cfg: &TransportConfigRow,
+    job: &OutboxJobRow,
+    webhook_secret: &str,
+) -> Result<String, String> {
+    let payload: Value =
+        serde_json::from_str(&job.payload_json).unwrap_or_else(|_| json!({ "raw": job.payload_json }));
+    let extra: Value = serde_json::from_str(&cfg.extra_json).unwrap_or_else(|_| json!({}));
+
+    match job.channel.as_str() {
+        "email" | "smtp" => {
+            let (host, port) = parse_host_port(&cfg.endpoint, 587);
+            let tls_mode = extra
+                .get("tls_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("starttls");
+            let from = if cfg.from_address.is_empty() {
+                "noreply@statera.local"
+            } else {
+                &cfg.from_address
+            };
+            let body = payload
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or(&job.payload_json);
+            let msg_id = format!("statera-job-{}@statera.local", job.id);
+            smtp_send_mail(&SmtpEnvelope {
+                host: &host,
+                port,
+                tls_mode,
+                username: &cfg.username,
+                password: &cfg.secret_ref,
+                from,
+                to: &job.destination,
+                subject: if job.subject.is_empty() {
+                    "Message from Statera"
+                } else {
+                    &job.subject
+                },
+                body,
+                message_id: &msg_id,
+            })
+            .await
+        }
+        "whatsapp" | "openwa" => {
+            let provider = extra
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("openwa");
+            let text = payload
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or(&job.payload_json);
+            let req = if provider.eq_ignore_ascii_case("cloud_api") {
+                client
+                    .post(&cfg.endpoint)
+                    .bearer_auth(&cfg.secret_ref)
+                    .json(&json!({
+                        "messaging_product": "whatsapp",
+                        "to": job.destination,
+                        "type": "text",
+                        "text": { "body": text }
+                    }))
+            } else {
+                let session = extra
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or("business");
+                let mut r = client.post(&cfg.endpoint).json(&json!({
+                    "session": session,
+                    "chatId": job.destination,
+                    "text": text
+                }));
+                if !cfg.secret_ref.is_empty() {
+                    r = r.header("X-Api-Key", &cfg.secret_ref);
+                }
+                r
+            };
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("WhatsApp HTTP failed: {e}"))?;
+            let status = resp.status();
+            let resp_body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("WhatsApp HTTP {status}: {resp_body}"));
+            }
+            Ok(format!("wa:{status}"))
+        }
+        "sms" => {
+            let text = payload
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or(&job.payload_json);
+            let mut req = client.post(&cfg.endpoint).json(&json!({
+                "from": cfg.from_address,
+                "to": job.destination,
+                "text": text
+            }));
+            if !cfg.username.is_empty() {
+                req = req.basic_auth(&cfg.username, Some(&cfg.secret_ref));
+            } else if !cfg.secret_ref.is_empty() {
+                req = req.bearer_auth(&cfg.secret_ref);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("BYO SMS HTTP failed: {e}"))?;
+            let status = resp.status();
+            let resp_body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("BYO SMS HTTP {status}: {resp_body}"));
+            }
+            Ok(format!("sms:{status}"))
+        }
+        "meta_capi" | "google_ads" | "ga4_mp" => {
+            let mut req = client.post(&cfg.endpoint).json(&payload);
+            if !cfg.secret_ref.is_empty() {
+                req = req.bearer_auth(&cfg.secret_ref);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("{} HTTP failed: {e}", job.channel))?;
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("{} HTTP {status}: {txt}", job.channel));
+            }
+            Ok(format!("{}:{status}", job.channel))
+        }
+        "webhook" => {
+            let target = if job.destination.starts_with("http://")
+                || job.destination.starts_with("https://")
+            {
+                job.destination.as_str()
+            } else {
+                cfg.endpoint.as_str()
+            };
+            let secret = if cfg.secret_ref.is_empty() {
+                webhook_secret
+            } else {
+                cfg.secret_ref.as_str()
+            };
+            let sig = compute_hmac_sha256_hex(secret.as_bytes(), job.payload_json.as_bytes());
+            let resp = client
+                .post(target)
+                .header("content-type", "application/json")
+                .header("x-statera-signature", sig)
+                .body(job.payload_json.clone())
+                .send()
+                .await
+                .map_err(|e| format!("webhook HTTP failed: {e}"))?;
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("webhook HTTP {status}: {txt}"));
+            }
+            Ok(format!("webhook:{status}"))
+        }
+        other => Err(format!("unsupported transport channel: {other}")),
+    }
+}
+
+/// Process all currently due `outbox_jobs` once (callable by background loop, CLI, HTTP, and tests).
+pub async fn dispatch_outbox_once(
+    pool: &Arc<DbPool>,
+    client: &reqwest::Client,
+    webhook_secret: &str,
+    base_backoff_secs: u64,
+) -> Result<DispatchBatchReport, String> {
+    let due = pool
+        .read(|db| db.list_due_outbox_jobs(50))
+        .map_err(|e| e.to_string())?;
+    let mut rep = DispatchBatchReport::default();
+
+    for job in due {
+        rep.inspected += 1;
+        let guard = pool
+            .read(|db| db.evaluate_outbox_job_guard(&job))
+            .map_err(|e| e.to_string())?;
+
+        match guard {
+            OutboxDecision::CancelledAnswered => {
+                let _ = pool.write(|db| {
+                    db.mark_outbox_status(
+                        job.id,
+                        "cancelled_answered",
+                        "",
+                        "retired: inbound reply received",
+                    )
+                });
+                rep.cancelled_answered += 1;
+                continue;
+            }
+            OutboxDecision::BlockedDnd => {
+                let _ = pool.write(|db| {
+                    db.mark_outbox_status(job.id, "blocked_dnd", "", "blocked by global DND")
+                });
+                rep.blocked_dnd += 1;
+                continue;
+            }
+            OutboxDecision::DeadLetter => {
+                let _ = pool.write(|db| {
+                    db.mark_outbox_status(
+                        job.id,
+                        "dead_letter",
+                        "",
+                        "max retry attempts exhausted",
+                    )
+                });
+                rep.dead_lettered += 1;
+                rep.dead_letters.push((job.id, job.channel.clone()));
+                continue;
+            }
+            OutboxDecision::DispatchNow => {}
+        }
+
+        let cfg_opt = pool
+            .read(|db| db.get_transport_config(job.company_id, &job.channel))
+            .map_err(|e| e.to_string())?;
+
+        let Some(cfg) = cfg_opt.filter(|c| c.active && c.mode == "live") else {
+            if job.channel == "webhook"
+                && (job.destination.starts_with("http://")
+                    || job.destination.starts_with("https://"))
+            {
+                let ad_hoc = TransportConfigRow {
+                    id: 0,
+                    company_id: job.company_id,
+                    channel: "webhook".to_owned(),
+                    mode: "live".to_owned(),
+                    endpoint: job.destination.clone(),
+                    username: String::new(),
+                    secret_ref: webhook_secret.to_owned(),
+                    from_address: String::new(),
+                    extra_json: "{}".to_owned(),
+                    active: true,
+                    updated_at: String::new(),
+                };
+                match send_live_channel(client, &ad_hoc, &job, webhook_secret).await {
+                    Ok(ext_id) => {
+                        let _ = pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""));
+                        rep.sent += 1;
+                    }
+                    Err(err_msg) => {
+                        let st = pool
+                            .write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs))
+                            .unwrap_or_else(|_| "retrying".to_owned());
+                        if st == "dead_letter" {
+                            rep.dead_lettered += 1;
+                            rep.dead_letters.push((job.id, err_msg));
+                        } else {
+                            rep.retrying += 1;
+                        }
+                    }
+                }
+            } else {
+                rep.safe_outbox_skipped += 1;
+            }
+            continue;
+        };
+
+        match send_live_channel(client, &cfg, &job, webhook_secret).await {
+            Ok(ext_id) => {
+                let _ = pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""));
+                rep.sent += 1;
+            }
+            Err(err_msg) => {
+                let st = pool
+                    .write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs))
+                    .unwrap_or_else(|_| "retrying".to_owned());
+                if st == "dead_letter" {
+                    rep.dead_lettered += 1;
+                    rep.dead_letters.push((job.id, err_msg));
+                } else {
+                    rep.retrying += 1;
+                }
+            }
+        }
+    }
+    Ok(rep)
+}
+
+/// Spawn the background Tokio outbox + workflow-timer worker inside `statera serve`.
+pub fn spawn_background_workers(state: AppState) {
+    tokio::spawn(async move {
+        let Ok(client) = build_pqc_http_client() else {
+            state.emit("transports", "CRITICAL: failed to initialize PQC HTTP client");
+            return;
+        };
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            match state
+                .pool
+                .write(|db| db.process_due_workflow_timers(50, None))
+            {
+                Ok(n) if n > 0 => {
+                    state.emit("workflows", &format!("resumed {n} delayed DAG workflow timers"));
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    state.emit("workflows", &format!("workflow timer error: {err}"));
+                }
+            }
+            match dispatch_outbox_once(&state.pool, &client, &state.webhook_secret, 15).await {
+                Ok(rep) => {
+                    for (job_id, reason) in &rep.dead_letters {
+                        state.emit(
+                            "transports",
+                            &format!("DEAD LETTER outbox job #{job_id}: {reason}"),
+                        );
+                    }
+                    if rep.sent > 0 || rep.dead_lettered > 0 {
+                        state.emit(
+                            "transports",
+                            &format!(
+                                "outbox dispatched sent={} dead_letter={} retired={}",
+                                rep.sent, rep.dead_lettered, rep.cancelled_answered
+                            ),
+                        );
+                    }
+                }
+                Err(err) => {
+                    state.emit("transports", &format!("outbox worker error: {err}"));
+                }
+            }
+        }
+    });
+}
