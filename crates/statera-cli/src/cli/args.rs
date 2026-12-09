@@ -219,6 +219,23 @@ pub enum Commands {
     Door,
     /// Seed a zero-PII multi-entity demo workspace
     SeedDemo,
+    /// Lossless scoped migration commands (`statera migrate odoo --scope core-books`)
+    Migrate {
+        #[command(subcommand)]
+        action: MigrateAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MigrateAction {
+    Odoo {
+        #[arg(long, default_value = "core-books")]
+        scope: String,
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        filestore: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

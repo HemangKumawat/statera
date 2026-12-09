@@ -21,7 +21,7 @@ use statera_store::db::StateraDb;
 use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice9::FiscalMode;
 
-use crate::cli::args::{Cli, Commands, PolicyCliAction, PonsAction};
+use crate::cli::args::{Cli, Commands, MigrateAction, PolicyCliAction, PonsAction};
 use crate::{door, mcp, web};
 
 fn normalized_parent(path: &Path) -> PathBuf {
@@ -355,6 +355,34 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let summary = db.seed_hospitality_demo(&vault_dir)?;
             println!("{summary}");
         }
+        Commands::Migrate { action } => match action {
+            MigrateAction::Odoo {
+                scope,
+                bundle,
+                filestore,
+            } => {
+                if scope != "core-books" {
+                    return Err(format!("unsupported scope '{scope}' (Phase 2 supports --scope core-books)").into());
+                }
+                let raw = fs::read_to_string(&bundle)?;
+                let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle =
+                    serde_json::from_str(&raw)?;
+                let mut db = StateraDb::open(&cli.db)?;
+                let vault_dir = cli
+                    .db
+                    .parent()
+                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                    .join("vault");
+                let report =
+                    db.migrate_odoo_core_books(&parsed, filestore.as_deref(), Some(&vault_dir))?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report.filestore_sha256_mismatches.is_empty()
+                    || report.trial_balance_diff_minor != 0
+                {
+                    return Err("Odoo migration parity check failed".into());
+                }
+            }
+        },
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

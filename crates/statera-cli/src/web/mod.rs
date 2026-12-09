@@ -343,9 +343,10 @@ async fn odoo_json1_stock_quant(
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::transports::attach_transport_public_routes(
-        crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
-        Router::new()
+    let public = crate::ops_api::attach_ops_public_routes(
+        crate::transports::attach_transport_public_routes(
+            crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
+                Router::new()
             .route("/", get(crate::v2_api::serve_spa_index))
             .route("/up", get(health_up))
             .route("/web/version", get(crate::json2::web_version))
@@ -367,15 +368,18 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v3/auth/login", post(api_auth_login))
             .route("/api/v3/auth/logout", post(api_auth_logout))
             .route("/api/v3/auth/me", get(api_auth_me)),
-    )));
+        ))),
+    );
 
-    let protected = crate::banking_live::attach_banking_protected_routes(
-        crate::tse_live::attach_tse_protected_routes(
-            crate::fiscal_api::attach_fiscal_protected_routes(
-                crate::transports::attach_transport_protected_routes(
-                    crate::v3_api::attach_v3_protected_routes(
-                        crate::v2_api::attach_v2_protected_routes(
-                            Router::new()
+    let protected = crate::compliance_api::attach_compliance_protected_routes(
+        crate::ops_api::attach_ops_protected_routes(
+            crate::banking_live::attach_banking_protected_routes(
+                crate::tse_live::attach_tse_protected_routes(
+                    crate::fiscal_api::attach_fiscal_protected_routes(
+                        crate::transports::attach_transport_protected_routes(
+                            crate::v3_api::attach_v3_protected_routes(
+                                crate::v2_api::attach_v2_protected_routes(
+                                    Router::new()
                 .route("/api/v3/auth/switch-company", post(api_auth_switch_company))
                 .route(
                     "/api/v3/auth/webauthn/challenge",
@@ -409,7 +413,9 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/json/1/stock.quant", get(odoo_json1_stock_quant))
                 .route("/json/1/product.product", get(odoo_json1_products))
                 .route("/json/1/sale.order", get(odoo_json1_orders))
-                                .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+                                        .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+                                ),
+                            ),
                         ),
                     ),
                 ),

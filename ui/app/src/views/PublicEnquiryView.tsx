@@ -75,7 +75,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
       fields = [];
     }
     return (
-      <div style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
+      <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
         <div className="card">
           <div className="card-head" style={{ background: 'var(--surface-2)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -128,12 +128,12 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
             )}
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div style={{ maxWidth: 660, margin: '36px auto', padding: '0 16px 48px' }}>
+    <main style={{ maxWidth: 660, margin: '36px auto', padding: '0 16px 48px' }}>
       <div className="card">
         <div className="card-head" style={{ background: 'var(--surface-2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -231,6 +231,6 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

@@ -4,9 +4,13 @@
 
 pub mod auth;
 pub mod banking_rails;
+pub mod bridges;
+pub mod compliance;
 pub mod dag;
 pub mod db;
 pub mod german;
+pub mod migrate_odoo;
+pub mod ops;
 pub mod pons;
 pub mod pool;
 mod schema;

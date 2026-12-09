@@ -12,11 +12,8 @@ import {
   LogOut,
   Megaphone,
   Menu,
-  Moon,
   Package,
-  Search,
   ShieldCheck,
-  Sun,
   Users,
   UtensilsCrossed,
   X,
@@ -30,8 +27,11 @@ import {
   subscribeLiveStream,
   switchActiveCompany,
 } from './api';
+import { type LocaleCode, isLocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
+import { InkOverlay } from './components/InkOverlay';
 import { LoginGate } from './components/LoginGate';
+import { TopBarControls } from './components/TopBarControls';
 import { OverviewView } from './views/OverviewView';
 import { InboxView } from './views/InboxView';
 import { PipelineView } from './views/PipelineView';
@@ -64,20 +64,23 @@ const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '152 Lean 4 proofs · Argon2id + WebAuthn · Safe Outbox · Legal Entities' },
+  trust: { title: 'Trust, Proofs & API', subtitle: '164 Lean 4 proofs · Argon2id + WebAuthn · Safe Outbox · Legal Entities' },
 };
 
-function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute } {
+function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute; locale: LocaleCode } {
   const qs = new URLSearchParams(window.location.search);
-  const t = qs.get('theme');
+  const th = qs.get('theme');
   const m = qs.get('mode');
   const r = qs.get('view') as AppRoute | null;
+  const l = qs.get('lang');
   const savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
   const savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'pro';
+  const savedLocale = localStorage.getItem('statera_locale');
   return {
-    theme: t === 'obsidian' || t === 'chalk' ? t : savedTheme,
+    theme: th === 'obsidian' || th === 'chalk' ? th : savedTheme,
     mode: m === 'simple' || m === 'pro' ? m : savedMode,
     route: r && r in ROUTE_TITLES ? r : 'overview',
+    locale: isLocaleCode(l) ? l : isLocaleCode(savedLocale) ? savedLocale : 'en',
   };
 }
 
@@ -102,6 +105,8 @@ function WorkspaceApp() {
   const [theme, setTheme] = useState<ThemeMode>(init.theme);
   const [uxMode, setUxMode] = useState<UxMode>(init.mode);
   const [route, setRoute] = useState<AppRoute>(init.route);
+  const [locale, setLocale] = useState<LocaleCode>(init.locale);
+  const [inkOpen, setInkOpen] = useState(false);
   const [selectedVenue, setSelectedVenue] = useState<string>('ALL');
   const [authChecked, setAuthChecked] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -117,6 +122,12 @@ function WorkspaceApp() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('statera_theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.documentElement.dir = localeDir(locale);
+    localStorage.setItem('statera_locale', locale);
+  }, [locale]);
 
   useEffect(() => {
     localStorage.setItem('statera_mode', uxMode);
@@ -394,7 +405,7 @@ function WorkspaceApp() {
           </div>
           <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
             <ShieldCheck size={15} />
-            <span>{data?.lean_theorems ?? 152} Lean Proofs · ML-DSA-65</span>
+            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 164 })}</span>
           </button>
         </div>
       </aside>
@@ -405,32 +416,24 @@ function WorkspaceApp() {
             <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
               <Menu size={17} />
             </button>
-            <h1 className="topbar-title">{meta.title}</h1>
+            <h1 className="topbar-title">{t(locale, `nav.${route}`)}</h1>
             <span className="topbar-sub">{meta.subtitle}</span>
           </div>
 
-          <div className="topbar-right">
-            <button className="cmd-trigger" onClick={() => setCmdOpen(true)}>
-              <Search size={14} />
-              <span>Search</span>
-              <kbd>⌘K</kbd>
-            </button>
-            <div className="seg-toggle" title="Switch Owner Simple vs Full Pro Mode">
-              <button className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`} onClick={() => setUxMode('simple')}>Owner</button>
-              <button className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`} onClick={() => setUxMode('pro')}>Full Pro</button>
-            </div>
-            <button
-              className="btn btn-icon"
-              onClick={() => setTheme((t) => (t === 'chalk' ? 'obsidian' : 'chalk'))}
-              title={`Switch to ${theme === 'chalk' ? 'Obsidian' : 'Chalk'}`}
-              aria-label="Toggle theme"
-            >
-              {theme === 'chalk' ? <Moon size={16} /> : <Sun size={16} />}
-            </button>
-          </div>
+          <TopBarControls
+            locale={locale}
+            onLocaleChange={setLocale}
+            uxMode={uxMode}
+            onUxModeChange={setUxMode}
+            theme={theme}
+            onToggleTheme={() => setTheme((prev) => (prev === 'chalk' ? 'obsidian' : 'chalk'))}
+            inkOpen={inkOpen}
+            onToggleInk={() => setInkOpen((prev) => !prev)}
+            onOpenCommand={() => setCmdOpen(true)}
+          />
         </header>
 
-        <main className="workspace">
+        <main className="workspace" data-ink-fold={`workspace:${route}:${selectedVenue}`}>
           {error && (
             <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>
               <strong>Connection error:</strong> {error}
@@ -476,6 +479,13 @@ function WorkspaceApp() {
       {data && (
         <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} onNavigate={navigate} onSelectRecord={handleSelectRecord} />
       )}
+      <InkOverlay
+        scopeKey={`workspace:${route}:${selectedVenue}`}
+        open={inkOpen}
+        locale={locale}
+        onClose={() => setInkOpen(false)}
+        onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
+      />
       {toast && (
         <div className={`toast ${toast.isError ? 'error' : ''}`} role="status">
           <span>{toast.msg}</span>

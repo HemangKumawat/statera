@@ -60,7 +60,7 @@ export function PublicBookView() {
   };
 
   return (
-    <div style={{ maxWidth: 820, margin: '36px auto', padding: '0 16px 48px' }}>
+    <main style={{ maxWidth: 820, margin: '36px auto', padding: '0 16px 48px' }}>
       <div className="card">
         <div className="card-head" style={{ background: 'var(--surface-2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -166,6 +166,6 @@ export function PublicBookView() {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

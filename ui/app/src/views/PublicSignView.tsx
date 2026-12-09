@@ -104,28 +104,28 @@ export function PublicSignView({ token }: Props) {
 
   if (error) {
     return (
-      <div style={{ maxWidth: 640, margin: '48px auto', padding: 20 }}>
+      <main style={{ maxWidth: 640, margin: '48px auto', padding: 20 }}>
         <div className="card card-pad">
-          <h2>Signing link unavailable</h2>
+          <h1>Signing link unavailable</h1>
           <p style={{ color: 'var(--ink-muted)' }}>{error}</p>
         </div>
-      </div>
+      </main>
     );
   }
 
   if (!req || !tmpl) {
     return (
-      <div style={{ maxWidth: 720, margin: '48px auto', padding: 20 }}>
+      <main style={{ maxWidth: 720, margin: '48px auto', padding: 20 }}>
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="skeleton" style={{ height: 28, width: '60%' }} />
           <div className="skeleton" style={{ height: 180, width: '100%' }} />
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div style={{ maxWidth: 760, margin: '32px auto', padding: '0 16px 48px' }}>
+    <main style={{ maxWidth: 760, margin: '32px auto', padding: '0 16px 48px' }}>
       <div className="card" style={{ overflow: 'hidden' }}>
         <div className="card-head" style={{ background: 'var(--surface-2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -244,6 +244,6 @@ export function PublicSignView({ token }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

@@ -2,10 +2,12 @@
 
 pub mod banking_live;
 pub mod cli;
+pub mod compliance_api;
 pub mod door;
 pub mod fiscal_api;
 pub mod json2;
 pub mod mcp;
+pub mod ops_api;
 pub mod s7_web;
 pub mod s8_web;
 pub mod transports;
