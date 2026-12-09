@@ -1,0 +1,19 @@
+id = "property-estate"
+name = "Multi-Entity Property, Leases & Holding Portfolio"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04"]
+vat_regimes = ["soll_accrual", "ist_cash_basis"]
+banking_rails = ["fints_3_0", "ebics_3_0", "psd2", "camt_053"]
+tse_adapters = ["non_fiscal"]
+enabled_modules = [
+  "multi_entity_hgb_290_311",
+  "property_lease_register_isolation",
+  "contract_register_agb_trap_guard",
+  "arap_prap_deferrals_and_afa",
+  "three_level_dunning_and_sepa_pain008",
+  "budgets_and_multi_step_approvals",
+  "gobd_beg_iv_retention_vault"
+]
+capabilities = ["read_model_scoped", "write_custom_field"]

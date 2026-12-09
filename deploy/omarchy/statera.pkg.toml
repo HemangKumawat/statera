@@ -1,0 +1,27 @@
+# Omarchy Server BBS Door & Native Package Manifest (`omarchy-server-menu`).
+id = "statera"
+name = "Statera ERP & Growth CRM"
+version = "0.3.0"
+license = "MIT OR Apache-2.0"
+binary = "/usr/local/bin/statera"
+door_command = "statera door"
+mcp_command = "statera mcp"
+health_url = "http://127.0.0.1:8080/up"
+desktop_cockpit = "statera-ui"
+theme_file = "~/.config/omarchy/current/theme/colors.toml"
+starter_cartridges = [
+  "hospitality-de",
+  "agency-crm",
+  "retail-pos",
+  "services-trades",
+  "manufacturing-mrp",
+  "property-estate",
+]
+
+[security]
+unsafe_code = false
+tls_kem = "X25519MLKEM768"
+audit_sig = "ML-DSA-65"
+backup_cipher = "age1pq1"
+lean_modules = 30
+lean_theorems = 210

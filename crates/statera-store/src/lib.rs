@@ -6,6 +6,7 @@ pub mod auth;
 pub mod banking_rails;
 pub mod bridges;
 pub mod compliance;
+pub mod cutover;
 pub mod dag;
 pub mod db;
 pub mod edge_hr;

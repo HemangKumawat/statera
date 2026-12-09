@@ -1,0 +1,21 @@
+id = "manufacturing-mrp"
+name = "Discrete Manufacturing, WMS & Supply Chain MRP"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04", "IFRS_GENERIC"]
+vat_regimes = ["soll_accrual"]
+banking_rails = ["ebics_3_0", "fints_3_0", "psd2", "camt_053", "mt940"]
+tse_adapters = ["non_fiscal"]
+enabled_modules = [
+  "multi_warehouse_bin_wms",
+  "avco_fifo_standard_landed_costs",
+  "lots_serials_fefo_gs1_128",
+  "three_way_match_purchasing",
+  "bom_routing_work_orders_byproducts",
+  "subcontracting_and_quality_checks",
+  "preventive_equipment_maintenance",
+  "peppol_bis3_eu_oss_intrastat",
+  "fleet_and_repairs_cartridges"
+]
+capabilities = ["read_model_scoped", "write_custom_field"]

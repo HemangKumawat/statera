@@ -1,0 +1,19 @@
+id = "retail-pos"
+name = "Multi-Store Retail & Offline-First Edge POS"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04", "IFRS_GENERIC"]
+vat_regimes = ["soll_accrual"]
+banking_rails = ["fints_3_0", "ebics_3_0", "psd2", "camt_053"]
+tse_adapters = ["swissbit_usb_local", "fiskaly_cloud_v2", "non_fiscal"]
+enabled_modules = [
+  "edge_pos_offline_delta_sync",
+  "escpos_star_zvt_peripherals",
+  "gift_vouchers_skr03_1718",
+  "promotions_coupons_pricelists",
+  "gs1_128_barcode_lots_fefo",
+  "avco_fifo_valuation",
+  "dsfinvk_kassennachschau_pack"
+]
+capabilities = ["read_model_scoped", "write_custom_field"]

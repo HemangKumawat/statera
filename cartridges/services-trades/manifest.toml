@@ -1,0 +1,21 @@
+id = "services-trades"
+name = "Field Services, Trades & B2B Consulting"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04", "IFRS_GENERIC"]
+vat_regimes = ["ist_cash_basis", "soll_accrual"]
+banking_rails = ["fints_3_0", "ebics_3_0", "psd2", "camt_053"]
+tse_adapters = ["non_fiscal"]
+enabled_modules = [
+  "field_service_planning_worksheets",
+  "timesheet_to_invoice",
+  "subscriptions_service_proration",
+  "helpdesk_sla_tickets",
+  "xrechnung_zugferd_peppol_bis3",
+  "pades_eidas_esign",
+  "projects_decision_cards_sops",
+  "expense_claims_reimbursement",
+  "fleet_and_repairs_cartridges"
+]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

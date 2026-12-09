@@ -21,7 +21,9 @@ use statera_store::db::StateraDb;
 use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice9::FiscalMode;
 
-use crate::cli::args::{Cli, Commands, MigrateAction, PolicyCliAction, PonsAction};
+use crate::cli::args::{
+    CartridgesAction, Cli, Commands, MigrateAction, PolicyCliAction, PonsAction,
+};
 use crate::{door, mcp, web};
 
 fn normalized_parent(path: &Path) -> PathBuf {
@@ -396,6 +398,36 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "unsupported scope '{scope}' (supported: core-books, valuation)"
                     )
                     .into());
+                }
+            }
+        },
+        Commands::DiffOdoo {
+            all_entities: _,
+            expected,
+        } => {
+            let raw = fs::read_to_string(&expected)?;
+            let snaps: Vec<statera_store::cutover::ExpectedEntitySnapshot> =
+                serde_json::from_str(&raw)?;
+            let db = StateraDb::open(&cli.db)?;
+            let report = db.diff_odoo_all_entities(&snaps)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.all_passed {
+                return Err("statera diff-odoo detected non-zero variance".into());
+            }
+        }
+        Commands::Cartridges { action } => match action {
+            CartridgesAction::Verify { dir } => {
+                let rep = statera_store::cutover::verify_signed_cartridges_dir(&dir)?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                if !rep.all_valid {
+                    return Err("cartridge ML-DSA-65 verification failed".into());
+                }
+            }
+            CartridgesAction::SignPublic { dir } => {
+                let rep = statera_store::cutover::sign_cartridges_dir_public_only(&dir)?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                if !rep.all_valid {
+                    return Err("cartridge signing verification failed".into());
                 }
             }
         },

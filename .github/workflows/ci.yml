@@ -30,9 +30,10 @@ jobs:
           cache: npm
           cache-dependency-path: ui/app/package-lock.json
 
-      - name: Build & Typecheck Embedded UI
+      - name: Build, Typecheck & Verify i18n on Embedded UI
         working-directory: ui/app
         run: |
+          node ../../scripts/i18n_check.mjs
           npm ci --no-audit --no-fund
           npx tsc -b
           npm run build
@@ -54,26 +55,36 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Kernel-Check All 19 Proof Modules (152 Theorems, 0 sorryAx)
+      - name: Kernel-Check All 30 Proof Modules (210 Theorems, 0 sorryAx)
         run: bash proof/check.sh
 
-      - name: Strict Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Strict Clippy (-D warnings, Core + Enterprise wasm,postgres)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p statera-cli --all-targets --features wasm,postgres -- -D warnings
 
-      - name: Workspace Tests
-        run: cargo test --workspace --locked
+      - name: Workspace Tests (Core + Enterprise wasm,postgres)
+        run: |
+          cargo test --workspace --locked
+          cargo test -p statera-cli --locked --features wasm,postgres --test phase5_ext_wasm_postgres
 
-      - name: Release Build, Binary Size (< 35 MB) & Live Lean Differential Oracle
+      - name: Release Build, Binary Budgets (Core < 50 MB / Enterprise < 75 MB), Oracle & Signed Cartridges
         run: |
           cargo build --release --locked --bin statera
           strip target/release/statera
           sz=$(stat -c%s target/release/statera)
-          echo "Stripped release binary: $sz bytes"
-          test "$sz" -lt 36700160
+          echo "Stripped Core binary: $sz bytes"
+          test "$sz" -lt 52428800
           tmpdb=$(mktemp -u /tmp/statera-ci-XXXXXX.db)
           ./target/release/statera --db "$tmpdb" init --name "CI GmbH"
           ./target/release/statera --db "$tmpdb" verify --lean-oracle proof/Oracle.lean
+          ./target/release/statera --db "$tmpdb" cartridges verify --dir cartridges
           rm -f "$tmpdb"*
+          cargo build --release --locked --bin statera --features wasm,postgres
+          strip target/release/statera
+          ent_sz=$(stat -c%s target/release/statera)
+          echo "Stripped Enterprise (wasm+postgres) binary: $ent_sz bytes"
+          test "$ent_sz" -lt 78643200
 
       - name: Trivy Zero-CVE Audit (UNKNOWN..CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0

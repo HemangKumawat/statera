@@ -224,6 +224,32 @@ pub enum Commands {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// Parallel-period multi-entity diff against Odoo (`statera diff-odoo --all-entities --expected ...`)
+    DiffOdoo {
+        #[arg(long, default_value_t = true)]
+        all_entities: bool,
+        #[arg(long)]
+        expected: PathBuf,
+    },
+    /// Sign or verify `ML-DSA-65` Ring-2 starter cartridges (`statera cartridges verify --dir cartridges`)
+    Cartridges {
+        #[command(subcommand)]
+        action: CartridgesAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CartridgesAction {
+    /// Verify `ML-DSA-65` signatures of all starter cartridges in `--dir`
+    Verify {
+        #[arg(long, default_value = "cartridges")]
+        dir: PathBuf,
+    },
+    /// Sign all starter cartridges in `--dir` with a fresh ephemeral `ML-DSA-65` key (writes pubkey only)
+    SignPublic {
+        #[arg(long, default_value = "cartridges")]
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -1,0 +1,22 @@
+id = "agency-crm"
+name = "Multi-Tenant Growth CRM & Marketing Agency"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04", "IFRS_GENERIC"]
+vat_regimes = ["soll_accrual", "ist_cash_basis"]
+banking_rails = ["fints_3_0", "ebics_3_0", "psd2", "camt_053"]
+tse_adapters = ["non_fiscal"]
+enabled_modules = [
+  "agency_multi_tenant_snapshots",
+  "workflows_58_triggers_77_actions",
+  "smart_lists_domain_ast",
+  "sipgate_twilio_missed_call_textback",
+  "caldav_round_robin_calendars",
+  "livechat_widget_under_4kb",
+  "surveys_ab_funnels_order_bumps",
+  "ai_employee_fts5_kb",
+  "capi_google_offline_posted_roas",
+  "affiliate_manager"
+]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

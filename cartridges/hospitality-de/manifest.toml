@@ -1,0 +1,22 @@
+id = "hospitality-de"
+name = "German Multi-Venue Hospitality & Banquet"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+chart_of_accounts = ["SKR03", "SKR04"]
+vat_regimes = ["soll_accrual", "ist_cash_basis"]
+banking_rails = ["fints_3_0", "ebics_3_0", "psd2", "camt_053", "mt940"]
+tse_adapters = ["fiskaly_cloud_v2", "swissbit_usb_local"]
+enabled_modules = [
+  "multi_entity_hgb_290_311",
+  "banquet_shared_space_guard",
+  "edge_pos_kassensichv",
+  "kitchen_recipe_wareneinsatz",
+  "haccp_quality_checks",
+  "venue_cms_lmiv_lmidv_ddg",
+  "digital_signage_screens",
+  "event_ticketing_zero_fee",
+  "staff_kiosk_arbzg_minijob_lodas",
+  "gobd_document_vault"
+]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]
