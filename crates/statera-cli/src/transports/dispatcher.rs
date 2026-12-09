@@ -3,6 +3,7 @@
 //! Google Ads Offline Conversions, GA4 Measurement Protocol, and HMAC-signed outbound webhooks,
 //! enforcing Lean-proved `retire_answered`, DND halt, bounded exponential backoff, and dead-lettering.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,10 +13,12 @@ use statera_core::transports::OutboxDecision;
 use statera_pqc::{
     build_tls13_pqc_client_config, compute_hmac_sha256_hex, ensure_aws_lc_crypto_provider,
 };
+use statera_store::connectors_store::read_connector_secret_0600;
 use statera_store::pool::DbPool;
 use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
 use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail};
+use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,11 +225,65 @@ async fn send_live_channel(
 }
 
 /// Process all currently due `outbox_jobs` once (callable by background loop, CLI, HTTP, and tests).
+/// Fallback bridge: if no explicit live `transport_configs` row exists, resolve an installed
+/// `ServiceConnector` (`msg-smtp-imap` / `openwa-whatsapp`) + its `0600` external vault secret.
+fn resolve_vault_transport_fallback(
+    pool: &DbPool,
+    vault_dir: &Path,
+    company_id: u64,
+    channel: &str,
+) -> Option<TransportConfigRow> {
+    let slug = match channel {
+        "email" | "smtp" => "msg-smtp-imap",
+        "whatsapp" | "openwa" => "openwa-whatsapp",
+        _ => return None,
+    };
+    let secret = read_connector_secret_0600(vault_dir, company_id, slug)?;
+    let svcs = pool
+        .read(|db| db.list_service_connectors_status(company_id))
+        .ok()?;
+    let svc = svcs.into_iter().find(|s| s.installed && s.manifest.slug == slug)?;
+    let cfg: Value = serde_json::from_str(&svc.config_public_json).unwrap_or_default();
+    let endpoint = cfg["target"]
+        .as_str()
+        .or_else(|| cfg["endpoint_url"].as_str())
+        .or_else(|| cfg["smtp_host"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&svc.manifest.endpoint_url)
+        .to_owned();
+    if endpoint.is_empty() {
+        return None;
+    }
+    Some(TransportConfigRow {
+        id: 0,
+        company_id,
+        channel: channel.to_owned(),
+        mode: "live".to_owned(),
+        endpoint,
+        username: cfg["username"].as_str().unwrap_or_default().to_owned(),
+        secret_ref: secret,
+        from_address: cfg["from_address"].as_str().unwrap_or_default().to_owned(),
+        extra_json: svc.config_public_json,
+        active: true,
+        updated_at: svc.updated_at,
+    })
+}
+
 pub async fn dispatch_outbox_once(
     pool: &Arc<DbPool>,
     client: &reqwest::Client,
     webhook_secret: &str,
     base_backoff_secs: u64,
+) -> Result<DispatchBatchReport, String> {
+    dispatch_outbox_with_vault(pool, client, webhook_secret, base_backoff_secs, None).await
+}
+
+pub async fn dispatch_outbox_with_vault(
+    pool: &Arc<DbPool>,
+    client: &reqwest::Client,
+    webhook_secret: &str,
+    base_backoff_secs: u64,
+    vault_dir: Option<&Path>,
 ) -> Result<DispatchBatchReport, String> {
     let due = pool
         .read(|db| db.list_due_outbox_jobs(50))
@@ -277,9 +334,15 @@ pub async fn dispatch_outbox_once(
 
         let cfg_opt = pool
             .read(|db| db.get_transport_config(job.company_id, &job.channel))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .filter(|c| c.active && c.mode == "live")
+            .or_else(|| {
+                vault_dir.and_then(|vd| {
+                    resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)
+                })
+            });
 
-        let Some(cfg) = cfg_opt.filter(|c| c.active && c.mode == "live") else {
+        let Some(cfg) = cfg_opt else {
             if job.channel == "webhook"
                 && (job.destination.starts_with("http://")
                     || job.destination.starts_with("https://"))
@@ -363,7 +426,16 @@ pub fn spawn_background_workers(state: AppState) {
                     state.emit("workflows", &format!("workflow timer error: {err}"));
                 }
             }
-            match dispatch_outbox_once(&state.pool, &client, &state.webhook_secret, 15).await {
+            let vault_dir = vault_dir_for_db(&state.db_path);
+            match dispatch_outbox_with_vault(
+                &state.pool,
+                &client,
+                &state.webhook_secret,
+                15,
+                Some(&vault_dir),
+            )
+            .await
+            {
                 Ok(rep) => {
                     for (job_id, reason) in &rep.dead_letters {
                         state.emit(

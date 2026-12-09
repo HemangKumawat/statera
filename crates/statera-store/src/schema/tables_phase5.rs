@@ -162,4 +162,19 @@ CREATE TABLE IF NOT EXISTS agent_notes (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS tenant_learned_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    rule_kind TEXT NOT NULL,
+    match_pattern TEXT NOT NULL,
+    target_value TEXT NOT NULL,
+    niche_note TEXT NOT NULL DEFAULT '',
+    assurance_band TEXT NOT NULL DEFAULT 'auto',
+    times_applied INTEGER NOT NULL DEFAULT 0,
+    quarantined INTEGER NOT NULL DEFAULT 0,
+    quarantine_reason TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL
+);
 ";

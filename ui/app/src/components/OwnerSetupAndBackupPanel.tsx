@@ -233,6 +233,72 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
           </a>
         </div>
       </div>
+
+      {/* 3. Mini-Note 06: Reversible Tenant-Scoped Learned Rules (ML-DSA-65 Sealed) */}
+      <div className="card card-pad">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Sparkles size={16} style={{ color: 'var(--brand)' }} />
+            <h3 className="card-title">Learned Business Ontology Rules (Mini-Note 06 · Reversible)</h3>
+          </div>
+          <span className="badge badge-info">
+            {(data.learned_rules ?? []).filter((r) => !r.quarantined).length} Active · ML-DSA-65 Audited
+          </span>
+        </div>
+        {(data.learned_rules ?? []).length === 0 ? (
+          <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+            No tenant rules promoted yet. Click <strong>Approve &amp; Learn Rule</strong> on any Reactive Assurance card on Overview to teach Statera your recurring vendors &amp; niches automatically.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {(data.learned_rules ?? []).map((r) => (
+              <div
+                key={r.id}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                  opacity: r.quarantined ? 0.6 : 1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span className={`badge ${r.quarantined ? 'badge-neutral' : 'badge-ok'}`} style={{ fontSize: 10.5 }}>
+                      {r.quarantined ? 'QUARANTINED' : r.assurance_band.toUpperCase()}
+                    </span>
+                    <strong style={{ fontSize: 12.5 }}>&ldquo;{r.match_pattern}&rdquo;</strong>
+                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>→ {r.target_value}</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                    {r.quarantined ? `Quarantined: ${r.quarantine_reason}` : r.niche_note || r.rule_kind}
+                  </div>
+                </div>
+                {!r.quarantined && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      await postJson(`/api/v3/ontology/rules/${r.id}/quarantine`, {
+                        reason: 'Quarantined via Setup & Backups UI',
+                      });
+                      onNotify(`Quarantined rule #${r.id} (ML-DSA-65 audited)`);
+                      await onRefresh();
+                    }}
+                  >
+                    Quarantine
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

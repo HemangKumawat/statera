@@ -262,9 +262,10 @@ pub async fn api_v3_ai_assist(
         let svcs = db.list_service_connectors_status(cid)?;
         let pulse = db.compute_ops_live_pulse(cid)?;
         let kb = db.search_ai_kb(cid, &b.prompt, 3).unwrap_or_default();
-        Ok((svcs, pulse, kb))
+        let rules = db.match_active_learned_rules(cid, &b.prompt).unwrap_or_default();
+        Ok((svcs, pulse, kb, rules))
     });
-    let Ok((svcs, pulse, kb)) = ctx_data else {
+    let Ok((svcs, pulse, kb, rules)) = ctx_data else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
     };
     let active = b
@@ -274,7 +275,11 @@ pub async fn api_v3_ai_assist(
         .or_else(|| svcs.iter().find(|r| r.installed && r.is_active_default && r.manifest.category.starts_with("ai_")))
         .or_else(|| svcs.iter().find(|r| r.installed && r.manifest.category.starts_with("ai_")));
 
-    let kb_pairs: Vec<(String, String)> = kb.into_iter().map(|h| (h.title, h.snippet)).collect();
+    let mut kb_pairs: Vec<(String, String)> = rules
+        .into_iter()
+        .map(|r| (format!("Learned Rule ({})", r.rule_kind), format!("{} -> {}", r.match_pattern, r.target_value)))
+        .collect();
+    kb_pairs.extend(kb.into_iter().map(|h| (h.title, h.snippet)));
     let vault_dir = vault_dir_for_db(&st.db_path);
     let out = run_byo_ai_draft(&vault_dir, cid, active, &b.task, &b.prompt, &pulse, &kb_pairs).await;
     (
@@ -370,6 +375,86 @@ pub async fn api_v3_resolve_agent_note(
         .write(|db| db.resolve_agent_note(session.active_company_id, id, &b.resolved_commit))
     {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "resolved_id": id }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_list_learned_rules(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    match st.pool.read(|db| db.list_learned_rules(session.active_company_id)) {
+        Ok(rules) => (StatusCode::OK, Json(json!({ "ok": true, "rules": rules }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PromoteRuleBody {
+    #[serde(default = "default_rule_kind")]
+    pub rule_kind: String,
+    pub match_pattern: String,
+    pub target_value: String,
+    #[serde(default)]
+    pub niche_note: String,
+    #[serde(default = "default_auto_band")]
+    pub assurance_band: String,
+}
+fn default_rule_kind() -> String { "bank_vendor_account".to_owned() }
+fn default_auto_band() -> String { "auto".to_owned() }
+
+pub async fn api_v3_promote_learned_rule(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<PromoteRuleBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let actor = session.user_email;
+    match st.pool.write(|db| {
+        db.promote_learned_rule(
+            cid,
+            &b.rule_kind,
+            &b.match_pattern,
+            &b.target_value,
+            &b.niche_note,
+            &b.assurance_band,
+            &actor,
+        )
+    }) {
+        Ok(rule) => {
+            st.emit("security", &format!("Promoted learned rule '{}' -> '{}'", rule.match_pattern, rule.target_value));
+            (StatusCode::OK, Json(json!({ "ok": true, "rule": rule }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuarantineRuleBody {
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub async fn api_v3_quarantine_learned_rule(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<QuarantineRuleBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    match st
+        .pool
+        .write(|db| db.quarantine_learned_rule(session.active_company_id, id, &b.reason))
+    {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "quarantined_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }

@@ -162,3 +162,18 @@ export interface AgentNoteRow {
   created_at: string;
   updated_at: string;
 }
+
+export interface LearnedRuleRow {
+  id: number;
+  company_id: number;
+  rule_kind: string;
+  match_pattern: string;
+  target_value: string;
+  niche_note: string;
+  assurance_band: string;
+  times_applied: number;
+  quarantined: boolean;
+  quarantine_reason: string;
+  created_by: string;
+  created_at: string;
+}

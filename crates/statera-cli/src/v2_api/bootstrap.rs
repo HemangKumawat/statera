@@ -167,6 +167,7 @@ pub async fn api_v2_bootstrap(
         let bank_rails = db.list_bank_rail_configs(cid).unwrap_or_default();
         let service_connectors = db.list_service_connectors_status(cid).unwrap_or_default();
         let agent_notes = db.list_agent_notes(cid).unwrap_or_default();
+        let learned_rules = db.list_learned_rules(cid).unwrap_or_default();
 
         let unmatched_bank_count = bank_transactions.iter().filter(|t| t.matched_ref.trim().is_empty()).count();
         let active_bookings_count = banquet_bookings.iter().filter(|b| b.state == "option" || b.state == "bestaetigt").count();
@@ -261,6 +262,7 @@ pub async fn api_v2_bootstrap(
         body.insert("bank_rails".to_owned(), json!(bank_rails));
         body.insert("service_connectors".to_owned(), json!(service_connectors));
         body.insert("agent_notes".to_owned(), json!(agent_notes));
+        body.insert("learned_rules".to_owned(), json!(learned_rules));
         Ok(serde_json::Value::Object(body))
     });
 

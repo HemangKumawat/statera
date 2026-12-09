@@ -8,6 +8,7 @@ pub mod banking_rails;
 pub mod bridges;
 pub mod compliance;
 pub mod connectors_store;
+pub mod ontology_rules;
 pub mod cutover;
 pub mod dag;
 pub mod db;

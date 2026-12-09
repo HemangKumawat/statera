@@ -23,8 +23,9 @@ use statera_store::transports::{
     verify_stripe_signature,
 };
 
-use crate::transports::dispatcher::{build_pqc_http_client, dispatch_outbox_once};
+use crate::transports::dispatcher::{build_pqc_http_client, dispatch_outbox_with_vault};
 use crate::transports::smtp_imap::imap_fetch_unseen;
+use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
@@ -372,7 +373,8 @@ async fn api_dispatch_outbox_now(
     let Ok(client) = build_pqc_http_client() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "HTTP client init failed");
     };
-    match dispatch_outbox_once(&st.pool, &client, &st.webhook_secret, 5).await {
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    match dispatch_outbox_with_vault(&st.pool, &client, &st.webhook_secret, 5, Some(&vault_dir)).await {
         Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

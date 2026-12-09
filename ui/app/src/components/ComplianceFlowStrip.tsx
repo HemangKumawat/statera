@@ -25,6 +25,7 @@ interface Props {
  */
 export function ComplianceFlowStrip({ data, onNavigate }: Props) {
   const [noteLogged, setNoteLogged] = useState<string | null>(null);
+  const [ruleLearned, setRuleLearned] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const missingReceipts = data.ops_pulse?.missing_receipts ?? [];
@@ -70,7 +71,31 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
     },
   ];
 
+  const activeRules = (data.learned_rules ?? []).filter((r) => !r.quarantined);
   const firstMissing = missingReceipts[0];
+  const alreadyLearned =
+    !!firstMissing &&
+    activeRules.some((r) =>
+      firstMissing.remittance.toLowerCase().includes(r.match_pattern.toLowerCase())
+    );
+
+  const promoteVendorRule = async () => {
+    if (!firstMissing) return;
+    setBusy(true);
+    try {
+      const pattern = firstMissing.remittance.split(/\s+/).slice(0, 3).join(' ');
+      await postJson('/api/v3/ontology/rules', {
+        rule_kind: 'bank_vendor_account',
+        match_pattern: pattern,
+        target_value: 'SKR03 3400 (Wareneingang 19% VSt)',
+        niche_note: 'Promoted via 1-click Reactive Assurance Prompt (Mini-Note 06)',
+        assurance_band: 'auto',
+      });
+      setRuleLearned(`Learned AUTO rule: "${pattern}" → SKR03 3400 (ML-DSA-65 sealed)`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const logReactiveNote = async () => {
     if (!firstMissing) return;
@@ -175,11 +200,24 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
                   ✓ {noteLogged}
                 </div>
               )}
+              {(ruleLearned || alreadyLearned) && (
+                <div style={{ fontSize: 11.5, color: 'var(--ok)', fontWeight: 600, marginTop: 4 }}>
+                  ✓ {ruleLearned ?? 'Tenant AUTO rule already learned for this vendor (see Setup & Backups)'}
+                </div>
+              )}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('documents')}>
               Match in GoBD Vault
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || !!ruleLearned || alreadyLearned}
+              onClick={() => void promoteVendorRule()}
+            >
+              <Sparkles size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
             </button>
             <button type="button" className="btn btn-sm" onClick={() => onNavigate('accounting')}>
               Open Bank Ledger

@@ -452,4 +452,13 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/onboarding/apply",
             post(ops_daily_api::api_v3_onboarding_apply),
         )
+        .route(
+            "/api/v3/ontology/rules",
+            get(connectors_api::api_v3_list_learned_rules)
+                .post(connectors_api::api_v3_promote_learned_rule),
+        )
+        .route(
+            "/api/v3/ontology/rules/{id}/quarantine",
+            post(connectors_api::api_v3_quarantine_learned_rule),
+        )
 }
