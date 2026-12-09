@@ -361,25 +361,41 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 bundle,
                 filestore,
             } => {
-                if scope != "core-books" {
-                    return Err(format!("unsupported scope '{scope}' (Phase 2 supports --scope core-books)").into());
-                }
                 let raw = fs::read_to_string(&bundle)?;
-                let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle =
-                    serde_json::from_str(&raw)?;
-                let mut db = StateraDb::open(&cli.db)?;
-                let vault_dir = cli
-                    .db
-                    .parent()
-                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-                    .join("vault");
-                let report =
-                    db.migrate_odoo_core_books(&parsed, filestore.as_deref(), Some(&vault_dir))?;
-                println!("{}", serde_json::to_string_pretty(&report)?);
-                if !report.filestore_sha256_mismatches.is_empty()
-                    || report.trial_balance_diff_minor != 0
-                {
-                    return Err("Odoo migration parity check failed".into());
+                if scope == "core-books" {
+                    let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle =
+                        serde_json::from_str(&raw)?;
+                    let mut db = StateraDb::open(&cli.db)?;
+                    let vault_dir = cli
+                        .db
+                        .parent()
+                        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                        .join("vault");
+                    let report = db.migrate_odoo_core_books(
+                        &parsed,
+                        filestore.as_deref(),
+                        Some(&vault_dir),
+                    )?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    if !report.filestore_sha256_mismatches.is_empty()
+                        || report.trial_balance_diff_minor != 0
+                    {
+                        return Err("Odoo migration parity check failed".into());
+                    }
+                } else if scope == "valuation" {
+                    let layers: Vec<statera_store::wms_mrp::OdooValuationLayerImport> =
+                        serde_json::from_str(&raw)?;
+                    let mut db = StateraDb::open(&cli.db)?;
+                    let report = db.migrate_odoo_valuation_layers(1, &layers)?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    if report.diff_minor != 0 {
+                        return Err("Odoo valuation migration diff != 0".into());
+                    }
+                } else {
+                    return Err(format!(
+                        "unsupported scope '{scope}' (supported: core-books, valuation)"
+                    )
+                    .into());
                 }
             }
         },

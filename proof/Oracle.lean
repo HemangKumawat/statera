@@ -1,15 +1,21 @@
 import AgentGate
 import ApprovalAndUstva
+import ArbzgMilogCompliance
 import AttributionAndCapi
+import AvcoFifoGlEquality
 import BankingAndSecurity
 import BridgeSafety
+import CashBasisVatConservation
 import Commerce
+import ConsolidationControlGate
 import ExtensionSafety
+import FxRevaluationBalance
 import GrowthAndWorkflows
 import HospitalityAndDocs
 import Idempotency
 import Inventory
 import Ledger
+import MinijobCrossEntityAlert
 import PonsStaticSafety
 import PosTse
 import ReconcileAndLocks
@@ -419,6 +425,50 @@ def checkDagStep (dnd answered : Bool) (steps maxSteps : Nat) : String :=
   | .cancelledDnd => "cancelled_dnd"
   | .cancelledAnswered => "cancelled_answered"
 
+def checkConsolidation (bps : Nat) (ctrl : Bool) (amt : Nat) : String :=
+  let rel := Statera.ConsolidationControlGate.classifyHgbRelation false
+    { votingShareBps := bps, hasControlAgreement := ctrl }
+  match Statera.ConsolidationControlGate.evaluateIntercompanyElimination .parent rel amt with
+  | .eliminateFull e => s!"eliminate,{e}"
+  | .excludedNotControlled => "excluded_not_controlled"
+  | .rejectedZeroAmount => "rejected_zero"
+
+def checkCashVat (gross totalVat paidAlready payNow : Nat) : String :=
+  let inv : Statera.CashBasisVatConservation.CashBasisInvoice :=
+    { grossMinor := gross, totalVatMinor := totalVat, paidSoFarMinor := paidAlready, releasedVatMinor := 0 }
+  let (next, delta) := Statera.CashBasisVatConservation.releaseVatOnPayment inv payNow
+  s!"{delta},{Statera.CashBasisVatConservation.deferredRemaining next}"
+
+def checkFxReval (oldHome newHome : Nat) : String :=
+  let e := Statera.FxRevaluationBalance.computeRevalEntry oldHome newHome
+  s!"{e.assetDebit},{e.assetCredit},{e.fxGainCredit},{e.fxLossDebit}"
+
+def checkAvco (qty totalVal addQty addVal takeQty landed : Nat) : String :=
+  let p0 : Statera.AvcoFifoGlEquality.AvcoPool := { qty := qty, totalValMinor := totalVal, glStockMinor := totalVal }
+  let p1 := Statera.AvcoFifoGlEquality.avcoReceive p0 addQty addVal
+  let p2 := Statera.AvcoFifoGlEquality.avcoAddLandedCost p1 landed
+  let (p3, taken) := Statera.AvcoFifoGlEquality.avcoIssue p2 takeQty
+  s!"{p3.qty},{p3.totalValMinor},{p3.glStockMinor},{taken}"
+
+def checkArbzg (work brk rest hosp lag : Nat) : String :=
+  let inp : Statera.ArbzgMilogCompliance.ShiftCheckInput := {
+    netWorkMins := work, breakMins := brk, restSincePriorEndMins := rest,
+    hospitalityRestException := hosp == 1, daysLagToRecord := lag
+  }
+  match Statera.ArbzgMilogCompliance.evaluateShiftCompliance inp with
+  | .compliant => "compliant"
+  | .violationDailyMax10h => "violation_daily_max_10h"
+  | .violationBreakInsufficient => "violation_break_insufficient"
+  | .violationRestPeriod => "violation_rest_period"
+  | .violationMilog7DayLate => "violation_milog_7day_late"
+
+def checkMinijob (cap warn w1 w2 : Nat) : String :=
+  match Statera.MinijobCrossEntityAlert.evaluateMinijobCap cap warn
+      [{ companyId := 1, grossMinor := w1 }, { companyId := 2, grossMinor := w2 }] with
+  | .withinCap rem => s!"within,{rem}"
+  | .nearCapWarning rem => s!"near,{rem}"
+  | .breachCrossEntityCap ex => s!"breach,{ex}"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -476,6 +526,19 @@ def evalLine (line : String) : String :=
       checkOutboxDispatch (parseBool ans) (parseBool dnd) (att.toNat?.getD 0) (mx.toNat?.getD 0)
   | ["dag_step", dnd, ans, stp, mx] =>
       checkDagStep (parseBool dnd) (parseBool ans) (stp.toNat?.getD 0) (mx.toNat?.getD 0)
+  | ["consol", bps, ctrl, amt] =>
+      checkConsolidation (bps.toNat?.getD 0) (parseBool ctrl) (amt.toNat?.getD 0)
+  | ["cash_vat", g, tv, pa, pn] =>
+      checkCashVat (g.toNat?.getD 0) (tv.toNat?.getD 0) (pa.toNat?.getD 0) (pn.toNat?.getD 0)
+  | ["fx_reval", oh, nh] =>
+      checkFxReval (oh.toNat?.getD 0) (nh.toNat?.getD 0)
+  | ["avco", q, tv, aq, av, tq, lc] =>
+      checkAvco (q.toNat?.getD 0) (tv.toNat?.getD 0) (aq.toNat?.getD 0) (av.toNat?.getD 0)
+        (tq.toNat?.getD 0) (lc.toNat?.getD 0)
+  | ["arbzg", w, b, r, h, l] =>
+      checkArbzg (w.toNat?.getD 0) (b.toNat?.getD 0) (r.toNat?.getD 0) (h.toNat?.getD 0) (l.toNat?.getD 0)
+  | ["minijob", cap, warn, w1, w2] =>
+      checkMinijob (cap.toNat?.getD 0) (warn.toNat?.getD 0) (w1.toNat?.getD 0) (w2.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

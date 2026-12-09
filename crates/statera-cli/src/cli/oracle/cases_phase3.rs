@@ -1,0 +1,134 @@
+//! Phase 3+ differential oracle test vectors mirroring the new named Lean 4 proof modules.
+
+use statera_core::enterprise_math::{
+    AvcoPool, CashBasisInvoice, EntityRelation, EntityWage, MinijobVerdict, avco_add_landed_cost,
+    avco_issue, avco_receive, cash_basis_deferred_remaining, classify_hgb_relation,
+    compute_fx_reval_entry, evaluate_intercompany_elimination, evaluate_minijob_cap,
+    evaluate_shift_compliance, release_vat_on_payment, EliminationDecision,
+};
+
+pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
+    vec![
+        (
+            "consol|2900|0|50000".to_owned(),
+            {
+                let rel = classify_hgb_relation(false, 2_900, false);
+                match evaluate_intercompany_elimination(EntityRelation::Parent, rel, 50_000) {
+                    EliminationDecision::EliminateFull(e) => format!("eliminate,{e}"),
+                    EliminationDecision::ExcludedNotControlled => "excluded_not_controlled".to_owned(),
+                    EliminationDecision::RejectedZeroAmount => "rejected_zero".to_owned(),
+                }
+            },
+        ),
+        (
+            "consol|10000|0|50000".to_owned(),
+            {
+                let rel = classify_hgb_relation(false, 10_000, false);
+                match evaluate_intercompany_elimination(EntityRelation::Parent, rel, 50_000) {
+                    EliminationDecision::EliminateFull(e) => format!("eliminate,{e}"),
+                    EliminationDecision::ExcludedNotControlled => "excluded_not_controlled".to_owned(),
+                    EliminationDecision::RejectedZeroAmount => "rejected_zero".to_owned(),
+                }
+            },
+        ),
+        (
+            "consol|4000|1|25000".to_owned(),
+            {
+                let rel = classify_hgb_relation(false, 4_000, true);
+                match evaluate_intercompany_elimination(EntityRelation::Parent, rel, 25_000) {
+                    EliminationDecision::EliminateFull(e) => format!("eliminate,{e}"),
+                    EliminationDecision::ExcludedNotControlled => "excluded_not_controlled".to_owned(),
+                    EliminationDecision::RejectedZeroAmount => "rejected_zero".to_owned(),
+                }
+            },
+        ),
+        (
+            "cash_vat|11900|1900|0|5950".to_owned(),
+            {
+                let inv = CashBasisInvoice {
+                    gross_minor: 11_900,
+                    total_vat_minor: 1_900,
+                    paid_so_far_minor: 0,
+                    released_vat_minor: 0,
+                };
+                let (next, delta) = release_vat_on_payment(inv, 5_950);
+                format!("{delta},{}", cash_basis_deferred_remaining(next))
+            },
+        ),
+        (
+            "cash_vat|11900|1900|0|11900".to_owned(),
+            {
+                let inv = CashBasisInvoice {
+                    gross_minor: 11_900,
+                    total_vat_minor: 1_900,
+                    paid_so_far_minor: 0,
+                    released_vat_minor: 0,
+                };
+                let (next, delta) = release_vat_on_payment(inv, 11_900);
+                format!("{delta},{}", cash_basis_deferred_remaining(next))
+            },
+        ),
+        (
+            "fx_reval|100000|108500".to_owned(),
+            {
+                let e = compute_fx_reval_entry(100_000, 108_500);
+                format!("{},{},{},{}", e.asset_debit, e.asset_credit, e.fx_gain_credit, e.fx_loss_debit)
+            },
+        ),
+        (
+            "fx_reval|100000|94000".to_owned(),
+            {
+                let e = compute_fx_reval_entry(100_000, 94_000);
+                format!("{},{},{},{}", e.asset_debit, e.asset_credit, e.fx_gain_credit, e.fx_loss_debit)
+            },
+        ),
+        (
+            "avco|0|0|10|10000|4|500".to_owned(),
+            {
+                let p0 = AvcoPool { qty: 0, total_val_minor: 0, gl_stock_minor: 0 };
+                let p1 = avco_receive(p0, 10, 10_000);
+                let p2 = avco_add_landed_cost(p1, 500);
+                let (p3, taken) = avco_issue(p2, 4);
+                format!("{},{},{},{taken}", p3.qty, p3.total_val_minor, p3.gl_stock_minor)
+            },
+        ),
+        (
+            "arbzg|601|45|700|0|1".to_owned(),
+            evaluate_shift_compliance(601, 45, 700, false, 1).as_str().to_owned(),
+        ),
+        (
+            "arbzg|480|30|660|0|8".to_owned(),
+            evaluate_shift_compliance(480, 30, 660, false, 8).as_str().to_owned(),
+        ),
+        (
+            "minijob|60300|5000|35000|30000".to_owned(),
+            match evaluate_minijob_cap(
+                60_300,
+                5_000,
+                &[
+                    EntityWage { company_id: 1, gross_minor: 35_000 },
+                    EntityWage { company_id: 2, gross_minor: 30_000 },
+                ],
+            ) {
+                MinijobVerdict::WithinCap(r) => format!("within,{r}"),
+                MinijobVerdict::NearCapWarning(r) => format!("near,{r}"),
+                MinijobVerdict::BreachCrossEntityCap(e) => format!("breach,{e}"),
+            },
+        ),
+        (
+            "minijob|60300|5000|20000|20000".to_owned(),
+            match evaluate_minijob_cap(
+                60_300,
+                5_000,
+                &[
+                    EntityWage { company_id: 1, gross_minor: 20_000 },
+                    EntityWage { company_id: 2, gross_minor: 20_000 },
+                ],
+            ) {
+                MinijobVerdict::WithinCap(r) => format!("within,{r}"),
+                MinijobVerdict::NearCapWarning(r) => format!("near,{r}"),
+                MinijobVerdict::BreachCrossEntityCap(e) => format!("breach,{e}"),
+            },
+        ),
+    ]
+}

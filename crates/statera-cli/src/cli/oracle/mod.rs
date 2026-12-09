@@ -3,6 +3,8 @@
 //! Runs `LEAN_PATH=<proof_dir>/.build lean --run <oracle_path>` against all 18 directly imported
 //! kernel-checked Lean 4 proof modules (zero hand-copied mirror predicates).
 
+mod cases_phase3;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -446,7 +448,8 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
         }
     }
 
-    let cases = build_differential_cases();
+    let mut cases = build_differential_cases();
+    cases.extend(cases_phase3::phase3_differential_cases());
     let mut cmd = Command::new(&lean_bin);
     cmd.env("LEAN_PATH", &build_dir)
         .arg("--run")

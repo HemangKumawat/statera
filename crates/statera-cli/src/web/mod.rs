@@ -161,7 +161,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 164,
+        "lean_theorems": 192,
         "verification": rep,
     }))
     .into_response()
@@ -371,7 +371,8 @@ pub fn build_router(state: AppState) -> Router {
         ))),
     );
 
-    let protected = crate::compliance_api::attach_compliance_protected_routes(
+    let protected = crate::enterprise_api::attach_enterprise_protected_routes(
+        crate::compliance_api::attach_compliance_protected_routes(
         crate::ops_api::attach_ops_protected_routes(
             crate::banking_live::attach_banking_protected_routes(
                 crate::tse_live::attach_tse_protected_routes(
@@ -421,6 +422,7 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
+    ),
     )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
