@@ -45,8 +45,11 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
     const active = data.banquet_bookings.filter(
       (b) => b.venue_name === vn && (b.state === 'option' || b.state === 'bestaetigt')
     ).length;
-    const occTables = data.pos_tables.filter((t) => t.venue_name === vn && t.status !== 'free').length;
-    return { name: vn, rooms: rooms.length, activeBookings: active, occTables };
+    const occTables = data.pos_tables.filter((t) => t.venue_name === vn && t.status === 'occupied').length;
+    const guestsInside = data.pos_tables
+      .filter((t) => t.venue_name === vn && t.status === 'occupied')
+      .reduce((s, t) => s + t.guest_count, 0);
+    return { name: vn, rooms: rooms.length, activeBookings: active, occTables, guestsInside };
   });
 
   return (
@@ -232,7 +235,8 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
                 <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
                   <span className="badge badge-neutral">{v.rooms} rooms</span>
                   <span className="badge badge-ok">{v.activeBookings} bookings</span>
-                  <span className="badge badge-info">{v.occTables} open POS tables</span>
+                  <span className="badge badge-brand">{v.guestsInside} guests inside</span>
+                  <span className="badge badge-info">{v.occTables} seated tables</span>
                 </div>
               </div>
             ))}

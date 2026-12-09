@@ -29,8 +29,8 @@ impl StateraDb {
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO pos_kitchen_tickets
-             (company_id, table_id, table_label, venue_name, course, items_json, notes, status, fired_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'new', ?8, ?8)",
+             (company_id, table_id, table_label, venue_name, course, items_json, notes, status, guest_count, fired_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'new', ?8, ?9, ?9)",
             params![
                 to_i64(company_id)?,
                 to_i64(table_id)?,
@@ -39,6 +39,7 @@ impl StateraDb {
                 course.trim(),
                 items_json,
                 notes.trim(),
+                to_i64(table.guest_count)?,
                 now
             ],
         )?;
@@ -53,6 +54,7 @@ impl StateraDb {
             items_json,
             notes: notes.to_owned(),
             status: "new".to_owned(),
+            guest_count: table.guest_count,
             fired_at: now.clone(),
             updated_at: now,
         })
@@ -74,7 +76,7 @@ impl StateraDb {
 
     pub fn list_kitchen_tickets(&self, company_id: CompanyId) -> Result<Vec<KitchenTicketRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, table_id, table_label, venue_name, course, items_json, notes, status, fired_at, updated_at
+            "SELECT id, table_id, table_label, venue_name, course, items_json, notes, status, guest_count, fired_at, updated_at
              FROM pos_kitchen_tickets WHERE company_id = ?1 ORDER BY id DESC LIMIT 60",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
@@ -87,13 +89,14 @@ impl StateraDb {
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
+                r.get::<_, i64>(8)?,
                 r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
             ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, tid, lbl, v, c, ij, n, st, fa, ua) = item?;
+            let (id, tid, lbl, v, c, ij, n, st, gc, fa, ua) = item?;
             out.push(KitchenTicketRow {
                 id: to_u64(id)?,
                 company_id,
@@ -104,6 +107,7 @@ impl StateraDb {
                 items_json: ij,
                 notes: n,
                 status: st,
+                guest_count: to_u64(gc)?,
                 fired_at: fa,
                 updated_at: ua,
             });

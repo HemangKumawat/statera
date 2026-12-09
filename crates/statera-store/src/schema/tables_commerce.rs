@@ -164,9 +164,31 @@ CREATE TABLE IF NOT EXISTS pos_kitchen_tickets (
     items_json TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'new',
+    guest_count INTEGER NOT NULL DEFAULT 0,
     fired_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pos_table_reservations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    table_id INTEGER NOT NULL REFERENCES pos_tables(id),
+    venue_name TEXT NOT NULL,
+    table_label TEXT NOT NULL,
+    guest_name TEXT NOT NULL,
+    guest_email TEXT NOT NULL DEFAULT '',
+    guest_phone TEXT NOT NULL DEFAULT '',
+    party_size INTEGER NOT NULL DEFAULT 2,
+    res_date TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'booked',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_table_res_lookup
+    ON pos_table_reservations(company_id, table_id, res_date, status);
 
 CREATE TABLE IF NOT EXISTS hospitality_venues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

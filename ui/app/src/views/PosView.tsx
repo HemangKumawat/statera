@@ -49,6 +49,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
     floorTables.find((t) => t.id === selectedTableId) ?? floorTables[0];
 
   const [selectedItemIdx, setSelectedItemIdx] = useState<number[]>([]);
+  const [activeSeat, setActiveSeat] = useState<number | null>(1);
   const [catFilter, setCatFilter] = useState('ALL');
   const [showAddMenu, setShowAddMenu] = useState(false);
 
@@ -65,10 +66,29 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   );
   const visibleMenu = data.menu_items.filter((m) => catFilter === 'ALL' || m.category === catFilter);
 
-  const updateCheck = async (table: PosTable, nextItems: PosCheckItem[]) => {
+  const scopedTables = useMemo(
+    () => (selectedVenue === 'ALL' ? data.pos_tables : data.pos_tables.filter((t) => t.venue_name === selectedVenue)),
+    [data.pos_tables, selectedVenue]
+  );
+  const liveStats = useMemo(() => {
+    const guestsInside = scopedTables.filter((t) => t.status === 'occupied').reduce((s, t) => s + t.guest_count, 0);
+    const totalSeats = scopedTables.reduce((s, t) => s + t.seats, 0);
+    const occupied = scopedTables.filter((t) => t.status === 'occupied').length;
+    const booked = scopedTables.filter((t) => t.status === 'reserved').length;
+    const empty = scopedTables.filter((t) => t.status === 'free').length;
+    return { guestsInside, totalSeats, occupied, booked, empty };
+  }, [scopedTables]);
+
+  const updateCheck = async (table: PosTable, nextItems: PosCheckItem[], nextGuestCount?: number) => {
     try {
+      const gc =
+        nextGuestCount !== undefined
+          ? nextGuestCount
+          : nextItems.length === 0
+            ? table.guest_count
+            : Math.max(1, table.guest_count || activeSeat || Math.min(2, table.seats));
       await postJson(`/api/v2/pos/tables/${table.id}/check`, {
-        guest_count: table.guest_count || Math.min(4, table.seats),
+        guest_count: gc,
         note: table.check_note,
         items: nextItems,
       });
@@ -81,21 +101,27 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
   const addItemToTable = (item: MenuItem) => {
     if (!activeTable) return;
-    const existing = activeTable.items.find((i) => i.menu_item_id === item.id);
-    const next = existing
-      ? activeTable.items.map((i) => (i.menu_item_id === item.id ? { ...i, qty: i.qty + 1 } : i))
-      : [
-          ...activeTable.items,
-          {
-            menu_item_id: item.id,
-            name: item.name,
-            qty: 1,
-            unit_minor: item.price_minor,
-            vat_bps: item.vat_bps,
-            course: item.category,
-          },
-        ];
-    void updateCheck(activeTable, next);
+    const targetSeat = activeSeat;
+    const existingIdx = activeTable.items.findIndex(
+      (i) => i.menu_item_id === item.id && (i.seat_no ?? null) === targetSeat
+    );
+    const next =
+      existingIdx >= 0
+        ? activeTable.items.map((i, idx) => (idx === existingIdx ? { ...i, qty: i.qty + 1 } : i))
+        : [
+            ...activeTable.items,
+            {
+              menu_item_id: item.id,
+              name: item.name,
+              qty: 1,
+              unit_minor: item.price_minor,
+              vat_bps: item.vat_bps,
+              course: item.category,
+              seat_no: targetSeat,
+            },
+          ];
+    const minCovers = Math.max(activeTable.guest_count, targetSeat ?? 1);
+    void updateCheck(activeTable, next, minCovers);
   };
 
   const toggleSplitItem = (idx: number) => {
@@ -147,6 +173,36 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
       </div>
 
       <div style={{ borderTop: '1px solid var(--border)', paddingTop: 18 }}>
+        {/* Live Restaurant Headcount & Auto Table Status Strip */}
+        <div
+          className="card card-pad"
+          style={{
+            marginBottom: 16,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            padding: '12px 16px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Users size={18} style={{ color: 'var(--brand)' }} />
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink-muted)' }}>Live Inside Restaurant:</span>
+              <strong className="num" style={{ fontSize: 20, fontWeight: 800 }}>
+                {liveStats.guestsInside} / {liveStats.totalSeats} guests
+              </strong>
+            </div>
+            <span className="badge badge-brand">{liveStats.occupied} Seated</span>
+            <span className="badge badge-warn">{liveStats.booked} Booked</span>
+            <span className="badge badge-ok">{liveStats.empty} Empty</span>
+          </div>
+          <a className="btn btn-sm" href="/book" target="_blank" rel="noreferrer">
+            Open Live /book Availability
+          </a>
+        </div>
+
         {subTab === 'floor' && (
           <div className="pos-layout">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -171,26 +227,39 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
                 <div className="floor-canvas">
                   {floorTables.map((t) => {
-                    const occ = t.items.length > 0 || t.status === 'occupied';
+                    const occ = t.status === 'occupied' || t.items.length > 0 || t.guest_count > 0;
+                    const resv = !occ && t.status === 'reserved';
                     const sel = activeTable?.id === t.id;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        className={`floor-table ${t.shape === 'round' ? 'round' : ''} ${occ ? 'occupied' : ''} ${sel ? 'selected' : ''}`}
+                        className={`floor-table ${t.shape === 'round' ? 'round' : ''} ${occ ? 'occupied' : resv ? 'reserved' : ''} ${sel ? 'selected' : ''}`}
                         style={{ left: `${t.x_pct}%`, top: `${t.y_pct}%` }}
                         onClick={() => {
                           setSelectedTableId(t.id);
                           setSelectedItemIdx([]);
+                          setActiveSeat(1);
                         }}
                       >
                         <div style={{ fontWeight: 800, fontSize: 13 }}>{t.label}</div>
                         <div style={{ fontSize: 11, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                          <Users size={11} /> {t.seats} seats
+                          <Users size={11} />{' '}
+                          {occ ? `${t.guest_count}/${t.seats} inside` : `${t.seats} seats`}
                         </div>
-                        {t.check_total_minor > 0 && (
+                        {occ && t.check_total_minor > 0 && (
                           <div className="num" style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--brand)', marginTop: 4 }}>
                             {fmtEur(t.check_total_minor)}
+                          </div>
+                        )}
+                        {occ && t.check_total_minor === 0 && (
+                          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--brand)', marginTop: 3 }}>
+                            Seated
+                          </div>
+                        )}
+                        {resv && (
+                          <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--warn)', marginTop: 3 }}>
+                            Booked {t.active_reservation?.start_time ?? ''} ({t.active_reservation?.party_size ?? t.seats}p)
                           </div>
                         )}
                       </button>
@@ -200,7 +269,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               </div>
 
               <div className="card card-pad">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                   <h3 className="card-title">Tap Menu to Add to {activeTable?.label ?? 'Table'}</h3>
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                     {menuCategories.map((c) => (
@@ -214,6 +283,30 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                     ))}
                   </div>
                 </div>
+                {activeTable && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 12, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-muted)', marginRight: 2 }}>
+                      Order for person:
+                    </span>
+                    {Array.from({ length: Math.max(activeTable.seats, activeTable.guest_count, 2) }, (_, i) => i + 1).map((seat) => (
+                      <button
+                        key={seat}
+                        type="button"
+                        className={`btn btn-sm ${activeSeat === seat ? 'btn-primary' : ''}`}
+                        onClick={() => setActiveSeat(seat)}
+                      >
+                        P{seat}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeSeat === null ? 'btn-primary' : ''}`}
+                      onClick={() => setActiveSeat(null)}
+                    >
+                      Shared
+                    </button>
+                  </div>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: 10 }}>
                   {visibleMenu.map((item) => (
                     <button
@@ -247,6 +340,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               floorTables={floorTables}
               selectedItemIdx={selectedItemIdx}
               onToggleSplitItem={toggleSplitItem}
+              onSelectSplitIndices={setSelectedItemIdx}
               onClearSplit={() => setSelectedItemIdx([])}
               onSelectTable={setSelectedTableId}
               onUpdateCheck={updateCheck}

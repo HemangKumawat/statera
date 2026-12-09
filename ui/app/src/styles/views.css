@@ -161,6 +161,11 @@
   background: var(--brand-soft);
 }
 
+.floor-table.reserved {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
 .floor-table.selected {
   box-shadow: 0 0 0 3px var(--brand);
 }

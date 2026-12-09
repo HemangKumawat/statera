@@ -5,6 +5,7 @@ mod contacts_bank;
 mod esign;
 mod hr_ledger;
 mod pos_floor;
+mod pos_reservations;
 mod workflows;
 
 use serde::{Deserialize, Serialize};
@@ -132,6 +133,43 @@ pub struct PosCheckItem {
     pub vat_bps: u32,
     #[serde(default)]
     pub course: String,
+    #[serde(default)]
+    pub seat_no: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosTableReservationRow {
+    pub id: u64,
+    pub company_id: CompanyId,
+    pub table_id: u64,
+    pub venue_name: String,
+    pub table_label: String,
+    pub guest_name: String,
+    pub guest_email: String,
+    pub guest_phone: String,
+    pub party_size: u64,
+    pub res_date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub status: String,
+    pub notes: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewTableReservation {
+    pub table_id: u64,
+    pub guest_name: String,
+    #[serde(default)]
+    pub guest_email: String,
+    #[serde(default)]
+    pub guest_phone: String,
+    pub party_size: u64,
+    pub res_date: String,
+    pub start_time: String,
+    pub end_time: String,
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +189,8 @@ pub struct PosTableRow {
     pub check_note: String,
     pub items: Vec<PosCheckItem>,
     pub check_total_minor: MinorUnits,
+    #[serde(default)]
+    pub active_reservation: Option<PosTableReservationRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +426,7 @@ mod tests {
                 unit_minor: item.price_minor,
                 vat_bps: item.vat_bps,
                 course: "Main".to_owned(),
+                seat_no: Some(1),
             }],
         )
         .expect("check");

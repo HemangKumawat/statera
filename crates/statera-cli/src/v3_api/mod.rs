@@ -7,6 +7,7 @@ pub mod banquet_docs;
 pub mod campaigns_inv;
 pub mod crm;
 pub mod orders_bills;
+pub mod pos_booking;
 pub mod pos_sign;
 pub mod team_admin;
 
@@ -172,6 +173,14 @@ pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
             get(banquet_docs::api_v3_public_slots),
         )
         .route(
+            "/api/v2/public/tables",
+            get(pos_booking::api_v3_public_tables),
+        )
+        .route(
+            "/api/v2/public/table-book",
+            post(pos_booking::api_v3_public_table_book),
+        )
+        .route(
             "/api/v2/public/forms/{slug}",
             get(campaigns_inv::api_v3_public_get_form),
         )
@@ -276,6 +285,14 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route(
             "/api/v2/pos/tables/{id}/checkout-items",
             post(pos_sign::api_v3_checkout_table_items),
+        )
+        .route(
+            "/api/v2/pos/reservations/{id}/seat",
+            post(pos_booking::api_v3_seat_table_reservation),
+        )
+        .route(
+            "/api/v2/pos/reservations/{id}/cancel",
+            post(pos_booking::api_v3_cancel_table_reservation),
         )
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
         .route(

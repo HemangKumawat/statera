@@ -172,12 +172,18 @@ pub async fn api_v3_public_slots(
     };
     let res = st.pool.read(|db| {
         let venues = db.list_venue_spaces(cid)?;
-        let bookings = db.list_banquet_bookings(cid)?;
+        let bookings = db.list_all_blocking_banquet_bookings()?;
         Ok((venues, bookings))
     });
     let Ok((all_venues, bookings)) = res else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
     };
+    let venue_names: Vec<String> = all_venues
+        .iter()
+        .map(|v| v.venue_name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let venues: Vec<_> = all_venues
         .into_iter()
         .filter(|v| q.venue.trim().is_empty() || v.venue_name.eq_ignore_ascii_case(q.venue.trim()))
@@ -207,7 +213,7 @@ pub async fn api_v3_public_slots(
             }));
         }
     }
-    (StatusCode::OK, Json(json!({ "ok": true, "date": date, "slots": slots }))).into_response()
+    (StatusCode::OK, Json(json!({ "ok": true, "date": date, "venues": venue_names, "slots": slots }))).into_response()
 }
 
 pub async fn api_v3_edit_doc(

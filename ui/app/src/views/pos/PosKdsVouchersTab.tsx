@@ -56,18 +56,41 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                   } catch {
                     items = [];
                   }
+                  const bySeat = new Map<string, PosCheckItem[]>();
+                  for (const it of items) {
+                    const key = it.seat_no ? `Person ${it.seat_no}` : 'Table / Shared';
+                    const arr = bySeat.get(key) ?? [];
+                    arr.push(it);
+                    bySeat.set(key, arr);
+                  }
+                  const seatGroups = Array.from(bySeat.entries()).sort(([a], [b]) => {
+                    if (a === 'Table / Shared') return 1;
+                    if (b === 'Table / Shared') return -1;
+                    return a.localeCompare(b, undefined, { numeric: true });
+                  });
                   return (
                     <div key={tk.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <strong style={{ fontSize: 14 }}>{tk.table_label} · {tk.course}</strong>
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>#{tk.id}</span>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                          {tk.guest_count ? `${tk.guest_count} guests · ` : ''}#{tk.id}
+                        </span>
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 8 }}>{tk.venue_name}</div>
-                      <ul style={{ margin: '0 0 8px', paddingLeft: 16, fontSize: 13 }}>
-                        {items.map((it, i) => (
-                          <li key={i}><strong>{it.qty}×</strong> {it.name}</li>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                        {seatGroups.map(([seatLabel, group]) => (
+                          <div key={seatLabel} style={{ padding: '5px 8px', borderRadius: 6, background: 'var(--surface)', border: '1px solid var(--border)' }}>
+                            <div style={{ fontSize: 11, fontWeight: 700, color: seatLabel === 'Table / Shared' ? 'var(--ink-muted)' : 'var(--brand)', marginBottom: 2 }}>
+                              {seatLabel}
+                            </div>
+                            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12.5 }}>
+                              {group.map((it, i) => (
+                                <li key={i}><strong>{it.qty}×</strong> {it.name}</li>
+                              ))}
+                            </ul>
+                          </div>
                         ))}
-                      </ul>
+                      </div>
                       {tk.notes && (
                         <div style={{ fontSize: 12, color: 'var(--warn)', fontWeight: 600, marginBottom: 8 }}>
                           Note: {tk.notes}

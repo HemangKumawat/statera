@@ -35,6 +35,25 @@ export interface PosCheckItem {
   unit_minor: number;
   vat_bps: number;
   course: string;
+  seat_no?: number | null;
+}
+
+export interface PosTableReservation {
+  id: number;
+  company_id: number;
+  table_id: number;
+  venue_name: string;
+  table_label: string;
+  guest_name: string;
+  guest_email: string;
+  guest_phone: string;
+  party_size: number;
+  res_date: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  notes: string;
+  created_at: string;
 }
 
 export interface PosTable {
@@ -52,6 +71,7 @@ export interface PosTable {
   check_note: string;
   items: PosCheckItem[];
   check_total_minor: number;
+  active_reservation?: PosTableReservation | null;
 }
 
 export interface KitchenTicket {
@@ -64,6 +84,7 @@ export interface KitchenTicket {
   items_json: string;
   notes: string;
   status: 'new' | 'cooking' | 'ready' | 'served' | string;
+  guest_count?: number;
   fired_at: string;
   updated_at: string;
 }

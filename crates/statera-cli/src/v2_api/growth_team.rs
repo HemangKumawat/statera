@@ -243,16 +243,17 @@ pub struct PublicEnquiryBody {
     pub guests: u64,
     pub event_date: String,
     #[serde(default)]
+    pub slot_start: String,
+    #[serde(default)]
+    pub slot_end: String,
+    #[serde(default)]
     pub message: String,
     #[serde(default)]
     pub utm_source: String,
     #[serde(default = "default_true")]
     pub dsgvo_consent: bool,
 }
-
-fn default_true() -> bool {
-    true
-}
+fn default_true() -> bool { true }
 
 pub async fn api_v2_public_enquiry(
     State(st): State<AppState>,
@@ -292,6 +293,8 @@ pub async fn api_v2_public_enquiry(
                 vendor_id: None,
             })
             .ok();
+        let s_t = if b.slot_start.trim().is_empty() { "14:00" } else { b.slot_start.trim() };
+        let e_t = if b.slot_end.trim().is_empty() { "22:00" } else { b.slot_end.trim() };
         let booking = db
             .create_banquet_booking(
                 cid,
@@ -304,10 +307,10 @@ pub async fn api_v2_public_enquiry(
                     contact_name: contact.name.clone(),
                     event_type: b.event_type.clone(),
                     guests: b.guests,
-                    occ_from: format!("{}T14:00", b.event_date.trim()),
-                    occ_until: format!("{}T22:00", b.event_date.trim()),
-                    event_start: format!("{}T15:00", b.event_date.trim()),
-                    event_end: format!("{}T21:30", b.event_date.trim()),
+                    occ_from: format!("{}T{s_t}", b.event_date.trim()),
+                    occ_until: format!("{}T{e_t}", b.event_date.trim()),
+                    event_start: format!("{}T{s_t}", b.event_date.trim()),
+                    event_end: format!("{}T{e_t}", b.event_date.trim()),
                     state: "anfrage".to_owned(),
                     notes: b.message.clone(),
                 },

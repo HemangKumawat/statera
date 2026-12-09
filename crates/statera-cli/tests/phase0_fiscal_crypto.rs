@@ -111,6 +111,7 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
                 unit_minor: 1900,
                 vat_bps: 1900,
                 course: "Hauptgang".to_owned(),
+                seat_no: Some(1),
             }],
         )
         .expect("save check");

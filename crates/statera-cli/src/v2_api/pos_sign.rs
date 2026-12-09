@@ -44,7 +44,10 @@ pub async fn api_v2_save_table_check(
         .pool
         .write(|db| db.save_pos_table_check(cid, id, b.guest_count, &b.note, &b.items))
     {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Ok(()) => {
+            st.emit("pos", &format!("Updated table #{id} ({} guests)", b.guest_count));
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }

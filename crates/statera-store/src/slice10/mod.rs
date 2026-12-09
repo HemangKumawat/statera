@@ -86,6 +86,8 @@ pub struct KitchenTicketRow {
     pub items_json: String,
     pub notes: String,
     pub status: String,
+    #[serde(default)]
+    pub guest_count: u64,
     pub fired_at: String,
     pub updated_at: String,
 }

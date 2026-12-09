@@ -79,16 +79,35 @@ impl StateraDb {
                 r.get::<_, String>(12)?,
             ))
         })?;
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let active_res = self.list_pos_table_reservations(company_id, None).unwrap_or_default();
         let mut out = Vec::new();
         for item in rows {
-            let (id, venue_name, floor_name, table_number, label, seats, x_pct, y_pct, shape, status, guest_count, check_note, items_json) = item?;
+            let (id, venue_name, floor_name, table_number, label, seats, x_pct, y_pct, shape, raw_status, guest_count, check_note, items_json) = item?;
+            let tid = to_u64(id)?;
+            let gc = to_u64(guest_count)?;
             let items: Vec<PosCheckItem> = serde_json::from_str(&items_json).unwrap_or_default();
             let check_total_minor: u64 = items
                 .iter()
                 .map(|i| i.unit_minor.saturating_mul(i.qty))
                 .sum();
+            let res_for_tbl = active_res
+                .iter()
+                .find(|r| r.table_id == tid && r.status == "seated")
+                .or_else(|| active_res.iter().find(|r| r.table_id == tid && r.res_date == today && r.status == "booked"))
+                .or_else(|| active_res.iter().find(|r| r.table_id == tid && r.status == "booked"))
+                .cloned();
+            let status = if !items.is_empty() || gc > 0 {
+                "occupied".to_owned()
+            } else if res_for_tbl.as_ref().is_some_and(|r| r.status == "booked" && r.res_date == today)
+                || raw_status == "reserved"
+            {
+                "reserved".to_owned()
+            } else {
+                "free".to_owned()
+            };
             out.push(PosTableRow {
-                id: to_u64(id)?,
+                id: tid,
                 company_id,
                 venue_name,
                 floor_name,
@@ -99,10 +118,11 @@ impl StateraDb {
                 y_pct: to_u64(y_pct)?,
                 shape,
                 status,
-                guest_count: to_u64(guest_count)?,
+                guest_count: gc,
                 check_note,
                 items,
                 check_total_minor,
+                active_reservation: res_for_tbl,
             });
         }
         Ok(out)
@@ -118,7 +138,11 @@ impl StateraDb {
     ) -> Result<(), StoreError> {
         let now = Utc::now().to_rfc3339();
         let items_json = serde_json::to_string(items)?;
-        let status = if items.is_empty() { "free" } else { "occupied" };
+        let status = if items.is_empty() && guest_count == 0 {
+            "free"
+        } else {
+            "occupied"
+        };
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -312,7 +336,17 @@ impl StateraDb {
             }
         }
 
+        // Once a table has paid in full, mark it immediately empty (`free`, 0 covers)
+        // and complete any seated/active-today reservation so `/book` opens it right away.
         self.save_pos_table_check(company_id, table_id, 0, "", &[])?;
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        self.conn_ref().execute(
+            "UPDATE pos_table_reservations
+             SET status = 'completed'
+             WHERE company_id = ?1 AND table_id = ?2
+               AND (status = 'seated' OR (status = 'booked' AND res_date = ?3))",
+            params![to_i64(company_id)?, to_i64(table_id)?, today],
+        )?;
         Ok(crate::slice34::PosReceiptRow {
             id: now_ms,
             session_id: open_session_id,

@@ -15,7 +15,7 @@ use crate::slice34::{NewProduct, NewSalesOrder};
 use crate::slice6::NewOpportunity;
 use crate::slice7::CapiDispatchRequest;
 use crate::slice8::{DocIngestRequest, NewMenuItem, SepaBatchRequest};
-use crate::slice9::{ContactMetaRow, NewBanquetBooking, PosCheckItem};
+use crate::slice9::{ContactMetaRow, NewBanquetBooking, NewTableReservation, PosCheckItem};
 
 type ContactSpec<'a> = (&'a str, &'a str, &'a str, &'a str, bool, u64, &'a str, &'a str, &'a str);
 type BookingSpec<'a> = (&'a str, &'a str, &'a str, usize, &'a str, u64, &'a str, &'a str, &'a str);
@@ -292,8 +292,9 @@ impl StateraDb {
                 4,
                 "Seeblick",
                 &[
-                    PosCheckItem { menu_item_id: m_schnitzel.id, name: m_schnitzel.name.clone(), qty: 2, unit_minor: m_schnitzel.price_minor, vat_bps: m_schnitzel.vat_bps, course: "Main".to_owned() },
-                    PosCheckItem { menu_item_id: m_wein.id, name: m_wein.name.clone(), qty: 1, unit_minor: m_wein.price_minor, vat_bps: m_wein.vat_bps, course: "Drinks".to_owned() },
+                    PosCheckItem { menu_item_id: m_schnitzel.id, name: m_schnitzel.name.clone(), qty: 1, unit_minor: m_schnitzel.price_minor, vat_bps: m_schnitzel.vat_bps, course: "Main".to_owned(), seat_no: Some(1) },
+                    PosCheckItem { menu_item_id: m_schnitzel.id, name: m_schnitzel.name.clone(), qty: 1, unit_minor: m_schnitzel.price_minor, vat_bps: m_schnitzel.vat_bps, course: "Main".to_owned(), seat_no: Some(2) },
+                    PosCheckItem { menu_item_id: m_wein.id, name: m_wein.name.clone(), qty: 1, unit_minor: m_wein.price_minor, vat_bps: m_wein.vat_bps, course: "Drinks".to_owned(), seat_no: None },
                 ],
             );
         }
@@ -304,8 +305,9 @@ impl StateraDb {
                 2,
                 "Kamin",
                 &[
-                    PosCheckItem { menu_item_id: m_zander.id, name: m_zander.name.clone(), qty: 2, unit_minor: m_zander.price_minor, vat_bps: m_zander.vat_bps, course: "Main".to_owned() },
-                    PosCheckItem { menu_item_id: m_burrata.id, name: m_burrata.name.clone(), qty: 1, unit_minor: m_burrata.price_minor, vat_bps: m_burrata.vat_bps, course: "Starter".to_owned() },
+                    PosCheckItem { menu_item_id: m_zander.id, name: m_zander.name.clone(), qty: 1, unit_minor: m_zander.price_minor, vat_bps: m_zander.vat_bps, course: "Main".to_owned(), seat_no: Some(1) },
+                    PosCheckItem { menu_item_id: m_zander.id, name: m_zander.name.clone(), qty: 1, unit_minor: m_zander.price_minor, vat_bps: m_zander.vat_bps, course: "Main".to_owned(), seat_no: Some(2) },
+                    PosCheckItem { menu_item_id: m_burrata.id, name: m_burrata.name.clone(), qty: 1, unit_minor: m_burrata.price_minor, vat_bps: m_burrata.vat_bps, course: "Starter".to_owned(), seat_no: None },
                 ],
             );
         }
@@ -316,9 +318,30 @@ impl StateraDb {
                 3,
                 "Bar",
                 &[
-                    PosCheckItem { menu_item_id: m_burger.id, name: m_burger.name.clone(), qty: 2, unit_minor: m_burger.price_minor, vat_bps: m_burger.vat_bps, course: "Main".to_owned() },
-                    PosCheckItem { menu_item_id: m_pils.id, name: m_pils.name.clone(), qty: 3, unit_minor: m_pils.price_minor, vat_bps: m_pils.vat_bps, course: "Drinks".to_owned() },
+                    PosCheckItem { menu_item_id: m_burger.id, name: m_burger.name.clone(), qty: 1, unit_minor: m_burger.price_minor, vat_bps: m_burger.vat_bps, course: "Main".to_owned(), seat_no: Some(1) },
+                    PosCheckItem { menu_item_id: m_burger.id, name: m_burger.name.clone(), qty: 1, unit_minor: m_burger.price_minor, vat_bps: m_burger.vat_bps, course: "Main".to_owned(), seat_no: Some(2) },
+                    PosCheckItem { menu_item_id: m_pils.id, name: m_pils.name.clone(), qty: 1, unit_minor: m_pils.price_minor, vat_bps: m_pils.vat_bps, course: "Drinks".to_owned(), seat_no: Some(1) },
+                    PosCheckItem { menu_item_id: m_pils.id, name: m_pils.name.clone(), qty: 1, unit_minor: m_pils.price_minor, vat_bps: m_pils.vat_bps, course: "Drinks".to_owned(), seat_no: Some(2) },
+                    PosCheckItem { menu_item_id: m_pils.id, name: m_pils.name.clone(), qty: 1, unit_minor: m_pils.price_minor, vat_bps: m_pils.vat_bps, course: "Drinks".to_owned(), seat_no: Some(3) },
                 ],
+            );
+        }
+        // Seed one live upcoming table booking for today so Floor Plan shows Seated + Booked + Empty side by side.
+        if let Some(&t_booked) = table_ids.get(10) {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let _ = self.book_pos_table(
+                1,
+                &NewTableReservation {
+                    table_id: t_booked,
+                    guest_name: "Elena Weber (Demo)".to_owned(),
+                    guest_email: "elena.weber@demo.local".to_owned(),
+                    guest_phone: "+49 30 5550192".to_owned(),
+                    party_size: 4,
+                    res_date: today,
+                    start_time: "18:00".to_owned(),
+                    end_time: "20:00".to_owned(),
+                    notes: "Geburtstagstisch am Fenster".to_owned(),
+                },
             );
         }
         if let Ok(sess1) = self.open_pos_session(1, 30_000) {
