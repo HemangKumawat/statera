@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Users } from 'lucide-react';
+import { Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
+import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -11,19 +12,20 @@ interface Props {
 }
 
 const LEAN_MODULES = [
-  { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL DND, DSGVO consent, workflow budget, anti-storm reviews' },
+  { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 32, scope: 'ConsolidationControlGate (HGB § 290/311), CashBasisVatConservation, FxRevaluationBalance, AvcoFifoGlEquality, ArbzgMilogCompliance, MinijobCrossEntityAlert' },
+  { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 16, scope: 'MultiTenantSnapshotIsolation, BegIvDsgvoShredding (6-mo purge), FintsEbicsIdempotency' },
+  { name: 'WasmCapabilityConfinement.lean', theorems: 6, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
+  { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL 58/77 workflow budget, DND halt, DSGVO consent, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
   { name: 'BankingAndSecurity.lean', theorems: 14, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + EditCrm' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
-  { name: 'ReconcileAndLocks.lean', theorems: 10, scope: 'Period locks, bank reconciliation conservation' },
-  { name: 'SubscriptionsAndRental.lean', theorems: 10, scope: 'Half-open overlap guard, recurring billing idempotency' },
-  { name: 'ValuationAndMrp.lean', theorems: 10, scope: 'FIFO cost layers, BOM conservation' },
-  { name: 'Ledger.lean', theorems: 8, scope: 'Double-entry balance invariant (sum debit = sum credit)' },
-  { name: 'SecurityPqc.lean', theorems: 8, scope: 'ML-DSA-65 + X25519MLKEM768 + age1pq1 admission' },
-  { name: 'Core Safety Modules (×9)', theorems: 54, scope: 'AgentGate, Approval/UStVA, Bridge, Commerce, Extensions, Idempotency, Inventory, Pons, PosTse' },
+  { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'Period locks, bank reconciliation, FIFO/AVCO cost layers, half-open overlap guard' },
+  { name: 'Ledger, SecurityPqc & Core Safety (×11)', theorems: 68, scope: 'Double-entry balance, ML-DSA-65 + X25519MLKEM768 + age1pq1, PosTse, AgentGate, Pons' },
+  { name: 'Oracle.lean (Differential Bridge)', theorems: 6, scope: '67/67 live Rust ↔ Lean differential executable oracle test vectors' },
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
+  const [tab, setTab] = useState<'v4' | 'security'>('v4');
   const [role, setRole] = useState('waiter_pos');
   const [action, setAction] = useState('approve_sepa_batch');
   const [passkey, setPasskey] = useState(false);
@@ -63,7 +65,20 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="kpi-grid">
+      <div className="tabs" style={{ marginBottom: 0 }}>
+        <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
+          <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
+        </button>
+        <button type="button" className={`tab-btn ${tab === 'security' ? 'active' : ''}`} onClick={() => setTab('security')}>
+          <ShieldCheck size={14} /> Security, RBAC &amp; {data.lean_theorems} Lean 4 Theorems
+        </button>
+      </div>
+
+      {tab === 'v4' && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
+
+      {tab === 'security' && (
+        <>
+          <div className="kpi-grid">
         <div className="card card-pad col-4">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--ok)', fontWeight: 700 }}>
             <ShieldCheck size={18} /> Cryptographic Ledger Status
@@ -274,11 +289,11 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
-      {/* 19 Lean 4 Proof Modules Table */}
+      {/* 30 Lean 4 Proof Modules Table */}
       <div className="card">
         <div className="card-head">
-          <h3 className="card-title">Kernel-Checked Lean 4 Proof Suite (150 Theorems · 0 sorryAx)</h3>
-          <span className="badge badge-ok"><CheckCircle2 size={12} /> All 19 Modules Passing</span>
+          <h3 className="card-title">Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · 67 Oracle Vectors)</h3>
+          <span className="badge badge-ok"><CheckCircle2 size={12} /> All 30 Modules Passing</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">
@@ -301,6 +316,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

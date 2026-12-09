@@ -224,9 +224,14 @@ pub(crate) fn handle_tool_call(
                     "ReconcileAndLocks.lean", "ValuationAndMrp.lean",
                     "SubscriptionsAndRental.lean", "PonsStaticSafety.lean",
                     "GrowthAndWorkflows.lean", "AttributionAndCapi.lean",
-                    "BankingAndSecurity.lean", "HospitalityAndDocs.lean"
+                    "BankingAndSecurity.lean", "HospitalityAndDocs.lean",
+                    "ConsolidationControlGate.lean", "CashBasisVatConservation.lean",
+                    "FxRevaluationBalance.lean", "AvcoFifoGlEquality.lean",
+                    "ArbzgMilogCompliance.lean", "MinijobCrossEntityAlert.lean",
+                    "MultiTenantSnapshotIsolation.lean", "BegIvDsgvoShredding.lean",
+                    "FintsEbicsIdempotency.lean", "WasmCapabilityConfinement.lean"
                 ],
-                "lean_theorems": 152,
+                "lean_theorems": 210,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,

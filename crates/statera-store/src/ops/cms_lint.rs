@@ -30,6 +30,7 @@ pub struct CmsMenuItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignageItem {
+    #[serde(default)]
     pub sku: String,
     pub name: String,
     pub price_minor: MinorUnits,

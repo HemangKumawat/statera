@@ -109,6 +109,13 @@ pub async fn api_v3_upsert_signage(
     }
 }
 
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 pub async fn public_signage_html(
     State(st): State<AppState>,
     AxumPath((venue, screen)): AxumPath<(String, String)>,
@@ -119,19 +126,51 @@ pub async fn public_signage_html(
             let mut rows = String::new();
             for it in items {
                 use std::fmt::Write as _;
+                let tags = if it.allergens.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "<span class=\"alg\">{}</span>",
+                        html_esc(&it.allergens.join(" · "))
+                    )
+                };
                 let _ = write!(
                     rows,
-                    "<li><strong>{}</strong> — EUR {}.{:02} inkl. MwSt. <small>({})</small></li>",
-                    it.name,
+                    "<li class=\"row\"><div><span class=\"item\">{}</span>{tags}</div>\
+                     <div class=\"price\">€&nbsp;{}.{:02}<small>inkl. MwSt.</small></div></li>",
+                    html_esc(&it.name),
                     it.price_minor / 100,
                     it.price_minor % 100,
-                    it.allergens.join(", ")
                 );
             }
+            let title = html_esc(&sc.title);
+            let venue_h = html_esc(&venue);
+            let legend = html_esc(&sc.allergen_legend);
             let html = format!(
-                "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>{}</title></head>\
-                 <body><main><h1>{}</h1><ul>{rows}</ul><footer><p>Allergene (LMIV/LMIDV): {}</p></footer></main></body></html>",
-                sc.title, sc.title, sc.allergen_legend
+                "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">\
+                 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+                 <title>{title}</title>\
+                 <style>\
+                 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;background:#0e1116;color:#f5f2eb;\
+                 font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;justify-content:center;align-items:flex-start;padding:40px 20px}}\
+                 main{{width:100%;max-width:860px;background:#161b23;border:1px solid #2b3340;border-radius:16px;padding:32px 36px;\
+                 box-shadow:0 24px 64px rgba(0,0,0,.45)}}\
+                 .kicker{{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#d9a441;font-weight:700}}\
+                 h1{{margin:6px 0 24px;font-size:clamp(28px,4vw,40px);letter-spacing:-.02em}}\
+                 ul{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}}\
+                 .row{{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:14px 0;\
+                 border-bottom:1px solid #262e3b}}\
+                 .item{{font-size:20px;font-weight:650;margin-right:10px}}\
+                 .alg{{display:inline-block;padding:2px 8px;border-radius:999px;background:#242c38;color:#cbd5e1;font-size:12px}}\
+                 .price{{font-variant-numeric:tabular-nums;font-size:22px;font-weight:800;color:#f3c669;white-space:nowrap}}\
+                 .price small{{display:block;font-size:11px;font-weight:500;color:#94a3b8;text-align:right}}\
+                 footer{{margin-top:26px;padding-top:16px;border-top:1px solid #262e3b;font-size:13px;color:#94a3b8;display:flex;\
+                 justify-content:space-between;flex-wrap:wrap;gap:8px}}\
+                 </style></head>\
+                 <body><main><div class=\"kicker\">Live Digital Signage · {venue_h}</div>\
+                 <h1>{title}</h1><ul>{rows}</ul>\
+                 <footer><span>Allergene (LMIV/LMIDV): {legend}</span><span>Powered by Statera</span></footer>\
+                 </main></body></html>"
             );
             (StatusCode::OK, Html(html)).into_response()
         }
@@ -258,14 +297,51 @@ pub async fn public_event_page(
 ) -> impl IntoResponse {
     match st.pool.read(|db| db.get_event_by_slug(&slug)) {
         Ok(Some(ev)) => {
+            let title = html_esc(&ev.title);
+            let desc = html_esc(&ev.description);
+            let slug_esc = html_esc(&slug);
+            let eur = ev.price_minor / 100;
+            let cents = ev.price_minor % 100;
             let html = format!(
-                "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>{}</title></head>\
-                 <body><main><h1>{}</h1><p>{}</p><p>Preis: EUR {}.{:02} inkl. MwSt. (0% Ticketgebuehr)</p></main></body></html>",
-                ev.title,
-                ev.title,
-                ev.description,
-                ev.price_minor / 100,
-                ev.price_minor % 100
+                "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">\
+                 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+                 <title>{title}</title>\
+                 <style>\
+                 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;background:#f7f5f0;color:#17191c;\
+                 font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;justify-content:center;align-items:flex-start;padding:44px 18px}}\
+                 main{{width:100%;max-width:640px;background:#fff;border:1px solid #e2ddd3;border-radius:16px;padding:32px;\
+                 box-shadow:0 16px 40px rgba(23,25,28,.08)}}\
+                 .pill{{display:inline-block;padding:4px 10px;border-radius:999px;background:#e8f5ee;color:#146c43;\
+                 font-size:12px;font-weight:700}}\
+                 h1{{margin:12px 0 8px;font-size:30px;letter-spacing:-.02em}}p{{color:#4b5563;line-height:1.55}}\
+                 .price{{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums;margin:16px 0 20px;color:#111827}}\
+                 form{{display:grid;gap:12px;margin-top:16px;padding-top:18px;border-top:1px solid #ece8df}}\
+                 label{{font-size:12.5px;font-weight:600;color:#374151;display:block;margin-bottom:4px}}\
+                 input{{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px}}\
+                 button{{padding:12px 16px;border:0;border-radius:8px;background:#c81e3a;color:#fff;font-size:15px;\
+                 font-weight:700;cursor:pointer}}button:hover{{background:#a61730}}\
+                 #ticket-out{{margin-top:18px;padding:16px;border-radius:12px;background:#f8fafc;border:1px solid #cbd5e1;display:none}}\
+                 #ticket-out img{{display:block;margin-top:12px;border-radius:8px;border:1px solid #e2e8f0}}\
+                 </style></head>\
+                 <body><main><span class=\"pill\">0% Platform Fee · Direct Venue Ticketing</span>\
+                 <h1>{title}</h1><p>{desc}</p>\
+                 <div class=\"price\">EUR {eur}.{cents:02} <span style=\"font-size:14px;font-weight:500;color:#6b7280\">inkl. MwSt. · 0% Ticketgebühr</span></div>\
+                 <form id=\"f\">\
+                 <div><label for=\"n\">Ihr Name</label><input id=\"n\" required placeholder=\"Clara Beispiel\"></div>\
+                 <div><label for=\"e\">E-Mail</label><input id=\"e\" type=\"email\" required placeholder=\"guest@example.org\"></div>\
+                 <div><label for=\"q\">Anzahl Tickets</label><input id=\"q\" type=\"number\" min=\"1\" max=\"10\" value=\"2\"></div>\
+                 <button type=\"submit\">Instant QR-Ticket buchen (0% Gebühr)</button></form>\
+                 <div id=\"ticket-out\" role=\"status\"></div>\
+                 <script>document.getElementById('f').addEventListener('submit',async function(ev){{\
+                 ev.preventDefault();const out=document.getElementById('ticket-out');\
+                 const r=await fetch('/api/v3/public/events/{slug_esc}/checkout',{{method:'POST',\
+                 headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{\
+                 buyer_name:document.getElementById('n').value,buyer_email:document.getElementById('e').value,\
+                 qty:Number(document.getElementById('q').value)||1,payment_method:'sepa_instant',payment_ref:'DEMO'}})\
+                 }});const d=await r.json();out.style.display='block';\
+                 if(d.ok){{out.innerHTML='<strong>Ticket bestätigt: '+d.ticket.ticket_code+'</strong><br><img alt=\"Ticket QR\" width=\"180\" height=\"180\" src=\"'+d.qr_url+'\">';}}\
+                 else{{out.textContent='Fehler: '+(d.error||r.status);}}}});</script>\
+                 </main></body></html>"
             );
             (StatusCode::OK, Html(html)).into_response()
         }

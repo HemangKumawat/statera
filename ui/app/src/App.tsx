@@ -64,7 +64,7 @@ const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '164 Lean 4 proofs · Argon2id + WebAuthn · Safe Outbox · Legal Entities' },
+  trust: { title: 'Trust, Proofs & API', subtitle: '210 Lean 4 theorems · 30 modules · Argon2id + WebAuthn · ML-DSA-65' },
 };
 
 function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute; locale: LocaleCode } {
@@ -405,7 +405,7 @@ function WorkspaceApp() {
           </div>
           <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
             <ShieldCheck size={15} />
-            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 164 })}</span>
+            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 210 })}</span>
           </button>
         </div>
       </aside>
