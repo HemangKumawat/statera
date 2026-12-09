@@ -1,0 +1,257 @@
+//! DHH + Omarchy Module Manager HTTP API & Practical Ops Automation Endpoints:
+//! - `GET /api/v3/modules` · `POST /api/v3/modules/{id}/toggle` · `POST /api/v3/modules/profile/{slug}`
+//! - `POST /api/v3/modules/cartridges/install` · `POST /api/v3/modules/cartridges/{slug}/remove`
+//! - `POST /api/v2/menu/{id}/availability` (Auto-86 sold-out lock & portion countdown)
+//! - `POST /api/v2/pos/tables/{id}/void-item` (`GoBD` / `KassenSichV` immutable Storno void audit)
+//! - `GET /api/v3/ops/live-pulse` (Live Labor Cost %, Missing-Receipt `GoBD` Watchdog, Storno/86/Hold)
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::modules::VERTICAL_PROFILES;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+
+pub async fn api_v3_list_modules(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_company_modules(cid)) {
+        Ok(overview) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "overview": overview,
+                "profiles": VERTICAL_PROFILES,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModuleToggleBody {
+    pub enabled: bool,
+    #[serde(default)]
+    pub cascade: bool,
+}
+
+pub async fn api_v3_toggle_module(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(module_id): AxumPath<String>,
+    Json(b): Json<ModuleToggleBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.set_company_module(cid, &module_id, b.enabled, b.cascade))
+    {
+        Ok(overview) => {
+            st.emit(
+                "security",
+                &format!(
+                    "Module '{module_id}' {} for company #{cid}",
+                    if b.enabled { "enabled" } else { "disabled" }
+                ),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_apply_profile(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.apply_vertical_profile(cid, &slug)) {
+        Ok(overview) => {
+            st.emit("security", &format!("Applied vertical profile '{slug}'"));
+            (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallCartridgeBody {
+    pub slug: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub manifest_text: Option<String>,
+}
+
+pub async fn api_v3_install_cartridge(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<InstallCartridgeBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let cart = db.install_cartridge(
+            cid,
+            &b.slug,
+            b.name.as_deref(),
+            b.model_name.as_deref(),
+            b.manifest_text.as_deref(),
+        )?;
+        let overview = db.list_company_modules(cid)?;
+        Ok((cart, overview))
+    }) {
+        Ok((cartridge, overview)) => {
+            st.emit("security", &format!("Installed Ring-2 cartridge '{}'", cartridge.slug));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "cartridge": cartridge, "overview": overview })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_remove_cartridge(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        db.remove_cartridge(cid, &slug)?;
+        db.list_company_modules(cid)
+    }) {
+        Ok(overview) => {
+            st.emit("security", &format!("Removed Ring-2 cartridge '{slug}'"));
+            (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MenuAvailabilityBody {
+    pub sold_out: bool,
+    #[serde(default)]
+    pub portions_left: Option<u64>,
+}
+
+pub async fn api_v3_menu_availability(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<MenuAvailabilityBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.set_menu_item_86(cid, id, b.sold_out, b.portions_left))
+    {
+        Ok(()) => {
+            st.emit(
+                "pos",
+                &format!(
+                    "Menu item #{id} availability updated (sold_out={})",
+                    b.sold_out
+                ),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "id": id, "sold_out": b.sold_out }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VoidItemBody {
+    pub item_index: usize,
+    pub reason_code: String,
+    #[serde(default)]
+    pub reason_text: String,
+}
+
+pub async fn api_v3_void_table_item(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(table_id): AxumPath<u64>,
+    Json(b): Json<VoidItemBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let actor = session.user_email;
+    match st.pool.write(|db| {
+        db.void_pos_table_item(
+            cid,
+            table_id,
+            b.item_index,
+            &b.reason_code,
+            &b.reason_text,
+            &actor,
+        )
+    }) {
+        Ok(audit) => {
+            st.emit(
+                "pos",
+                &format!(
+                    "GoBD Storno on {}: {} ({})",
+                    audit.table_label, audit.item_name, audit.reason_code
+                ),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "void_audit": audit }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v3_ops_live_pulse(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| {
+        let pulse = db.compute_ops_live_pulse(cid)?;
+        let voids = db.list_pos_void_audit(cid)?;
+        Ok((pulse, voids))
+    }) {
+        Ok((pulse, voids)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "pulse": pulse, "voids": voids })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

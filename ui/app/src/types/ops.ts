@@ -18,6 +18,7 @@ import type {
   VenueSpace,
   VerificationReport,
 } from './core';
+import type { ModuleOverview, OpsLivePulse, PosVoidAuditRow, VerticalProfileSpec } from './modules';
 
 export interface PosSession {
   id: number;
@@ -426,4 +427,8 @@ export interface BootstrapPayload {
   users: AppUser[];
   company_entities: CompanyEntity[];
   transport_outbox: OutboxDispatch[];
+  modules?: ModuleOverview | null;
+  module_profiles?: VerticalProfileSpec[];
+  ops_pulse?: OpsLivePulse | null;
+  pos_voids?: PosVoidAuditRow[];
 }

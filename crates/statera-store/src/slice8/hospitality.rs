@@ -120,12 +120,14 @@ impl StateraDb {
             dining_mode: item.dining_mode,
             vat_bps,
             allergens: item.allergens.trim().to_owned(),
+            sold_out: false,
+            portions_left: None,
         })
     }
 
     pub fn list_menu_items(&self, company_id: CompanyId) -> Result<Vec<MenuItemRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens
+            "SELECT id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens, sold_out, portions_left
              FROM hospitality_menu_items WHERE company_id = ?1 ORDER BY venue_name ASC, category ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
@@ -138,11 +140,13 @@ impl StateraDb {
                 r.get::<_, String>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, Option<i64>>(9)?,
             ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, venue_name, category, name, price_minor, mode_s, vat_i, allergens) = item?;
+            let (id, venue_name, category, name, price_minor, mode_s, vat_i, allergens, so, pl) = item?;
             out.push(MenuItemRow {
                 id: to_u64(id)?,
                 company_id,
@@ -153,6 +157,8 @@ impl StateraDb {
                 dining_mode: DiningMode::parse(&mode_s),
                 vat_bps: u32::try_from(vat_i).unwrap_or(1900),
                 allergens,
+                sold_out: so != 0,
+                portions_left: pl.and_then(|v| u64::try_from(v).ok()),
             });
         }
         Ok(out)

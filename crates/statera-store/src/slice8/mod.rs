@@ -121,6 +121,10 @@ pub struct MenuItemRow {
     pub dining_mode: DiningMode,
     pub vat_bps: u32,
     pub allergens: String,
+    #[serde(default)]
+    pub sold_out: bool,
+    #[serde(default)]
+    pub portions_left: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

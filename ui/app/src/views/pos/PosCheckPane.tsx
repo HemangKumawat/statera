@@ -54,6 +54,8 @@ export function PosCheckPane({
   const [kdsCourse, setKdsCourse] = useState('Hauptgang');
   const [kdsNote, setKdsNote] = useState('');
   const [transferToId, setTransferToId] = useState<number>(0);
+  const [voidIdx, setVoidIdx] = useState<number | null>(null);
+  const [voidReason, setVoidReason] = useState('101');
 
   const changeQty = (idx: number, delta: number) => {
     if (!activeTable) return;
@@ -108,15 +110,39 @@ export function PosCheckPane({
     onSelectSplitIndices(indices);
   };
 
-  const fireToKitchen = async () => {
+  const fireToKitchen = async (hold = false) => {
     if (!activeTable || activeTable.items.length === 0) return;
     try {
       const res = await postJson<{ ticket?: { id: number } }>(`/api/v2/pos/tables/${activeTable.id}/fire-kds`, {
         course: kdsCourse,
         kitchen_note: kdsNote.trim(),
+        hold,
       });
       setKdsNote('');
-      onNotify(`Fired KDS Ticket #${res.ticket?.id ?? ''} (${kdsCourse}) for ${activeTable.label}`);
+      onNotify(`${hold ? 'Held' : 'Fired'} KDS Ticket #${res.ticket?.id ?? ''} (${kdsCourse}) for ${activeTable.label}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const confirmStornoVoid = async (idx: number) => {
+    if (!activeTable) return;
+    const labels: Record<string, string> = {
+      '101': 'Wrong Guest Order',
+      '102': 'Quality Issue',
+      '103': 'Kitchen Mistake / Waste',
+      '104': 'Guest Changed Mind',
+      '105': 'Entry Typo',
+    };
+    try {
+      await postJson(`/api/v2/pos/tables/${activeTable.id}/void-item`, {
+        item_index: idx,
+        reason_code: voidReason,
+        reason_text: labels[voidReason] ?? 'Storno',
+      });
+      setVoidIdx(null);
+      onNotify(`GoBD Storno #${voidReason} logged & ML-DSA-65 signed`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -310,12 +336,41 @@ export function PosCheckPane({
               <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, 1)}>
                 <Plus size={12} />
               </button>
-              <strong className="num" style={{ minWidth: 60, textAlign: 'right', fontSize: 12.5 }}>
+              <strong className="num" style={{ minWidth: 56, textAlign: 'right', fontSize: 12.5 }}>
                 {fmtEur(line.unit_minor * line.qty)}
               </strong>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ padding: '2px 6px', fontSize: 10.5, color: 'var(--danger)' }}
+                title="GoBD Audited Storno Void"
+                onClick={() => setVoidIdx(voidIdx === idx ? null : idx)}
+              >
+                Storno
+              </button>
             </div>
           </div>
         ))}
+
+        {voidIdx !== null && activeTable?.items[voidIdx] && (
+          <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--danger)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--danger)' }}>
+              GoBD Storno Void: {activeTable.items[voidIdx].name} (ML-DSA-65 audited)
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <select className="select" value={voidReason} onChange={(e) => setVoidReason(e.target.value)}>
+                <option value="101">101 — Wrong Guest Order</option>
+                <option value="102">102 — Quality Issue</option>
+                <option value="103">103 — Kitchen Mistake / Waste</option>
+                <option value="104">104 — Guest Changed Mind</option>
+                <option value="105">105 — Entry Typo</option>
+              </select>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => void confirmStornoVoid(voidIdx)}>
+                Log Storno
+              </button>
+            </div>
+          </div>
+        )}
 
         {activeTable && activeTable.items.length > 0 && (
           <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -333,9 +388,14 @@ export function PosCheckPane({
                 onChange={(e) => setKdsNote(e.target.value)}
               />
             </div>
-            <button className="btn btn-sm btn-primary" onClick={() => void fireToKitchen()}>
-              <Flame size={13} /> Fire Course to Kitchen Display (KDS)
-            </button>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 6 }}>
+              <button className="btn btn-sm btn-primary" onClick={() => void fireToKitchen(false)}>
+                <Flame size={13} /> Fire Course to KDS
+              </button>
+              <button className="btn btn-sm" onClick={() => void fireToKitchen(true)} title="Hold mains on KDS until starters finish">
+                Hold Course
+              </button>
+            </div>
 
             <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
               <select

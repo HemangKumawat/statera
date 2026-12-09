@@ -17,6 +17,7 @@ pub mod hospitality;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;
+pub mod modules;
 pub mod operations;
 pub mod pons_inspect;
 pub mod pos;

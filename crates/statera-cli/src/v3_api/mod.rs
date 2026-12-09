@@ -6,6 +6,7 @@
 pub mod banquet_docs;
 pub mod campaigns_inv;
 pub mod crm;
+pub mod modules_api;
 pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
@@ -293,6 +294,32 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route(
             "/api/v2/pos/reservations/{id}/cancel",
             post(pos_booking::api_v3_cancel_table_reservation),
+        )
+        .route(
+            "/api/v2/menu/{id}/availability",
+            post(modules_api::api_v3_menu_availability),
+        )
+        .route(
+            "/api/v2/pos/tables/{id}/void-item",
+            post(modules_api::api_v3_void_table_item),
+        )
+        .route("/api/v3/ops/live-pulse", get(modules_api::api_v3_ops_live_pulse))
+        .route("/api/v3/modules", get(modules_api::api_v3_list_modules))
+        .route(
+            "/api/v3/modules/{id}/toggle",
+            post(modules_api::api_v3_toggle_module),
+        )
+        .route(
+            "/api/v3/modules/profile/{slug}",
+            post(modules_api::api_v3_apply_profile),
+        )
+        .route(
+            "/api/v3/modules/cartridges/install",
+            post(modules_api::api_v3_install_cartridge),
+        )
+        .route(
+            "/api/v3/modules/cartridges/{slug}/remove",
+            post(modules_api::api_v3_remove_cartridge),
         )
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
         .route(

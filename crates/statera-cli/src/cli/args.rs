@@ -236,6 +236,27 @@ pub enum Commands {
         #[command(subcommand)]
         action: CartridgesAction,
     },
+    /// Enable/disable Ring-1 modules, apply vertical profiles, or install/remove Ring-2 cartridges
+    Module {
+        #[command(subcommand)]
+        action: ModuleAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModuleAction {
+    /// List Ring-0/1 modules and Ring-2 cartridges for a company
+    List { #[arg(long, default_value_t = 1)] company: u64 },
+    /// Enable a Ring-1 module (and its required dependencies)
+    Enable { id: String, #[arg(long, default_value_t = 1)] company: u64 },
+    /// Disable a Ring-1 module (use --cascade to disable dependent modules)
+    Disable { id: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] cascade: bool },
+    /// Apply a 1-click vertical profile (`hospitality-de`, `agency-crm`, `retail-pos`, `minimal-books`, ...)
+    Profile { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
+    /// Install a Ring-2 cartridge (built-in slug or custom extension)
+    Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
+    /// Cleanly remove an installed Ring-2 cartridge (preserves `GoBD` history)
+    Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }
 
 #[derive(Debug, Subcommand)]

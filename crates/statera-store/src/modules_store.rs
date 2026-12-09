@@ -1,0 +1,422 @@
+//! DHH + Omarchy Modularity Persistence:
+//! Per-company Ring-0 / Ring-1 module toggles (dependency-checked, zero data loss),
+//! 1-click vertical profile switches, and Ring-2 signed cartridge install / remove.
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use rusqlite::{TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use statera_core::CompanyId;
+use statera_core::modules::{
+    BUILTIN_CARTRIDGES, MODULE_CATALOG, ModuleRing, VERTICAL_PROFILES, find_builtin_cartridge,
+    find_module, find_profile, required_dependencies, validate_disable_module,
+};
+use statera_pqc::sha3_256_hex;
+
+use crate::db::{StateraDb, StoreError, to_i64};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanyModuleState {
+    pub id: String,
+    pub name: String,
+    pub ring: ModuleRing,
+    pub category: String,
+    pub summary: String,
+    pub routes: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub enabled: bool,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledCartridgeRow {
+    pub slug: String,
+    pub name: String,
+    pub version: String,
+    pub summary: String,
+    pub provides_model: String,
+    pub required_module: String,
+    pub installed: bool,
+    pub manifest_sha3_hex: String,
+    pub installed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleOverview {
+    pub company_id: CompanyId,
+    pub modules: Vec<CompanyModuleState>,
+    pub cartridges: Vec<InstalledCartridgeRow>,
+    pub enabled_ids: Vec<String>,
+    pub allowed_routes: Vec<String>,
+}
+
+impl StateraDb {
+    fn raw_module_overrides(&self, company_id: CompanyId) -> Result<HashMap<String, bool>, StoreError> {
+        let mut stmt = self
+            .conn_ref()
+            .prepare("SELECT module_id, enabled FROM company_modules WHERE company_id = ?1")?;
+        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, en) = row?;
+            map.insert(id, en);
+        }
+        Ok(map)
+    }
+
+    pub fn is_module_enabled(&self, company_id: CompanyId, module_id: &str) -> Result<bool, StoreError> {
+        let Some(spec) = find_module(module_id) else {
+            return Ok(false);
+        };
+        if spec.ring == ModuleRing::Ring0Core {
+            return Ok(true);
+        }
+        let ov = self.raw_module_overrides(company_id)?;
+        Ok(ov.get(module_id).copied().unwrap_or(spec.default_enabled))
+    }
+
+    pub fn list_company_modules(&self, company_id: CompanyId) -> Result<ModuleOverview, StoreError> {
+        let overrides = self.raw_module_overrides(company_id)?;
+        let mut modules = Vec::with_capacity(MODULE_CATALOG.len());
+        let mut enabled_ids = Vec::new();
+        let mut allowed_routes = Vec::new();
+        for spec in MODULE_CATALOG {
+            let enabled = if spec.ring == ModuleRing::Ring0Core {
+                true
+            } else {
+                overrides.get(spec.id).copied().unwrap_or(spec.default_enabled)
+            };
+            if enabled {
+                enabled_ids.push(spec.id.to_owned());
+                for r in spec.routes {
+                    let rs = (*r).to_owned();
+                    if !allowed_routes.contains(&rs) {
+                        allowed_routes.push(rs);
+                    }
+                }
+            }
+            modules.push(CompanyModuleState {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                ring: spec.ring,
+                category: spec.category.to_owned(),
+                summary: spec.summary.to_owned(),
+                routes: spec.routes.iter().map(|s| (*s).to_owned()).collect(),
+                depends_on: spec.depends_on.iter().map(|s| (*s).to_owned()).collect(),
+                enabled,
+                locked: spec.ring == ModuleRing::Ring0Core,
+            });
+        }
+        let cartridges = self.list_cartridges_status(company_id)?;
+        Ok(ModuleOverview {
+            company_id,
+            modules,
+            cartridges,
+            enabled_ids,
+            allowed_routes,
+        })
+    }
+
+    /// Enable or disable a Ring-1 module with DAG dependency enforcement.
+    /// Enabling automatically activates prerequisite modules; disabling refuses if dependents are active
+    /// (unless `cascade = true`, which cleanly disables active dependents too).
+    pub fn set_company_module(
+        &mut self,
+        company_id: CompanyId,
+        module_id: &str,
+        enable: bool,
+        cascade: bool,
+    ) -> Result<ModuleOverview, StoreError> {
+        let overview = self.list_company_modules(company_id)?;
+        let now = Utc::now().to_rfc3339();
+        if enable {
+            let deps = required_dependencies(module_id).map_err(StoreError::Integrity)?;
+            let tx = self
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for dep in deps {
+                tx.execute(
+                    "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+                     VALUES (?1, ?2, 1, ?3)
+                     ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at",
+                    params![to_i64(company_id)?, dep, now],
+                )?;
+            }
+            tx.commit()?;
+        } else {
+            let Some(spec) = find_module(module_id) else {
+                return Err(StoreError::NotFound(format!("module '{module_id}'")));
+            };
+            if spec.ring == ModuleRing::Ring0Core {
+                return Err(StoreError::Forbidden(format!(
+                    "Ring-0 core module '{module_id}' cannot be disabled"
+                )));
+            }
+            let mut to_disable = vec![module_id.to_owned()];
+            if cascade {
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for m in MODULE_CATALOG {
+                        if !to_disable.iter().any(|x| x == m.id)
+                            && m.depends_on.iter().any(|d| to_disable.iter().any(|x| x == d))
+                        {
+                            to_disable.push(m.id.to_owned());
+                            changed = true;
+                        }
+                    }
+                }
+            } else {
+                validate_disable_module(module_id, &overview.enabled_ids)
+                    .map_err(StoreError::Conflict)?;
+            }
+            let tx = self
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for mid in to_disable {
+                tx.execute(
+                    "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+                     VALUES (?1, ?2, 0, ?3)
+                     ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = 0, updated_at = excluded.updated_at",
+                    params![to_i64(company_id)?, mid, now],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.list_company_modules(company_id)
+    }
+
+    /// Apply a 1-click Omarchy/DHH vertical profile (`hospitality-de`, `agency-crm`, `retail-pos`, etc.).
+    pub fn apply_vertical_profile(
+        &mut self,
+        company_id: CompanyId,
+        profile_slug: &str,
+    ) -> Result<ModuleOverview, StoreError> {
+        let Some(profile) = find_profile(profile_slug) else {
+            let names: Vec<&str> = VERTICAL_PROFILES.iter().map(|p| p.slug).collect();
+            return Err(StoreError::NotFound(format!(
+                "profile '{profile_slug}' (available: {})",
+                names.join(", ")
+            )));
+        };
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for spec in MODULE_CATALOG {
+            let on = spec.ring == ModuleRing::Ring0Core || profile.enabled_modules.contains(&spec.id);
+            tx.execute(
+                "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+                params![to_i64(company_id)?, spec.id, i64::from(on), now],
+            )?;
+        }
+        tx.commit()?;
+        for cart in profile.recommended_cartridges {
+            let _ = self.install_cartridge(company_id, cart, None, None, None);
+        }
+        self.list_company_modules(company_id)
+    }
+
+    pub fn list_cartridges_status(
+        &self,
+        company_id: CompanyId,
+    ) -> Result<Vec<InstalledCartridgeRow>, StoreError> {
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT slug, name, version, provides_model, manifest_sha3_hex, status, installed_at
+             FROM installed_cartridges WHERE company_id = ?1 ORDER BY slug ASC",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut installed_map: HashMap<String, (String, String, String, String, String, String)> =
+            HashMap::new();
+        for row in rows {
+            let (slug, name, ver, model, sha, st, ts) = row?;
+            if st == "installed" {
+                installed_map.insert(slug, (name, ver, model, sha, st, ts));
+            }
+        }
+        let mut out = Vec::new();
+        for b in BUILTIN_CARTRIDGES {
+            let entry = installed_map.remove(b.slug);
+            out.push(InstalledCartridgeRow {
+                slug: b.slug.to_owned(),
+                name: b.name.to_owned(),
+                version: b.version.to_owned(),
+                summary: b.summary.to_owned(),
+                provides_model: b.provides_model.to_owned(),
+                required_module: b.required_module.to_owned(),
+                installed: entry.is_some(),
+                manifest_sha3_hex: entry.as_ref().map_or_else(String::new, |e| e.3.clone()),
+                installed_at: entry.as_ref().map_or_else(String::new, |e| e.5.clone()),
+            });
+        }
+        for (slug, (name, version, provides_model, manifest_sha3_hex, _, installed_at)) in installed_map {
+            out.push(InstalledCartridgeRow {
+                slug,
+                name,
+                version,
+                summary: "Installed custom Ring-2 extension cartridge".to_owned(),
+                provides_model,
+                required_module: "core-ledger".to_owned(),
+                installed: true,
+                manifest_sha3_hex,
+                installed_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Install a Ring-2 cartridge (built-in catalog or custom declarative pack) without touching Ring-0 tables.
+    pub fn install_cartridge(
+        &mut self,
+        company_id: CompanyId,
+        slug: &str,
+        custom_name: Option<&str>,
+        custom_model: Option<&str>,
+        manifest_text: Option<&str>,
+    ) -> Result<InstalledCartridgeRow, StoreError> {
+        let clean_slug = slug.trim().to_ascii_lowercase();
+        if clean_slug.is_empty()
+            || !clean_slug
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(StoreError::Integrity(
+                "Cartridge slug must contain only [a-z0-9-_]".to_owned(),
+            ));
+        }
+        let (name, version, summary, provides_model, required_module) =
+            if let Some(b) = find_builtin_cartridge(&clean_slug) {
+                (
+                    b.name.to_owned(),
+                    b.version.to_owned(),
+                    b.summary.to_owned(),
+                    b.provides_model.to_owned(),
+                    b.required_module.to_owned(),
+                )
+            } else {
+                let model = custom_model
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
+                if !model.starts_with("x_") {
+                    return Err(StoreError::Forbidden(
+                        "Ring-2 cartridges may only register namespaced x_* custom models".to_owned(),
+                    ));
+                }
+                (
+                    custom_name.unwrap_or(&clean_slug).trim().to_owned(),
+                    "0.4.0".to_owned(),
+                    "Installed custom Ring-2 extension cartridge".to_owned(),
+                    model,
+                    "core-ledger".to_owned(),
+                )
+            };
+        if !self.is_module_enabled(company_id, &required_module)? {
+            return Err(StoreError::Conflict(format!(
+                "Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first"
+            )));
+        }
+        let now = Utc::now().to_rfc3339();
+        let sha = sha3_256_hex(
+            manifest_text
+                .unwrap_or(&format!("{clean_slug}|{version}|{provides_model}"))
+                .as_bytes(),
+        );
+        self.conn_ref().execute(
+            "INSERT INTO installed_cartridges
+             (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
+             ON CONFLICT(company_id, slug) DO UPDATE SET
+               name = excluded.name, version = excluded.version, provides_model = excluded.provides_model,
+               manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
+            params![to_i64(company_id)?, clean_slug, name, version, provides_model, sha, now],
+        )?;
+        // Register the namespaced custom object cleanly so `/json/2/` can immediately store records for it
+        let ns_prefix = provides_model
+            .split('.')
+            .next()
+            .unwrap_or("x_ext")
+            .to_owned();
+        let _ = self.conn_ref().execute(
+            "INSERT OR IGNORE INTO custom_objects (company_id, namespace_prefix, model_name, label, fields_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, '[\"title\",\"status\",\"notes\"]', ?5)",
+            params![to_i64(company_id)?, ns_prefix, provides_model, name, now],
+        );
+        Ok(InstalledCartridgeRow {
+            slug: clean_slug,
+            name,
+            version,
+            summary,
+            provides_model,
+            required_module,
+            installed: true,
+            manifest_sha3_hex: sha,
+            installed_at: now,
+        })
+    }
+
+    /// Cleanly uninstall a Ring-2 cartridge (deactivates registration; `GoBD` historical records stay preserved).
+    pub fn remove_cartridge(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
+        let changed = self.conn_ref().execute(
+            "UPDATE installed_cartridges SET status = 'removed' WHERE company_id = ?1 AND slug = ?2",
+            params![to_i64(company_id)?, slug.trim().to_ascii_lowercase()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("installed cartridge '{slug}'")));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::{StateraDb, StoreError};
+
+    #[test]
+    fn dhh_omarchy_module_toggles_profiles_and_cartridge_install_remove() {
+        let mut db = StateraDb::open_in_memory().expect("db");
+        db.init_company("ModTest GmbH", "DE", "skr03", "DE123456789").expect("init");
+
+        // Ring-0 cannot be disabled
+        assert!(matches!(
+            db.set_company_module(1, "core-ledger", false, false),
+            Err(StoreError::Forbidden(_))
+        ));
+        // Dependency guard blocks disabling inbox-crm while growth-automation is enabled
+        assert!(matches!(
+            db.set_company_module(1, "inbox-crm", false, false),
+            Err(StoreError::Conflict(_))
+        ));
+        // Profile switch to agency-crm cleanly disables hospitality-pos & banquet-events
+        let agency = db.apply_vertical_profile(1, "agency-crm").expect("agency");
+        assert!(!agency.enabled_ids.iter().any(|m| m == "hospitality-pos"));
+        assert!(agency.enabled_ids.iter().any(|m| m == "growth-automation"));
+        assert!(!agency.allowed_routes.iter().any(|r| r == "pos"));
+        assert!(agency.allowed_routes.iter().any(|r| r == "marketing"));
+
+        // Cartridge install requires dependency module
+        assert!(matches!(
+            db.install_cartridge(1, "haccp-temp-log", None, None, None),
+            Err(StoreError::Conflict(_))
+        ));
+        let fleet = db.install_cartridge(1, "fleet-vehicles", None, None, None).expect("fleet");
+        assert!(fleet.installed);
+        db.remove_cartridge(1, "fleet-vehicles").expect("remove");
+        let after = db.list_cartridges_status(1).expect("list");
+        assert!(!after.iter().find(|c| c.slug == "fleet-vehicles").expect("f").installed);
+    }
+}

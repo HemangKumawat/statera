@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import { Boxes, Building2, CheckCircle2, Cpu, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
+import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -25,7 +26,7 @@ const LEAN_MODULES = [
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'v4' | 'security'>('v4');
+  const [tab, setTab] = useState<'modules' | 'v4' | 'security'>('modules');
   const [role, setRole] = useState('waiter_pos');
   const [action, setAction] = useState('approve_sepa_batch');
   const [passkey, setPasskey] = useState(false);
@@ -66,6 +67,9 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="tabs" style={{ marginBottom: 0 }}>
+        <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
+          <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
+        </button>
         <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
           <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
         </button>
@@ -73,6 +77,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
           <ShieldCheck size={14} /> Security, RBAC &amp; {data.lean_theorems} Lean 4 Theorems
         </button>
       </div>
+
+      {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'v4' && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
 

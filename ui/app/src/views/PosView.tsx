@@ -101,6 +101,10 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
   const addItemToTable = (item: MenuItem) => {
     if (!activeTable) return;
+    if (item.sold_out) {
+      onNotify(`${item.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
+      return;
+    }
     const targetSeat = activeSeat;
     const existingIdx = activeTable.items.findIndex(
       (i) => i.menu_item_id === item.id && (i.seat_no ?? null) === targetSeat
@@ -122,6 +126,17 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           ];
     const minCovers = Math.max(activeTable.guest_count, targetSeat ?? 1);
     void updateCheck(activeTable, next, minCovers);
+  };
+
+  const toggleMenu86 = async (item: MenuItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await postJson(`/api/v2/menu/${item.id}/availability`, { sold_out: !item.sold_out });
+      onNotify(`${item.name} ${item.sold_out ? 'restored on POS & Signage' : "marked 86'd (Sold Out) on POS & Signage"}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
   };
 
   const toggleSplitItem = (idx: number) => {
@@ -307,29 +322,48 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                     </button>
                   </div>
                 )}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
                   {visibleMenu.map((item) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      className="btn"
                       style={{
-                        height: 'auto',
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
+                        borderRadius: 'var(--radius-sm)',
+                        border: `1px solid ${item.sold_out ? 'var(--danger)' : 'var(--border)'}`,
+                        background: item.sold_out ? 'var(--surface-2)' : 'var(--surface)',
                         padding: '10px 12px',
-                        textAlign: 'left',
+                        opacity: item.sold_out ? 0.58 : 1,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        cursor: item.sold_out ? 'not-allowed' : 'pointer',
                       }}
                       onClick={() => addItemToTable(item)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') addItemToTable(item); }}
                     >
-                      <div style={{ fontWeight: 700, fontSize: 13 }}>{item.name}</div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginTop: 6, alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, textDecoration: item.sold_out ? 'line-through' : 'none' }}>
+                          {item.name}
+                        </div>
+                        <button
+                          type="button"
+                          className={`badge ${item.sold_out ? 'badge-danger' : 'badge-neutral'}`}
+                          style={{ border: 0, cursor: 'pointer', fontSize: 10, flexShrink: 0 }}
+                          title="Toggle Auto-86 Sold Out (syncs POS & Signage)"
+                          onClick={(e) => void toggleMenu86(item, e)}
+                        >
+                          {item.sold_out ? '86 · Back' : '86'}
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                         <strong className="num">{fmtEur(item.price_minor)}</strong>
                         <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
-                          {(item.vat_bps / 100).toFixed(0)}% MwSt
+                          {item.sold_out ? 'Ausverkauft' : `${(item.vat_bps / 100).toFixed(0)}% MwSt`}
                         </span>
                       </div>
-                    </button>
+                    </div>
                   ))}
                 </div>
               </div>

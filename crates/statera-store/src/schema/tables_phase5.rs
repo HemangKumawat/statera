@@ -83,4 +83,39 @@ CREATE TABLE IF NOT EXISTS pons_sidecars (
     created_at TEXT NOT NULL,
     UNIQUE(company_id, addon_name)
 );
+
+CREATE TABLE IF NOT EXISTS company_modules (
+    company_id INTEGER NOT NULL,
+    module_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(company_id, module_id)
+);
+
+CREATE TABLE IF NOT EXISTS installed_cartridges (
+    company_id INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    provides_model TEXT NOT NULL DEFAULT '',
+    manifest_sha3_hex TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'installed',
+    installed_at TEXT NOT NULL,
+    PRIMARY KEY(company_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS pos_void_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    table_id INTEGER NOT NULL,
+    table_label TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    amount_minor INTEGER NOT NULL,
+    seat_no INTEGER,
+    reason_code TEXT NOT NULL,
+    reason_text TEXT NOT NULL,
+    actor_email TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 ";

@@ -191,10 +191,27 @@ impl StateraDb {
             }
         }
 
+        // Smart split-seat departure: if specific seat(s) settled all of their items and no
+        // longer appear in `remaining`, decrement live table guest_count accordingly.
+        let mut paid_seats = std::collections::BTreeSet::new();
+        for it in &selected {
+            if let Some(s) = it.seat_no {
+                paid_seats.insert(s);
+            }
+        }
+        let mut remaining_seats = std::collections::BTreeSet::new();
+        for it in &remaining {
+            if let Some(s) = it.seat_no {
+                remaining_seats.insert(s);
+            }
+        }
+        let departed = u64::try_from(paid_seats.difference(&remaining_seats).count()).unwrap_or(0);
+        let next_guest_count = table.guest_count.saturating_sub(departed).max(1);
+
         self.save_pos_table_check(
             company_id,
             table_id,
-            table.guest_count.max(1),
+            next_guest_count,
             &table.check_note,
             &remaining,
         )?;

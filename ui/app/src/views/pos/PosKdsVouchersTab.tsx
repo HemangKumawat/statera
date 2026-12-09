@@ -36,6 +36,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
     return (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
         {[
+          { status: 'held', label: 'Held Courses (Wait)', badge: 'badge-warn', next: 'new', nextLabel: 'Fire Now → Kitchen' },
           { status: 'new', label: 'New Tickets', badge: 'badge-brand', next: 'cooking', nextLabel: 'Start Cooking' },
           { status: 'cooking', label: 'On the Pass / Cooking', badge: 'badge-warn', next: 'ready', nextLabel: 'Mark Ready' },
           { status: 'ready', label: 'Ready for Runner', badge: 'badge-ok', next: 'served', nextLabel: 'Served' },
@@ -192,6 +193,27 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
             </tbody>
           </table>
         </div>
+        {(data.pos_voids?.length ?? 0) > 0 && (
+          <div style={{ borderTop: '1px solid var(--border)', padding: 14 }}>
+            <h4 style={{ margin: '0 0 8px', fontSize: 13 }}>GoBD / KassenSichV Immutable Storno Void Log ({data.pos_voids?.length})</h4>
+            <table className="data-table">
+              <thead>
+                <tr><th>Table</th><th>Item</th><th>Code &amp; Reason</th><th>Amount</th><th>Actor</th></tr>
+              </thead>
+              <tbody>
+                {(data.pos_voids ?? []).slice(0, 12).map((v) => (
+                  <tr key={v.id}>
+                    <td style={{ fontWeight: 700 }}>{v.table_label}{v.seat_no ? ` · P${v.seat_no}` : ''}</td>
+                    <td>{v.qty}× {v.item_name}</td>
+                    <td><span className="badge badge-warn mono">{v.reason_code}</span> {v.reason_text}</td>
+                    <td className="num">{fmtEur(v.amount_minor)}</td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>{v.actor_email}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     );
   }

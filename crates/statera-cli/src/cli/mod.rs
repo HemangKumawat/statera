@@ -22,7 +22,7 @@ use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice9::FiscalMode;
 
 use crate::cli::args::{
-    CartridgesAction, Cli, Commands, MigrateAction, PolicyCliAction, PonsAction,
+    CartridgesAction, Cli, Commands, MigrateAction, ModuleAction, PolicyCliAction, PonsAction,
 };
 use crate::{door, mcp, web};
 
@@ -431,6 +431,18 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         },
+        Commands::Module { action } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            let out = match action {
+                ModuleAction::List { company } => serde_json::to_value(db.list_company_modules(company)?)?,
+                ModuleAction::Enable { id, company } => serde_json::to_value(db.set_company_module(company, &id, true, false)?)?,
+                ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
+                ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
+                ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
+                ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

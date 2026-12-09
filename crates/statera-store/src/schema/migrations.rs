@@ -338,8 +338,10 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         add_column_if_missing(conn, tbl, "source_id", "TEXT")?;
     }
 
-    // Live guest count on KDS tickets
+    // Live guest count on KDS tickets + Auto-86 sold-out / portions_left on menu items
     add_column_if_missing(conn, "pos_kitchen_tickets", "guest_count", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "hospitality_menu_items", "sold_out", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "hospitality_menu_items", "portions_left", "INTEGER")?;
 
     Ok(())
 }

@@ -73,6 +73,8 @@ export interface MenuItem {
   dining_mode: string;
   vat_bps: number;
   allergens: string;
+  sold_out?: boolean;
+  portions_left?: number | null;
 }
 
 export interface ContactAttribution {

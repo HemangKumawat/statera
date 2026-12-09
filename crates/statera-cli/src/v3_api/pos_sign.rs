@@ -20,6 +20,8 @@ pub struct FireKdsBody {
     pub course: String,
     #[serde(default)]
     pub kitchen_note: String,
+    #[serde(default)]
+    pub hold: bool,
 }
 
 fn default_main_course() -> String {
@@ -36,14 +38,14 @@ pub async fn api_v3_fire_kds(
         return resp;
     }
     let cid = session.active_company_id;
-    match st
-        .pool
-        .write(|db| db.fire_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim()))
-    {
+    match st.pool.write(|db| {
+        db.fire_or_hold_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim(), b.hold)
+    }) {
         Ok(ticket) => {
+            let verb = if b.hold { "Held" } else { "Fired" };
             st.emit(
                 "kds",
-                &format!("Fired KDS ticket #{} for {}", ticket.id, ticket.table_label),
+                &format!("{verb} KDS ticket #{} for {}", ticket.id, ticket.table_label),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "ticket": ticket }))).into_response()
         }

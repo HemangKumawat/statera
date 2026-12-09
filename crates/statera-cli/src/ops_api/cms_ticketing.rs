@@ -120,12 +120,35 @@ pub async fn public_signage_html(
     State(st): State<AppState>,
     AxumPath((venue, screen)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
-    match st.pool.read(|db| db.get_public_signage_screen(&venue, &screen)) {
-        Ok(Some(sc)) => {
+    let data = st.pool.read(|db| {
+        let sc = db.get_public_signage_screen(&venue, &screen)?;
+        let sold_out_names: Vec<String> = sc
+            .as_ref()
+            .map(|s| {
+                db.list_menu_items(s.company_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|m| m.sold_out)
+                    .map(|m| m.name.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((sc, sold_out_names))
+    });
+    match data {
+        Ok((Some(sc), sold_out_names)) => {
             let items: Vec<SignageItem> = serde_json::from_str(&sc.items_json).unwrap_or_default();
             let mut rows = String::new();
             for it in items {
                 use std::fmt::Write as _;
+                let is_86 = sold_out_names
+                    .iter()
+                    .any(|n| it.name.to_ascii_lowercase().contains(n) || n.contains(&it.name.to_ascii_lowercase()));
+                let sold_pill = if is_86 {
+                    "<span class=\"alg\" style=\"background:#7f1d1d;color:#fecaca;margin-left:6px\">AUSVERKAUFT</span>"
+                } else {
+                    ""
+                };
                 let tags = if it.allergens.is_empty() {
                     String::new()
                 } else {
@@ -134,9 +157,10 @@ pub async fn public_signage_html(
                         html_esc(&it.allergens.join(" · "))
                     )
                 };
+                let row_style = if is_86 { " style=\"opacity:0.45\"" } else { "" };
                 let _ = write!(
                     rows,
-                    "<li class=\"row\"><div><span class=\"item\">{}</span>{tags}</div>\
+                    "<li class=\"row\"{row_style}><div><span class=\"item\">{}</span>{tags}{sold_pill}</div>\
                      <div class=\"price\">€&nbsp;{}.{:02}<small>inkl. MwSt.</small></div></li>",
                     html_esc(&it.name),
                     it.price_minor / 100,
@@ -174,7 +198,7 @@ pub async fn public_signage_html(
             );
             (StatusCode::OK, Html(html)).into_response()
         }
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok((None, _)) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => store_err_response(&e),
     }
 }

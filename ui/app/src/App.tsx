@@ -252,56 +252,57 @@ function WorkspaceApp() {
 
   const navGroups = useMemo(() => {
     const d = data;
-    // Owner Simple Mode strictly obeys <= 6 stations (`overview`, `inbox`, `banquet`, `accounting`, `documents`, `pos`)
+    const allowed = d?.modules?.allowed_routes;
+    const keep = <T extends { route: AppRoute }>(arr: T[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
     if (uxMode === 'simple') {
       return [
         {
           label: 'Owner Essentials',
-          items: [
+          items: keep([
             { route: 'overview' as AppRoute, label: 'Overview', Icon: LayoutDashboard },
             { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
             { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
             { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
             { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
             { route: 'pos' as AppRoute, label: 'Restaurant POS', Icon: UtensilsCrossed },
-          ],
+          ]),
         },
       ];
     }
     return [
       {
         label: 'Daily Operations',
-        items: [
+        items: keep([
           { route: 'overview' as AppRoute, label: 'Overview', Icon: LayoutDashboard },
           { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
           { route: 'pipeline' as AppRoute, label: 'Pipeline Deals', Icon: Briefcase, badge: d?.opportunities.filter((o) => o.status === 'open').length },
           { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
           { route: 'projects' as AppRoute, label: 'Projects & Tasks', Icon: CheckSquare, badge: d?.kpis.open_tasks_count },
-        ],
+        ]),
       },
       {
         label: 'Money & Documents',
-        items: [
+        items: keep([
           { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
           { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
           { route: 'inventory' as AppRoute, label: 'Inventory & POs', Icon: Package, badge: d?.kpis.stock_skus_count },
           { route: 'sign' as AppRoute, label: 'E-Sign Contracts', Icon: FileSignature, badge: d?.kpis.pending_sign_count },
-        ],
+        ]),
       },
       {
         label: 'Hospitality & Growth',
-        items: [
+        items: keep([
           { route: 'pos' as AppRoute, label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: d?.kpis.open_kds_count || d?.pos_tables.filter((t) => t.items.length > 0).length },
           { route: 'contacts' as AppRoute, label: 'Contacts & Lists', Icon: Users, badge: d?.contacts.length },
           { route: 'marketing' as AppRoute, label: 'Marketing & Flows', Icon: Megaphone, badge: d?.workflow_rules.filter((w) => w.active).length },
           { route: 'team' as AppRoute, label: 'Team & Shifts', Icon: Clock, badge: d?.employees.length },
-        ],
+        ]),
       },
       {
         label: 'Platform',
-        items: [{ route: 'trust' as AppRoute, label: 'Trust, Proofs & API', Icon: ShieldCheck, badge: d?.lean_theorems }],
+        items: [{ route: 'trust' as AppRoute, label: 'Modules, Proofs & API', Icon: ShieldCheck, badge: d?.modules?.enabled_ids.length ?? d?.lean_theorems }],
       },
-    ];
+    ].filter((g) => g.items.length > 0);
   }, [data, uxMode]);
 
   if (!authChecked) {

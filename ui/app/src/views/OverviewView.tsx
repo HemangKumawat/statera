@@ -80,7 +80,9 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
               { route: 'accounting' as AppRoute, label: 'Money & Bank', stat: `${data.kpis.unmatched_bank_count} to reconcile`, Icon: CreditCard },
               { route: 'documents' as AppRoute, label: 'Auto-Sort Docs', stat: `${data.documents.length} filed GoBD`, Icon: FileText },
               { route: 'pos' as AppRoute, label: 'Restaurant POS', stat: `${data.pos_tables.length} tables ready`, Icon: UtensilsCrossed },
-            ].map((tile) => (
+            ]
+              .filter((tile) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(tile.route))
+              .map((tile) => (
               <button
                 key={tile.route}
                 className="btn btn-lg"
@@ -177,9 +179,19 @@ export function OverviewView({ data, uxMode, selectedVenue, onNavigate }: Props)
                 </span>
               </button>
               <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('documents')}>
-                <span>GoBD vaulted docs</span>
-                <span className="badge badge-ok">{data.documents.length}</span>
+                <span>Missing GoBD receipts</span>
+                <span className={`badge ${(data.ops_pulse?.missing_receipts.length ?? 0) > 0 ? 'badge-danger' : 'badge-ok'}`}>
+                  {data.ops_pulse?.missing_receipts.length ?? 0}
+                </span>
               </button>
+              {data.ops_pulse && (
+                <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('team')}>
+                  <span>Live Labor Cost %</span>
+                  <span className={`badge ${data.ops_pulse.labor_health === 'high' ? 'badge-danger' : data.ops_pulse.labor_health === 'watch' ? 'badge-warn' : 'badge-ok'} num`}>
+                    {(data.ops_pulse.labor_cost_pct_tenths / 10).toFixed(1)}%
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>
