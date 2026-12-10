@@ -12,6 +12,7 @@ mod tables_phase2;
 mod tables_phase3;
 mod tables_phase4;
 mod tables_phase5;
+mod tables_support;
 
 use std::path::Path;
 
@@ -37,6 +38,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase3::PHASE3_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase4::PHASE4_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase5::PHASE5_SCHEMA_SQL)?;
+    conn.execute_batch(tables_support::SUPPORT_DESK_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -44,5 +46,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 4, "phase3_odoo_enterprise_parity")?;
     migrations::record_migration(conn, 5, "phase4_ghl_growth_and_agency_parity")?;
     migrations::record_migration(conn, 6, "phase5_extensibility_wasm_pons_cartridges")?;
+    migrations::record_migration(conn, 7, "support_desk_widget_kb_otp_portal")?;
     Ok(())
 }

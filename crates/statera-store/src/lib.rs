@@ -34,6 +34,7 @@ pub mod slice7;
 pub mod slice8;
 pub mod slice9;
 pub mod slice10;
+pub mod support_desk;
 pub mod transports;
 pub mod tse;
 pub mod vault_pq;

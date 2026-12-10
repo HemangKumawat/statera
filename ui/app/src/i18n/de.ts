@@ -3,6 +3,7 @@ import type { MessageKey } from './en';
 export const DE_MESSAGES: Record<MessageKey, string> = {
   'nav.overview': 'Übersicht',
   'nav.inbox': 'Posteingang & Kanäle',
+  'nav.support': 'KI-Support & Portal',
   'nav.pipeline': 'CRM Pipeline',
   'nav.banquet': 'Bankett & Kalender',
   'nav.documents': 'GoBD Belegarchiv',

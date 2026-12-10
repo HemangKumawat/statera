@@ -277,6 +277,7 @@ impl StateraDb {
         ] {
             let _ = self.upsert_auth_user(email, dn, role, Some(&demo_pw), comps);
         }
+        let _ = self.seed_support_desk_demo(1);
         Ok(())
     }
 }

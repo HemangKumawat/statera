@@ -1,10 +1,29 @@
 import { lazy } from 'react';
-import type { AppRoute, ThemeMode, UxMode } from './types';
+import {
+  Briefcase,
+  CalendarDays,
+  CheckSquare,
+  Clock,
+  CreditCard,
+  FileSignature,
+  FileText,
+  Headphones,
+  Inbox,
+  LayoutDashboard,
+  Megaphone,
+  Package,
+  ShieldCheck,
+  Users,
+  UtensilsCrossed,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from './types';
 import { type LocaleCode, isLocaleCode } from './i18n';
 
 export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   overview: { title: 'Overview', subtitle: 'Executive command center · ERP + Growth CRM unified' },
-  inbox: { title: 'Inbox & Conversations', subtitle: '3-pane WhatsApp, Email, SMS, FB/IG & Reviews' },
+  inbox: { title: 'Inbox & Conversations', subtitle: '3-pane WhatsApp, Email, SMS, FB/IG, Web Widget & Agent Assist' },
+  support: { title: 'AI Support Desk & Portal', subtitle: '1-line /w.js iframe widget · SQLite FTS5 + Live Sync KB · 6-digit OTP · Host-locked portal' },
   pipeline: { title: 'CRM Pipeline', subtitle: '6-stage drag-and-drop Kanban · inline deal edit · chatter' },
   banquet: { title: 'Banquet & Calendar', subtitle: 'Room Gantt · BEO PDF · Europe/Berlin .ics · cross-entity guard' },
   documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD 9-folder archive · Steuerberater export' },
@@ -16,11 +35,78 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '233 Lean 4 theorems · 32 modules · Argon2id + WebAuthn · ML-DSA-65 + ML-KEM-1024' },
+  trust: { title: 'Trust, Proofs & API', subtitle: '243 Lean 4 theorems · 33 modules · Argon2id + WebAuthn · ML-DSA-65 + ML-KEM-1024' },
 };
+
+export interface NavItemSpec {
+  route: AppRoute;
+  label: string;
+  Icon: LucideIcon;
+  badge?: number;
+}
+
+export function buildNavGroups(
+  data: BootstrapPayload | null,
+  uxMode: UxMode
+): Array<{ label: string; items: NavItemSpec[] }> {
+  const allowed = data?.modules?.allowed_routes;
+  const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
+  if (uxMode === 'simple') {
+    return [
+      {
+        label: 'Owner Essentials',
+        items: keep([
+          { route: 'overview', label: 'Overview', Icon: LayoutDashboard },
+          { route: 'inbox', label: 'Inbox', Icon: Inbox, badge: data?.kpis.inbox_count },
+          { route: 'support', label: 'AI Support Desk', Icon: Headphones },
+          { route: 'banquet', label: 'Banquet & Calendar', Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
+          { route: 'accounting', label: 'Accounting & Bank', Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
+          { route: 'documents', label: 'Documents Vault', Icon: FileText, badge: data?.documents.length },
+          { route: 'pos', label: 'Restaurant POS', Icon: UtensilsCrossed },
+        ]),
+      },
+    ];
+  }
+  return [
+    {
+      label: 'Daily Operations',
+      items: keep([
+        { route: 'overview', label: 'Overview', Icon: LayoutDashboard },
+        { route: 'inbox', label: 'Inbox', Icon: Inbox, badge: data?.kpis.inbox_count },
+        { route: 'support', label: 'AI Support Desk', Icon: Headphones },
+        { route: 'pipeline', label: 'Pipeline Deals', Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
+        { route: 'banquet', label: 'Banquet & Calendar', Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
+        { route: 'projects', label: 'Projects & Tasks', Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+      ]),
+    },
+    {
+      label: 'Money & Documents',
+      items: keep([
+        { route: 'accounting', label: 'Accounting & Bank', Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
+        { route: 'documents', label: 'Documents Vault', Icon: FileText, badge: data?.documents.length },
+        { route: 'inventory', label: 'Inventory & POs', Icon: Package, badge: data?.kpis.stock_skus_count },
+        { route: 'sign', label: 'E-Sign Contracts', Icon: FileSignature, badge: data?.kpis.pending_sign_count },
+      ]),
+    },
+    {
+      label: 'Hospitality & Growth',
+      items: keep([
+        { route: 'pos', label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: data?.kpis.open_kds_count || data?.pos_tables.filter((t) => t.items.length > 0).length },
+        { route: 'contacts', label: 'Contacts & Lists', Icon: Users, badge: data?.contacts.length },
+        { route: 'marketing', label: 'Marketing & Flows', Icon: Megaphone, badge: data?.workflow_rules.filter((w) => w.active).length },
+        { route: 'team', label: 'Team & Shifts', Icon: Clock, badge: data?.employees.length },
+      ]),
+    },
+    {
+      label: 'Platform',
+      items: [{ route: 'trust' as AppRoute, label: 'Modules, Proofs & API', Icon: ShieldCheck, badge: data?.modules?.enabled_ids.length ?? data?.lean_theorems }],
+    },
+  ].filter((g) => g.items.length > 0);
+}
 
 export const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
 export const InboxView = lazy(() => import('./views/InboxView').then((m) => ({ default: m.InboxView })));
+export const SupportView = lazy(() => import('./views/SupportView').then((m) => ({ default: m.SupportView })));
 export const PipelineView = lazy(() => import('./views/PipelineView').then((m) => ({ default: m.PipelineView })));
 export const BanquetView = lazy(() => import('./views/BanquetView').then((m) => ({ default: m.BanquetView })));
 export const DocumentsView = lazy(() => import('./views/DocumentsView').then((m) => ({ default: m.DocumentsView })));

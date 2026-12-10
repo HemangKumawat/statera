@@ -14,7 +14,7 @@ import {
   StickyNote,
   Tag,
 } from 'lucide-react';
-import type { AppRoute, BootstrapPayload } from '../types';
+import type { AgentAssistResponse, AppRoute, BootstrapPayload } from '../types';
 import { fmtDateTime, fmtEur, postJson } from '../api';
 
 interface Props {
@@ -37,6 +37,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [showSnippets, setShowSnippets] = useState(false);
 
   // Build threads grouped by contact
@@ -106,18 +107,27 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
     }
   };
 
-  const handleAiDraft = async () => {
+  const handleAiAssist = async (mode: 'draft_reply' | 'suggest_replies' | 'internal_note') => {
     if (!activeContact) return;
     setAiDrafting(true);
     try {
       const lastMsg = activeThread?.msgs[activeThread.msgs.length - 1]?.body ?? '';
-      const prompt = `Draft a warm, concise ${replyChannel.toUpperCase()} reply to guest ${activeContact.name} (venue: ${activeContact.preferred_venue}). Latest message: "${lastMsg}"`;
-      const res = await postJson<{ ok: boolean; draft: string; provider: string; fallback_note?: string }>(
-        '/api/v3/ai/assist',
-        { task: 'inbox_reply', prompt }
-      );
-      if (res.draft) setDraft(res.draft);
-      onNotify(`Draft ready via ${res.provider}${res.fallback_note ? ` (${res.fallback_note})` : ''}`);
+      const res = await postJson<AgentAssistResponse>('/api/v3/support/assist', {
+        mode,
+        contact_name: activeContact.name,
+        latest_message: lastMsg,
+        channel: replyChannel,
+      });
+      if (mode === 'internal_note') {
+        setIsInternalNote(true);
+        setDraft(res.assist.draft);
+      } else if (mode === 'suggest_replies') {
+        setAiSuggestions(res.assist.suggestions ?? []);
+      } else {
+        setDraft(res.assist.draft);
+        setAiSuggestions(res.assist.suggestions ?? []);
+      }
+      onNotify(`Agent Assist ready via ${res.assist.provider}`);
     } catch (err) {
       onNotify(String(err), true);
     } finally {
@@ -305,26 +315,30 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                       <option value="gmb">Google Review Reply</option>
                     </select>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={aiDrafting}
-                    onClick={() => void handleAiDraft()}
-                    title="Draft reply using your connected CLI login (Claude/Gemini/Codex), local Ollama, BYO API key, or local KB"
-                  >
-                    <Sparkles size={13} />
-                    {aiDrafting ? 'Drafting…' : 'AI Draft'}
+                  <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => void handleAiAssist('draft_reply')}>
+                    <Sparkles size={13} /> {aiDrafting ? 'Working…' : 'AI Draft'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setShowSnippets((s) => !s)}
-                  >
-                    <BookMarked size={13} />
-                    Snippets ({data.inbox_snippets.length})
+                  <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => void handleAiAssist('suggest_replies')}>
+                    3 Replies
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => void handleAiAssist('internal_note')}>
+                    Handoff Note
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => setShowSnippets((s) => !s)}>
+                    <BookMarked size={13} /> Snippets ({data.inbox_snippets.length})
                   </button>
                 </div>
               </div>
+
+              {aiSuggestions.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: 8, background: 'var(--brand-soft)', borderRadius: 'var(--radius-sm)' }}>
+                  {aiSuggestions.map((sg, idx) => (
+                    <button key={idx} type="button" className="btn btn-sm" onClick={() => { setIsInternalNote(false); setDraft(sg); setAiSuggestions([]); }}>
+                      {sg.slice(0, 72)}…
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {showSnippets && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: 8, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>

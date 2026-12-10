@@ -90,6 +90,7 @@ export function subscribeLiveStream(onEvent: (topic: string) => void): () => voi
   const topics = [
     'auth',
     'inbox',
+    'support',
     'pipeline',
     'contacts',
     'banquet',

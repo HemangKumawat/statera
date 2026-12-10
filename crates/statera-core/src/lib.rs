@@ -26,6 +26,7 @@ pub mod pos;
 pub mod reconcile;
 pub mod security;
 pub mod service_connectors;
+pub mod support_desk;
 pub mod tax_audit;
 pub mod transports;
 pub mod valuation;

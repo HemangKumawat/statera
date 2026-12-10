@@ -134,7 +134,7 @@ impl StateraDb {
                - **Audit-Hash-Chain & Exporte:** `FIPS 204 ML-DSA-65` + `SHA3-256` (Schlüssel-Fingerabdruck: `{key_fp}…`, externer `0600` Schlüssel: `{}`)\n\
                - **Transportverschlüsselung (TLS 1.3):** Hybrid `X25519MLKEM768` + `SECP256R1MLKEM768` bevorzugt auf Listener & allen ausgehenden Clients\n\
                - **Backups & Connector-Tresor (At-Rest):** Hybrid `ML-KEM-1024` (FIPS 203 Cat-5) + `X25519` + `AES-256-GCM` Streaming-Envelope (`.statera.pqenc` / `.pqvault`)\n\
-             - **Formale Verifikation:** 32 Lean-4-Beweismodule (233 Kernel-geprüfte Theoreme, `0 sorryAx`) inkl. Buchungsbilanz, Periodensperren, KassenSichV/TSE, ELSTER-2-Stufen-Gate, Z1-Prüferisolation & PQC-Profilzwang.\n\
+             - **Formale Verifikation:** 33 Lean-4-Beweismodule (243 Kernel-geprüfte Theoreme, `0 sorryAx`) inkl. Buchungsbilanz, Periodensperren, KassenSichV/TSE, ELSTER-2-Stufen-Gate, Z1-Prüferisolation, SupportDesk-OTP/Quarantäne & PQC-Profilzwang.\n\
              - **Schnittstellen:** DATEV EXTF v700, GoBD Z3 (`gdpdu-01-08-2002.dtd` + `index.xml`), DSFinV-K, XRechnung 3.0.2 / ZUGFeRD 2.3, ISO 20022 CAMT.053 / SEPA `pain.001`.\n\n\
              ## 4. Betriebsdokumentation & Datensicherheit (GoBD Rz. 153–155)\n\n\
              - **Live-Integritätsprüfung (`verify_all`):** **{}** (`{}` Audit-Chain-Einträge verifiziert)\n\

@@ -12,7 +12,7 @@ Check `open_agent_notes` in `statera doctor` first — that is the live queue of
 
 ## 2. Three-Ring Modularity (Where New Code Belongs)
 - **Ring 0 (`core-ledger`, locked Always On):** Auth, Cedar RBAC, SKR03/04 double-entry GL, GoBD Vault, `ML-DSA-65` audit chain. **NEVER** relax a Ring-0 invariant without updating its Lean 4 proof in `proof/` (`0 sorryAx`).
-- **Ring 1 (Toggleable First-Party Modules):** `inbox-crm`, `growth-automation`, `hospitality-pos`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile`.
+- **Ring 1 (Toggleable First-Party Modules):** `inbox-crm`, `support-desk`, `growth-automation`, `hospitality-pos`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile`.
 - **Ring 2 (Installable / Removable Mini-Modules & Cartridges):**
   - Business extensions: `cartridges/<slug>/manifest.toml` (`x_*` namespaced models, fuel-metered WASM)
   - German bank drivers: `cartridges/banks/<slug>/bank.toml` (HTTPS-only, IBAN/BLZ auto-detect, GitHub auto-download + `ML-DSA-65`)

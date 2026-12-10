@@ -69,6 +69,16 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         default_enabled: true,
     },
     ModuleSpec {
+        id: "support-desk",
+        name: "AI Support Desk, Widget & Portal",
+        ring: ModuleRing::Ring1FirstParty,
+        category: "Sales & Comms",
+        summary: "1-line iframe website widget (/w.js), SQLite FTS5 + live-data KB, 6-digit OTP booking/order gate, Agent Assist, custom-domain portal & $0/resolution metrics.",
+        routes: &["support"],
+        depends_on: &["inbox-crm"],
+        default_enabled: true,
+    },
+    ModuleSpec {
         id: "growth-automation",
         name: "Growth Workflows, Campaigns & AI KB",
         ring: ModuleRing::Ring1FirstParty,
@@ -156,7 +166,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         name: "Hospitality & Multi-Venue Gastro (DE)",
         summary: "Full restaurant POS, KDS, live headcount, banquet halls, signage, ticketing, recipes, shifts & GoBD books.",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "growth-automation", "hospitality-pos",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "hospitality-pos",
             "banquet-events", "inventory-mrp", "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["haccp-temp-log"],
@@ -166,7 +176,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         name: "Marketing Agency & HighLevel Replacement",
         summary: "Zero gastro clutter: Inbox, Deals, E-Sign, 58/77 Workflows, ROAS/CAPI, LiveChat, AI KB, Multi-Tenant Snapshots & German Books.",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "growth-automation", "projects-field",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "projects-field",
             "compliance-estate", "agency-multitenant",
         ],
         recommended_cartridges: &[],
@@ -176,7 +186,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         name: "Retail Shop & Offline Edge POS",
         summary: "Fast checkout POS, BSI TSE, barcode inventory/FIFO, supplier POs, staff shifts & automated SKR03 accounting.",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "hospitality-pos", "inventory-mrp", "team-hr-de", "compliance-estate",
+            "core-ledger", "inbox-crm", "support-desk", "hospitality-pos", "inventory-mrp", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &[],
     },
@@ -185,7 +195,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         name: "Services, Trades & Field Ops",
         summary: "CRM, E-Sign quotes, field worksheets & projects, recurring subscriptions, staff shifts & German accounting.",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "growth-automation", "projects-field", "team-hr-de", "compliance-estate",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["fleet-vehicles", "repairs-workshop"],
     },

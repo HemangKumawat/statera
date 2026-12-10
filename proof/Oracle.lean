@@ -25,6 +25,7 @@ import PosTse
 import ReconcileAndLocks
 import SecurityPqc
 import SubscriptionsAndRental
+import SupportDeskSafety
 import TaxAuditCompliance
 import TransportsAndPayments
 import ValuationAndMrp
@@ -33,7 +34,7 @@ import WasmCapabilityConfinement
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
 
-Directly imports all 31 kernel-checked proof modules (zero hand-copied mirror
+Directly imports all 32 kernel-checked proof modules (zero hand-copied mirror
 predicates; any drift between proved theorems and the differential oracle is a
 compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/
@@ -526,6 +527,27 @@ def checkWasmCap (ns capStr : String) (dropCol signed : Bool) (fuel : Nat) : Str
   | .denyForbiddenCapability => "deny_forbidden_capability"
   | .denyDestructiveColumnDrop => "deny_destructive_column_drop"
 
+def checkSupportOtp (actStr : String) (rc rs oc os : Nat) (ver : Bool) (att mx now exp : Nat) : String :=
+  let act : Statera.SupportDeskSafety.SensitiveAction := match actStr with
+    | "modify_booking" => .modifyBooking
+    | "lookup_order" => .lookupOrder
+    | "lookup_invoice" => .lookupInvoice
+    | "access_private_ticket" => .accessPrivateTicket
+    | _ => .publicFaq
+  let ctx : Statera.SupportDeskSafety.OtpContext := {
+    reqCompanyId := rc, reqSessionId := rs, otpCompanyId := oc, otpSessionId := os,
+    verified := ver, attempts := att, maxAttempts := mx, nowSecs := now, expiresSecs := exp
+  }
+  match Statera.SupportDeskSafety.evaluateOtpGate act ctx with
+  | .allow => "allow"
+  | .denyNeedsOtp => "deny_needs_otp"
+  | .denyExpired => "deny_expired"
+  | .denyAttemptsExhausted => "deny_attempts_exhausted"
+  | .denyBindingMismatch => "deny_binding_mismatch"
+
+def checkSupportReply (aiEn esc closed : Bool) : String :=
+  if Statera.SupportDeskSafety.canAiAutoReply aiEn esc closed then "allow" else "skip"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -604,6 +626,12 @@ def evalLine (line : String) : String :=
       checkBankFeed (parseBool bk) (parseBool sn) (amt.toNat?.getD 0)
   | ["wasm_cap", ns, cap, drp, sig, fl] =>
       checkWasmCap ns cap (parseBool drp) (parseBool sig) (fl.toNat?.getD 0)
+  | ["support_otp", act, rc, rs, oc, os, ver, att, mx, now, exp] =>
+      checkSupportOtp act (rc.toNat?.getD 0) (rs.toNat?.getD 0) (oc.toNat?.getD 0)
+        (os.toNat?.getD 0) (parseBool ver) (att.toNat?.getD 0) (mx.toNat?.getD 0)
+        (now.toNat?.getD 0) (exp.toNat?.getD 0)
+  | ["support_reply", ai, esc, cl] =>
+      checkSupportReply (parseBool ai) (parseBool esc) (parseBool cl)
   | _ => "invalid_query"
 
 end Statera.Oracle
