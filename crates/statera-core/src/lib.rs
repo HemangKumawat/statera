@@ -21,6 +21,7 @@ pub mod inventory;
 pub mod ledger;
 pub mod modules;
 pub mod operations;
+pub mod passkey_hospitality;
 pub mod pons_inspect;
 pub mod pos;
 pub mod reconcile;

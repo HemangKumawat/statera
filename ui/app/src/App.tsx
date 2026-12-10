@@ -30,7 +30,9 @@ import {
   PosView,
   ProjectsView,
   PublicBookView,
+  PublicBookingManageView,
   PublicEnquiryView,
+  PublicEnrollView,
   PublicSignView,
   ROUTE_TITLES,
   SignView,
@@ -60,6 +62,14 @@ export function App() {
   }
   if (pathname === '/book' || pathname === '/book/') {
     return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
+  }
+  if (pathname.startsWith('/enroll/')) {
+    const token = pathname.slice('/enroll/'.length).replace(/\/+$/, '');
+    return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={token} /></Suspense>;
+  }
+  if (pathname.startsWith('/booking/')) {
+    const token = pathname.slice('/booking/'.length).replace(/\/+$/, '');
+    return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={token} /></Suspense>;
   }
   return <WorkspaceApp />;
 }
@@ -173,6 +183,17 @@ function WorkspaceApp() {
 
   const signedIn = session !== null;
   const activeCompanyId = session?.active_company_id ?? 0;
+  const isFloorRole =
+    session?.role === 'waiter_pos' ||
+    session?.role === 'order_taker' ||
+    session?.role === 'kitchen_kds' ||
+    session?.role === 'host_desk';
+
+  useEffect(() => {
+    if (isFloorRole && route !== 'pos') {
+      setRoute('pos');
+    }
+  }, [isFloorRole, route]);
 
   useEffect(() => {
     if (signedIn) void refresh();
@@ -341,10 +362,12 @@ function WorkspaceApp() {
               <LogOut size={14} />
             </button>
           </div>
-          <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
-            <ShieldCheck size={15} />
-            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 243 })}</span>
-          </button>
+          {!isFloorRole && (
+            <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
+              <ShieldCheck size={15} />
+              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 255 })}</span>
+            </button>
+          )}
         </div>
       </aside>
 

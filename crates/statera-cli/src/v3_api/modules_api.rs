@@ -169,7 +169,7 @@ pub async fn api_v3_menu_availability(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<MenuAvailabilityBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ManageMenu86, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -205,7 +205,7 @@ pub async fn api_v3_void_table_item(
     AxumPath(table_id): AxumPath<u64>,
     Json(b): Json<VoidItemBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::VoidPosItem, false) {
         return resp;
     }
     let cid = session.active_company_id;

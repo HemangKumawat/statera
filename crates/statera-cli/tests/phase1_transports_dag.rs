@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use statera_cli::transports::dispatcher::{build_pqc_http_client, dispatch_outbox_once};
 use statera_cli::web::{AppState, build_router};
 
-use common::{TempWorkspace, login_cookie, send_raw_req_with_cookies, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_raw_req_with_cookies, send_req};
 
 async fn spawn_mock_smtp() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind smtp");
@@ -163,7 +163,7 @@ async fn phase1_gate3_payments_smtp_imap_retire_and_persistent_dag_restart() {
     )
     .expect("app state");
     let app = build_router(state.clone());
-    let cookie = login_cookie(&app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
 
     // 1. Signed Stripe & Mollie Webhooks (bad sig -> 401, capture -> balanced GL, replay -> DuplicateNoop)
     let stripe_payload = json!({
@@ -392,7 +392,7 @@ async fn phase1_gate3_payments_smtp_imap_retire_and_persistent_dag_restart() {
     )
     .expect("reopen after restart");
     let app2 = build_router(state2.clone());
-    let cookie2 = login_cookie(&app2, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let cookie2 = passkey_login_cookie(&app2, &ws.db_path, "owner@demo.local", Some(1)).await;
     let (s, proc_b, _) = send_req(
         &app2,
         Method::POST,

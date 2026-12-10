@@ -1,4 +1,5 @@
 import type {
+  AuthPolicySummary,
   AuthSession,
   BanquetBooking,
   BankTransaction,
@@ -10,6 +11,7 @@ import type {
   MenuItem,
   Opportunity,
   OrderLine,
+  RoleCapabilities,
   SalesOrder,
   SepaBatch,
   TransportsStatus,
@@ -373,6 +375,8 @@ export interface BootstrapPayload {
   event_seq: number;
   fiscal_mode?: string;
   session?: AuthSession;
+  capabilities?: RoleCapabilities;
+  auth_policy?: AuthPolicySummary | null;
   transports?: TransportsStatus;
   company: CompanyInfo;
   kpis: {

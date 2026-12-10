@@ -14,9 +14,11 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::CompanyId;
 use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::passkey_hospitality::{LoginMethod, LoginOutcome, eval_login_policy};
 use statera_pqc::verify_password_argon2;
 use statera_store::auth::{AuthenticatedSession, WebAuthnStepupProof};
 use statera_store::db::StoreError;
+use statera_store::slice9::FiscalMode;
 use tokio::sync::Semaphore;
 
 use super::AppState;
@@ -106,6 +108,7 @@ pub fn resolve_session_from_headers(
                     role,
                     active_company_id: cid,
                     allowed_companies: vec![cid],
+                    allowed_venues: Vec::new(),
                     expires_at: String::new(),
                 }));
             }
@@ -156,7 +159,7 @@ pub fn enforce_cedar(
     }
 }
 
-fn format_session_cookie(raw_token: &str, max_age_secs: i64, secure: bool) -> String {
+pub(crate) fn format_session_cookie(raw_token: &str, max_age_secs: i64, secure: bool) -> String {
     let sec = if secure { "; Secure" } else { "" };
     format!(
         "{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{sec}"
@@ -219,6 +222,26 @@ pub async fn api_auth_login(
     State(st): State<AppState>,
     Json(b): Json<LoginBody>,
 ) -> impl IntoResponse {
+    // Passkey-Only Policy (Lean-4-proved `Statera.PasskeyAndHospitality.evalLoginPolicy`):
+    // Password login is unconditionally refused in `de_prod` and whenever `passkey_only = true` (default).
+    let policy_passkey_only = st.fiscal_mode == FiscalMode::DeProd
+        || st
+            .pool
+            .read(|db| Ok(db.get_auth_policy(1)?.passkey_only))
+            .unwrap_or(true);
+    if eval_login_policy(policy_passkey_only, true, false, false, LoginMethod::Password)
+        == LoginOutcome::DenyPasskeyOnly
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "code": "passkey_only_policy",
+                "error": "Passkey-only authentication is enforced for every account. Use Sign in with Passkey or redeem an owner QR invite.",
+            })),
+        )
+            .into_response();
+    }
     let email_norm = b.email.trim().to_ascii_lowercase();
     let cand = match st.pool.read(|db| db.load_login_candidate(&email_norm)) {
         Ok(c) => c,

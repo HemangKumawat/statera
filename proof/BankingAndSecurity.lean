@@ -32,6 +32,9 @@ inductive Role where
   | owner
   | manager
   | waiterPos
+  | orderTaker
+  | kitchenKds
+  | hostDesk
   | taxAdvisor
   | betriebspruefer
   | aiAgent
@@ -39,7 +42,11 @@ inductive Role where
 
 inductive Action where
   | readLedger
+  | takeOrder
   | ringPos
+  | voidPosItem
+  | viewKds
+  | manageMenu86
   | bookTable
   | editCrm
   | exportPii
@@ -84,7 +91,10 @@ def requiresPasskey (act : Action) : Bool :=
 def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : PolicyDecision :=
   let hasForbid :=
     (requiresPasskey act && !passkeyVerified) ||
-    (role == .waiterPos && (act == .editCrm || act == .exportPii || act == .changeLockDate || act == .approveSepaBatch || act == .rotateKeys || act == .mutateLedger)) ||
+    (role == .waiterPos && (act == .readLedger || act == .editCrm || act == .exportPii || act == .changeLockDate || act == .approveSepaBatch || act == .rotateKeys || act == .mutateLedger)) ||
+    (role == .orderTaker && (act != .takeOrder && act != .bookTable && act != .viewKds)) ||
+    (role == .kitchenKds && (act != .viewKds && act != .manageMenu86)) ||
+    (role == .hostDesk && (act != .bookTable)) ||
     (role == .taxAdvisor && act != .readLedger) ||
     (role == .betriebspruefer && act != .readLedger) ||
     (role == .aiAgent && (act == .editCrm || act == .rotateKeys || act == .changeLockDate || act == .approveSepaBatch))
@@ -93,9 +103,22 @@ def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : Polic
     | .owner, _ => true
     | .manager, .rotateKeys => false
     | .manager, _ => true
+    | .waiterPos, .takeOrder => true
     | .waiterPos, .ringPos => true
+    | .waiterPos, .voidPosItem => true
+    | .waiterPos, .viewKds => true
+    | .waiterPos, .manageMenu86 => true
     | .waiterPos, .bookTable => true
     | .waiterPos, _ => false
+    | .orderTaker, .takeOrder => true
+    | .orderTaker, .bookTable => true
+    | .orderTaker, .viewKds => true
+    | .orderTaker, _ => false
+    | .kitchenKds, .viewKds => true
+    | .kitchenKds, .manageMenu86 => true
+    | .kitchenKds, _ => false
+    | .hostDesk, .bookTable => true
+    | .hostDesk, _ => false
     | .taxAdvisor, .readLedger => true
     | .taxAdvisor, _ => false
     | .betriebspruefer, .readLedger => true

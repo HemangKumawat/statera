@@ -43,6 +43,9 @@ pub enum Role {
     Owner,
     Manager,
     WaiterPos,
+    OrderTaker,
+    KitchenKds,
+    HostDesk,
     TaxAdvisor,
     Betriebspruefer,
     AiAgent,
@@ -53,7 +56,10 @@ impl Role {
         match s.trim().to_ascii_lowercase().as_str() {
             "owner" => Some(Self::Owner),
             "manager" => Some(Self::Manager),
-            "waiter_pos" | "waiter" | "pos" => Some(Self::WaiterPos),
+            "waiter_pos" | "waiter" | "pos" | "kellner" => Some(Self::WaiterPos),
+            "order_taker" | "ordertaker" | "runner" | "bestellservice" => Some(Self::OrderTaker),
+            "kitchen_kds" | "kitchen" | "kds" | "kueche" | "bar_kds" => Some(Self::KitchenKds),
+            "host_desk" | "host" | "empfang" | "reception" | "zenchef" => Some(Self::HostDesk),
             "tax_advisor" | "accountant_readonly" | "accountant" | "steuerberater" => {
                 Some(Self::TaxAdvisor)
             }
@@ -68,9 +74,33 @@ impl Role {
             Self::Owner => "owner",
             Self::Manager => "manager",
             Self::WaiterPos => "waiter_pos",
+            Self::OrderTaker => "order_taker",
+            Self::KitchenKds => "kitchen_kds",
+            Self::HostDesk => "host_desk",
             Self::TaxAdvisor => "tax_advisor",
             Self::Betriebspruefer => "betriebspruefer",
             Self::AiAgent => "ai_agent",
+        }
+    }
+
+    /// True for floor/service staff roles confined to the POS / Order-Taking / KDS / Host workspace.
+    pub const fn is_hospitality_floor_role(self) -> bool {
+        matches!(
+            self,
+            Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk
+        )
+    }
+
+    /// Role-scoped SPA routes (`None` means governed by company module selection).
+    pub const fn role_allowed_routes(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk => {
+                Some(&["pos"])
+            }
+            Self::TaxAdvisor | Self::Betriebspruefer => {
+                Some(&["overview", "accounting", "documents", "trust"])
+            }
+            Self::Owner | Self::Manager | Self::AiAgent => None,
         }
     }
 }
@@ -79,7 +109,11 @@ impl Role {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     ReadLedger,
+    TakeOrder,
     RingPos,
+    VoidPosItem,
+    ViewKds,
+    ManageMenu86,
     BookTable,
     EditCrm,
     ExportPii,
@@ -93,7 +127,11 @@ impl Action {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "read_ledger" => Some(Self::ReadLedger),
+            "take_order" => Some(Self::TakeOrder),
             "ring_pos" => Some(Self::RingPos),
+            "void_pos_item" => Some(Self::VoidPosItem),
+            "view_kds" => Some(Self::ViewKds),
+            "manage_menu_86" => Some(Self::ManageMenu86),
             "book_table" => Some(Self::BookTable),
             "edit_crm" => Some(Self::EditCrm),
             "export_pii" => Some(Self::ExportPii),
@@ -108,7 +146,11 @@ impl Action {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadLedger => "read_ledger",
+            Self::TakeOrder => "take_order",
             Self::RingPos => "ring_pos",
+            Self::VoidPosItem => "void_pos_item",
+            Self::ViewKds => "view_kds",
+            Self::ManageMenu86 => "manage_menu_86",
             Self::BookTable => "book_table",
             Self::EditCrm => "edit_crm",
             Self::ExportPii => "export_pii",
@@ -182,13 +224,19 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
         || (matches!(role, Role::WaiterPos)
             && matches!(
                 act,
-                Action::EditCrm
+                Action::ReadLedger
+                    | Action::EditCrm
                     | Action::ExportPii
                     | Action::ChangeLockDate
                     | Action::ApproveSepaBatch
                     | Action::RotateKeys
                     | Action::MutateLedger
             ))
+        || (matches!(role, Role::OrderTaker)
+            && !matches!(act, Action::TakeOrder | Action::BookTable | Action::ViewKds))
+        || (matches!(role, Role::KitchenKds)
+            && !matches!(act, Action::ViewKds | Action::ManageMenu86))
+        || (matches!(role, Role::HostDesk) && !matches!(act, Action::BookTable))
         || (matches!(role, Role::TaxAdvisor | Role::Betriebspruefer)
             && !matches!(act, Action::ReadLedger))
         || (matches!(role, Role::AiAgent)
@@ -203,7 +251,18 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
     let has_permit = match (role, act) {
         (Role::Manager, Action::RotateKeys) => false,
         (Role::Owner | Role::Manager, _)
-        | (Role::WaiterPos, Action::RingPos | Action::BookTable)
+        | (
+            Role::WaiterPos,
+            Action::TakeOrder
+                | Action::RingPos
+                | Action::VoidPosItem
+                | Action::ViewKds
+                | Action::ManageMenu86
+                | Action::BookTable,
+        )
+        | (Role::OrderTaker, Action::TakeOrder | Action::BookTable | Action::ViewKds)
+        | (Role::KitchenKds, Action::ViewKds | Action::ManageMenu86)
+        | (Role::HostDesk, Action::BookTable)
         | (Role::TaxAdvisor | Role::Betriebspruefer, Action::ReadLedger)
         | (Role::AiAgent, Action::ReadLedger | Action::BookTable) => true,
         _ => false,

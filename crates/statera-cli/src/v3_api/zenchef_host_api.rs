@@ -1,0 +1,268 @@
+//! Protected Zenchef Host Desk / Waiter / Manager HTTP Routes (`Action::BookTable`).
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::{Action, Role};
+use statera_store::zenchef_store::ZenchefBookRequest;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+#[derive(Debug, Deserialize)]
+pub struct HostOverviewQuery {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub venue: String,
+}
+
+pub async fn api_zenchef_host_overview(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<HostOverviewQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let date_f = if q.date.trim().is_empty() {
+        None
+    } else {
+        Some(q.date.trim().to_owned())
+    };
+    let venue_f = if q.venue.trim().is_empty() || q.venue == "ALL" {
+        None
+    } else {
+        Some(q.venue.trim().to_owned())
+    };
+    let allowed_venues = session.allowed_venues;
+    match st.pool.read(|db| {
+        let shifts = db.list_dining_service_shifts(cid, venue_f.as_deref())?;
+        let mut reservations =
+            db.list_zenchef_reservations(cid, date_f.as_deref(), venue_f.as_deref())?;
+        let mut waitlist = db.list_waitlist(cid, date_f.as_deref())?;
+        let reviews = db.list_dining_reviews(cid, venue_f.as_deref())?;
+        if !allowed_venues.is_empty() {
+            reservations
+                .retain(|r| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&r.venue_name)));
+            waitlist
+                .retain(|w| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&w.venue_name)));
+        }
+        Ok((shifts, reservations, waitlist, reviews))
+    }) {
+        Ok((shifts, reservations, waitlist, reviews)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "shifts": shifts,
+                "reservations": reservations,
+                "waitlist": waitlist,
+                "reviews": reviews,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertShiftBody {
+    pub venue_name: String,
+    pub name: String,
+    #[serde(default = "default_days")]
+    pub days_mask: String,
+    pub start_time: String,
+    pub end_time: String,
+    #[serde(default = "default_30")]
+    pub slot_interval_mins: u64,
+    #[serde(default = "default_120")]
+    pub turn_duration_mins: u64,
+    #[serde(default = "default_24")]
+    pub max_covers_per_slot: u64,
+    #[serde(default = "default_1")]
+    pub min_party_size: u64,
+    #[serde(default = "default_12")]
+    pub max_party_size: u64,
+    #[serde(default)]
+    pub no_show_fee_minor: u64,
+}
+
+fn default_days() -> String {
+    "Mon-Sun".to_owned()
+}
+const fn default_30() -> u64 {
+    30
+}
+const fn default_120() -> u64 {
+    120
+}
+const fn default_24() -> u64 {
+    24
+}
+const fn default_1() -> u64 {
+    1
+}
+const fn default_12() -> u64 {
+    12
+}
+
+pub async fn api_zenchef_upsert_shift(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<UpsertShiftBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only Owner or Manager may edit service pacing shifts",
+        );
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        db.upsert_dining_service_shift(
+            cid,
+            &b.venue_name,
+            &b.name,
+            &b.days_mask,
+            &b.start_time,
+            &b.end_time,
+            b.slot_interval_mins,
+            b.turn_duration_mins,
+            b.max_covers_per_slot,
+            b.min_party_size,
+            b.max_party_size,
+            b.no_show_fee_minor,
+        )
+    }) {
+        Ok(shift) => (StatusCode::OK, Json(json!({ "ok": true, "shift": shift }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_zenchef_host_book(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ZenchefBookRequest>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.book_zenchef_reservation(cid, &b)) {
+        Ok(booking) => {
+            st.emit_for(
+                cid,
+                "pos",
+                &format!(
+                    "Host booked {} ({}p · {} {} @ {})",
+                    booking.guest_name,
+                    booking.party_size,
+                    booking.res_date,
+                    booking.start_time,
+                    booking.table_label
+                ),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "reservation": booking })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StageUpdateBody {
+    pub stage: String,
+    #[serde(default)]
+    pub actual_guests: Option<u64>,
+}
+
+pub async fn api_zenchef_update_stage(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<StageUpdateBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.update_reservation_stage(cid, id, &b.stage, b.actual_guests))
+    {
+        Ok(res) => {
+            st.emit_for(
+                cid,
+                "pos",
+                &format!(
+                    "Reservation #{id} ({}) -> {}",
+                    res.guest_name, res.dining_stage
+                ),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "reservation": res }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PromoteWaitlistBody {
+    pub table_id: u64,
+}
+
+pub async fn api_zenchef_promote_waitlist(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<PromoteWaitlistBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.promote_waitlist_to_table(cid, id, b.table_id))
+    {
+        Ok(res) => {
+            st.emit_for(
+                cid,
+                "pos",
+                &format!("Promoted waitlist {} -> {}", res.guest_name, res.table_label),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "reservation": res }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplyReviewBody {
+    pub reply: String,
+}
+
+pub async fn api_zenchef_reply_review(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<ReplyReviewBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only Owner or Manager may reply to dining reviews",
+        );
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.reply_dining_review(cid, id, &b.reply)) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

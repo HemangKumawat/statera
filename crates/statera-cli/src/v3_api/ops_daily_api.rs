@@ -34,8 +34,10 @@ pub async fn api_v3_list_pos_receipts(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
+        && enforce_cedar(&session, Action::RingPos, false).is_err()
+    {
+        return json_err(StatusCode::FORBIDDEN, "POS receipts require ledger or cashier POS access");
     }
     match st
         .pool
@@ -53,8 +55,10 @@ pub async fn api_v3_print_pos_receipt(
     AuthCtx(session): AuthCtx,
     AxumPath(id_str): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
+        && enforce_cedar(&session, Action::RingPos, false).is_err()
+    {
+        return json_err(StatusCode::FORBIDDEN, "Receipt printing requires ledger or cashier POS access");
     }
     let cid = session.active_company_id;
     let target_id = if id_str == "latest" {

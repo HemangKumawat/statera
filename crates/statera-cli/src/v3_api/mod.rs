@@ -19,6 +19,8 @@ pub mod pos_sign;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;
+pub mod zenchef_api;
+pub mod zenchef_host_api;
 
 use std::convert::Infallible;
 
@@ -51,8 +53,11 @@ async fn api_v3_events(
 ) -> impl IntoResponse {
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
+        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
+        && enforce_cedar(&session, Action::ViewKds, false).is_err()
+        && enforce_cedar(&session, Action::BookTable, false).is_err()
     {
-        return json_err(StatusCode::FORBIDDEN, "Live event stream requires ledger or POS access");
+        return json_err(StatusCode::FORBIDDEN, "Live event stream requires workspace access");
     }
     let (seq, events) = st.events_since_for(
         q.since,
@@ -74,8 +79,11 @@ async fn api_v3_stream(
 ) -> axum::response::Response {
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
+        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
+        && enforce_cedar(&session, Action::ViewKds, false).is_err()
+        && enforce_cedar(&session, Action::BookTable, false).is_err()
     {
-        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires ledger or POS access");
+        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires workspace access");
     }
     let cid = session.active_company_id;
     let allow_global = session.role == Role::Owner;
@@ -435,52 +443,19 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v2/team/shifts/{id}/delete",
             post(team_admin::api_v3_delete_shift),
         )
-        .route(
-            "/api/v2/team/shifts/{id}/claim",
-            post(team_admin::api_v3_claim_shift),
-        )
-        .route(
-            "/api/v2/team/payroll.csv",
-            get(team_admin::api_v3_payroll_csv),
-        )
+        .route("/api/v2/team/shifts/{id}/claim", post(team_admin::api_v3_claim_shift))
+        .route("/api/v2/team/payroll.csv", get(team_admin::api_v3_payroll_csv))
         .route("/api/v2/users", post(team_admin::api_v3_upsert_user))
         .route("/api/v2/companies", post(team_admin::api_v3_upsert_company))
-        .route(
-            "/api/v2/inbox/receive-test",
-            post(team_admin::api_v3_receive_test_msg),
-        )
-        .route(
-            "/api/v3/connectors/services/{slug}/test",
-            post(connectors_api::api_v3_test_service),
-        )
-        .route(
-            "/api/v3/pos/receipts",
-            get(ops_daily_api::api_v3_list_pos_receipts),
-        )
-        .route(
-            "/api/v3/pos/receipts/{id}/print.html",
-            get(ops_daily_api::api_v3_print_pos_receipt),
-        )
-        .route(
-            "/api/v3/pos/sessions/z-close",
-            post(ops_daily_api::api_v3_pos_z_close),
-        )
-        .route(
-            "/api/v3/pos/sessions/{id}/z-report.html",
-            get(ops_daily_api::api_v3_print_z_report),
-        )
-        .route(
-            "/api/v3/backup/download",
-            get(backup_onboarding_api::api_v3_backup_download),
-        )
-        .route(
-            "/api/v3/backup/pq-key",
-            get(backup_onboarding_api::api_v3_backup_pq_key_download),
-        )
-        .route(
-            "/api/v3/onboarding/apply",
-            post(backup_onboarding_api::api_v3_onboarding_apply),
-        )
+        .route("/api/v2/inbox/receive-test", post(team_admin::api_v3_receive_test_msg))
+        .route("/api/v3/connectors/services/{slug}/test", post(connectors_api::api_v3_test_service))
+        .route("/api/v3/pos/receipts", get(ops_daily_api::api_v3_list_pos_receipts))
+        .route("/api/v3/pos/receipts/{id}/print.html", get(ops_daily_api::api_v3_print_pos_receipt))
+        .route("/api/v3/pos/sessions/z-close", post(ops_daily_api::api_v3_pos_z_close))
+        .route("/api/v3/pos/sessions/{id}/z-report.html", get(ops_daily_api::api_v3_print_z_report))
+        .route("/api/v3/backup/download", get(backup_onboarding_api::api_v3_backup_download))
+        .route("/api/v3/backup/pq-key", get(backup_onboarding_api::api_v3_backup_pq_key_download))
+        .route("/api/v3/onboarding/apply", post(backup_onboarding_api::api_v3_onboarding_apply))
         .route(
             "/api/v3/ontology/rules",
             get(connectors_api::api_v3_list_learned_rules)

@@ -36,7 +36,7 @@ pub async fn api_v2_save_table_check(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TableCheckBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;

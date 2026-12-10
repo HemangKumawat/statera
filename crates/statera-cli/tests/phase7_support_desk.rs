@@ -12,7 +12,7 @@ use statera_cli::web::{AppState, build_router};
 use statera_store::db::StateraDb;
 use statera_store::slice9::{FiscalMode, NewTableReservation};
 
-use common::{TempWorkspace, login_cookie, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_req};
 
 #[tokio::test]
 async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
@@ -47,7 +47,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
     )
     .expect("state");
     let app = build_router(state);
-    let cookie = login_cookie(&app, "owner@statera.demo", "statera-demo-2026", Some(1)).await;
+    let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@statera.demo", Some(1)).await;
 
     // 1. Admin overview & 1-click Live Statera Menu/Venues/Tables/Products Sync
     let (st_ov, ov_body, _) = send_req(

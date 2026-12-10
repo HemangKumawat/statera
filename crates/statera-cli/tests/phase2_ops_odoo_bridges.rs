@@ -28,7 +28,7 @@ use statera_store::slice9::FiscalMode;
 
 use statera_cli::web::{AppState, build_router};
 
-use common::{TempWorkspace, login_cookie, send_raw_req_with_cookies, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_raw_req_with_cookies, send_req};
 
 #[tokio::test]
 async fn phase2_gate1_lossless_odoo_core_books_migration_and_idempotency() {
@@ -154,7 +154,7 @@ async fn phase2_gate2_and_gate3_ink_cms_linter_ticketing_and_consolidation_bridg
 
     let state = AppState::open(ws.db_path.clone(), "sec-p2".to_owned(), FiscalMode::DevSandbox, false).expect("state");
     let app = build_router(state.clone());
-    let cookie = login_cookie(&app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
 
     // 1. Server-persisted ink.js canvas strokes (`D23`)
     let strokes = r##"[{"tool":"pen","color":"#1d4ed8","width":3,"points":[{"x":10,"y":20},{"x":40,"y":55}]}]"##;

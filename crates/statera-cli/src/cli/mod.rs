@@ -240,7 +240,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 243,
+                "lean_theorems": 255,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,

@@ -11,6 +11,7 @@ mod crypto_ops;
 pub mod seal;
 pub mod secret_io;
 pub mod tls;
+mod webauthn_reg;
 
 pub use age_interop::{
     LivePqcProbe, decrypt_backup_pq, encrypt_backup_pq, evaluate_live_pqc_profile,
@@ -22,6 +23,10 @@ pub use crypto_ops::{
     hash_password_argon2, load_audit_keypair_file, probe_age_pq_available, random_token_b64url,
     random_token_hex, save_audit_keypair_0600, verify_password_argon2, verify_totp_sha1,
     verify_totp_sha1_step, verify_webauthn_assertion,
+};
+pub use webauthn_reg::{
+    WebAuthnLoginAssertionInput, WebAuthnRegistrationInput, parse_webauthn_public_key,
+    verify_webauthn_login_assertion, verify_webauthn_registration_spki,
 };
 pub use seal::{
     PqSealKeypair, PqSealPublicKey, generate_pq_seal_keypair, load_or_create_pq_seal_keypair_0600,

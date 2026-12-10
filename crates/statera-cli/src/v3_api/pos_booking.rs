@@ -250,7 +250,7 @@ pub async fn api_v3_seat_table_reservation(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<SeatReservationBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -275,7 +275,7 @@ pub async fn api_v3_cancel_table_reservation(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
     let cid = session.active_company_id;

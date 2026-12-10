@@ -20,6 +20,7 @@ import Inventory
 import Ledger
 import MinijobCrossEntityAlert
 import MultiTenantSnapshotIsolation
+import PasskeyAndHospitality
 import PonsStaticSafety
 import PosTse
 import ReconcileAndLocks
@@ -309,13 +310,20 @@ def checkRolePolicy (roleStr actStr : String) (pv : Bool) : String :=
     | "owner" => some .owner
     | "manager" => some .manager
     | "waiter_pos" => some .waiterPos
+    | "order_taker" => some .orderTaker
+    | "kitchen_kds" => some .kitchenKds
+    | "host_desk" => some .hostDesk
     | "tax_advisor" => some .taxAdvisor
     | "betriebspruefer" => some .betriebspruefer
     | "ai_agent" => some .aiAgent
     | _ => none
   let act : Option Statera.BankingAndSecurity.Action := match actStr with
     | "read_ledger" => some .readLedger
+    | "take_order" => some .takeOrder
     | "ring_pos" => some .ringPos
+    | "void_pos_item" => some .voidPosItem
+    | "view_kds" => some .viewKds
+    | "manage_menu_86" => some .manageMenu86
     | "book_table" => some .bookTable
     | "edit_crm" => some .editCrm
     | "export_pii" => some .exportPii
@@ -548,6 +556,40 @@ def checkSupportOtp (actStr : String) (rc rs oc os : Nat) (ver : Bool) (att mx n
 def checkSupportReply (aiEn esc closed : Bool) : String :=
   if Statera.SupportDeskSafety.canAiAutoReply aiEn esc closed then "allow" else "skip"
 
+def checkLoginPolicy (po active enrolled valid isPasskey : Bool) : String :=
+  let m : Statera.PasskeyAndHospitality.LoginMethod := if isPasskey then .passkey else .password
+  match Statera.PasskeyAndHospitality.evalLoginPolicy po active enrolled valid m with
+  | .allow => "allow"
+  | .denyPasskeyOnly => "deny_passkey_only"
+  | .denyInactive => "deny_inactive"
+  | .denyNoPasskey => "deny_no_passkey"
+  | .denyInvalidAssertion => "deny_invalid_assertion"
+
+def checkPasskeyInvite (consumed active : Bool) (nowSecs expSecs : Nat) : String :=
+  match Statera.PasskeyAndHospitality.evalPasskeyInvite consumed active nowSecs expSecs with
+  | .allowEnroll => "allow_enroll"
+  | .denyConsumed => "deny_consumed"
+  | .denyExpired => "deny_expired"
+  | .denyInactive => "deny_inactive"
+
+def checkWebauthnLoginSc (stored next : Nat) (sync : Bool) : String :=
+  if Statera.PasskeyAndHospitality.checkWebauthnLoginSignCount stored next sync then "ok" else "replay_rejected"
+
+def checkServiceSlot (party minP maxP booked maxCov : Nat) (fits noOv : Bool) : String :=
+  match Statera.PasskeyAndHospitality.admitServiceSlot party minP maxP booked maxCov fits noOv with
+  | .admitted => "admitted"
+  | .rejectedPartySize => "rejected_party_size"
+  | .rejectedPacingFull => "rejected_pacing_full"
+  | .rejectedNoTable => "rejected_no_table"
+  | .rejectedOverlap => "rejected_overlap"
+
+def checkWaitlistPromote (party seats : Nat) (waiting : Bool) : String :=
+  match Statera.PasskeyAndHospitality.decideWaitlistPromotion party seats waiting with
+  | .promote => "promote"
+  | .denyNotWaiting => "deny_not_waiting"
+  | .denyZeroParty => "deny_zero_party"
+  | .denyExceedsSeats => "deny_exceeds_seats"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -632,6 +674,17 @@ def evalLine (line : String) : String :=
         (now.toNat?.getD 0) (exp.toNat?.getD 0)
   | ["support_reply", ai, esc, cl] =>
       checkSupportReply (parseBool ai) (parseBool esc) (parseBool cl)
+  | ["login_policy", po, act, enr, val, pk] =>
+      checkLoginPolicy (parseBool po) (parseBool act) (parseBool enr) (parseBool val) (parseBool pk)
+  | ["passkey_invite", cs, act, now, exp] =>
+      checkPasskeyInvite (parseBool cs) (parseBool act) (now.toNat?.getD 0) (exp.toNat?.getD 0)
+  | ["webauthn_login_sc", st, nx, sy] =>
+      checkWebauthnLoginSc (st.toNat?.getD 0) (nx.toNat?.getD 0) (parseBool sy)
+  | ["service_slot", p, mn, mx, bk, mc, ft, no] =>
+      checkServiceSlot (p.toNat?.getD 0) (mn.toNat?.getD 0) (mx.toNat?.getD 0)
+        (bk.toNat?.getD 0) (mc.toNat?.getD 0) (parseBool ft) (parseBool no)
+  | ["waitlist_promote", p, s, w] =>
+      checkWaitlistPromote (p.toNat?.getD 0) (s.toNat?.getD 0) (parseBool w)
   | _ => "invalid_query"
 
 end Statera.Oracle

@@ -39,3 +39,4 @@ pub mod transports;
 pub mod tse;
 pub mod vault_pq;
 pub mod wms_mrp;
+pub mod zenchef_store;

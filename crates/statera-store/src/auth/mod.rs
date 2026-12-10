@@ -2,7 +2,14 @@
 //! `WebAuthn`/FIDO2 challenge-response verification, and single-use server-minted
 //! step-up tokens bound to `(user_email, action, payload_hash)`.
 
+mod passkey_invites;
+mod passkey_login;
 mod stepup;
+
+pub use passkey_login::{
+    AuthPolicyRow, PasskeyCredentialRow, PasskeyInviteRow, StaffAccountSummary,
+    WebAuthnLoginProof, WebAuthnRegistrationProof,
+};
 
 use chrono::{Duration, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -22,6 +29,8 @@ pub struct AuthenticatedSession {
     pub role: Role,
     pub active_company_id: CompanyId,
     pub allowed_companies: Vec<CompanyId>,
+    #[serde(default)]
+    pub allowed_venues: Vec<String>,
     pub expires_at: String,
 }
 
@@ -32,6 +41,8 @@ pub struct AuthUserRow {
     pub display_name: String,
     pub role: Role,
     pub allowed_companies: Vec<CompanyId>,
+    #[serde(default)]
+    pub allowed_venues: Vec<String>,
     pub default_company_id: CompanyId,
     pub passkey_enabled: bool,
     pub active: bool,
@@ -49,7 +60,7 @@ pub struct WebAuthnStepupProof {
 }
 
 pub type LoginCandidateTuple = (u64, String, String, Vec<u64>, u64, bool);
-type SessionJoinRow = (i64, String, String, i64, String, String, i64, i64);
+type SessionJoinRow = (i64, String, String, i64, String, String, String, i64, i64);
 
 impl StateraDb {
     /// Create or update an application user with an `Argon2id` password hash and allowed companies.
@@ -125,7 +136,8 @@ impl StateraDb {
         let email_norm = email.trim().to_ascii_lowercase();
         self.conn_ref()
             .query_row(
-                "SELECT id, email, display_name, role, allowed_companies_json, default_company_id, passkey_enabled, active
+                "SELECT id, email, display_name, role, allowed_companies_json, allowed_venues_json,
+                        default_company_id, passkey_enabled, active
                  FROM app_users WHERE email = ?1",
                 params![email_norm],
                 |r| {
@@ -134,17 +146,21 @@ impl StateraDb {
                     let name: String = r.get(2)?;
                     let role_s: String = r.get(3)?;
                     let comps_j: String = r.get(4)?;
-                    let def_c: i64 = r.get(5)?;
-                    let pk: i64 = r.get(6)?;
-                    let act: i64 = r.get(7)?;
+                    let ven_j: String = r.get(5)?;
+                    let def_c: i64 = r.get(6)?;
+                    let pk: i64 = r.get(7)?;
+                    let act: i64 = r.get(8)?;
                     let allowed_companies: Vec<u64> =
                         serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+                    let allowed_venues: Vec<String> =
+                        serde_json::from_str(&ven_j).unwrap_or_default();
                     Ok(AuthUserRow {
                         id: u64::try_from(id).unwrap_or(0),
                         email: em,
                         display_name: name,
                         role: Role::parse(&role_s).unwrap_or(Role::WaiterPos),
                         allowed_companies,
+                        allowed_venues,
                         default_company_id: u64::try_from(def_c).unwrap_or(1),
                         passkey_enabled: pk != 0,
                         active: act != 0,
@@ -273,6 +289,16 @@ impl StateraDb {
                 expires.to_rfc3339()
             ],
         )?;
+        let allowed_venues: Vec<String> = self
+            .conn_ref()
+            .query_row(
+                "SELECT allowed_venues_json FROM app_users WHERE id = ?1",
+                params![to_i64(user_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
         Ok((
             raw_token,
             AuthenticatedSession {
@@ -281,6 +307,7 @@ impl StateraDb {
                 role,
                 active_company_id,
                 allowed_companies: allowed_companies.to_vec(),
+                allowed_venues,
                 expires_at: expires.to_rfc3339(),
             },
         ))
@@ -297,6 +324,7 @@ impl StateraDb {
             .query_row(
                 "SELECT s.user_id, s.user_email, COALESCE(u.role, s.role), s.active_company_id,
                         COALESCE(u.allowed_companies_json, s.allowed_companies_json),
+                        COALESCE(u.allowed_venues_json, '[]'),
                         s.expires_at, s.revoked, COALESCE(u.active, 1)
                  FROM auth_sessions s
                  LEFT JOIN app_users u ON u.id = s.user_id
@@ -312,11 +340,12 @@ impl StateraDb {
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((uid, email, role_s, cid, comps_j, exp, rev, active)) = row else {
+        let Some((uid, email, role_s, cid, comps_j, ven_j, exp, rev, active)) = row else {
             return Ok(None);
         };
         if rev != 0 || active == 0 || exp <= now {
@@ -328,6 +357,7 @@ impl StateraDb {
         let Ok(allowed_companies) = serde_json::from_str::<Vec<u64>>(&comps_j) else {
             return Ok(None);
         };
+        let allowed_venues: Vec<String> = serde_json::from_str(&ven_j).unwrap_or_default();
         let active_cid = to_u64(cid)?;
         if !allowed_companies.is_empty() && !allowed_companies.contains(&active_cid) {
             return Ok(None);
@@ -338,6 +368,7 @@ impl StateraDb {
             role,
             active_company_id: active_cid,
             allowed_companies,
+            allowed_venues,
             expires_at: exp,
         }))
     }

@@ -34,7 +34,7 @@ pub async fn api_v3_fire_kds(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<FireKdsBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -65,7 +65,7 @@ pub async fn api_v3_kds_status(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<KdsStatusBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ViewKds, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -92,7 +92,7 @@ pub async fn api_v3_transfer_table(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TransferTableBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;

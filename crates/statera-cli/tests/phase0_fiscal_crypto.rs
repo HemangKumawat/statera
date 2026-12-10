@@ -22,7 +22,7 @@ use statera_store::slice10::NewOrderLine;
 use statera_cli::cli::execute_backup;
 use statera_cli::web::{AppState, build_router};
 
-use common::{TempWorkspace, login_cookie, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_req};
 
 #[tokio::test]
 async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() {
@@ -134,7 +134,7 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
     let prod_state = AppState::open(ws.db_path.clone(), "whsec-gate4".to_owned(), FiscalMode::DeProd, false)
         .expect("prod state");
     let prod_app = build_router(prod_state);
-    let ck_prod = login_cookie(&prod_app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let ck_prod = passkey_login_cookie(&prod_app, &ws.db_path, "owner@demo.local", Some(1)).await;
     let (st_prod_pos, prod_pos_body, _) = send_req(
         &prod_app,
         Method::POST,
@@ -149,7 +149,7 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
     let dev_state = AppState::open(ws.db_path.clone(), "whsec-gate4".to_owned(), FiscalMode::DevSandbox, false)
         .expect("dev state");
     let dev_app = build_router(dev_state);
-    let ck_dev = login_cookie(&dev_app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let ck_dev = passkey_login_cookie(&dev_app, &ws.db_path, "owner@demo.local", Some(1)).await;
     let (st_dev_pos, dev_pos_body, _) = send_req(
         &dev_app,
         Method::POST,

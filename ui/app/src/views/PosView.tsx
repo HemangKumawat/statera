@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  CalendarCheck2,
   ChefHat,
   Gift,
   Plus,
@@ -15,6 +16,7 @@ import { fmtEur, parseEurToMinor, postJson } from '../api';
 import { PosCheckPane, type TseReceiptInfo } from './pos/PosCheckPane';
 import { PosKdsVouchersTab } from './pos/PosKdsVouchersTab';
 import { PosZCloseTab } from './pos/PosZCloseTab';
+import { PosZenchefTab } from './pos/PosZenchefTab';
 
 interface Props {
   data: BootstrapPayload;
@@ -24,7 +26,19 @@ interface Props {
 }
 
 export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
-  const [subTab, setSubTab] = useState<'floor' | 'kds' | 'sessions' | 'vouchers'>('floor');
+  const role = data.session?.role ?? 'owner';
+  const caps = data.capabilities;
+  const canTakeOrder = caps?.take_order ?? role !== 'host_desk';
+  const canCheckout = caps?.ring_pos ?? !['order_taker', 'kitchen_kds', 'host_desk'].includes(role);
+  const canVoid = caps?.void_pos_item ?? !['order_taker', 'kitchen_kds', 'host_desk'].includes(role);
+  const canKds = caps?.view_kds ?? role !== 'host_desk';
+  const canMenu86 = caps?.manage_menu_86 ?? !['order_taker', 'host_desk'].includes(role);
+  const canBookTable = caps?.book_table ?? role !== 'kitchen_kds';
+  const canEditMenu = caps?.mutate_ledger ?? (role === 'owner' || role === 'manager');
+
+  const defaultTab: 'floor' | 'reservations' | 'kds' | 'sessions' | 'vouchers' =
+    role === 'kitchen_kds' ? 'kds' : role === 'host_desk' ? 'reservations' : 'floor';
+  const [subTab, setSubTab] = useState<'floor' | 'reservations' | 'kds' | 'sessions' | 'vouchers'>(defaultTab);
   const floors = useMemo(() => {
     const tables =
       selectedVenue === 'ALL'
@@ -171,22 +185,40 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div className="tabs" style={{ marginBottom: 0, borderBottom: 0 }}>
-          <button className={`tab-btn ${subTab === 'floor' ? 'active' : ''}`} onClick={() => setSubTab('floor')}>
-            <UtensilsCrossed size={14} /> Floor Plan &amp; Order Pad
-          </button>
-          <button className={`tab-btn ${subTab === 'kds' ? 'active' : ''}`} onClick={() => setSubTab('kds')}>
-            <ChefHat size={14} /> Kitchen Display (KDS · {openKdsCount})
-          </button>
-          <button className={`tab-btn ${subTab === 'sessions' ? 'active' : ''}`} onClick={() => setSubTab('sessions')}>
-            <Receipt size={14} /> Z-Reports ({data.pos_sessions.length})
-          </button>
-          <button className={`tab-btn ${subTab === 'vouchers' ? 'active' : ''}`} onClick={() => setSubTab('vouchers')}>
-            <Gift size={14} /> Vouchers &amp; Loyalty ({data.gift_vouchers.length})
-          </button>
+          {(canTakeOrder || canBookTable) && (
+            <button className={`tab-btn ${subTab === 'floor' ? 'active' : ''}`} onClick={() => setSubTab('floor')}>
+              <UtensilsCrossed size={14} /> {canCheckout ? 'Floor Plan & POS' : canTakeOrder ? 'Order Pad & Tables' : 'Floor Plan'}
+            </button>
+          )}
+          {canBookTable && (
+            <button className={`tab-btn ${subTab === 'reservations' ? 'active' : ''}`} onClick={() => setSubTab('reservations')}>
+              <CalendarCheck2 size={14} /> Reservations &amp; Host Desk
+            </button>
+          )}
+          {canKds && (
+            <button className={`tab-btn ${subTab === 'kds' ? 'active' : ''}`} onClick={() => setSubTab('kds')}>
+              <ChefHat size={14} /> Kitchen Display (KDS · {openKdsCount})
+            </button>
+          )}
+          {canCheckout && (
+            <button className={`tab-btn ${subTab === 'sessions' ? 'active' : ''}`} onClick={() => setSubTab('sessions')}>
+              <Receipt size={14} /> Z-Reports ({data.pos_sessions.length})
+            </button>
+          )}
+          {canCheckout && (
+            <button className={`tab-btn ${subTab === 'vouchers' ? 'active' : ''}`} onClick={() => setSubTab('vouchers')}>
+              <Gift size={14} /> Vouchers &amp; Loyalty ({data.gift_vouchers.length})
+            </button>
+          )}
         </div>
-        <button className="btn btn-sm" onClick={() => setShowAddMenu(true)}>
-          <Plus size={13} /> Add Menu Dish
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="badge badge-info mono">{role}</span>
+          {canEditMenu && (
+            <button className="btn btn-sm" onClick={() => setShowAddMenu(true)}>
+              <Plus size={13} /> Add Menu Dish
+            </button>
+          )}
+        </div>
       </div>
 
       <div style={{ borderTop: '1px solid var(--border)', paddingTop: 18 }}>
@@ -285,43 +317,23 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                 </div>
               </div>
 
+              {canTakeOrder && (
               <div className="card card-pad">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                   <h3 className="card-title">Tap Menu to Add to {activeTable?.label ?? 'Table'}</h3>
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                     {menuCategories.map((c) => (
-                      <button
-                        key={c}
-                        className={`btn btn-sm ${catFilter === c ? 'btn-primary' : ''}`}
-                        onClick={() => setCatFilter(c)}
-                      >
-                        {c}
-                      </button>
+                      <button key={c} className={`btn btn-sm ${catFilter === c ? 'btn-primary' : ''}`} onClick={() => setCatFilter(c)}>{c}</button>
                     ))}
                   </div>
                 </div>
                 {activeTable && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 12, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-muted)', marginRight: 2 }}>
-                      Order for person:
-                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-muted)', marginRight: 2 }}>Order for person:</span>
                     {Array.from({ length: Math.max(activeTable.seats, activeTable.guest_count, 2) }, (_, i) => i + 1).map((seat) => (
-                      <button
-                        key={seat}
-                        type="button"
-                        className={`btn btn-sm ${activeSeat === seat ? 'btn-primary' : ''}`}
-                        onClick={() => setActiveSeat(seat)}
-                      >
-                        P{seat}
-                      </button>
+                      <button key={seat} type="button" className={`btn btn-sm ${activeSeat === seat ? 'btn-primary' : ''}`} onClick={() => setActiveSeat(seat)}>P{seat}</button>
                     ))}
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeSeat === null ? 'btn-primary' : ''}`}
-                      onClick={() => setActiveSeat(null)}
-                    >
-                      Shared
-                    </button>
+                    <button type="button" className={`btn btn-sm ${activeSeat === null ? 'btn-primary' : ''}`} onClick={() => setActiveSeat(null)}>Shared</button>
                   </div>
                 )}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
@@ -329,15 +341,9 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                     <div
                       key={item.id}
                       style={{
-                        borderRadius: 'var(--radius-sm)',
-                        border: `1px solid ${item.sold_out ? 'var(--danger)' : 'var(--border)'}`,
-                        background: item.sold_out ? 'var(--surface-2)' : 'var(--surface)',
-                        padding: '10px 12px',
-                        opacity: item.sold_out ? 0.58 : 1,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: 6,
+                        borderRadius: 'var(--radius-sm)', border: `1px solid ${item.sold_out ? 'var(--danger)' : 'var(--border)'}`,
+                        background: item.sold_out ? 'var(--surface-2)' : 'var(--surface)', padding: '10px 12px',
+                        opacity: item.sold_out ? 0.58 : 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 6,
                         cursor: item.sold_out ? 'not-allowed' : 'pointer',
                       }}
                       onClick={() => addItemToTable(item)}
@@ -346,35 +352,31 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') addItemToTable(item); }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                        <div style={{ fontWeight: 700, fontSize: 13, textDecoration: item.sold_out ? 'line-through' : 'none' }}>
-                          {item.name}
-                        </div>
-                        <button
-                          type="button"
-                          className={`badge ${item.sold_out ? 'badge-danger' : 'badge-neutral'}`}
-                          style={{ border: 0, cursor: 'pointer', fontSize: 10, flexShrink: 0 }}
-                          title="Toggle Auto-86 Sold Out (syncs POS & Signage)"
-                          onClick={(e) => void toggleMenu86(item, e)}
-                        >
-                          {item.sold_out ? '86 · Back' : '86'}
-                        </button>
+                        <div style={{ fontWeight: 700, fontSize: 13, textDecoration: item.sold_out ? 'line-through' : 'none' }}>{item.name}</div>
+                        {canMenu86 && (
+                          <button type="button" className={`badge ${item.sold_out ? 'badge-danger' : 'badge-neutral'}`} style={{ border: 0, cursor: 'pointer', fontSize: 10, flexShrink: 0 }} title="Toggle Auto-86 Sold Out" onClick={(e) => void toggleMenu86(item, e)}>
+                            {item.sold_out ? '86 · Back' : '86'}
+                          </button>
+                        )}
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                         <strong className="num">{fmtEur(item.price_minor)}</strong>
-                        <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
-                          {item.sold_out ? 'Ausverkauft' : `${(item.vat_bps / 100).toFixed(0)}% MwSt`}
-                        </span>
+                        <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>{item.sold_out ? 'Ausverkauft' : `${(item.vat_bps / 100).toFixed(0)}% MwSt`}</span>
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
+              )}
             </div>
 
             <PosCheckPane
               activeTable={activeTable}
               floorTables={floorTables}
               selectedItemIdx={selectedItemIdx}
+              canTakeOrder={canTakeOrder}
+              canCheckout={canCheckout}
+              canVoid={canVoid}
               onToggleSplitItem={toggleSplitItem}
               onSelectSplitIndices={setSelectedItemIdx}
               onClearSplit={() => setSelectedItemIdx([])}
@@ -387,12 +389,44 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           </div>
         )}
 
-        {subTab === 'sessions' && (
+        {subTab === 'reservations' && canBookTable && (
+          <PosZenchefTab
+            data={data}
+            selectedVenue={selectedVenue}
+            canEditShifts={canEditMenu}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+          />
+        )}
+
+        {subTab === 'sessions' && canCheckout && (
           <PosZCloseTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 
-        {(subTab === 'kds' || subTab === 'vouchers') && (
-          <PosKdsVouchersTab mode={subTab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
+        {subTab === 'kds' && canKds && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {canMenu86 && (
+              <div className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 12.5 }}>Kitchen Auto-86 (Sold-Out Lock):</strong>
+                {data.menu_items.slice(0, 12).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`btn btn-sm ${item.sold_out ? 'btn-primary' : ''}`}
+                    style={item.sold_out ? { background: 'var(--danger)', borderColor: 'var(--danger)' } : undefined}
+                    onClick={(e) => void toggleMenu86(item, e)}
+                  >
+                    {item.sold_out ? `86'd: ${item.name}` : item.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <PosKdsVouchersTab mode="kds" data={data} onRefresh={onRefresh} onNotify={onNotify} />
+          </div>
+        )}
+
+        {subTab === 'vouchers' && canCheckout && (
+          <PosKdsVouchersTab mode="vouchers" data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
       </div>
 
@@ -405,30 +439,14 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
             </div>
             <form onSubmit={handleAddMenu} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div>
-                  <label className="field-label">Venue</label>
-                  <select className="select" value={mVenue} onChange={(e) => setMVenue(e.target.value)}>
-                    {venueOptions.map((vn) => (
-                      <option key={vn} value={vn}>{vn}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label">Category</label>
-                  <input className="input" required value={mCat} onChange={(e) => setMCat(e.target.value)} />
-                </div>
+                <div><label className="field-label">Venue</label><select className="select" value={mVenue} onChange={(e) => setMVenue(e.target.value)}>{venueOptions.map((vn) => <option key={vn} value={vn}>{vn}</option>)}</select></div>
+                <div><label className="field-label">Category</label><input className="input" required value={mCat} onChange={(e) => setMCat(e.target.value)} /></div>
               </div>
-              <div>
-                <label className="field-label">Dish / Drink Name</label>
-                <input className="input" required placeholder="e.g. Zanderfilet auf Rieslingsauce" value={mName} onChange={(e) => setMName(e.target.value)} />
-              </div>
+              <div><label className="field-label">Dish / Drink Name</label><input className="input" required placeholder="e.g. Zanderfilet auf Rieslingsauce" value={mName} onChange={(e) => setMName(e.target.value)} /></div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label className="field-label">Gross Price (EUR)</label><input className="input num" required value={mPrice} onChange={(e) => setMPrice(e.target.value)} /></div>
                 <div>
-                  <label className="field-label">Gross Price (EUR)</label>
-                  <input className="input num" required value={mPrice} onChange={(e) => setMPrice(e.target.value)} />
-                </div>
-                <div>
-                  <label className="field-label">German VAT Tier (§ 12 Abs. 2 Nr. 15 UStG · 2026)</label>
+                  <label className="field-label">German VAT Tier (§ 12 Abs. 2 Nr. 15 UStG)</label>
                   <select className="select" value={mDining} onChange={(e) => setMDining(e.target.value as 'dine_in' | 'takeaway')}>
                     <option value="takeaway">Food (7% MwSt — 2026 Dine-In &amp; Takeaway)</option>
                     <option value="dine_in">Beverages / Standard (19% MwSt)</option>
@@ -450,26 +468,20 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
             <div className="card-head">
               <h3 className="card-title">Fiscal Receipt (KassenSichV)</h3>
               <div style={{ display: 'flex', gap: 6 }}>
-                <a className="btn btn-sm btn-primary" href="/api/v3/pos/receipts/latest/print.html" target="_blank" rel="noreferrer">
-                  <Printer size={12} /> Print 80mm
-                </a>
+                <a className="btn btn-sm btn-primary" href="/api/v3/pos/receipts/latest/print.html" target="_blank" rel="noreferrer"><Printer size={12} /> Print 80mm</a>
                 <button className="btn btn-sm" onClick={() => setTseReceipt(null)}>Done</button>
               </div>
             </div>
             <div className="card-pad mono" style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 14 }}>{data.company.name}</div>
               <div style={{ borderTop: '1px dashed var(--border-strong)', paddingTop: 8, display: 'flex', justifyContent: 'space-between' }}>
-                <span>PAID ({tseReceipt.method.toUpperCase()})</span>
-                <strong>{fmtEur(tseReceipt.amount_minor)}</strong>
+                <span>PAID ({tseReceipt.method.toUpperCase()})</span><strong>{fmtEur(tseReceipt.amount_minor)}</strong>
               </div>
               <div style={{ borderTop: '1px dashed var(--border-strong)', paddingTop: 8, fontSize: 11, color: 'var(--ink-muted)', wordBreak: 'break-all' }}>
-                <div>TSE Serial: {tseReceipt.tse_serial}</div>
-                <div>TX #: {tseReceipt.tse_tx_number}</div>
+                <div>TSE Serial: {tseReceipt.tse_serial} · TX #{tseReceipt.tse_tx_number}</div>
                 <div>Sig: {tseReceipt.tse_sig_value.slice(0, 36)}…</div>
                 <div style={{ color: tseReceipt.certified_bsi ? 'var(--ok)' : 'var(--warn)', fontWeight: 700, marginTop: 4 }}>
-                  {tseReceipt.certified_bsi
-                    ? '✓ Certified BSI TSE Signed'
-                    : '⚠ Dev Sandbox — Uncertified TSE (Not Valid for DE Production)'}
+                  {tseReceipt.certified_bsi ? '✓ Certified BSI TSE Signed' : '⚠ Dev Sandbox — Uncertified TSE (Not Valid for DE Production)'}
                 </div>
               </div>
             </div>

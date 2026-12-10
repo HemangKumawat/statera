@@ -343,6 +343,31 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     add_column_if_missing(conn, "hospitality_menu_items", "sold_out", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "hospitality_menu_items", "portions_left", "INTEGER")?;
 
+    // Migration v8 columns: staff venue scopes, passkey lifecycle, Zenchef reservation stages & guestbook
+    add_column_if_missing(conn, "app_users", "allowed_venues_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    add_column_if_missing(conn, "passkey_credentials", "revoked", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "passkey_credentials", "last_used_at", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "passkey_credentials", "device_hint", "TEXT NOT NULL DEFAULT ''")?;
+    for (col, decl) in [
+        ("manage_token", "TEXT NOT NULL DEFAULT ''"),
+        ("dining_stage", "TEXT NOT NULL DEFAULT 'booked'"),
+        ("dietary_tags", "TEXT NOT NULL DEFAULT ''"),
+        ("source", "TEXT NOT NULL DEFAULT 'online'"),
+        ("reminder_sent", "INTEGER NOT NULL DEFAULT 0"),
+        ("deposit_minor", "INTEGER NOT NULL DEFAULT 0"),
+        ("combined_table_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ] {
+        add_column_if_missing(conn, "pos_table_reservations", col, decl)?;
+    }
+    for (col, decl) in [
+        ("no_show_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("visit_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("dietary_notes", "TEXT NOT NULL DEFAULT ''"),
+        ("vip_flag", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        add_column_if_missing(conn, "crm_contacts", col, decl)?;
+    }
+
     Ok(())
 }
 

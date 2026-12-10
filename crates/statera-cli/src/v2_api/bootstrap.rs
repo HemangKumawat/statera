@@ -7,16 +7,36 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
 use statera_store::slice9::ContactMetaRow;
 
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
 
+fn role_capabilities_json(role: Role) -> serde_json::Value {
+    let allow = |a: Action| eval_role_policy(role, a, false) == PolicyDecision::Allow;
+    json!({
+        "read_ledger": allow(Action::ReadLedger),
+        "take_order": allow(Action::TakeOrder),
+        "ring_pos": allow(Action::RingPos),
+        "void_pos_item": allow(Action::VoidPosItem),
+        "view_kds": allow(Action::ViewKds),
+        "manage_menu_86": allow(Action::ManageMenu86),
+        "book_table": allow(Action::BookTable),
+        "edit_crm": allow(Action::EditCrm),
+        "export_pii": allow(Action::ExportPii),
+        "mutate_ledger": allow(Action::MutateLedger),
+        "manage_staff_passkeys": matches!(role, Role::Owner | Role::Manager),
+    })
+}
+
 pub async fn api_v2_bootstrap(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
+    if session.role.is_hospitality_floor_role() {
+        return floor_staff_bootstrap(&st, session);
+    }
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
@@ -177,10 +197,12 @@ pub async fn api_v2_bootstrap(
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
         body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
-        body.insert("lean_theorems".to_owned(), json!(243));
+        body.insert("lean_theorems".to_owned(), json!(255));
         body.insert("event_seq".to_owned(), json!(seq));
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(sess_clone));
+        body.insert("capabilities".to_owned(), role_capabilities_json(sess_clone.role));
+        body.insert("auth_policy".to_owned(), json!(db.get_auth_policy(cid).ok()));
         body.insert(
             "transports".to_owned(),
             json!({
@@ -291,6 +313,132 @@ pub async fn api_v2_bootstrap(
         Ok(serde_json::Value::Object(body))
     });
 
+    match payload {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// Strictly zero-leakage workspace bootstrap for hospitality floor roles
+/// (`WaiterPos`, `OrderTaker`, `KitchenKds`, `HostDesk`): NEVER exposes accounting,
+/// bank balances, IBANs, vendor bills, payroll/HR, CRM PII, or legal documents.
+fn floor_staff_bootstrap(
+    st: &AppState,
+    session: statera_store::auth::AuthenticatedSession,
+) -> axum::response::Response {
+    let cid = session.active_company_id;
+    let role = session.role;
+    let allowed_venues = session.allowed_venues.clone();
+    let seq = st.current_seq();
+    let fiscal_mode = st.fiscal_mode;
+    let can_ring_pos = eval_role_policy(role, Action::RingPos, false) == PolicyDecision::Allow;
+    let can_kds = eval_role_policy(role, Action::ViewKds, false) == PolicyDecision::Allow;
+
+    let payload = st.pool.read(move |db| {
+        let comp = db.get_company(cid).ok();
+        let company_name = comp
+            .as_ref()
+            .map_or_else(|| "Statera Venue".to_owned(), |c| c.name.clone());
+        let company_country = comp
+            .as_ref()
+            .map_or_else(|| "DE".to_owned(), |c| c.country.clone());
+        let venue_ok = |vn: &str| {
+            allowed_venues.is_empty()
+                || allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(vn))
+        };
+        let venues: Vec<_> = db
+            .list_venue_spaces(cid)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| venue_ok(&v.venue_name))
+            .collect();
+        let menu_items: Vec<_> = db
+            .list_menu_items(cid)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| venue_ok(&m.venue_name))
+            .collect();
+        let pos_tables: Vec<_> = db
+            .list_pos_tables(cid)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| venue_ok(&t.venue_name))
+            .collect();
+        let kitchen_tickets: Vec<_> = if can_kds {
+            db.list_kitchen_tickets(cid)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|k| venue_ok(&k.venue_name))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pos_sessions = if can_ring_pos {
+            db.list_pos_sessions(cid).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let gift_vouchers = if can_ring_pos {
+            db.list_gift_vouchers(cid).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let pos_voids = if can_ring_pos {
+            db.list_pos_void_audit(cid).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let open_kds_count = kitchen_tickets.iter().filter(|k| k.status != "served").count();
+        let auth_policy = db.get_auth_policy(cid).ok();
+
+        let mut body = serde_json::Map::new();
+        body.insert("ok".to_owned(), json!(true));
+        body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+        body.insert("lean_theorems".to_owned(), json!(255));
+        body.insert("event_seq".to_owned(), json!(seq));
+        body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
+        body.insert("session".to_owned(), json!(session));
+        body.insert("capabilities".to_owned(), role_capabilities_json(role));
+        body.insert("auth_policy".to_owned(), json!(auth_policy));
+        body.insert(
+            "company".to_owned(),
+            json!({ "id": cid, "name": company_name, "country": company_country, "iban": "", "bic": "" }),
+        );
+        body.insert(
+            "kpis".to_owned(),
+            json!({
+                "pipeline_open_minor": 0, "unmatched_bank_count": 0, "pending_sign_count": 0,
+                "active_bookings_count": 0, "documents_count": 0, "inbox_count": 0,
+                "open_kds_count": open_kds_count, "open_tasks_count": 0,
+                "vendor_bills_count": 0, "stock_skus_count": 0,
+            }),
+        );
+        body.insert("verification".to_owned(), json!(null));
+        body.insert("roas".to_owned(), json!(null));
+        body.insert("venues".to_owned(), json!(venues));
+        body.insert("menu_items".to_owned(), json!(menu_items));
+        body.insert("pos_sessions".to_owned(), json!(pos_sessions));
+        body.insert("pos_tables".to_owned(), json!(pos_tables));
+        body.insert("kitchen_tickets".to_owned(), json!(kitchen_tickets));
+        body.insert("gift_vouchers".to_owned(), json!(gift_vouchers));
+        body.insert("pos_voids".to_owned(), json!(pos_voids));
+        body.insert(
+            "modules".to_owned(),
+            json!({ "enabled_ids": ["hospitality-pos"], "allowed_routes": ["pos"], "modules": [], "cartridges": [] }),
+        );
+        for empty_key in [
+            "contacts", "opportunities", "inbox_messages", "inbox_snippets", "banquet_bookings",
+            "orders", "order_lines", "vendor_bills", "bank_transactions", "sepa_batches",
+            "trial_balance", "journal_moves", "documents", "sign_templates", "sign_requests",
+            "workflow_rules", "trigger_links", "capi_outbox", "employees", "shifts", "approvals",
+            "project_tasks", "campaigns", "custom_forms", "stock_levels", "purchase_orders",
+            "fixed_assets", "subscriptions", "loyalty_accounts", "users", "company_entities",
+            "transport_outbox",
+        ] {
+            body.insert(empty_key.to_owned(), json!([]));
+        }
+        Ok(serde_json::Value::Object(body))
+    });
     match payload {
         Ok(val) => (StatusCode::OK, Json(val)).into_response(),
         Err(e) => store_err_response(&e),

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Clock, Download, LogIn, LogOut, Plus, Trash2, UserCheck, UserPlus, Users } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { downloadWithRole, fmtEur, parseEurToMinor, postJson } from '../api';
+import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -114,6 +115,9 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {(data.capabilities?.manage_staff_passkeys ?? true) && (
+        <StaffPasskeyPanel data={data} onNotify={onNotify} />
+      )}
       <div className="card" style={{ overflowX: 'auto' }}>
         <div className="card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

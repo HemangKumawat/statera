@@ -12,6 +12,11 @@ use statera_core::ghl_parity::{
     evaluate_hard_delete,
 };
 
+use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::passkey_hospitality::{
+    LoginMethod, admit_service_slot, check_webauthn_login_sign_count, decide_waitlist_promotion,
+    eval_login_policy, eval_passkey_invite,
+};
 use statera_core::wasm_ext::{WasmHostCap, WasmPluginManifest, evaluate_wasm_plugin};
 
 pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
@@ -208,6 +213,66 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
                 caps: vec![WasmHostCap::WriteCustomField], drops_non_empty_column: false,
                 signed_ml_dsa_65: true, fuel_limit: 10_000,
             }).as_str().to_owned(),
+        ),
+        (
+            "login_policy|1|1|1|1|0".to_owned(),
+            eval_login_policy(true, true, true, true, LoginMethod::Password).as_str().to_owned(),
+        ),
+        (
+            "login_policy|1|1|1|1|1".to_owned(),
+            eval_login_policy(true, true, true, true, LoginMethod::Passkey).as_str().to_owned(),
+        ),
+        (
+            "passkey_invite|1|1|100|200".to_owned(),
+            eval_passkey_invite(true, true, 100, 200).as_str().to_owned(),
+        ),
+        (
+            "passkey_invite|0|1|200|200".to_owned(),
+            eval_passkey_invite(false, true, 200, 200).as_str().to_owned(),
+        ),
+        (
+            "webauthn_login_sc|0|0|1".to_owned(),
+            if check_webauthn_login_sign_count(0, 0, true) { "ok" } else { "replay_rejected" }.to_owned(),
+        ),
+        (
+            "webauthn_login_sc|5|4|1".to_owned(),
+            if check_webauthn_login_sign_count(5, 4, true) { "ok" } else { "replay_rejected" }.to_owned(),
+        ),
+        (
+            "role_policy|order_taker|take_order|0".to_owned(),
+            match eval_role_policy(Role::OrderTaker, Action::TakeOrder, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|order_taker|ring_pos|1".to_owned(),
+            match eval_role_policy(Role::OrderTaker, Action::RingPos, true) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|kitchen_kds|manage_menu_86|0".to_owned(),
+            match eval_role_policy(Role::KitchenKds, Action::ManageMenu86, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|host_desk|book_table|0".to_owned(),
+            match eval_role_policy(Role::HostDesk, Action::BookTable, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "service_slot|6|1|12|20|24|1|1".to_owned(),
+            admit_service_slot(6, 1, 12, 20, 24, true, true).as_str().to_owned(),
+        ),
+        (
+            "waitlist_promote|6|4|1".to_owned(),
+            decide_waitlist_promotion(6, 4, true).as_str().to_owned(),
         ),
     ]
 }
