@@ -13,6 +13,11 @@ use statera_core::ghl_parity::{
 };
 
 use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::delivery::{
+    CommissionTaxRegime, DeliveryStatus, WebhookOutcome, can_auto_accept_delivery,
+    can_transition_delivery, check_payout_reconcile, compute_delivery_settlement,
+    evaluate_delivery_webhook,
+};
 use statera_core::passkey_hospitality::{
     LoginMethod, admit_service_slot, check_webauthn_login_sign_count, decide_waitlist_promotion,
     eval_login_policy, eval_passkey_invite,
@@ -273,6 +278,88 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
         (
             "waitlist_promote|6|4|1".to_owned(),
             decide_waitlist_promotion(6, 4, true).as_str().to_owned(),
+        ),
+        (
+            "delivery_webhook|1|0|0".to_owned(),
+            match evaluate_delivery_webhook(true, false, false) {
+                WebhookOutcome::Accepted => "accepted",
+                WebhookOutcome::RejectedBadSignature => "rejected_bad_signature",
+                WebhookOutcome::RejectedChannelDisabled => "rejected_channel_disabled",
+                WebhookOutcome::DuplicateNoop => "duplicate_noop",
+            }
+            .to_owned(),
+        ),
+        (
+            "delivery_webhook|1|1|1".to_owned(),
+            match evaluate_delivery_webhook(true, true, true) {
+                WebhookOutcome::Accepted => "accepted",
+                WebhookOutcome::RejectedBadSignature => "rejected_bad_signature",
+                WebhookOutcome::RejectedChannelDisabled => "rejected_channel_disabled",
+                WebhookOutcome::DuplicateNoop => "duplicate_noop",
+            }
+            .to_owned(),
+        ),
+        (
+            "delivery_settle|3500|1400|0|de_vat_19".to_owned(),
+            {
+                let s = compute_delivery_settlement(3500, 1400, 0, CommissionTaxRegime::DeVat19);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_settle|4000|3000|0|eu_reverse_charge_13b".to_owned(),
+            {
+                let s = compute_delivery_settlement(4000, 3000, 0, CommissionTaxRegime::EuReverseCharge13b);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_settle|3500|3000|0|direct_zero".to_owned(),
+            {
+                let s = compute_delivery_settlement(3500, 3000, 0, CommissionTaxRegime::DirectZero);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_pause|1|1|1000|2000".to_owned(),
+            if can_auto_accept_delivery(true, true, 1000, 2000) { "auto_accept" } else { "manual_only" }.to_owned(),
+        ),
+        (
+            "delivery_transition|delivered|accepted".to_owned(),
+            if can_transition_delivery(DeliveryStatus::Delivered, DeliveryStatus::Accepted) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "delivery_transition|incoming|accepted".to_owned(),
+            if can_transition_delivery(DeliveryStatus::Incoming, DeliveryStatus::Accepted) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "delivery_reconcile|2800|100|2700".to_owned(),
+            if check_payout_reconcile(2800, 100, 2700) { "balanced" } else { "mismatch" }.to_owned(),
+        ),
+        (
+            "delivery_reconcile|2800|100|2699".to_owned(),
+            if check_payout_reconcile(2800, 100, 2699) { "balanced" } else { "mismatch" }.to_owned(),
         ),
     ]
 }

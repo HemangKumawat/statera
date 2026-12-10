@@ -71,6 +71,8 @@ impl StateraDb {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("menu item {item_id}")));
         }
+        // Automatically cascade Auto-86 to Lieferando, Wolt, Uber Eats, Glovo, Bolt Food & Deliveroo!
+        let _ = self.fanout_menu_item_86_to_delivery(company_id, item_id, effective_sold_out)?;
         Ok(())
     }
 

@@ -28,14 +28,14 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   banquet: { title: 'Banquet & Calendar', subtitle: 'Room Gantt · BEO PDF · Europe/Berlin .ics · cross-entity guard' },
   documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD 9-folder archive · Steuerberater export' },
   accounting: { title: 'Accounting & Banking', subtitle: 'Multi-line invoices · Vendor Bills · Credit Notes · Tax Audit · Bank' },
-  pos: { title: 'Restaurant POS, KDS & Host Desk', subtitle: 'Floor plan · Zenchef reservations & waitlist · Kitchen Display · split-bill · BSI TSE' },
+  pos: { title: 'Restaurant POS, KDS, Delivery & Host Desk', subtitle: 'Floor plan · Lieferando / Wolt / Uber Eats · Zenchef reservations · KDS · BSI TSE' },
   inventory: { title: 'Inventory & Purchases', subtitle: 'Warehouse SKUs · Lean-proved FIFO valuation · Supplier POs' },
   projects: { title: 'Projects & Checklists', subtitle: 'Event BEO checklists & staff requests Kanban' },
   contacts: { title: 'Contacts & Smart Lists', subtitle: '360° directory · edit · merge · GHL/CSV import & loyalty' },
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '255 Lean 4 theorems · 34 modules · Passkey-Only WebAuthn · ML-DSA-65 + ML-KEM-1024' },
+  trust: { title: 'Trust, Proofs & API', subtitle: '267 Lean 4 theorems · 35 modules · Passkey-Only WebAuthn · ML-DSA-65 + ML-KEM-1024' },
 };
 
 export interface NavItemSpec {
@@ -124,6 +124,7 @@ export const PublicEnquiryView = lazy(() => import('./views/PublicEnquiryView').
 export const PublicBookView = lazy(() => import('./views/PublicBookView').then((m) => ({ default: m.PublicBookView })));
 export const PublicEnrollView = lazy(() => import('./views/PublicEnrollView').then((m) => ({ default: m.PublicEnrollView })));
 export const PublicBookingManageView = lazy(() => import('./views/PublicBookingManageView').then((m) => ({ default: m.PublicBookingManageView })));
+export const PublicOrderView = lazy(() => import('./views/PublicOrderView').then((m) => ({ default: m.PublicOrderView })));
 
 export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute; locale: LocaleCode } {
   const qs = new URLSearchParams(window.location.search);

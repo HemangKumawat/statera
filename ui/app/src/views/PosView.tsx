@@ -1,19 +1,9 @@
 import { useMemo, useState } from 'react';
-import {
-  CalendarCheck2,
-  ChefHat,
-  Gift,
-  Plus,
-  Printer,
-  Receipt,
-  ShieldAlert,
-  ShieldCheck,
-  Users,
-  UtensilsCrossed,
-} from 'lucide-react';
+import { Bike, CalendarCheck2, ChefHat, Gift, Plus, Printer, Receipt, ShieldAlert, ShieldCheck, Users, UtensilsCrossed } from 'lucide-react';
 import type { BootstrapPayload, MenuItem, PosCheckItem, PosTable } from '../types';
 import { fmtEur, parseEurToMinor, postJson } from '../api';
 import { PosCheckPane, type TseReceiptInfo } from './pos/PosCheckPane';
+import { PosDeliveryTab } from './pos/PosDeliveryTab';
 import { PosKdsVouchersTab } from './pos/PosKdsVouchersTab';
 import { PosZCloseTab } from './pos/PosZCloseTab';
 import { PosZenchefTab } from './pos/PosZenchefTab';
@@ -36,9 +26,9 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const canBookTable = caps?.book_table ?? role !== 'kitchen_kds';
   const canEditMenu = caps?.mutate_ledger ?? (role === 'owner' || role === 'manager');
 
-  const defaultTab: 'floor' | 'reservations' | 'kds' | 'sessions' | 'vouchers' =
+  const defaultTab: 'floor' | 'reservations' | 'delivery' | 'kds' | 'sessions' | 'vouchers' =
     role === 'kitchen_kds' ? 'kds' : role === 'host_desk' ? 'reservations' : 'floor';
-  const [subTab, setSubTab] = useState<'floor' | 'reservations' | 'kds' | 'sessions' | 'vouchers'>(defaultTab);
+  const [subTab, setSubTab] = useState<'floor' | 'reservations' | 'delivery' | 'kds' | 'sessions' | 'vouchers'>(defaultTab);
   const floors = useMemo(() => {
     const tables =
       selectedVenue === 'ALL'
@@ -193,6 +183,11 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           {canBookTable && (
             <button className={`tab-btn ${subTab === 'reservations' ? 'active' : ''}`} onClick={() => setSubTab('reservations')}>
               <CalendarCheck2 size={14} /> Reservations &amp; Host Desk
+            </button>
+          )}
+          {(canTakeOrder || canKds) && (
+            <button className={`tab-btn ${subTab === 'delivery' ? 'active' : ''}`} onClick={() => setSubTab('delivery')}>
+              <Bike size={14} /> Delivery (Lieferando · Wolt · Uber)
             </button>
           )}
           {canKds && (
@@ -390,13 +385,11 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
         )}
 
         {subTab === 'reservations' && canBookTable && (
-          <PosZenchefTab
-            data={data}
-            selectedVenue={selectedVenue}
-            canEditShifts={canEditMenu}
-            onRefresh={onRefresh}
-            onNotify={onNotify}
-          />
+          <PosZenchefTab data={data} selectedVenue={selectedVenue} canEditShifts={canEditMenu} onRefresh={onRefresh} onNotify={onNotify} />
+        )}
+
+        {subTab === 'delivery' && (canTakeOrder || canKds) && (
+          <PosDeliveryTab selectedVenue={selectedVenue} venueOptions={venueOptions} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 
         {subTab === 'sessions' && canCheckout && (

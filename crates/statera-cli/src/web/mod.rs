@@ -147,7 +147,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 255,
+        "lean_theorems": 267,
         "verification": rep,
     }))
     .into_response()
@@ -347,7 +347,8 @@ async fn odoo_json1_stock_quant(
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::web::passkey_routes::attach_passkey_public_routes(
+    let public = crate::v3_api::delivery_api::attach_delivery_public_routes(
+        crate::web::passkey_routes::attach_passkey_public_routes(
         crate::v3_api::zenchef_api::attach_zenchef_public_routes(
             crate::support_api::attach_support_public_routes(
                 crate::growth_v4_api::attach_growth_v4_public_routes(
@@ -384,9 +385,10 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
-    );
+    ));
 
-    let protected = crate::web::passkey_routes::attach_passkey_protected_routes(
+    let protected = crate::v3_api::delivery_api::attach_delivery_protected_routes(
+        crate::web::passkey_routes::attach_passkey_protected_routes(
         crate::v3_api::zenchef_api::attach_zenchef_protected_routes(
         crate::support_api::attach_support_protected_routes(
         crate::growth_v4_api::attach_growth_v4_protected_routes(
@@ -441,13 +443,8 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
-    ),
-    ),
-    ),
-    ),
-    ),
-    )
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+    )))))));
+    let protected = protected.route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public
         .merge(protected)

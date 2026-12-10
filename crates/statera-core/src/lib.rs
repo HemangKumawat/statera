@@ -9,6 +9,7 @@ pub mod bank_drivers;
 pub mod banking;
 pub mod commerce;
 pub mod connectors;
+pub mod delivery;
 pub mod docvault;
 pub mod enterprise_math;
 pub mod extensions;

@@ -11,6 +11,8 @@ pub mod banquet_docs;
 pub mod campaigns_inv;
 pub mod connectors_api;
 pub mod crm;
+pub mod delivery_api;
+pub mod delivery_ops_api;
 pub mod modules_api;
 pub mod ops_daily_api;
 pub mod orders_bills;

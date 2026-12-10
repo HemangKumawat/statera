@@ -12,6 +12,7 @@ pub mod ontology_rules;
 pub mod cutover;
 pub mod dag;
 pub mod db;
+pub mod delivery_store;
 pub mod edge_hr;
 pub mod enterprise_acct;
 pub mod ext_wasm;

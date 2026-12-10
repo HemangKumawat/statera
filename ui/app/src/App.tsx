@@ -33,6 +33,7 @@ import {
   PublicBookingManageView,
   PublicEnquiryView,
   PublicEnrollView,
+  PublicOrderView,
   PublicSignView,
   ROUTE_TITLES,
   SignView,
@@ -62,6 +63,9 @@ export function App() {
   }
   if (pathname === '/book' || pathname === '/book/') {
     return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
+  }
+  if (pathname === '/order' || pathname === '/order/') {
+    return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
   }
   if (pathname.startsWith('/enroll/')) {
     const token = pathname.slice('/enroll/'.length).replace(/\/+$/, '');

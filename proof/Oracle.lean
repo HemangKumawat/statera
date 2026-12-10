@@ -9,6 +9,7 @@ import BridgeSafety
 import CashBasisVatConservation
 import Commerce
 import ConsolidationControlGate
+import DeliveryAggregators
 import ExtensionSafety
 import FintsEbicsIdempotency
 import FxRevaluationBalance
@@ -590,6 +591,43 @@ def checkWaitlistPromote (party seats : Nat) (waiting : Bool) : String :=
   | .denyZeroParty => "deny_zero_party"
   | .denyExceedsSeats => "deny_exceeds_seats"
 
+def checkDeliveryWebhook (en sig seen : Bool) : String :=
+  match Statera.DeliveryAggregators.evaluateDeliveryWebhook en sig seen with
+  | .accepted => "accepted"
+  | .rejectedBadSignature => "rejected_bad_signature"
+  | .rejectedChannelDisabled => "rejected_channel_disabled"
+  | .duplicateNoop => "duplicate_noop"
+
+def checkDeliverySettle (gross bps ref : Nat) (regStr : String) : String :=
+  let reg : Statera.DeliveryAggregators.CommissionTaxRegime := match regStr with
+    | "de_vat_19" => .deVat19
+    | "eu_reverse_charge_13b" => .euReverseCharge13b
+    | _ => .directZero
+  let s := Statera.DeliveryAggregators.computeDeliverySettlement gross bps ref reg
+  let rc := if s.reverseCharge13b then "1" else "0"
+  s!"{s.bookedGrossRevenue},{s.commissionMinor},{s.commissionVatMinor},{s.netPayoutMinor},{rc}"
+
+def checkDeliveryPause (en aa : Bool) (now paused : Nat) : String :=
+  if Statera.DeliveryAggregators.canAutoAcceptDelivery en aa now paused then "auto_accept" else "manual_only"
+
+def parseDelivStatus (s : String) : Statera.DeliveryAggregators.DeliveryStatus :=
+  match s with
+  | "incoming" => .incoming
+  | "accepted" => .accepted
+  | "preparing" => .preparing
+  | "ready_for_pickup" => .readyForPickup
+  | "picked_up" => .pickedUp
+  | "delivered" => .delivered
+  | "rejected" => .rejected
+  | _ => .cancelled
+
+def checkDeliveryTransition (fromS toS : String) : String :=
+  if Statera.DeliveryAggregators.canTransitionDelivery (parseDelivStatus fromS) (parseDelivStatus toS)
+  then "allow" else "deny"
+
+def checkDeliveryReconcile (exp adj bank : Nat) : String :=
+  if Statera.DeliveryAggregators.checkPayoutReconcile exp adj bank then "balanced" else "mismatch"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -685,6 +723,16 @@ def evalLine (line : String) : String :=
         (bk.toNat?.getD 0) (mc.toNat?.getD 0) (parseBool ft) (parseBool no)
   | ["waitlist_promote", p, s, w] =>
       checkWaitlistPromote (p.toNat?.getD 0) (s.toNat?.getD 0) (parseBool w)
+  | ["delivery_webhook", en, sig, sn] =>
+      checkDeliveryWebhook (parseBool en) (parseBool sig) (parseBool sn)
+  | ["delivery_settle", g, bps, r, reg] =>
+      checkDeliverySettle (g.toNat?.getD 0) (bps.toNat?.getD 0) (r.toNat?.getD 0) reg
+  | ["delivery_pause", en, aa, now, p] =>
+      checkDeliveryPause (parseBool en) (parseBool aa) (now.toNat?.getD 0) (p.toNat?.getD 0)
+  | ["delivery_transition", fs, ts] =>
+      checkDeliveryTransition fs ts
+  | ["delivery_reconcile", e, a, b] =>
+      checkDeliveryReconcile (e.toNat?.getD 0) (a.toNat?.getD 0) (b.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle
