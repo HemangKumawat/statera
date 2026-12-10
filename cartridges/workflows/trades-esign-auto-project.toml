@@ -1,0 +1,15 @@
+# Statera Omarchy Custom Workflow Recipe (Trades & Field Ops Example)
+slug = "trades-esign-auto-project"
+name = "Trades: E-Signed Quote -> Auto Field Dispatch Task"
+version = "1.0.0"
+author = "Statera Trades"
+category = "services-trades"
+trigger = "esign.completed"
+required_module = "projects-field"
+enabled = true
+description = "Automatically logs a field-service dispatch checklist when a customer e-signs a quote."
+
+[[actions]]
+kind = "create_task"
+target = "field-dispatch"
+template = "Schedule installation for {{signer_name}} (document #{{doc_id}})"

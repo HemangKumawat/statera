@@ -18,6 +18,9 @@ use statera_core::delivery::{
     can_transition_delivery, check_payout_reconcile, compute_delivery_settlement,
     evaluate_delivery_webhook,
 };
+use statera_core::omarchy_workflows::{
+    can_access_module_endpoint, evaluate_omarchy_workflow,
+};
 use statera_core::passkey_hospitality::{
     LoginMethod, admit_service_slot, check_webauthn_login_sign_count, decide_waitlist_promotion,
     eval_login_policy, eval_passkey_invite,
@@ -360,6 +363,38 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
         (
             "delivery_reconcile|2800|100|2699".to_owned(),
             if check_payout_reconcile(2800, 100, 2699) { "balanced" } else { "mismatch" }.to_owned(),
+        ),
+        (
+            "omarchy_wf|1|0|1|1|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, false, true, true, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|0|1|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, false, true, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|0|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, false, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|1|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, true, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|0|2|2|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, false, 2, 2, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|0|20|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, false, 20, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "module_gate|0|0".to_owned(),
+            if can_access_module_endpoint(false, false) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "module_gate|1|0".to_owned(),
+            if can_access_module_endpoint(true, false) { "allow" } else { "deny" }.to_owned(),
         ),
     ]
 }

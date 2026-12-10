@@ -261,6 +261,19 @@ impl StateraDb {
             "UPDATE delivery_channels SET last_webhook_at = ?1 WHERE id = ?2",
             params![now, to_i64(ch.row.id)?],
         )?;
+        let ev_payload = serde_json::json!({
+            "order_id": order_id,
+            "platform": platform.as_str(),
+            "display_code": norm.display_code,
+            "customer_name": norm.customer_name,
+            "gross_total_minor": settle.booked_gross_revenue,
+            "venue_name": ch.row.venue_name,
+        });
+        let _ = self.fire_omarchy_workflows_for_event(
+            ch.row.company_id,
+            "delivery.order.received",
+            &ev_payload,
+        );
 
         if can_auto_accept_delivery(ch.row.enabled, ch.row.auto_accept, now_unix_u64(), ch.row.paused_until_unix)
             && fiscal_mode == FiscalMode::DevSandbox

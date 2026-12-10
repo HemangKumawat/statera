@@ -14,6 +14,7 @@ pub mod crm;
 pub mod delivery_api;
 pub mod delivery_ops_api;
 pub mod modules_api;
+pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
 pub mod orders_bills;
 pub mod pos_booking;

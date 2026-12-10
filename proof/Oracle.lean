@@ -21,6 +21,7 @@ import Inventory
 import Ledger
 import MinijobCrossEntityAlert
 import MultiTenantSnapshotIsolation
+import OmarchyWorkflows
 import PasskeyAndHospitality
 import PonsStaticSafety
 import PosTse
@@ -628,6 +629,20 @@ def checkDeliveryTransition (fromS toS : String) : String :=
 def checkDeliveryReconcile (exp adj bank : Nat) : String :=
   if Statera.DeliveryAggregators.checkPayoutReconcile exp adj bank then "balanced" else "mismatch"
 
+def checkOmarchyWorkflow (wfEn modEn safe urlOk dry : Bool) (cnt d mx : Nat) : String :=
+  match Statera.OmarchyWorkflows.evaluateOmarchyWorkflow wfEn modEn safe urlOk dry cnt d mx with
+  | .execute => "execute"
+  | .dryRunOnly => "dry_run_only"
+  | .deniedModuleDisabled => "denied_module_disabled"
+  | .deniedWorkflowDisabled => "denied_workflow_disabled"
+  | .deniedUnsafeAction => "denied_unsafe_action"
+  | .deniedWebhookUnsafeUrl => "denied_webhook_unsafe_url"
+  | .deniedDepthExceeded => "denied_depth_exceeded"
+  | .deniedActionLimit => "denied_action_limit"
+
+def checkModuleGate (ring0 modEn : Bool) : String :=
+  if Statera.OmarchyWorkflows.canAccessModuleEndpoint ring0 modEn then "allow" else "deny"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -733,6 +748,11 @@ def evalLine (line : String) : String :=
       checkDeliveryTransition fs ts
   | ["delivery_reconcile", e, a, b] =>
       checkDeliveryReconcile (e.toNat?.getD 0) (a.toNat?.getD 0) (b.toNat?.getD 0)
+  | ["omarchy_wf", we, me, sf, uo, dr, c, d, m] =>
+      checkOmarchyWorkflow (parseBool we) (parseBool me) (parseBool sf) (parseBool uo) (parseBool dr)
+        (c.toNat?.getD 0) (d.toNat?.getD 0) (m.toNat?.getD 0)
+  | ["module_gate", r0, me] =>
+      checkModuleGate (parseBool r0) (parseBool me)
   | _ => "invalid_query"
 
 end Statera.Oracle

@@ -11,6 +11,7 @@ use statera_core::banking::{Action, Role};
 use statera_core::delivery::{
     BUILTIN_DELIVERY_DRIVERS, DeliveryPlatform, sample_native_webhook_payload,
 };
+use statera_core::omarchy_workflows::can_access_module_endpoint;
 use statera_core::pos::TseStamp;
 use statera_store::delivery_store::{DeliveryReconcileReq, DeliveryUpsertChannelReq};
 use statera_store::slice9::FiscalMode;
@@ -24,6 +25,20 @@ pub struct DeliveryOverviewQuery {
     pub platform: String,
     #[serde(default)]
     pub venue: String,
+}
+
+fn require_delivery_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {
+    let enabled = st
+        .pool
+        .read(|db| db.is_module_enabled(cid, "delivery-aggregators"))
+        .unwrap_or(false);
+    if !can_access_module_endpoint(false, enabled) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Module 'delivery-aggregators' is disabled for this company. Enable it in Trust → Modules.",
+        ));
+    }
+    Ok(())
 }
 
 /// `GET /api/v3/delivery/overview` — accessible to Owner, Manager, `WaiterPos`, `OrderTaker`, `KitchenKds`.
@@ -40,6 +55,9 @@ pub async fn api_delivery_overview(
         return json_err(StatusCode::FORBIDDEN, "Delivery hub requires POS, KDS, or Owner access");
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     let can_see_finance = matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor);
     let allowed_venues = session.allowed_venues;
     let plat_f = if q.platform.trim().is_empty() || q.platform == "ALL" {
@@ -147,6 +165,9 @@ pub async fn api_delivery_upsert_channel(
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can configure delivery platforms");
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     match st.pool.write(|db| db.upsert_delivery_channel(cid, &req)) {
         Ok(ch) => {
             st.emit_for(cid, "delivery", &format!("Updated delivery channel {}", ch.display_name));
@@ -247,6 +268,9 @@ pub async fn api_delivery_accept_order(
         return json_err(StatusCode::FORBIDDEN, "Accepting delivery orders requires POS / Order Taker access");
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     let fiscal = st.fiscal_mode;
     match st
         .pool

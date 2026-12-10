@@ -328,6 +328,7 @@ impl StateraDb {
         );
 
         let _ = self.seed_support_desk_demo(1);
+        let _ = self.seed_omarchy_workflows_demo(1);
         let _ = self.seed_delivery_aggregators_demo(1);
         Ok(())
     }

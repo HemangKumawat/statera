@@ -9,6 +9,7 @@ mod tables_commerce;
 mod tables_core;
 mod tables_crm_ops;
 mod tables_delivery;
+mod tables_omarchy_workflows;
 mod tables_phase1;
 mod tables_phase2;
 mod tables_phase3;
@@ -43,6 +44,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_support::SUPPORT_DESK_SCHEMA_SQL)?;
     conn.execute_batch(tables_auth_zenchef::AUTH_ZENCHEF_SCHEMA_SQL)?;
     conn.execute_batch(tables_delivery::DELIVERY_SCHEMA_SQL)?;
+    conn.execute_batch(tables_omarchy_workflows::OMARCHY_WORKFLOWS_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -53,5 +55,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 7, "support_desk_widget_kb_otp_portal")?;
     migrations::record_migration(conn, 8, "passkey_only_staff_tiers_and_zenchef")?;
     migrations::record_migration(conn, 9, "delivery_aggregators_lieferando_wolt_ubereats")?;
+    migrations::record_migration(conn, 10, "omarchy_custom_workflows_and_modular_split")?;
     Ok(())
 }

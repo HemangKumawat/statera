@@ -422,9 +422,23 @@ fn floor_staff_bootstrap(
         body.insert("kitchen_tickets".to_owned(), json!(kitchen_tickets));
         body.insert("gift_vouchers".to_owned(), json!(gift_vouchers));
         body.insert("pos_voids".to_owned(), json!(pos_voids));
+        let floor_enabled: Vec<String> = db.list_company_modules(cid).map_or_else(
+            |_| vec!["hospitality-pos".to_owned()],
+            |m| {
+                m.enabled_ids
+                    .into_iter()
+                    .filter(|id| {
+                        matches!(
+                            id.as_str(),
+                            "hospitality-pos" | "reservations-host" | "delivery-aggregators" | "omarchy-workflows"
+                        )
+                    })
+                    .collect()
+            },
+        );
         body.insert(
             "modules".to_owned(),
-            json!({ "enabled_ids": ["hospitality-pos"], "allowed_routes": ["pos"], "modules": [], "cartridges": [] }),
+            json!({ "enabled_ids": floor_enabled, "allowed_routes": ["pos"], "modules": [], "cartridges": [] }),
         );
         for empty_key in [
             "contacts", "opportunities", "inbox_messages", "inbox_snippets", "banquet_bookings",

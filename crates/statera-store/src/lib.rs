@@ -20,6 +20,7 @@ pub mod german;
 pub mod growth_v4;
 pub mod migrate_odoo;
 pub mod modules_store;
+pub mod omarchy_workflows_store;
 pub mod ops;
 pub mod ops_pulse;
 pub mod pg_serializable;

@@ -23,7 +23,11 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const canVoid = caps?.void_pos_item ?? !['order_taker', 'kitchen_kds', 'host_desk'].includes(role);
   const canKds = caps?.view_kds ?? role !== 'host_desk';
   const canMenu86 = caps?.manage_menu_86 ?? !['order_taker', 'host_desk'].includes(role);
-  const canBookTable = caps?.book_table ?? role !== 'kitchen_kds';
+  const enabledMods = data.modules?.enabled_ids;
+  const hasReservationsMod = !enabledMods || enabledMods.includes('reservations-host');
+  const hasDeliveryMod = !enabledMods || enabledMods.includes('delivery-aggregators');
+  const canBookTable = hasReservationsMod && (caps?.book_table ?? role !== 'kitchen_kds');
+  const canDelivery = hasDeliveryMod && (canTakeOrder || canKds);
   const canEditMenu = caps?.mutate_ledger ?? (role === 'owner' || role === 'manager');
 
   const defaultTab: 'floor' | 'reservations' | 'delivery' | 'kds' | 'sessions' | 'vouchers' =
@@ -185,7 +189,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               <CalendarCheck2 size={14} /> Reservations &amp; Host Desk
             </button>
           )}
-          {(canTakeOrder || canKds) && (
+          {canDelivery && (
             <button className={`tab-btn ${subTab === 'delivery' ? 'active' : ''}`} onClick={() => setSubTab('delivery')}>
               <Bike size={14} /> Delivery (Lieferando · Wolt · Uber)
             </button>
@@ -388,7 +392,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
           <PosZenchefTab data={data} selectedVenue={selectedVenue} canEditShifts={canEditMenu} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 
-        {subTab === 'delivery' && (canTakeOrder || canKds) && (
+        {subTab === 'delivery' && canDelivery && (
           <PosDeliveryTab selectedVenue={selectedVenue} venueOptions={venueOptions} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 

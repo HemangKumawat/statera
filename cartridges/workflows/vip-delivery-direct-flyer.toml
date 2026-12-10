@@ -1,0 +1,30 @@
+# Statera Omarchy Custom Workflow Recipe (Drop-In Example)
+slug = "vip-delivery-direct-flyer"
+name = "VIP Delivery -> Direct €0 Bag Flyer & Kitchen Alert"
+version = "1.0.0"
+author = "Statera Hospitality"
+category = "hospitality"
+trigger = "delivery.order.received"
+required_module = "delivery-aggregators"
+enabled = true
+description = "Flags high-value Lieferando/Wolt/Uber Eats orders (€40+) so staff include a €0 Direct /order QR flyer."
+
+[[conditions]]
+field = "gross_total_minor"
+op = "gte"
+value = "4000"
+
+[[conditions]]
+field = "platform"
+op = "neq"
+value = "direct"
+
+[[actions]]
+kind = "notify_staff"
+target = "kitchen"
+template = "VIP {{platform}} order {{display_code}} for {{customer_name}} — include Direct /order €5 QR flyer!"
+
+[[actions]]
+kind = "tag_contact"
+target = "vip-delivery-convert"
+template = "{{customer_name}}"

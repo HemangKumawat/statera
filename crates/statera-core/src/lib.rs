@@ -21,6 +21,7 @@ pub mod idempotency;
 pub mod inventory;
 pub mod ledger;
 pub mod modules;
+pub mod omarchy_workflows;
 pub mod operations;
 pub mod passkey_hospitality;
 pub mod pons_inspect;

@@ -1,0 +1,266 @@
+//! Omarchy-Style Custom Workflows HTTP API (`/api/v3/omarchy/workflows/...`).
+//!
+//! Lets any business create, fork, paste/import `.toml` recipes, dry-run against sample events,
+//! export `.toml`, toggle, or delete custom workflows on top of Statera under Lean-proved guards.
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use statera_core::banking::Role;
+use statera_core::omarchy_workflows::{
+    builtin_omarchy_workflow_templates, can_access_module_endpoint, render_omarchy_workflow_toml,
+};
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, json_err, store_err_response};
+
+fn require_omarchy_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {
+    let enabled = st
+        .pool
+        .read(|db| db.is_module_enabled(cid, "omarchy-workflows"))
+        .unwrap_or(false);
+    if !can_access_module_endpoint(false, enabled) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Module 'omarchy-workflows' is disabled for this company. Enable it in Trust → Modules.",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn api_omarchy_workflows_list(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
+        return json_err(StatusCode::FORBIDDEN, "Custom workflows require Owner or Manager access");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    match st.pool.read(|db| {
+        let workflows = db.list_omarchy_workflows(cid)?;
+        let runs = db.list_omarchy_workflow_runs(cid, 30)?;
+        let modules = db.list_company_modules(cid)?;
+        Ok((workflows, runs, modules.enabled_ids))
+    }) {
+        Ok((workflows, runs, enabled_modules)) => {
+            let templates: Vec<Value> = builtin_omarchy_workflow_templates()
+                .into_iter()
+                .map(|t| {
+                    let toml = render_omarchy_workflow_toml(&t);
+                    json!({ "spec": t, "toml": toml })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "workflows": workflows,
+                    "runs": runs,
+                    "templates": templates,
+                    "enabled_modules": enabled_modules,
+                    "safe_actions": [
+                        "notify_staff",
+                        "tag_contact",
+                        "create_task",
+                        "append_chatter",
+                        "pause_delivery",
+                        "emit_webhook"
+                    ],
+                    "triggers": [
+                        "delivery.order.received",
+                        "menu.item.86d",
+                        "reservation.created",
+                        "pos.checkout.completed",
+                        "esign.completed",
+                        "deal.stage.won",
+                        "bank.tx.imported"
+                    ],
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertWorkflowBody {
+    pub toml_source: String,
+    #[serde(default = "default_origin")]
+    pub source_origin: String,
+}
+
+fn default_origin() -> String {
+    "studio".to_owned()
+}
+
+pub async fn api_omarchy_workflow_upsert(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<UpsertWorkflowBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can install custom workflows");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    match st
+        .pool
+        .write(|db| db.upsert_omarchy_workflow_toml(cid, &b.toml_source, &b.source_origin))
+    {
+        Ok(wf) => {
+            st.emit_for(cid, "workflow", &format!("Saved Omarchy workflow '{}' ({})", wf.slug, wf.trigger_event));
+            (StatusCode::OK, Json(json!({ "ok": true, "workflow": wf }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToggleWorkflowBody {
+    pub enabled: bool,
+}
+
+pub async fn api_omarchy_workflow_toggle(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+    Json(b): Json<ToggleWorkflowBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can toggle custom workflows");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    match st
+        .pool
+        .write(|db| db.toggle_omarchy_workflow(cid, &slug, b.enabled))
+    {
+        Ok(wf) => (StatusCode::OK, Json(json!({ "ok": true, "workflow": wf }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_omarchy_workflow_delete(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can remove custom workflows");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    match st.pool.write(|db| db.delete_omarchy_workflow(cid, &slug)) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "deleted": slug }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TestWorkflowBody {
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub event: Value,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+pub async fn api_omarchy_workflow_test(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+    Json(b): Json<TestWorkflowBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can test custom workflows");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    let ev = if b.event.is_null() {
+        json!({
+            "platform": "wolt",
+            "display_code": "WLT-TEST",
+            "customer_name": "Test Gast",
+            "gross_total_minor": 4800,
+            "party_size": 10,
+            "guest_name": "Familie Test",
+            "res_date": "2027-07-10",
+            "start_time": "19:00",
+            "sold_out": true,
+            "item_name": "Zanderfilet"
+        })
+    } else {
+        b.event
+    };
+    match st
+        .pool
+        .write(|db| db.run_omarchy_workflow(cid, &slug, &ev, b.dry_run, 0))
+    {
+        Ok(run) => (StatusCode::OK, Json(json!({ "ok": true, "run": run }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_omarchy_workflow_export_toml(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
+        return json_err(StatusCode::FORBIDDEN, "Export requires Owner or Manager access");
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.get_omarchy_workflow(cid, &slug)) {
+        Ok(wf) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            wf.toml_source,
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub fn attach_omarchy_workflow_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route(
+            "/api/v3/omarchy/workflows",
+            get(api_omarchy_workflows_list).post(api_omarchy_workflow_upsert),
+        )
+        .route(
+            "/api/v3/omarchy/workflows/{slug}/toggle",
+            post(api_omarchy_workflow_toggle),
+        )
+        .route(
+            "/api/v3/omarchy/workflows/{slug}/delete",
+            post(api_omarchy_workflow_delete),
+        )
+        .route(
+            "/api/v3/omarchy/workflows/{slug}/test",
+            post(api_omarchy_workflow_test),
+        )
+        .route(
+            "/api/v3/omarchy/workflows/{slug}/export.toml",
+            get(api_omarchy_workflow_export_toml),
+        )
+}

@@ -7,6 +7,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, Role};
+use statera_core::omarchy_workflows::can_access_module_endpoint;
 use statera_store::zenchef_store::ZenchefBookRequest;
 
 use crate::web::AppState;
@@ -20,6 +21,20 @@ pub struct HostOverviewQuery {
     pub venue: String,
 }
 
+fn require_reservations_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {
+    let enabled = st
+        .pool
+        .read(|db| db.is_module_enabled(cid, "reservations-host"))
+        .unwrap_or(false);
+    if !can_access_module_endpoint(false, enabled) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Module 'reservations-host' is disabled for this company. Enable it in Trust → Modules.",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn api_zenchef_host_overview(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
@@ -29,6 +44,9 @@ pub async fn api_zenchef_host_overview(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
     let date_f = if q.date.trim().is_empty() {
         None
     } else {

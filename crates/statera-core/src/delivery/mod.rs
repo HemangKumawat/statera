@@ -30,6 +30,8 @@ pub enum DeliveryPlatform {
     BoltFood,
     Deliveroo,
     DoorDash,
+    Foodora,
+    DishOrder,
     DirectWebshop,
     CustomWebhook,
 }
@@ -45,6 +47,8 @@ impl DeliveryPlatform {
             Self::BoltFood => "boltfood",
             Self::Deliveroo => "deliveroo",
             Self::DoorDash => "doordash",
+            Self::Foodora => "foodora",
+            Self::DishOrder => "dish",
             Self::DirectWebshop => "direct",
             Self::CustomWebhook => "custom",
         }
@@ -60,6 +64,8 @@ impl DeliveryPlatform {
             "boltfood" | "bolt_food" | "bolt-food" => Some(Self::BoltFood),
             "deliveroo" => Some(Self::Deliveroo),
             "doordash" | "door_dash" => Some(Self::DoorDash),
+            "foodora" | "deliveryhero" => Some(Self::Foodora),
+            "dish" | "dish_order" | "metro_dish" => Some(Self::DishOrder),
             "direct" | "direct_webshop" | "webshop" => Some(Self::DirectWebshop),
             "custom" | "custom_webhook" => Some(Self::CustomWebhook),
             _ => None,
@@ -76,6 +82,8 @@ impl DeliveryPlatform {
             Self::BoltFood => "Bolt Food",
             Self::Deliveroo => "Deliveroo",
             Self::DoorDash => "DoorDash",
+            Self::Foodora => "Foodora",
+            Self::DishOrder => "DISH Order (Metro)",
             Self::DirectWebshop => "Direct Webshop (€0 Fee)",
             Self::CustomWebhook => "Custom Delivery Webhook",
         }
@@ -92,6 +100,7 @@ impl DeliveryPlatform {
             Self::BoltFood => "1365",
             Self::Deliveroo => "1366",
             Self::DoorDash => "1367",
+            Self::Foodora | Self::DishOrder => "1368",
             Self::CustomWebhook => "1369",
         }
     }

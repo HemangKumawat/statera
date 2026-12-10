@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
 import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
+import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
 import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
@@ -16,6 +17,8 @@ interface Props {
 }
 
 const LEAN_MODULES = [
+  { name: 'OmarchyWorkflows.lean (Modular Ring-1 Gates · Custom TOML Safety)', theorems: 8, scope: 'Forbids Ring-0 ledger/TSE/audit mutation from user workflows, SSRF-safe HTTPS webhooks, recursion depth & action-count caps, dry-run non-mutation & disabled Ring-1 module endpoint blocking' },
+  { name: 'DeliveryAggregators.lean (Lieferando · Wolt · Uber Eats · Direct €0)', theorems: 12, scope: 'Fail-closed HMAC/API-key webhooks, idempotency, German Saldierungsverbot gross booking & cent conservation, 7%/19% Außer-Haus VAT, EU § 13b reverse charge, markup monotonicity, busy pause & exact-cent settlement' },
   { name: 'PasskeyAndHospitality.lean (Passkey-Only · Staff RBAC · Zenchef)', theorems: 12, scope: 'Passkey-only zero-password enforcement, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
   { name: 'SupportDeskSafety.lean (AI Support Desk · 6-Digit OTP · Portal)', theorems: 10, scope: 'OTP binding & attempt cap, AI escalation silence, custom-domain portal isolation' },
   { name: 'TaxAuditCompliance.lean (§ 193 / § 146b AO · GoBD Z1)', theorems: 10, scope: 'Kassenminusprüfung, Lückenprüfung, float-free Benford N≥30 & non-critical severity, 2026 § 12 Abs. 2 Nr. 15 UStG 7% food / 19% drinks, Z1 AuditorGrant strict scoping' },
@@ -30,11 +33,11 @@ const LEAN_MODULES = [
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
   { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'Period locks, bank reconciliation, FIFO/AVCO cost layers, half-open overlap guard' },
   { name: 'Ledger & Core Safety Suite (×10)', theorems: 60, scope: 'Double-entry balance, idempotency, PosTse, Commerce, Inventory, AgentGate, Bridge, Extension, Pons' },
-  { name: 'Oracle.lean (Differential Bridge)', theorems: 6, scope: '67/67 live Rust ↔ Lean differential executable oracle test vectors across all 31 spec modules' },
+  { name: 'Oracle.lean (Differential Bridge)', theorems: 6, scope: '97/97 live Rust ↔ Lean differential executable oracle test vectors across all 35 spec modules' },
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'modules' | 'services' | 'setup' | 'v4' | 'security'>('modules');
+  const [tab, setTab] = useState<'modules' | 'workflows' | 'services' | 'setup' | 'v4' | 'security'>('modules');
   const [role, setRole] = useState('order_taker');
   const [action, setAction] = useState('ring_pos');
   const [passkey, setPasskey] = useState(false);
@@ -74,6 +77,9 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
           <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
         </button>
+        <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+          <Code2 size={14} /> Omarchy Workflows (*.toml)
+        </button>
         <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
           <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
         </button>
@@ -89,6 +95,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
       </div>
 
       {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+
+      {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'services' && <ServicesAndNotesPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 

@@ -463,6 +463,18 @@ impl StateraDb {
             )?;
         }
         tx.commit()?;
+        let _ = self.fire_omarchy_workflows_for_event(
+            company_id,
+            "reservation.created",
+            &serde_json::json!({
+                "reservation_id": res_id,
+                "guest_name": req.guest_name.trim(),
+                "party_size": req.party_size,
+                "res_date": req.res_date.trim(),
+                "start_time": slot.start,
+                "venue_name": req.venue_name.trim(),
+            }),
+        );
         self.list_zenchef_reservations(company_id, Some(&req.res_date), None)?
             .into_iter()
             .find(|r| r.id == res_id)
