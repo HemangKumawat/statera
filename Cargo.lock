@@ -1697,7 +1697,7 @@ version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "flate2",
@@ -1734,7 +1734,7 @@ version = "0.3.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "fips204",
  "hex",
  "rustls",
@@ -1744,6 +1744,7 @@ dependencies = [
  "statera-core",
  "thiserror",
  "webpki-roots 0.26.11",
+ "zeroize",
 ]
 
 [[package]]
@@ -1751,7 +1752,7 @@ name = "statera-store"
 version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "csv",
  "flate2",
