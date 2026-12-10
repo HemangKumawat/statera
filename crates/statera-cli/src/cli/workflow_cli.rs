@@ -112,7 +112,10 @@ pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, S
     Ok((resolved, text))
 }
 
-pub fn run_workflow_cli(db_path: &Path, action: WorkflowAction) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_workflow_cli(
+    db_path: &Path,
+    action: WorkflowAction,
+) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         WorkflowAction::List { company } => {
             let db = StateraDb::open(db_path)?;
@@ -180,11 +183,8 @@ pub fn run_workflow_cli(db_path: &Path, action: WorkflowAction) -> Result<(), Bo
             print!("{}", wf.toml_source);
         }
         WorkflowAction::Install { url, company } => {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            let (resolved, text) = rt
-                .block_on(fetch_omarchy_workflow_from_url(&url))
+            let (resolved, text) = fetch_omarchy_workflow_from_url(&url)
+                .await
                 .map_err(std::io::Error::other)?;
             let mut db = StateraDb::open(db_path)?;
             let wf = db.upsert_omarchy_workflow_toml(company, &text, &format!("url:{resolved}"))?;

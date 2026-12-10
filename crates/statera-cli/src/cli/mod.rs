@@ -444,7 +444,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
-        Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action)?,
+        Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action).await?,
         Commands::Doctor { company } => {
             let db = StateraDb::open(&cli.db)?;
             let rep = db.run_statera_doctor(company)?;
