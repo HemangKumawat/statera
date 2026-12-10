@@ -232,4 +232,23 @@ template = "{\"code\":\"{{display_code}}\"}"
     )
     .await;
     assert_eq!(status_del, StatusCode::OK);
+
+    // 5. Remote GitHub URL installer MUST reject loopback / non-HTTPS SSRF targets (400)
+    let (status_ssrf_url, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v3/omarchy/workflows/install-url",
+        &owner_hdr,
+        Some(json!({ "url": "http://127.0.0.1:9222/evil.toml" })),
+    )
+    .await;
+    assert_eq!(status_ssrf_url, StatusCode::BAD_REQUEST);
+
+    // 6. Drop-in folder loader (`statera workflow load-dir cartridges/workflows`) works cleanly!
+    let wf_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cartridges/workflows");
+    let mut db = StateraDb::open(&ws.db_path).expect("reopen");
+    let loaded = db
+        .load_omarchy_workflows_dir(1, &wf_dir)
+        .expect("load cartridges/workflows");
+    assert!(loaded.len() >= 2);
 }

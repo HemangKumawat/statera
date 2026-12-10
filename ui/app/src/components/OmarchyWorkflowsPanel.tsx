@@ -104,7 +104,9 @@ template = "Custom rule fired for {{display_code}} ({{customer_name}})"
 export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
   const [data, setData] = useState<WorkflowsRes | null>(null);
   const [toml, setToml] = useState(STARTER_CUSTOM_TOML);
+  const [githubUrl, setGithubUrl] = useState('');
   const [saving, setSaving] = useState(false);
+  const [installingUrl, setInstallingUrl] = useState(false);
   const [lastDryRun, setLastDryRun] = useState<WorkflowRun | null>(null);
 
   const load = useCallback(async () => {
@@ -153,6 +155,24 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
       await load();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const installFromUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!githubUrl.trim()) return;
+    setInstallingUrl(true);
+    try {
+      const res = await postJson<{ workflow: WorkflowRow }>('/api/v3/omarchy/workflows/install-url', {
+        url: githubUrl.trim(),
+      });
+      setGithubUrl('');
+      onNotify(`Installed '${res.workflow.slug}' from GitHub over PQC TLS 1.3`);
+      await Promise.all([load(), onRefresh()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setInstallingUrl(false);
     }
   };
 
@@ -241,6 +261,22 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
           </div>
 
           <div className="card card-pad">
+            <h3 className="card-title" style={{ marginBottom: 8 }}>Install from GitHub URL (PQC TLS 1.3 · Lean-Validated)</h3>
+            <form onSubmit={(e) => void installFromUrl(e)} style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+              <input
+                className="input mono"
+                style={{ fontSize: 11.5 }}
+                placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
+                value={githubUrl}
+                onChange={(e) => setGithubUrl(e.target.value)}
+              />
+              <button type="submit" className="btn btn-sm btn-primary" disabled={installingUrl || !githubUrl.trim()}>
+                {installingUrl ? 'Fetching…' : 'Install URL'}
+              </button>
+            </form>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 10 }}>
+              CLI equivalent: <code>statera workflow install &lt;github-url&gt;</code> · <code>statera workflow init &lt;slug&gt;</code> · <code>statera workflow load-dir ./workflows</code>
+            </div>
             <h3 className="card-title" style={{ marginBottom: 8 }}>Cross-Industry Omarchy Starter Recipes</h3>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {data.templates.map((t) => (

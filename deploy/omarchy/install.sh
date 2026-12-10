@@ -35,6 +35,8 @@ if [ ! -f "${DB_PATH}" ]; then
     "${BIN_DIR}/statera" --db "${DB_PATH}" seed-demo
   else
     "${BIN_DIR}/statera" --db "${DB_PATH}" init --name "${STATERA_COMPANY:-My Company GmbH}" --country DE --preset hospitality
+    echo "==> Generating one-time Owner Passkey enrollment invite (open /enroll/<token> on HTTPS or localhost):"
+    "${BIN_DIR}/statera" --db "${DB_PATH}" auth invite --email "${STATERA_OWNER_EMAIL:-owner@statera.local}" --name "Owner" --role owner
   fi
 fi
 
@@ -51,7 +53,7 @@ After=network-online.target
 [Service]
 Type=simple
 UMask=0077
-ExecStart=${BIN_DIR}/statera serve --db ${DB_PATH} --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
+ExecStart=${BIN_DIR}/statera --db ${DB_PATH} serve --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
 Restart=on-failure
 RestartSec=3
 

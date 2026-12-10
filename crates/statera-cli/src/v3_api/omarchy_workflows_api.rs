@@ -16,6 +16,7 @@ use statera_core::omarchy_workflows::{
     builtin_omarchy_workflow_templates, can_access_module_endpoint, render_omarchy_workflow_toml,
 };
 
+use crate::cli::workflow_cli::fetch_omarchy_workflow_from_url;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, json_err, store_err_response};
 
@@ -241,11 +242,54 @@ pub async fn api_omarchy_workflow_export_toml(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct InstallUrlBody {
+    pub url: String,
+}
+
+/// `POST /api/v3/omarchy/workflows/install-url` — download & Lean-validate an Omarchy `workflow.toml`
+/// directly from a GitHub raw/blob URL over PQC TLS 1.3 (`X25519MLKEM768`).
+pub async fn api_omarchy_workflow_install_url(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<InstallUrlBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can install remote workflows");
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
+    let (resolved, raw_toml) = match fetch_omarchy_workflow_from_url(&b.url).await {
+        Ok(pair) => pair,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+    match st
+        .pool
+        .write(|db| db.upsert_omarchy_workflow_toml(cid, &raw_toml, &format!("url:{resolved}")))
+    {
+        Ok(wf) => {
+            st.emit_for(cid, "workflow", &format!("Installed remote Omarchy workflow '{}' from {resolved}", wf.slug));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "resolved_url": resolved, "workflow": wf })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
 pub fn attach_omarchy_workflow_routes(router: Router<AppState>) -> Router<AppState> {
     router
         .route(
             "/api/v3/omarchy/workflows",
             get(api_omarchy_workflows_list).post(api_omarchy_workflow_upsert),
+        )
+        .route(
+            "/api/v3/omarchy/workflows/install-url",
+            post(api_omarchy_workflow_install_url),
         )
         .route(
             "/api/v3/omarchy/workflows/{slug}/toggle",

@@ -20,11 +20,11 @@ RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --b
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.title="Statera" \
-      org.opencontainers.image.description="Formally verified (210 Lean 4 theorems / 30 modules), post-quantum (X25519MLKEM768 + ML-DSA-65 + age1pq1) Rust ERP & Growth CRM" \
+      org.opencontainers.image.description="Formally verified (275 Lean 4 theorems / 36 modules), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1) Rust ERP, POS, Delivery & Growth CRM" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.3.0"
+      org.opencontainers.image.version="0.4.0"
 RUN apk add --no-cache \
       age=1.4.0-r0 \
       ca-certificates=20261020-r0 \
@@ -32,6 +32,7 @@ RUN apk add --no-cache \
     && adduser -D -u 1000 statera \
     && mkdir -p /storage /hooks && chown -R 1000:1000 /storage
 COPY --from=builder /src/target/release/statera /usr/local/bin/statera
+COPY cartridges/workflows /usr/local/share/statera/workflows
 COPY hooks/pre-backup /hooks/pre-backup
 COPY hooks/post-restore /hooks/post-restore
 RUN chmod +x /usr/local/bin/statera /hooks/pre-backup /hooks/post-restore
@@ -41,4 +42,4 @@ ENV STATERA_FISCAL_MODE=de_prod
 ENV PORT=8080
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s CMD ["wget", "-qO-", "http://127.0.0.1:8080/up"]
-CMD ["/bin/sh", "-c", "test -f \"${STATERA_DB}\" || /usr/local/bin/statera init --name \"${STATERA_COMPANY:-Statera GmbH}\" --country \"${STATERA_COUNTRY:-DE}\"; exec /usr/local/bin/statera serve --host 0.0.0.0 --port \"${PORT:-8080}\""]
+CMD ["/bin/sh", "-c", "if [ ! -f \"${STATERA_DB}\" ]; then /usr/local/bin/statera init --name \"${STATERA_COMPANY:-Statera GmbH}\" --country \"${STATERA_COUNTRY:-DE}\"; /usr/local/bin/statera auth invite --email \"${STATERA_OWNER_EMAIL:-owner@statera.local}\" --name \"Owner\" --role owner; fi; exec /usr/local/bin/statera serve --host 0.0.0.0 --port \"${PORT:-8080}\""]

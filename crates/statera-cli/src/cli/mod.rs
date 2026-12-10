@@ -5,6 +5,7 @@ pub mod commerce_ops;
 pub mod growth_ops;
 pub mod ledger_ops;
 pub mod oracle;
+pub mod workflow_cli;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -240,7 +241,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 255,
+                "lean_theorems": 275,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,
@@ -443,6 +444,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
+        Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action)?,
         Commands::Doctor { company } => {
             let db = StateraDb::open(&cli.db)?;
             let rep = db.run_statera_doctor(company)?;

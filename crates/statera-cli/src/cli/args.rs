@@ -4,6 +4,7 @@
 mod ops;
 
 pub use ops::*;
+pub use super::workflow_cli::WorkflowAction;
 
 use std::path::PathBuf;
 
@@ -240,6 +241,11 @@ pub enum Commands {
     Module {
         #[command(subcommand)]
         action: ModuleAction,
+    },
+    /// Manage Omarchy-style custom workflows (`list`, `init`, `load-dir`, `export`, `install <url>`, `remove`)
+    Workflow {
+        #[command(subcommand)]
+        action: WorkflowAction,
     },
     /// Ground-truth self-diagnosis for owners and AI agents (ledger, modules, banks, CLIs, open notes)
     Doctor {
