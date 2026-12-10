@@ -25,6 +25,7 @@ import PosTse
 import ReconcileAndLocks
 import SecurityPqc
 import SubscriptionsAndRental
+import TaxAuditCompliance
 import TransportsAndPayments
 import ValuationAndMrp
 import WasmCapabilityConfinement
@@ -32,7 +33,7 @@ import WasmCapabilityConfinement
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
 
-Directly imports all 30 kernel-checked proof modules (zero hand-copied mirror
+Directly imports all 31 kernel-checked proof modules (zero hand-copied mirror
 predicates; any drift between proved theorems and the differential oracle is a
 compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/
@@ -308,6 +309,7 @@ def checkRolePolicy (roleStr actStr : String) (pv : Bool) : String :=
     | "manager" => some .manager
     | "waiter_pos" => some .waiterPos
     | "tax_advisor" => some .taxAdvisor
+    | "betriebspruefer" => some .betriebspruefer
     | "ai_agent" => some .aiAgent
     | _ => none
   let act : Option Statera.BankingAndSecurity.Action := match actStr with

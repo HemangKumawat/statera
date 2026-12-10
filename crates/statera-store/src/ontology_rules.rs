@@ -46,10 +46,11 @@ impl StateraDb {
             ));
         }
         let kind = rule_kind.trim();
-        let band = if assurance_band.trim() == "prompt" {
-            "prompt"
-        } else {
+        // Fail-safe: only explicit "auto" enables autonomous execution; unknown defaults to "prompt".
+        let band = if assurance_band.trim().eq_ignore_ascii_case("auto") {
             "auto"
+        } else {
+            "prompt"
         };
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
@@ -71,7 +72,16 @@ impl StateraDb {
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
-        let payload = format!("rule={id}|company={company_id}|kind={kind}|pat={pat}|target={tgt}|band={band}");
+        let payload = serde_json::json!({
+            "rule_id": id,
+            "company_id": company_id,
+            "kind": kind,
+            "pattern": pat,
+            "target": tgt,
+            "band": band,
+            "created_by": created_by.trim(),
+        })
+        .to_string();
         signer.append_tx(&tx, "ontology.rule_promoted", payload.as_bytes())?;
         tx.commit()?;
         Ok(LearnedRuleRow {
@@ -112,8 +122,69 @@ impl StateraDb {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("learned rule #{rule_id}")));
         }
-        let payload = format!("rule={rule_id}|company={company_id}|quarantined=1|reason={clean_reason}");
+        let payload = serde_json::json!({
+            "rule_id": rule_id,
+            "company_id": company_id,
+            "quarantined": true,
+            "reason": clean_reason,
+        })
+        .to_string();
         signer.append_tx(&tx, "ontology.rule_quarantined", payload.as_bytes())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Restore a previously quarantined rule back to active `prompt` band (reversible recovery).
+    pub fn restore_learned_rule(
+        &mut self,
+        company_id: CompanyId,
+        rule_id: u64,
+    ) -> Result<(), StoreError> {
+        let signer = self.audit_signer()?;
+        let tx = self.conn_mut().transaction()?;
+        let changed = tx.execute(
+            "UPDATE tenant_learned_rules SET quarantined = 0, quarantine_reason = '', assurance_band = 'prompt'
+             WHERE company_id = ?1 AND id = ?2",
+            params![to_i64(company_id)?, to_i64(rule_id)?],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("learned rule #{rule_id}")));
+        }
+        let payload = serde_json::json!({
+            "rule_id": rule_id,
+            "company_id": company_id,
+            "restored": true,
+            "assurance_band": "prompt",
+        })
+        .to_string();
+        signer.append_tx(&tx, "ontology.rule_restored", payload.as_bytes())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record real consumer outcome for a learned rule: increments `times_applied`, and on failure
+    /// automatically demotes `auto` -> `prompt` so drifted rules never silently misroute.
+    pub fn record_learned_rule_outcome(
+        &mut self,
+        company_id: CompanyId,
+        rule_id: u64,
+        succeeded: bool,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn_mut().transaction()?;
+        if succeeded {
+            tx.execute(
+                "UPDATE tenant_learned_rules SET times_applied = times_applied + 1
+                 WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(rule_id)?],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE tenant_learned_rules
+                 SET times_applied = times_applied + 1, assurance_band = 'prompt'
+                 WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(rule_id)?],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -162,18 +233,56 @@ impl StateraDb {
         Ok(out)
     }
 
-    /// Match active (non-quarantined) tenant rules against free text (e.g. bank remittance or guest message).
+    /// Match ALL active (non-quarantined) tenant rules (no 100-row cutoff, Unicode-aware lowercase).
     pub fn match_active_learned_rules(
         &self,
         company_id: CompanyId,
         text: &str,
     ) -> Result<Vec<LearnedRuleRow>, StoreError> {
-        let lower = text.to_ascii_lowercase();
-        Ok(self
-            .list_learned_rules(company_id)?
-            .into_iter()
-            .filter(|r| !r.quarantined && lower.contains(&r.match_pattern.to_ascii_lowercase()))
-            .collect())
+        let lower = text.to_lowercase();
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT id, rule_kind, match_pattern, target_value, niche_note, assurance_band,
+                    times_applied, quarantined, quarantine_reason, created_by, created_at
+             FROM tenant_learned_rules
+             WHERE company_id = ?1 AND quarantined = 0
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)? != 0,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, kind, pat, tgt, niche, band, applied, q, qr, by, ca) = item?;
+            if lower.contains(&pat.to_lowercase()) {
+                out.push(LearnedRuleRow {
+                    id: to_u64(id)?,
+                    company_id,
+                    rule_kind: kind,
+                    match_pattern: pat,
+                    target_value: tgt,
+                    niche_note: niche,
+                    assurance_band: band,
+                    times_applied: to_u64(applied)?,
+                    quarantined: q,
+                    quarantine_reason: qr,
+                    created_by: by,
+                    created_at: ca,
+                });
+            }
+        }
+        Ok(out)
     }
 }
 

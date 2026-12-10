@@ -1,8 +1,13 @@
 //! Native `TLS 1.3`-only `X25519MLKEM768` post-quantum listener for `axum::serve` (`D17`).
+//!
+//! Enforces a 10s handshake timeout, accept-error backoff, and tracks live negotiated
+//! hybrid post-quantum vs classical TLS handshakes atomically.
 
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::serve::Listener;
 use statera_pqc::build_tls13_pqc_server_config;
@@ -10,6 +15,17 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
+
+static TLS_HYBRID_HANDSHAKES: AtomicU64 = AtomicU64::new(0);
+static TLS_CLASSICAL_HANDSHAKES: AtomicU64 = AtomicU64::new(0);
+
+/// Observed count of live inbound TLS 1.3 handshakes negotiated as `(hybrid_pq, classical)`.
+pub fn observed_tls_handshake_counts() -> (u64, u64) {
+    (
+        TLS_HYBRID_HANDSHAKES.load(Ordering::Relaxed),
+        TLS_CLASSICAL_HANDSHAKES.load(Ordering::Relaxed),
+    )
+}
 
 /// Concurrent `TLS 1.3`-only hybrid `X25519MLKEM768` listener implementing `axum::serve::Listener`.
 pub struct Tls13PqcListener {
@@ -41,12 +57,30 @@ impl Tls13PqcListener {
         tokio::spawn(async move {
             loop {
                 let Ok((stream, peer)) = tcp.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 let acc = acceptor.clone();
                 let tx_clone = tx.clone();
                 tokio::spawn(async move {
-                    if let Ok(tls_stream) = acc.accept(stream).await {
+                    let hs = tokio::time::timeout(Duration::from_secs(10), acc.accept(stream)).await;
+                    if let Ok(Ok(tls_stream)) = hs {
+                        let is_hybrid = tls_stream
+                            .get_ref()
+                            .1
+                            .negotiated_key_exchange_group()
+                            .is_some_and(|g| {
+                                matches!(
+                                    g.name(),
+                                    rustls::NamedGroup::X25519MLKEM768
+                                        | rustls::NamedGroup::secp256r1MLKEM768
+                                )
+                            });
+                        if is_hybrid {
+                            TLS_HYBRID_HANDSHAKES.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            TLS_CLASSICAL_HANDSHAKES.fetch_add(1, Ordering::Relaxed);
+                        }
                         let _ = tx_clone.send((tls_stream, peer)).await;
                     }
                 });

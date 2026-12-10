@@ -428,10 +428,10 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                   <input className="input num" required value={mPrice} onChange={(e) => setMPrice(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">German VAT Mode (Lean Proved)</label>
+                  <label className="field-label">German VAT Tier (§ 12 Abs. 2 Nr. 15 UStG · 2026)</label>
                   <select className="select" value={mDining} onChange={(e) => setMDining(e.target.value as 'dine_in' | 'takeaway')}>
-                    <option value="dine_in">Dine-In (19% MwSt)</option>
-                    <option value="takeaway">Takeaway Food (7% MwSt)</option>
+                    <option value="takeaway">Food (7% MwSt — 2026 Dine-In &amp; Takeaway)</option>
+                    <option value="dine_in">Beverages / Standard (19% MwSt)</option>
                   </select>
                 </div>
               </div>

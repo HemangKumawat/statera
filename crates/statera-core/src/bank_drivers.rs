@@ -106,8 +106,11 @@ pub fn validate_bank_driver_manifest(m: &BankDriverManifest) -> Result<(), Strin
         if !u.starts_with("https://") {
             return Err(format!("{label} must use strict https:// transport"));
         }
-        let host = u
-            .trim_start_matches("https://")
+        let after_scheme = u.trim_start_matches("https://");
+        if after_scheme.contains('@') {
+            return Err(format!("{label} must not contain userinfo '@'"));
+        }
+        let host = after_scheme
             .split(['/', ':'])
             .next()
             .unwrap_or("")
@@ -118,6 +121,8 @@ pub fn validate_bank_driver_manifest(m: &BankDriverManifest) -> Result<(), Strin
             || host.starts_with("10.")
             || host.starts_with("192.168.")
             || host.starts_with("169.254.")
+            || host.starts_with("0.")
+            || host.starts_with("100.64.")
             || host.starts_with('[')
         {
             return Err(format!("{label} points to forbidden private/loopback host '{host}'"));
@@ -134,15 +139,21 @@ pub fn detect_german_bank_from_iban(raw_iban: &str) -> IbanBankMatch {
         .map(|c| c.to_ascii_uppercase())
         .collect();
     let checksum_ok = validate_iban_checksum(&clean);
-    let country = clean.get(0..2).unwrap_or("DE").to_owned();
-    let blz = if country == "DE" && clean.len() >= 12 {
-        clean[4..12].to_owned()
-    } else if clean.len() == 8 && clean.chars().all(|c| c.is_ascii_digit()) {
+    let ascii_only = clean.is_ascii();
+    let country = if ascii_only {
+        clean.get(0..2).unwrap_or("DE").to_owned()
+    } else {
+        "DE".to_owned()
+    };
+    let blz = if ascii_only && country == "DE" && clean.len() >= 12 {
+        clean.get(4..12).unwrap_or("").to_owned()
+    } else if ascii_only && clean.len() == 8 && clean.chars().all(|c| c.is_ascii_digit()) {
         clean.clone()
     } else {
         String::new()
     };
 
+    let d4 = blz.as_bytes().get(3).copied();
     let slug = match blz.as_str() {
         "10050000" => "de-sparkasse-berlin",
         "10040000" => "de-commerzbank",
@@ -153,12 +164,12 @@ pub fn detect_german_bank_from_iban(raw_iban: &str) -> IbanBankMatch {
         "11010101" => "de-finom",
         "10010123" => "de-qonto",
         "43060967" => "de-gls",
-        b if b.len() == 8 && &b[3..4] == "5" => "de-sparkasse-de",
-        b if b.len() == 8 && (&b[3..4] == "4" || &b[3..4] == "8") => "de-commerzbank",
-        b if b.len() == 8 && (&b[3..4] == "6" || &b[3..4] == "9") => "de-volksbank-atruvia",
-        b if b.len() == 8 && &b[3..4] == "7" => "de-deutsche-bank",
-        b if b.len() == 8 && &b[3..4] == "2" => "de-hypovereinsbank",
-        b if b.len() == 8 && &b[3..4] == "1" => "de-postbank",
+        _ if blz.len() == 8 && d4 == Some(b'5') => "de-sparkasse-de",
+        _ if blz.len() == 8 && matches!(d4, Some(b'4' | b'8')) => "de-commerzbank",
+        _ if blz.len() == 8 && matches!(d4, Some(b'6' | b'9')) => "de-volksbank-atruvia",
+        _ if blz.len() == 8 && d4 == Some(b'7') => "de-deutsche-bank",
+        _ if blz.len() == 8 && d4 == Some(b'2') => "de-hypovereinsbank",
+        _ if blz.len() == 8 && d4 == Some(b'1') => "de-postbank",
         _ => "de-universal-fints-ebics",
     };
 

@@ -26,11 +26,14 @@ pub struct Camt053Entry {
 fn parse_decimal_minor(s: &str) -> Option<MinorUnits> {
     let cleaned = s.trim().replace(',', ".");
     if let Some((whole, frac)) = cleaned.split_once('.') {
+        if !frac.is_ascii() {
+            return None;
+        }
         let w: u64 = whole.parse().ok()?;
         let f_padded = match frac.len() {
             0 => "00".to_owned(),
             1 => format!("{frac}0"),
-            _ => frac[..2].to_owned(),
+            _ => frac.get(..2)?.to_owned(),
         };
         let f: u64 = f_padded.parse().ok()?;
         w.checked_mul(100)?.checked_add(f)
@@ -55,6 +58,7 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut entries = Vec::new();
+    let mut fallback_counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut path: Vec<String> = Vec::new();
     let mut in_ntry = false;
 
@@ -129,23 +133,37 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
                     let is_pending = status.eq_ignore_ascii_case("PDNG")
                         || status.eq_ignore_ascii_case("INFO");
                     if !is_pending && amt_minor > 0 {
-                        let bank_tx_id = if !acct_svcr_ref.is_empty() {
-                            acct_svcr_ref.clone()
-                        } else if !end_to_end_id.is_empty() {
-                            end_to_end_id.clone()
+                        let ref_is_usable = |r: &str| -> bool {
+                            !r.is_empty()
+                                && !r.eq_ignore_ascii_case("NONREF")
+                                && !r.eq_ignore_ascii_case("NOTPROVIDED")
+                        };
+                        let rem_joined = remittance_parts.join(" ");
+                        let effective_date = if booking_date.is_empty() {
+                            Utc::now().format("%Y-%m-%d").to_string()
                         } else {
-                            format!("camt-auto-{}", entries.len())
+                            booking_date.clone()
+                        };
+                        let bank_tx_id = if ref_is_usable(&acct_svcr_ref) {
+                            acct_svcr_ref.clone()
+                        } else {
+                            let base_fp = format!(
+                                "{effective_date}|{}|{amt_minor}|{end_to_end_id}|{rem_joined}",
+                                if is_credit { "CRDT" } else { "DBIT" }
+                            );
+                            let occ = fallback_counts.entry(base_fp.clone()).or_insert(0);
+                            *occ = occ.saturating_add(1);
+                            let digest = statera_pqc::sha3_256_hex(
+                                format!("{base_fp}|#{occ}").as_bytes(),
+                            );
+                            format!("camt-sha3-{}", &digest[..24])
                         };
                         entries.push(Camt053Entry {
                             bank_tx_id,
                             amount_minor: amt_minor,
                             is_credit,
-                            booking_date: if booking_date.is_empty() {
-                                Utc::now().format("%Y-%m-%d").to_string()
-                            } else {
-                                booking_date.clone()
-                            },
-                            remittance_info: remittance_parts.join(" "),
+                            booking_date: effective_date,
+                            remittance_info: rem_joined,
                         });
                     }
                     in_ntry = false;

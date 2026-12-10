@@ -10,7 +10,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { postJson } from '../api';
+import { downloadWithRole, postJson } from '../api';
 
 interface Props {
   data: BootstrapPayload;
@@ -46,7 +46,26 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
     return detected?.manifest.slug ?? '';
   });
   const [saving, setSaving] = useState(false);
+  const [downloading, setDownloading] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
+
+  const runDownload = async (id: string, url: string, filename: string, label: string) => {
+    setDownloading(id);
+    try {
+      const meta = await downloadWithRole(url, filename);
+      const bits = [
+        `Downloaded ${label}`,
+        meta.backupCipher ? `[${meta.backupCipher}]` : null,
+        meta.sha3 ? `SHA3 ${meta.sha3.slice(0, 12)}…` : null,
+        meta.mlDsaSig ? 'ML-DSA-65 signed' : null,
+      ].filter(Boolean);
+      onNotify(bits.join(' · '));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setDownloading(null);
+    }
+  };
 
   const aiOptions = (data.service_connectors ?? []).filter((s) =>
     s.manifest.category.startsWith('ai_')
@@ -188,49 +207,107 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
           </span>
         </div>
         <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-          Zero lock-in, zero downtime: hot backups use SQLite <code>VACUUM INTO</code> with a live <code>SHA3-256</code> response header while POS keeps ringing. All statutory German exports are generated straight from your balanced ledger.
+          Zero lock-in, zero downtime: hot backups use SQLite <code>VACUUM INTO</code> sealed natively with <code>ML-KEM-1024 + X25519 + AES-256-GCM</code> and detached-signed with <code>FIPS 204 ML-DSA-65</code> while POS keeps ringing.
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
-          <a className="btn btn-primary" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/backup/download" download>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('pq-bak', '/api/v3/backup/download', 'statera-backup.statera.pqenc', 'PQ-Sealed Hot Backup')}
+          >
             <span style={{ textAlign: 'left' }}>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>Hot Verified SQLite Backup</div>
-              <div style={{ fontSize: 11, opacity: 0.85 }}>VACUUM INTO + SHA3-256 header</div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>PQ-Sealed Hot Backup (.pqenc)</div>
+              <div style={{ fontSize: 11, opacity: 0.85 }}>ML-KEM-1024 + X25519 + ML-DSA-65</div>
             </span>
             <Download size={16} />
-          </a>
+          </button>
 
-          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/export/gobd-z3.zip" download>
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('pq-key', '/api/v3/backup/pq-key', 'statera-vault-unseal.pqkey', 'PQ Offline Recovery Key')}
+          >
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>Export PQ Recovery Key (.pqkey)</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Store off-host to unseal .pqenc backups</div>
+            </span>
+            <Download size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('raw-bak', '/api/v3/backup/download?format=raw', 'statera-backup.sqlite', 'Raw SQLite Backup')}
+          >
+            <span style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>Raw SQLite Snapshot (.sqlite)</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Owner-explicit unencrypted + ML-DSA-65</div>
+            </span>
+            <Download size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('gobd', '/api/v3/export/gobd-z3.zip', 'statera-gobd-z3.zip', 'GoBD Z3 Audit Package')}
+          >
             <span style={{ textAlign: 'left' }}>
               <div style={{ fontWeight: 700, fontSize: 13 }}>GoBD Z3 Audit Package</div>
-              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>index.xml + journal + accounts (.zip)</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>index.xml + journal + Verfahrensdoku (.zip)</div>
             </span>
             <Download size={16} />
-          </a>
+          </button>
 
-          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/pos/dsfinvk.zip" download>
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('dsfinvk', '/api/v3/pos/dsfinvk.zip', 'statera-dsfinvk.zip', 'DSFinV-K Till Export')}
+          >
             <span style={{ textAlign: 'left' }}>
               <div style={{ fontWeight: 700, fontSize: 13 }}>DSFinV-K 2.4 Till Export</div>
               <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>KassenSichV TSE receipts (.zip)</div>
             </span>
             <Download size={16} />
-          </a>
+          </button>
 
-          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v3/export/elster/ustva.xml" download>
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('vd', '/api/v3/tax/verfahrensdokumentation.md', 'statera-verfahrensdokumentation.md', 'GoBD Verfahrensdokumentation')}
+          >
             <span style={{ textAlign: 'left' }}>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>ELSTER UStVA XML</div>
-              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>German monthly/quarterly VAT return</div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>GoBD Verfahrensdokumentation</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Auto-generated 4-section BMF doc (.md)</div>
             </span>
             <FileSpreadsheet size={16} />
-          </a>
+          </button>
 
-          <a className="btn" style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }} href="/api/v1/export/datev.csv" download>
+          <button
+            type="button"
+            className="btn"
+            disabled={downloading !== null}
+            style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px' }}
+            onClick={() => void runDownload('datev', '/api/v1/export/datev.csv', 'statera-datev-extf.csv', 'DATEV EXTF Buchungsstapel')}
+          >
             <span style={{ textAlign: 'left' }}>
               <div style={{ fontWeight: 700, fontSize: 13 }}>DATEV EXTF Buchungsstapel</div>
               <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Direct Steuerberater import (.csv)</div>
             </span>
             <FileSpreadsheet size={16} />
-          </a>
+          </button>
         </div>
       </div>
 

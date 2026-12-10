@@ -4,6 +4,7 @@ pub mod banking_live;
 pub mod cli;
 pub mod compliance_api;
 pub mod door;
+pub mod egress;
 pub mod enterprise_api;
 pub mod fiscal_api;
 pub mod growth_v4_api;

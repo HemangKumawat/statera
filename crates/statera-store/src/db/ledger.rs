@@ -16,9 +16,21 @@ use crate::german::{
 use super::{PostResult, StateraDb, StoreError, TrialBalanceRow, to_i64, to_u64};
 
 impl StateraDb {
+    fn period_hits_lock_thresholds(period_id: PeriodId, fy_lock: i64, hard_lock: i64) -> bool {
+        let period_end_yyyymmdd = if (100_000..=999_999).contains(&period_id) {
+            period_id.saturating_mul(100).saturating_add(28)
+        } else {
+            period_id
+        };
+        let hl = to_u64(hard_lock).unwrap_or(0);
+        let fl = to_u64(fy_lock).unwrap_or(0);
+        (hl > 0 && period_end_yyyymmdd <= hl) || (fl > 0 && period_end_yyyymmdd <= fl)
+    }
+
     pub(crate) fn locked_periods_in_tx(
         tx: &rusqlite::Transaction<'_>,
         company_id: CompanyId,
+        target_period: Option<PeriodId>,
     ) -> Result<Vec<PeriodId>, StoreError> {
         let row: Option<(i64, i64, String)> = tx
             .query_row(
@@ -28,10 +40,22 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((_fy, _hard, json_str)) = row else {
+        let Some((fy_lock, hard_lock, json_str)) = row else {
             return Ok(Vec::new());
         };
-        let list: Vec<u64> = serde_json::from_str(&json_str).unwrap_or_default();
+        let mut list: Vec<u64> = if json_str.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&json_str).map_err(|e| {
+                StoreError::Integrity(format!("corrupt closed_periods_json for company {company_id}: {e}"))
+            })?
+        };
+        if let Some(pid) = target_period
+            && Self::period_hits_lock_thresholds(pid, fy_lock, hard_lock)
+            && !list.contains(&pid)
+        {
+            list.push(pid);
+        }
         Ok(list)
     }
 
@@ -52,19 +76,17 @@ impl StateraDb {
         let Some((fy_lock, hard_lock, json_str)) = row else {
             return Ok(false);
         };
-        let closed: Vec<u64> = serde_json::from_str(&json_str).unwrap_or_default();
+        let closed: Vec<u64> = if json_str.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&json_str).map_err(|e| {
+                StoreError::Integrity(format!("corrupt closed_periods_json for company {company_id}: {e}"))
+            })?
+        };
         if closed.contains(&period_id) {
             return Ok(true);
         }
-        // Also honor hard_lock / fiscalyear_lock YYYYMMDD thresholds when period_id is YYYYMM
-        let period_end_yyyymmdd = if (100_000..=999_999).contains(&period_id) {
-            period_id.saturating_mul(100).saturating_add(28)
-        } else {
-            period_id
-        };
-        let hl = to_u64(hard_lock).unwrap_or(0);
-        let fl = to_u64(fy_lock).unwrap_or(0);
-        Ok((hl > 0 && period_end_yyyymmdd <= hl) || (fl > 0 && period_end_yyyymmdd <= fl))
+        Ok(Self::period_hits_lock_thresholds(period_id, fy_lock, hard_lock))
     }
 
     pub fn lock_period(&mut self, company_id: CompanyId, period_id: PeriodId) -> Result<(), StoreError> {
@@ -76,7 +98,7 @@ impl StateraDb {
             "INSERT OR IGNORE INTO company_lock_dates (company_id) VALUES (?1)",
             params![to_i64(company_id)?],
         )?;
-        let mut closed = Self::locked_periods_in_tx(&tx, company_id)?;
+        let mut closed = Self::locked_periods_in_tx(&tx, company_id, None)?;
         if !closed.contains(&period_id) {
             closed.push(period_id);
             closed.sort_unstable();
@@ -118,7 +140,7 @@ impl StateraDb {
             });
         }
 
-        let locked = Self::locked_periods_in_tx(&tx, draft.company_id)?;
+        let locked = Self::locked_periods_in_tx(&tx, draft.company_id, Some(draft.period_id))?;
         let posted = post_move(&locked, draft)?;
         let now = Utc::now().to_rfc3339();
         tx.execute(

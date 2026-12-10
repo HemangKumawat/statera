@@ -41,7 +41,7 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
   const expectedMinor = openSession
     ? openSession.opening_cash_minor + openSession.cash_sales_minor
     : 0;
-  const [countedEur, setCountedEur] = useState(() => (expectedMinor / 100).toFixed(2));
+  const [countedEur, setCountedEur] = useState('');
   const [note, setNote] = useState('');
   const [reopenNext, setReopenNext] = useState(true);
   const [closing, setClosing] = useState(false);
@@ -49,8 +49,8 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
 
   useEffect(() => {
-    setCountedEur((expectedMinor / 100).toFixed(2));
-  }, [expectedMinor, openSession?.id]);
+    setCountedEur('');
+  }, [openSession?.id]);
 
   useEffect(() => {
     void fetch('/api/v3/pos/receipts', { credentials: 'same-origin' })
@@ -128,23 +128,26 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
                   <input
                     className="input num"
                     required
+                    placeholder="Enter physical counted cash (e.g. 245,50)"
                     value={countedEur}
                     onChange={(e) => setCountedEur(e.target.value)}
                   />
-                  <span
-                    className={`badge ${
-                      varianceMinor === 0
-                        ? 'badge-ok'
-                        : Math.abs(varianceMinor) <= 500
-                          ? 'badge-warn'
-                          : 'badge-danger'
-                    }`}
-                    style={{ whiteSpace: 'nowrap' }}
-                  >
-                    {varianceMinor === 0
-                      ? 'Exact €0,00'
-                      : `${varianceMinor > 0 ? '+' : '-'}${fmtEur(Math.abs(varianceMinor))}`}
-                  </span>
+                  {countedEur.trim() !== '' && (
+                    <span
+                      className={`badge ${
+                        varianceMinor === 0
+                          ? 'badge-ok'
+                          : Math.abs(varianceMinor) <= 500
+                            ? 'badge-warn'
+                            : 'badge-danger'
+                      }`}
+                      style={{ whiteSpace: 'nowrap' }}
+                    >
+                      {varianceMinor === 0
+                        ? 'Exact €0,00'
+                        : `${varianceMinor > 0 ? '+' : '-'}${fmtEur(Math.abs(varianceMinor))}`}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -164,7 +167,7 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
               </label>
 
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="submit" className="btn btn-primary" disabled={closing}>
+                <button type="submit" className="btn btn-primary" disabled={closing || countedEur.trim() === ''}>
                   <ShieldCheck size={14} /> {closing ? 'Posting Z-Abschluss…' : 'Post Z-Abschluss (SKR03)'}
                 </button>
                 <a className="btn" href="/api/v3/pos/dsfinvk.zip" target="_blank" rel="noreferrer">

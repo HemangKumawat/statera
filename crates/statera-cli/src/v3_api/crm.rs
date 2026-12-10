@@ -29,7 +29,7 @@ pub async fn api_v3_edit_opp(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_crm_opportunity_full(cid, id, &b)) {
         Ok(o) => {
-            st.emit("pipeline", &format!("Edited deal #{id} ({})", o.title));
+            st.emit_for(cid, "pipeline", &format!("Edited deal #{id} ({})", o.title));
             (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -125,7 +125,7 @@ pub async fn api_v3_edit_contact(
     });
     match res {
         Ok(()) => {
-            st.emit("contacts", &format!("Edited contact #{id} ({})", b.name.trim()));
+            st.emit_for(cid, "contacts", &format!("Edited contact #{id} ({})", b.name.trim()));
             (StatusCode::OK, Json(json!({ "ok": true, "contact_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -175,7 +175,7 @@ pub async fn api_v3_import_ghl(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_ghl_bundle(cid, &bundle)) {
         Ok(rep) => {
-            st.emit(
+            st.emit_for(cid, 
                 "contacts",
                 &format!(
                     "Imported GHL bundle: {} contacts, {} deals",
@@ -244,7 +244,7 @@ pub async fn api_v3_import_csv(
     });
     match res {
         Ok(imported) => {
-            st.emit("contacts", &format!("Imported {imported} contacts from CSV"));
+            st.emit_for(cid, "contacts", &format!("Imported {imported} contacts from CSV"));
             (StatusCode::OK, Json(json!({ "ok": true, "imported": imported }))).into_response()
         }
         Err(e) => store_err_response(&e),

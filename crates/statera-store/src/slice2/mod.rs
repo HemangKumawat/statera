@@ -289,11 +289,30 @@ impl StateraDb {
     }
 
     pub fn list_proposals(&self) -> Result<Vec<ApprovalProposalRow>, StoreError> {
-        let mut stmt = self.conn_ref().prepare(
+        self.list_proposals_opt(None)
+    }
+
+    /// Company-scoped proposal listing (prevents cross-tenant reads in multi-entity workspaces).
+    pub fn list_proposals_for_company(
+        &self,
+        company_id: CompanyId,
+    ) -> Result<Vec<ApprovalProposalRow>, StoreError> {
+        self.list_proposals_opt(Some(company_id))
+    }
+
+    fn list_proposals_opt(
+        &self,
+        company_filter: Option<CompanyId>,
+    ) -> Result<Vec<ApprovalProposalRow>, StoreError> {
+        let sql = if company_filter.is_some() {
             "SELECT id, company_id, source_event_id, summary, status, draft_move_json, posted_move_id
-             FROM approval_proposals ORDER BY id ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
+             FROM approval_proposals WHERE company_id = ?1 ORDER BY id ASC"
+        } else {
+            "SELECT id, company_id, source_event_id, summary, status, draft_move_json, posted_move_id
+             FROM approval_proposals ORDER BY id ASC"
+        };
+        let mut stmt = self.conn_ref().prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<_> {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -303,10 +322,15 @@ impl StateraDb {
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<i64>>(6)?,
             ))
-        })?;
+        };
+        let raw_rows: Vec<_> = if let Some(cid) = company_filter {
+            stmt.query_map(params![to_i64(cid)?], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
         let mut out = Vec::new();
-        for r in rows {
-            let (id, cid, src, summary, status_s, draft_json, posted_id) = r?;
+        for (id, cid, src, summary, status_s, draft_json, posted_id) in raw_rows {
             let status = match status_s.as_str() {
                 "approved" => ProposalStatus::Approved,
                 "rejected" => ProposalStatus::Rejected,
@@ -323,6 +347,26 @@ impl StateraDb {
             });
         }
         Ok(out)
+    }
+
+    /// Company-scoped proposal approval (closes cross-tenant IDOR on bare `proposal_id`).
+    pub fn approve_proposal_for_company(
+        &mut self,
+        company_id: CompanyId,
+        proposal_id: u64,
+    ) -> Result<PostResult, StoreError> {
+        let owner: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM approval_proposals WHERE id = ?1",
+                params![to_i64(proposal_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match owner {
+            Some(c) if to_u64(c)? == company_id => self.approve_proposal(proposal_id),
+            _ => Err(StoreError::NotFound(format!("proposal #{proposal_id}"))),
+        }
     }
 
     /// Human co-sign approval (`ApprovalAndUstva.lean::approval_is_idempotent`):

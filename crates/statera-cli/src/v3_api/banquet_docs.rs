@@ -26,7 +26,7 @@ pub async fn api_v3_edit_banquet(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
         Ok(booking) => {
-            st.emit("banquet", &format!("Updated booking #{id} ({})", booking.title));
+            st.emit_for(cid, "banquet", &format!("Updated booking #{id} ({})", booking.title));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": booking }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -228,7 +228,7 @@ pub async fn api_v3_edit_doc(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_doc_metadata(cid, id, &b)) {
         Ok(()) => {
-            st.emit("docs", &format!("Re-filed document #{id} -> {}", b.folder.trim()));
+            st.emit_for(cid, "docs", &format!("Re-filed document #{id} -> {}", b.folder.trim()));
             (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -283,7 +283,7 @@ pub async fn api_v3_doc_to_vendor_bill(
     });
     match res {
         Ok(bill) => {
-            st.emit(
+            st.emit_for(cid, 
                 "accounting",
                 &format!("Created vendor bill {} from doc #{id}", bill.reference),
             );

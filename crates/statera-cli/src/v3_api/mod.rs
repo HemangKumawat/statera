@@ -3,7 +3,9 @@
 //! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
 //! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
 
+pub mod ai_probe;
 pub mod ai_runner;
+pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
 pub mod campaigns_inv;
@@ -15,6 +17,7 @@ pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
 pub mod tax_api;
+pub mod tax_audit_api;
 pub mod team_admin;
 
 use std::convert::Infallible;
@@ -26,10 +29,10 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::Router;
-use futures_util::stream::{self, Stream};
+use futures_util::stream;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::web::AppState;
@@ -46,10 +49,16 @@ async fn api_v3_events(
     AuthCtx(session): AuthCtx,
     Query(q): Query<EventsQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
+        && enforce_cedar(&session, Action::RingPos, false).is_err()
+    {
+        return json_err(StatusCode::FORBIDDEN, "Live event stream requires ledger or POS access");
     }
-    let (seq, events) = st.events_since(q.since);
+    let (seq, events) = st.events_since_for(
+        q.since,
+        session.active_company_id,
+        session.role == Role::Owner,
+    );
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "seq": seq, "events": events })),
@@ -57,26 +66,41 @@ async fn api_v3_events(
         .into_response()
 }
 
-/// Real-time Server-Sent Events stream (`GET /api/v3/stream`) replacing full-DB polling (`D16`).
+/// Real-time Server-Sent Events stream (`GET /api/v3/stream`) replacing full-DB polling (`D16`),
+/// strictly tenant-filtered by `session.active_company_id` (open to `ReadLedger` & `RingPos` roles).
 async fn api_v3_stream(
     State(st): State<AppState>,
-    AuthCtx(_session): AuthCtx,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    AuthCtx(session): AuthCtx,
+) -> axum::response::Response {
+    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
+        && enforce_cedar(&session, Action::RingPos, false).is_err()
+    {
+        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires ledger or POS access");
+    }
+    let cid = session.active_company_id;
+    let allow_global = session.role == Role::Owner;
     let rx = st.tx_live.subscribe();
-    let stream = stream::unfold(rx, |mut rx| async move {
+    let stream = stream::unfold(rx, move |mut rx| async move {
         loop {
             match rx.recv().await {
                 Ok(ev) => {
+                    let allowed = match ev.company_id {
+                        Some(c) => c == cid,
+                        None => allow_global,
+                    };
+                    if !allowed {
+                        continue;
+                    }
                     let payload = serde_json::to_string(&ev).unwrap_or_default();
                     let sse_ev = Event::default().event(ev.topic).data(payload);
-                    return Some((Ok(sse_ev), rx));
+                    return Some((Ok::<Event, Infallible>(sse_ev), rx));
                 }
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return None,
             }
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -447,11 +471,15 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         )
         .route(
             "/api/v3/backup/download",
-            get(ops_daily_api::api_v3_backup_download),
+            get(backup_onboarding_api::api_v3_backup_download),
+        )
+        .route(
+            "/api/v3/backup/pq-key",
+            get(backup_onboarding_api::api_v3_backup_pq_key_download),
         )
         .route(
             "/api/v3/onboarding/apply",
-            post(ops_daily_api::api_v3_onboarding_apply),
+            post(backup_onboarding_api::api_v3_onboarding_apply),
         )
         .route(
             "/api/v3/ontology/rules",
@@ -462,13 +490,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/ontology/rules/{id}/quarantine",
             post(connectors_api::api_v3_quarantine_learned_rule),
         )
-        .route("/api/v3/tax/cockpit", get(tax_api::api_v3_tax_cockpit))
-        .route("/api/v3/tax/deduction-check", post(tax_api::api_v3_tax_deduction_check))
-        .route("/api/v3/tax/export/euer.xml", get(tax_api::api_v3_tax_export_euer_xml))
-        .route("/api/v3/tax/export/ebilanz.xbrl.xml", get(tax_api::api_v3_tax_export_ebilanz_xbrl))
-        .route("/api/v3/tax/export/susa.csv", get(tax_api::api_v3_tax_export_susa_csv))
-        .route("/api/v3/tax/deadlines.ics", get(tax_api::api_v3_tax_deadlines_ics))
-        .route("/api/v3/tax/filings/prepare", post(tax_api::api_v3_tax_prepare_filing))
-        .route("/api/v3/tax/filings/{id}/submit", post(tax_api::api_v3_tax_submit_filing))
-        .route("/api/v3/tax/filings/{id}/xml", get(tax_api::api_v3_tax_download_filing_xml))
+        .merge(tax_audit_api::tax_routes())
 }

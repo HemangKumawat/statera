@@ -48,6 +48,9 @@ pub struct WebAuthnStepupProof {
     pub signature_hex: String,
 }
 
+pub type LoginCandidateTuple = (u64, String, String, Vec<u64>, u64, bool);
+type SessionJoinRow = (i64, String, String, i64, String, String, i64, i64);
+
 impl StateraDb {
     /// Create or update an application user with an `Argon2id` password hash and allowed companies.
     pub fn upsert_auth_user(
@@ -84,8 +87,7 @@ impl StateraDb {
                role = excluded.role,
                password_hash = CASE WHEN ?4 IS NOT NULL THEN ?4 ELSE app_users.password_hash END,
                allowed_companies_json = excluded.allowed_companies_json,
-               default_company_id = excluded.default_company_id,
-               active = 1",
+               default_company_id = excluded.default_company_id",
             params![
                 email_norm,
                 display_name,
@@ -96,6 +98,13 @@ impl StateraDb {
                 now
             ],
         )?;
+        // Password change immediately invalidates existing sessions for this user.
+        if new_hash.is_some() {
+            self.conn_ref().execute(
+                "UPDATE auth_sessions SET revoked = 1 WHERE user_email = ?1",
+                params![email_norm],
+            )?;
+        }
         self.get_auth_user_by_email(&email_norm)?
             .ok_or_else(|| StoreError::NotFound(format!("user {email_norm}")))
     }
@@ -144,6 +153,44 @@ impl StateraDb {
             )
             .optional()
             .map_err(StoreError::from)
+    }
+
+    /// Read-only login candidate lookup so `Argon2id` verification can run off the WAL writer lock.
+    pub fn load_login_candidate(
+        &self,
+        email: &str,
+    ) -> Result<Option<LoginCandidateTuple>, StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        let row: Option<(i64, String, String, String, i64, i64)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT id, role, password_hash, allowed_companies_json, default_company_id, active
+                 FROM app_users WHERE email = ?1",
+                params![email_norm],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((uid, role_s, pw_hash, comps_j, def_c, active)) = row else {
+            return Ok(None);
+        };
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_default();
+        Ok(Some((
+            to_u64(uid)?,
+            role_s,
+            pw_hash,
+            allowed_companies,
+            to_u64(def_c)?,
+            active != 0,
+        )))
     }
 
     /// Authenticate email + password via `Argon2id` and issue a server-backed session token.
@@ -245,11 +292,15 @@ impl StateraDb {
         }
         let hash = sha3_256_hex(raw_token.trim().as_bytes());
         let now = Utc::now().to_rfc3339();
-        let row: Option<(i64, String, String, i64, String, String, i64)> = self
+        let row: Option<SessionJoinRow> = self
             .conn_ref()
             .query_row(
-                "SELECT user_id, user_email, role, active_company_id, allowed_companies_json, expires_at, revoked
-                 FROM auth_sessions WHERE session_sha3_hex = ?1",
+                "SELECT s.user_id, s.user_email, COALESCE(u.role, s.role), s.active_company_id,
+                        COALESCE(u.allowed_companies_json, s.allowed_companies_json),
+                        s.expires_at, s.revoked, COALESCE(u.active, 1)
+                 FROM auth_sessions s
+                 LEFT JOIN app_users u ON u.id = s.user_id
+                 WHERE s.session_sha3_hex = ?1",
                 params![hash],
                 |r| {
                     Ok((
@@ -260,22 +311,32 @@ impl StateraDb {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((uid, email, role_s, cid, comps_j, exp, rev)) = row else {
+        let Some((uid, email, role_s, cid, comps_j, exp, rev, active)) = row else {
             return Ok(None);
         };
-        if rev != 0 || exp <= now {
+        if rev != 0 || active == 0 || exp <= now {
             return Ok(None);
         }
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+        let Some(role) = Role::parse(&role_s) else {
+            return Ok(None);
+        };
+        let Ok(allowed_companies) = serde_json::from_str::<Vec<u64>>(&comps_j) else {
+            return Ok(None);
+        };
+        let active_cid = to_u64(cid)?;
+        if !allowed_companies.is_empty() && !allowed_companies.contains(&active_cid) {
+            return Ok(None);
+        }
         Ok(Some(AuthenticatedSession {
             user_id: to_u64(uid)?,
             user_email: email,
-            role: Role::parse(&role_s).unwrap_or(Role::WaiterPos),
-            active_company_id: to_u64(cid)?,
+            role,
+            active_company_id: active_cid,
             allowed_companies,
             expires_at: exp,
         }))

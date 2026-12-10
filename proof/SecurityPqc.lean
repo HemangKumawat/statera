@@ -11,12 +11,14 @@ B. IWinter Post-Quantum Cryptography (PQC) Non-Downgrade & Append-Only Signed
 Theorems proved (zero `sorryAx`):
 1. `disabled_user_never_authorized`      — Suspended/disabled accounts are unconditionally denied.
 2. `cross_tenant_never_authorized`       — A user cannot access any record outside their allowed companies.
-3. `missing_operation_never_authorized`  — An operation (C/R/U/D) outside the granted permission mask is denied.
+3. `authorized_implies_valid_rule`       — Authorization requires active status, tenant match, and a granting rule.
 4. `classical_tls_rejected`              — Classical-only TLS KEMs (downgrades below `X25519MLKEM768`) are rejected.
 5. `classical_sig_rejected`              — Classical-only audit signatures (downgrades below `ML-DSA-65`) are rejected.
-6. `classical_backup_rejected`           — Unencrypted or classical-only backups (below `age1pq1`) are rejected.
-7. `pqc_admitted_implies_full_iwinter`   — Any admitted crypto profile satisfies all three IWinter PQ guarantees.
-8. `audit_append_strictly_grows_chain`   — Appending a PQ-signed audit entry preserves sequence monotonicity and links `prevHash`.
+6. `classical_backup_rejected`           — Classical-only or plaintext backups are rejected.
+7. `non_pq_profile_rejected`             — ANY non-PQ TLS, signature, or backup cipher is universally rejected.
+8. `pqc_admitted_implies_full_iwinter`   — Any admitted crypto profile satisfies all three IWinter PQ guarantees.
+9. `audit_append_preserves_chain`        — Appending a PQ-signed audit entry preserves sequence monotonicity and links `prevHash`.
+10. `valid_chain_tip_determines_history` — Under collision-resistant `H`, two valid chains with equal tip have identical histories.
 -/
 
 namespace Statera.SecurityPqc
@@ -57,7 +59,7 @@ structure AccessRule where
 def ruleGrants (r : AccessRule) (p : Principal) (t : RecordTarget) (op : Op) : Bool :=
   (r.model == t.model) && p.roles.contains r.role && r.allowedOps.contains op
 
-/-- Master authorization predicate mirrored 1-to-1 by `statera-core::auth`. -/
+/-- Master authorization predicate mirrored 1-to-1 by `statera-core::security::authorize`. -/
 def authorize (rules : List AccessRule) (p : Principal) (t : RecordTarget) (op : Op) : Bool :=
   p.active &&
   p.allowedCompanies.contains t.companyId &&
@@ -107,6 +109,7 @@ inductive BackupCipher where
   | plaintext
   | ageX25519Only
   | age1pq1MlKem768
+  | nativeMlKem1024X25519
   deriving DecidableEq, Repr
 
 structure CryptoProfile where
@@ -128,6 +131,7 @@ def sigIsPostQuantum : SigAlg → Bool
 
 def backupIsPostQuantum : BackupCipher → Bool
   | .age1pq1MlKem768 => true
+  | .nativeMlKem1024X25519 => true
   | _ => false
 
 /-- IWinter admission gate: refuses classical-only downgrades or failing CVE scans. -/
@@ -151,6 +155,17 @@ theorem classical_sig_rejected (c : CryptoProfile) (h : c.auditSig = .ed25519Onl
 theorem classical_backup_rejected (c : CryptoProfile) (h : c.backupCipher = .ageX25519Only) :
     admitCryptoProfile c = false := by
   simp [admitCryptoProfile, backupIsPostQuantum, h]
+
+/-- Theorem 7: Universal non-PQ downgrade rejection across TLS, signatures, and backups. -/
+theorem non_pq_profile_rejected (c : CryptoProfile)
+    (h : tlsIsPostQuantum c.tlsKem = false ∨
+         sigIsPostQuantum c.auditSig = false ∨
+         backupIsPostQuantum c.backupCipher = false) :
+    admitCryptoProfile c = false := by
+  rcases h with ht | hs | hb
+  · simp [admitCryptoProfile, ht]
+  · simp [admitCryptoProfile, hs]
+  · simp [admitCryptoProfile, hb]
 
 /-- Theorem 7: Any admitted profile satisfies full IWinter PQC + zero-CVE posture. -/
 theorem pqc_admitted_implies_full_iwinter (c : CryptoProfile)
@@ -220,13 +235,77 @@ theorem audit_append_preserves_chain (chain chain' : List AuditEntry)
       subst hc
       exact ⟨⟨rfl, rfl, hpq, hvalid⟩, rfl⟩
 
+/-- Hash-bound chain validity: every entry hash equals `H seq prevHash payloadHash` with zero genesis. -/
+def chainValidH (H : Nat → Hash → Hash → Hash) : List AuditEntry → Prop
+  | [] => True
+  | [e] =>
+      e.seq = 0 ∧ e.prevHash = 0 ∧
+      e.entryHash = H e.seq e.prevHash e.payloadHash ∧
+      sigIsPostQuantum e.sigAlg = true
+  | e :: prev :: rest =>
+      e.seq = prev.seq + 1 ∧
+      e.prevHash = prev.entryHash ∧
+      e.entryHash = H e.seq e.prevHash e.payloadHash ∧
+      sigIsPostQuantum e.sigAlg = true ∧
+      chainValidH H (prev :: rest)
+
+/-- Theorem 10: Under injective hash `H`, equal tips force equal `(seq, prevHash, payloadHash)` history. -/
+theorem valid_chain_tip_determines_history
+    (H : Nat → Hash → Hash → Hash)
+    (hInj : ∀ s1 p1 d1 s2 p2 d2, H s1 p1 d1 = H s2 p2 d2 → s1 = s2 ∧ p1 = p2 ∧ d1 = d2)
+    (c1 c2 : List AuditEntry)
+    (h1 : chainValidH H c1) (h2 : chainValidH H c2)
+    (e1 e2 : AuditEntry) (r1 r2 : List AuditEntry)
+    (heq1 : c1 = e1 :: r1) (heq2 : c2 = e2 :: r2)
+    (htip : e1.entryHash = e2.entryHash) :
+    c1.map (fun e => (e.seq, e.prevHash, e.payloadHash, e.entryHash)) =
+    c2.map (fun e => (e.seq, e.prevHash, e.payloadHash, e.entryHash)) := by
+  subst heq1; subst heq2
+  induction r1 generalizing e1 e2 r2 with
+  | nil =>
+    rcases h1 with ⟨hs1, hp1, hh1, _⟩
+    cases r2 with
+    | nil =>
+      rcases h2 with ⟨hs2, hp2, hh2, _⟩
+      have heqH : H e1.seq e1.prevHash e1.payloadHash = H e2.seq e2.prevHash e2.payloadHash := by
+        rw [← hh1, ← hh2, htip]
+      rcases hInj _ _ _ _ _ _ heqH with ⟨hs, hp, hd⟩
+      simp [hs, hp, hd, htip]
+    | cons p2 t2 =>
+      rcases h2 with ⟨hs2, _, hh2, _, _⟩
+      have heqH : H e1.seq e1.prevHash e1.payloadHash = H e2.seq e2.prevHash e2.payloadHash := by
+        rw [← hh1, ← hh2, htip]
+      rcases hInj _ _ _ _ _ _ heqH with ⟨hs, _, _⟩
+      omega
+  | cons p1 t1 ih =>
+    rcases h1 with ⟨hs1, hp1, hh1, _, hr1⟩
+    cases r2 with
+    | nil =>
+      rcases h2 with ⟨hs2, _, hh2, _⟩
+      have heqH : H e1.seq e1.prevHash e1.payloadHash = H e2.seq e2.prevHash e2.payloadHash := by
+        rw [← hh1, ← hh2, htip]
+      rcases hInj _ _ _ _ _ _ heqH with ⟨hs, _, _⟩
+      omega
+    | cons p2 t2 =>
+      rcases h2 with ⟨hs2, hp2, hh2, _, hr2⟩
+      have heqH : H e1.seq e1.prevHash e1.payloadHash = H e2.seq e2.prevHash e2.payloadHash := by
+        rw [← hh1, ← hh2, htip]
+      rcases hInj _ _ _ _ _ _ heqH with ⟨hs, hp, hd⟩
+      have hpTip : p1.entryHash = p2.entryHash := by rw [← hp1, ← hp2, hp]
+      have htail := ih p1 p2 t2 hpTip hr1 hr2
+      simp only [List.map_cons]
+      rw [hs, hp, hd, htip]
+      congr 1
+
 #print axioms disabled_user_never_authorized
 #print axioms cross_tenant_never_authorized
 #print axioms authorized_implies_valid_rule
 #print axioms classical_tls_rejected
 #print axioms classical_sig_rejected
 #print axioms classical_backup_rejected
+#print axioms non_pq_profile_rejected
 #print axioms pqc_admitted_implies_full_iwinter
 #print axioms audit_append_preserves_chain
+#print axioms valid_chain_tip_determines_history
 
 end Statera.SecurityPqc

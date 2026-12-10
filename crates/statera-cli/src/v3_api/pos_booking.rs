@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use chrono::Utc;
+use chrono::{NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
@@ -153,15 +153,38 @@ pub struct PublicTableBookBody {
     pub end: String,
     #[serde(default)]
     pub notes: String,
-    #[serde(default = "default_true")]
+    /// GDPR Art. 7 opt-in consent — defaults to `false`, never pre-ticked.
+    #[serde(default)]
     pub dsgvo_consent: bool,
 }
-fn default_true() -> bool { true }
 
 pub async fn api_v3_public_table_book(
     State(st): State<AppState>,
     Json(b): Json<PublicTableBookBody>,
 ) -> impl IntoResponse {
+    if b.guest_name.trim().is_empty()
+        || b.guest_name.chars().count() > 120
+        || b.guest_email.chars().count() > 160
+        || b.guest_phone.chars().count() > 40
+        || b.notes.chars().count() > 500
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid guest booking fields (name required, length limits enforced)",
+        );
+    }
+    let Ok(_) = NaiveDate::parse_from_str(b.date.trim(), "%Y-%m-%d") else {
+        return json_err(StatusCode::BAD_REQUEST, "date must be YYYY-MM-DD");
+    };
+    let (Ok(st_t), Ok(en_t)) = (
+        NaiveTime::parse_from_str(b.start.trim(), "%H:%M"),
+        NaiveTime::parse_from_str(b.end.trim(), "%H:%M"),
+    ) else {
+        return json_err(StatusCode::BAD_REQUEST, "start and end must be HH:MM");
+    };
+    if en_t <= st_t {
+        return json_err(StatusCode::BAD_REQUEST, "end time must be after start time");
+    }
     let cid = b.company_id.unwrap_or(1);
     let res = st.pool.write(|db| {
         let booking = db.book_pos_table(
@@ -201,7 +224,8 @@ pub async fn api_v3_public_table_book(
     });
     match res {
         Ok(booking) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "pos",
                 &format!(
                     "Table {} booked for {} ({}p, {} {}–{})",
@@ -235,7 +259,8 @@ pub async fn api_v3_seat_table_reservation(
         .write(|db| db.seat_pos_table_reservation(cid, id, b.actual_guests))
     {
         Ok(res) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "pos",
                 &format!("Seated {} ({} guests) at {}", res.guest_name, res.party_size, res.table_label),
             );
@@ -256,7 +281,7 @@ pub async fn api_v3_cancel_table_reservation(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.cancel_pos_table_reservation(cid, id)) {
         Ok(()) => {
-            st.emit("pos", &format!("Cancelled table reservation #{id}"));
+            st.emit_for(cid, "pos", &format!("Cancelled table reservation #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),

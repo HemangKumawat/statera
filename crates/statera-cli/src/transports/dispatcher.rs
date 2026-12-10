@@ -7,16 +7,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use statera_core::transports::OutboxDecision;
 use statera_pqc::{
-    build_tls13_pqc_client_config, compute_hmac_sha256_hex, ensure_aws_lc_crypto_provider,
+    SigDomain, compute_hmac_sha256_hex, compute_webhook_hmac_v2, sign_detached_in,
 };
 use statera_store::connectors_store::read_connector_secret_0600;
 use statera_store::pool::DbPool;
 use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
+use crate::egress;
 use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail};
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
@@ -33,15 +35,9 @@ pub struct DispatchBatchReport {
     pub dead_letters: Vec<(u64, String)>,
 }
 
-/// Build an outbound `reqwest::Client` strictly enforcing `TLS 1.3` + `X25519MLKEM768` (`aws-lc-rs`).
+/// Build an outbound `reqwest::Client` strictly enforcing `TLS 1.3` + `X25519MLKEM768` FIRST.
 pub fn build_pqc_http_client() -> Result<reqwest::Client, String> {
-    ensure_aws_lc_crypto_provider();
-    let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-    reqwest::Client::builder()
-        .use_preconfigured_tls((*tls_cfg).clone())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| format!("http client build failed: {e}"))
+    egress::build_pqc_http_client(Duration::from_secs(20), false)
 }
 
 fn parse_host_port(endpoint: &str, default_port: u16) -> (String, u16) {
@@ -64,6 +60,7 @@ async fn send_live_channel(
     cfg: &TransportConfigRow,
     job: &OutboxJobRow,
     webhook_secret: &str,
+    pq_webhook_sig: Option<&str>,
 ) -> Result<String, String> {
     let payload: Value =
         serde_json::from_str(&job.payload_json).unwrap_or_else(|_| json!({ "raw": job.payload_json }));
@@ -199,16 +196,30 @@ async fn send_live_channel(
             } else {
                 cfg.endpoint.as_str()
             };
+            let (pinned_client, parsed_url) = crate::egress::pqc_client_for_url(
+                target,
+                crate::egress::EgressPolicy::ConnectorOrLocal,
+                Duration::from_secs(20),
+            )
+            .await?;
             let secret = if cfg.secret_ref.is_empty() {
                 webhook_secret
             } else {
                 cfg.secret_ref.as_str()
             };
+            let unix_ts = Utc::now().timestamp();
             let sig = compute_hmac_sha256_hex(secret.as_bytes(), job.payload_json.as_bytes());
-            let resp = client
-                .post(target)
+            let sig_v2 = compute_webhook_hmac_v2(secret.as_bytes(), unix_ts, job.payload_json.as_bytes());
+            let mut req = pinned_client
+                .post(parsed_url)
                 .header("content-type", "application/json")
                 .header("x-statera-signature", sig)
+                .header("x-statera-timestamp", unix_ts.to_string())
+                .header("x-statera-signature-v2", sig_v2);
+            if let Some(pq_sig) = pq_webhook_sig {
+                req = req.header("x-statera-ml-dsa-65-signature", pq_sig);
+            }
+            let resp = req
                 .body(job.payload_json.clone())
                 .send()
                 .await
@@ -342,56 +353,64 @@ pub async fn dispatch_outbox_with_vault(
                 })
             });
 
-        let Some(cfg) = cfg_opt else {
-            if job.channel == "webhook"
-                && (job.destination.starts_with("http://")
-                    || job.destination.starts_with("https://"))
-            {
-                let ad_hoc = TransportConfigRow {
-                    id: 0,
-                    company_id: job.company_id,
-                    channel: "webhook".to_owned(),
-                    mode: "live".to_owned(),
-                    endpoint: job.destination.clone(),
-                    username: String::new(),
-                    secret_ref: webhook_secret.to_owned(),
-                    from_address: String::new(),
-                    extra_json: "{}".to_owned(),
-                    active: true,
-                    updated_at: String::new(),
-                };
-                match send_live_channel(client, &ad_hoc, &job, webhook_secret).await {
-                    Ok(ext_id) => {
-                        let _ = pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""));
-                        rep.sent += 1;
-                    }
-                    Err(err_msg) => {
-                        let st = pool
-                            .write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs))
-                            .unwrap_or_else(|_| "retrying".to_owned());
-                        if st == "dead_letter" {
-                            rep.dead_lettered += 1;
-                            rep.dead_letters.push((job.id, err_msg));
-                        } else {
-                            rep.retrying += 1;
-                        }
-                    }
-                }
-            } else {
-                rep.safe_outbox_skipped += 1;
-            }
+        let cfg_resolved = if let Some(cfg) = cfg_opt {
+            Some(cfg)
+        } else if job.channel == "webhook"
+            && (job.destination.starts_with("http://") || job.destination.starts_with("https://"))
+        {
+            Some(TransportConfigRow {
+                id: 0,
+                company_id: job.company_id,
+                channel: "webhook".to_owned(),
+                mode: "live".to_owned(),
+                endpoint: job.destination.clone(),
+                username: String::new(),
+                secret_ref: webhook_secret.to_owned(),
+                from_address: String::new(),
+                extra_json: "{}".to_owned(),
+                active: true,
+                updated_at: String::new(),
+            })
+        } else {
+            // Push skipped safe_outbox job forward 300s to eliminate head-of-line queue stalls.
+            let _ = pool.write(|db| db.defer_outbox_job(job.id, 300));
+            rep.safe_outbox_skipped += 1;
+            None
+        };
+        let Some(cfg) = cfg_resolved else {
             continue;
         };
 
-        match send_live_channel(client, &cfg, &job, webhook_secret).await {
+        // Atomically claim (`pending`/`retrying` -> `sending`) before any network I/O.
+        let claimed = pool
+            .write(|db| db.claim_outbox_job(job.id))
+            .map_err(|e| e.to_string())?;
+        if !claimed {
+            continue;
+        }
+        let pq_sig = if job.channel == "webhook" {
+            pool.write(|db| {
+                Ok(db
+                    .active_audit_keypair()
+                    .ok()
+                    .and_then(|kp| sign_detached_in(SigDomain::Webhook, &kp, job.payload_json.as_bytes()).ok()))
+            })
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+
+        match send_live_channel(client, &cfg, &job, webhook_secret, pq_sig.as_deref()).await {
             Ok(ext_id) => {
-                let _ = pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""));
+                pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""))
+                    .map_err(|e| e.to_string())?;
                 rep.sent += 1;
             }
             Err(err_msg) => {
                 let st = pool
                     .write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs))
-                    .unwrap_or_else(|_| "retrying".to_owned());
+                    .map_err(|e| e.to_string())?;
                 if st == "dead_letter" {
                     rep.dead_lettered += 1;
                     rep.dead_letters.push((job.id, err_msg));

@@ -4,7 +4,7 @@
 # Evaluation (`Forbid` Overrides `Permit`, Default Deny), and `WebAuthn` Passkey
 # Monotonic Sign-Count Anti-Replay.
 
-All 14 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
+All 15 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
 
 namespace Statera.BankingAndSecurity
@@ -33,6 +33,7 @@ inductive Role where
   | manager
   | waiterPos
   | taxAdvisor
+  | betriebspruefer
   | aiAgent
   deriving DecidableEq, Repr
 
@@ -85,6 +86,7 @@ def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : Polic
     (requiresPasskey act && !passkeyVerified) ||
     (role == .waiterPos && (act == .editCrm || act == .exportPii || act == .changeLockDate || act == .approveSepaBatch || act == .rotateKeys || act == .mutateLedger)) ||
     (role == .taxAdvisor && act != .readLedger) ||
+    (role == .betriebspruefer && act != .readLedger) ||
     (role == .aiAgent && (act == .editCrm || act == .rotateKeys || act == .changeLockDate || act == .approveSepaBatch))
   let hasPermit :=
     match role, act with
@@ -96,6 +98,8 @@ def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : Polic
     | .waiterPos, _ => false
     | .taxAdvisor, .readLedger => true
     | .taxAdvisor, _ => false
+    | .betriebspruefer, .readLedger => true
+    | .betriebspruefer, _ => false
     | .aiAgent, .readLedger => true
     | .aiAgent, .bookTable => true
     | .aiAgent, _ => false
@@ -177,6 +181,10 @@ theorem policy_tax_advisor_read_only (act : Action) (pv : Bool) (hNe : act ≠ .
     evalRolePolicy .taxAdvisor act pv = .deny := by
   cases act <;> cases pv <;> first | contradiction | rfl
 
+theorem policy_betriebspruefer_read_only (act : Action) (pv : Bool) (hNe : act ≠ .readLedger) :
+    evalRolePolicy .betriebspruefer act pv = .deny := by
+  cases act <;> cases pv <;> first | contradiction | rfl
+
 theorem policy_passkey_required_for_admin_ops (role : Role) (act : Action)
     (hReq : requiresPasskey act = true) :
     evalRolePolicy role act false = .deny := by
@@ -204,6 +212,7 @@ theorem passkey_replay_always_rejected (stored next : Nat) (hLe : next ≤ store
 #print axioms policy_waiter_cannot_edit_crm
 #print axioms policy_ai_agent_cannot_edit_crm
 #print axioms policy_tax_advisor_read_only
+#print axioms policy_betriebspruefer_read_only
 #print axioms policy_passkey_required_for_admin_ops
 #print axioms passkey_sign_count_strictly_monotonic
 #print axioms passkey_replay_always_rejected

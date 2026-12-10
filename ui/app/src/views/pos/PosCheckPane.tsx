@@ -56,6 +56,7 @@ export function PosCheckPane({
   const [transferToId, setTransferToId] = useState<number>(0);
   const [voidIdx, setVoidIdx] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('101');
+  const [paying, setPaying] = useState(false);
 
   const changeQty = (idx: number, delta: number) => {
     if (!activeTable) return;
@@ -182,7 +183,8 @@ export function PosCheckPane({
   const grandTotal = subtotal + tipMinor;
 
   const checkout = async (method: 'card' | 'cash') => {
-    if (!activeTable) return;
+    if (!activeTable || paying) return;
+    setPaying(true);
     try {
       const endpoint = isPartialSplit
         ? `/api/v2/pos/tables/${activeTable.id}/checkout-items`
@@ -214,6 +216,8 @@ export function PosCheckPane({
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
+    } finally {
+      setPaying(false);
     }
   };
 
@@ -469,17 +473,17 @@ export function PosCheckPane({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           <button
             className="btn btn-primary btn-lg"
-            disabled={!activeTable || subtotal === 0}
+            disabled={paying || !activeTable || subtotal === 0}
             onClick={() => void checkout('card')}
           >
-            <CreditCard size={16} /> {isPartialSplit ? 'Split Card' : 'Pay Card'}
+            <CreditCard size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Card' : 'Pay Card'}
           </button>
           <button
             className="btn btn-ok btn-lg"
-            disabled={!activeTable || subtotal === 0}
+            disabled={paying || !activeTable || subtotal === 0}
             onClick={() => void checkout('cash')}
           >
-            <Banknote size={16} /> {isPartialSplit ? 'Split Cash' : 'Pay Cash'}
+            <Banknote size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Cash' : 'Pay Cash'}
           </button>
         </div>
         {!isPartialSplit && subtotal > 0 && (

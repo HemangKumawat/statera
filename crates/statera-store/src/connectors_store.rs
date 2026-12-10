@@ -2,7 +2,6 @@
 //! Built-In **Agent Mini-Notes / Fix Queue**, and **`statera doctor`** Ground-Truth Self-Diagnosis.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -15,6 +14,7 @@ use statera_core::service_connectors::{
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::ops_pulse::OpsLivePulse;
+use crate::vault_pq::{read_connector_secret_pq, save_connector_secret_pq};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[expect(
@@ -93,49 +93,24 @@ pub fn detect_cli_on_host(bin: &str) -> bool {
     resolve_cli_path_on_host(bin).is_some()
 }
 
-/// External `0600` secrets file path (`<vault_dir>/connector_secrets.json`) — NEVER stored in SQLite.
-fn secrets_file_path(vault_dir: &Path) -> PathBuf {
-    vault_dir.join("connector_secrets.json")
-}
-
+/// Save a connector secret into the `0600` Hybrid `ML-KEM-1024 + X25519 + AES-256-GCM` sealed
+/// external vault (`<vault_dir>/connector_secrets.pqvault`) — NEVER stored in SQLite.
 pub fn save_connector_secret_0600(
     vault_dir: &Path,
     company_id: CompanyId,
     slug: &str,
     secret_value: &str,
 ) -> Result<(), StoreError> {
-    fs::create_dir_all(vault_dir).map_err(|e| StoreError::Integrity(format!("vault dir: {e}")))?;
-    let p = secrets_file_path(vault_dir);
-    let mut map: HashMap<String, String> = fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let key = format!("{company_id}:{slug}");
-    if secret_value.trim().is_empty() {
-        map.remove(&key);
-    } else {
-        map.insert(key, secret_value.trim().to_owned());
-    }
-    let body = serde_json::to_string_pretty(&map)?;
-    fs::write(&p, body).map_err(|e| StoreError::Integrity(format!("write secret vault: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    save_connector_secret_pq(vault_dir, company_id, slug, secret_value)
 }
 
+/// Read and decrypt a connector secret from the `ML-KEM-1024 + X25519` sealed external vault.
 pub fn read_connector_secret_0600(
     vault_dir: &Path,
     company_id: CompanyId,
     slug: &str,
 ) -> Option<String> {
-    let p = secrets_file_path(vault_dir);
-    let map: HashMap<String, String> = fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())?;
-    map.get(&format!("{company_id}:{slug}")).cloned()
+    read_connector_secret_pq(vault_dir, company_id, slug)
 }
 
 struct InstalledSvcDbRow {

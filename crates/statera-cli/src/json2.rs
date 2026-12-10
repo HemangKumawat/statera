@@ -8,6 +8,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
+use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
 use statera_core::pons_inspect::{Json2AuthDecision, check_json2_auth};
 use statera_store::db::StoreError;
 
@@ -100,7 +101,36 @@ pub async fn json2_dispatch(
         Json2AuthDecision::Allow => {}
     }
 
-    let (email, role, company_id) = auth_info.unwrap_or_else(|| (String::new(), String::new(), 1));
+    let Some((email, role, company_id)) = auth_info else {
+        return json2_error(
+            StatusCode::UNAUTHORIZED,
+            "werkzeug.exceptions.Unauthorized",
+            "Invalid apikey",
+        );
+    };
+    if !token_readonly {
+        let Some(parsed_role) = Role::parse(&role) else {
+            return json2_error(
+                StatusCode::FORBIDDEN,
+                "statera.auth.UnknownRole",
+                "API token carries an unrecognised role",
+            );
+        };
+        let req_action = match (model.as_str(), method.as_str()) {
+            (_, "search" | "search_read" | "read" | "read_group" | "context_get") => {
+                Action::ReadLedger
+            }
+            ("res.partner" | "crm.lead", _) => Action::EditCrm,
+            _ => Action::MutateLedger,
+        };
+        if eval_role_policy(parsed_role, req_action, false) != PolicyDecision::Allow {
+            return json2_error(
+                StatusCode::FORBIDDEN,
+                "statera.auth.CedarDenied",
+                "API token role is not permitted for this /json/2/ operation",
+            );
+        }
+    }
 
     match (model.as_str(), method.as_str()) {
         ("res.users", "context_get") => (

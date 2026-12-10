@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   CalendarDays,
@@ -20,82 +20,62 @@ import {
 } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
 import {
+  TAB_ID,
   UnauthorizedError,
   fetchBootstrap,
   fetchMe,
   logoutSession,
+  setUnauthorizedHandler,
   subscribeLiveStream,
   switchActiveCompany,
 } from './api';
-import { type LocaleCode, isLocaleCode, localeDir, t } from './i18n';
+import { type LocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { InkOverlay } from './components/InkOverlay';
 import { LoginGate } from './components/LoginGate';
 import { TopBarControls } from './components/TopBarControls';
-import { OverviewView } from './views/OverviewView';
-import { InboxView } from './views/InboxView';
-import { PipelineView } from './views/PipelineView';
-import { BanquetView } from './views/BanquetView';
-import { DocumentsView } from './views/DocumentsView';
-import { AccountingView } from './views/AccountingView';
-import { PosView } from './views/PosView';
-import { InventoryView } from './views/InventoryView';
-import { ProjectsView } from './views/ProjectsView';
-import { ContactsView } from './views/ContactsView';
-import { SignView } from './views/SignView';
-import { MarketingView } from './views/MarketingView';
-import { TeamView } from './views/TeamView';
-import { TrustView } from './views/TrustView';
-import { PublicSignView } from './views/PublicSignView';
-import { PublicEnquiryView } from './views/PublicEnquiryView';
-import { PublicBookView } from './views/PublicBookView';
+import { ViewErrorBoundary } from './components/ViewErrorBoundary';
+import {
+  AccountingView,
+  BanquetView,
+  ContactsView,
+  DocumentsView,
+  InboxView,
+  InventoryView,
+  MarketingView,
+  OverviewView,
+  PipelineView,
+  PosView,
+  ProjectsView,
+  PublicBookView,
+  PublicEnquiryView,
+  PublicSignView,
+  ROUTE_TITLES,
+  SignView,
+  TeamView,
+  TrustView,
+  initialParams,
+} from './routes';
 
-const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
-  overview: { title: 'Overview', subtitle: 'Executive command center · ERP + Growth CRM unified' },
-  inbox: { title: 'Inbox & Conversations', subtitle: '3-pane WhatsApp, Email, SMS, FB/IG & Reviews' },
-  pipeline: { title: 'CRM Pipeline', subtitle: '6-stage drag-and-drop Kanban · inline deal edit · chatter' },
-  banquet: { title: 'Banquet & Calendar', subtitle: 'Room Gantt · BEO PDF · Europe/Berlin .ics · cross-entity guard' },
-  documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD 9-folder archive · Steuerberater export' },
-  accounting: { title: 'Accounting & Banking', subtitle: 'Multi-line invoices · Vendor Bills · Credit Notes · Assets · Bank' },
-  pos: { title: 'Restaurant POS & KDS', subtitle: 'Floor plan · Kitchen Display · split-bill · BSI TSE & Loyalty' },
-  inventory: { title: 'Inventory & Purchases', subtitle: 'Warehouse SKUs · Lean-proved FIFO valuation · Supplier POs' },
-  projects: { title: 'Projects & Checklists', subtitle: 'Event BEO checklists & staff requests Kanban' },
-  contacts: { title: 'Contacts & Smart Lists', subtitle: '360° directory · edit · merge · GHL/CSV import & loyalty' },
-  sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
-  marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
-  team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '220 Lean 4 theorems · 31 modules · Argon2id + WebAuthn · ML-DSA-65' },
-};
-
-function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute; locale: LocaleCode } {
-  const qs = new URLSearchParams(window.location.search);
-  const th = qs.get('theme');
-  const m = qs.get('mode');
-  const r = qs.get('view') as AppRoute | null;
-  const l = qs.get('lang');
-  const savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
-  const savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'pro';
-  const savedLocale = localStorage.getItem('statera_locale');
-  return {
-    theme: th === 'obsidian' || th === 'chalk' ? th : savedTheme,
-    mode: m === 'simple' || m === 'pro' ? m : savedMode,
-    route: r && r in ROUTE_TITLES ? r : 'overview',
-    locale: isLocaleCode(l) ? l : isLocaleCode(savedLocale) ? savedLocale : 'en',
-  };
-}
+const ViewSkeleton = () => (
+  <div className="kpi-grid">
+    <div className="skeleton col-6" style={{ height: 180 }} /><div className="skeleton col-6" style={{ height: 180 }} />
+    <div className="skeleton col-12" style={{ height: 340 }} />
+  </div>
+);
 
 export function App() {
   const pathname = window.location.pathname;
   if (pathname.startsWith('/sign/')) {
     const token = pathname.slice('/sign/'.length).replace(/\/+$/, '');
-    return <PublicSignView token={token} />;
+    return <Suspense fallback={<ViewSkeleton />}><PublicSignView token={token} /></Suspense>;
   }
   if (pathname.startsWith('/forms/')) {
     const slug = pathname.slice('/forms/'.length).replace(/\/+$/, '') || 'banquet-enquiry';
-    return <PublicEnquiryView slug={slug} />;
+    return <Suspense fallback={<ViewSkeleton />}><PublicEnquiryView slug={slug} /></Suspense>;
   }
   if (pathname === '/book' || pathname === '/book/') {
-    return <PublicBookView />;
+    return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
   }
   return <WorkspaceApp />;
 }
@@ -151,22 +131,41 @@ function WorkspaceApp() {
     }, 4500);
   }, []);
 
+  const inFlightRefresh = useRef<Promise<void> | null>(null);
+
   const refresh = useCallback(async () => {
-    try {
-      const payload = await fetchBootstrap();
-      setData(payload);
-      if (payload.session) setSession(payload.session);
-      if (payload.fiscal_mode) setFiscalMode(payload.fiscal_mode);
-      document.title = `${payload.company.name} — Statera`;
-      setError('');
-    } catch (err) {
-      if (err instanceof UnauthorizedError) {
-        setSession(null);
-        setData(null);
-      } else {
-        setError(String(err));
-      }
+    if (inFlightRefresh.current) {
+      return inFlightRefresh.current;
     }
+    const job = (async () => {
+      try {
+        const payload = await fetchBootstrap();
+        setData(payload);
+        if (payload.session) setSession(payload.session);
+        if (payload.fiscal_mode) setFiscalMode(payload.fiscal_mode);
+        document.title = `${payload.company.name} — Statera`;
+        setError('');
+      } catch (err) {
+        if (err instanceof UnauthorizedError) {
+          setSession(null);
+          setData(null);
+        } else {
+          setError(String(err));
+        }
+      } finally {
+        inFlightRefresh.current = null;
+      }
+    })();
+    inFlightRefresh.current = job;
+    return job;
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setSession(null);
+      setData(null);
+    });
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   useEffect(() => {
@@ -188,18 +187,25 @@ function WorkspaceApp() {
     };
   }, []);
 
+  const signedIn = session !== null;
+  const activeCompanyId = session?.active_company_id ?? 0;
+
   useEffect(() => {
-    if (session) void refresh();
-  }, [session?.active_company_id, session?.user_email, refresh]);
+    if (signedIn) void refresh();
+  }, [signedIn, activeCompanyId, session?.user_email, refresh]);
 
   // Live Cross-Tab & Multi-Device Sync via SSE (`/api/v3/stream`) + BroadcastChannel (`D16`)
+  // Depends on `signedIn` + `activeCompanyId` (never the mutable `session` ref) so refreshes never tear down SSE.
   useEffect(() => {
-    if (!session) return;
+    if (!signedIn) return;
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel('statera-live');
-        bc.onmessage = () => void refresh();
+        bc.onmessage = (ev: MessageEvent<{ tabId?: string }>) => {
+          if (ev.data?.tabId === TAB_ID) return;
+          void refresh();
+        };
       }
     } catch {
       bc = null;
@@ -211,7 +217,7 @@ function WorkspaceApp() {
       unsubscribeSse();
       bc?.close();
     };
-  }, [session, refresh]);
+  }, [signedIn, activeCompanyId, refresh]);
 
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
@@ -406,7 +412,7 @@ function WorkspaceApp() {
           </div>
           <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
             <ShieldCheck size={15} />
-            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 220 })}</span>
+            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 233 })}</span>
           </button>
         </div>
       </aside>
@@ -434,7 +440,7 @@ function WorkspaceApp() {
           />
         </header>
 
-        <main className="workspace" data-ink-fold={`workspace:${route}:${selectedVenue}`}>
+        <main key={session.active_company_id} className="workspace" data-ink-fold={`workspace:${route}:${selectedVenue}`}>
           {error && (
             <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>
               <strong>Connection error:</strong> {error}
@@ -442,37 +448,34 @@ function WorkspaceApp() {
           )}
 
           {!data ? (
-            <div className="kpi-grid">
-              <div className="skeleton col-6" style={{ height: 180 }} />
-              <div className="skeleton col-3" style={{ height: 180 }} />
-              <div className="skeleton col-3" style={{ height: 180 }} />
-              <div className="skeleton col-12" style={{ height: 340 }} />
-            </div>
+            <ViewSkeleton />
           ) : (
-            <>
-              {route === 'overview' && <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />}
-              {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
-              {route === 'pipeline' && (
-                <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
-              )}
-              {route === 'banquet' && (
-                <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'documents' && (
-                <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
-              {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-              {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
-              {route === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-              {route === 'contacts' && (
-                <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
-              )}
-              {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
-              {route === 'marketing' && <MarketingView data={data} onRefresh={refresh} onNotify={notify} />}
-              {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-              {route === 'trust' && <TrustView data={data} activeRole={session.role} onRefresh={refresh} onNotify={notify} />}
-            </>
+            <ViewErrorBoundary resetKey={`${session.active_company_id}:${route}`}>
+              <Suspense fallback={<ViewSkeleton />}>
+                {route === 'overview' && <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />}
+                {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {route === 'pipeline' && (
+                  <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
+                )}
+                {route === 'banquet' && (
+                  <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
+                )}
+                {route === 'documents' && (
+                  <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
+                )}
+                {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
+                {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
+                {route === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {route === 'contacts' && (
+                  <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
+                )}
+                {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
+                {route === 'marketing' && <MarketingView data={data} onRefresh={refresh} onNotify={notify} />}
+                {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {route === 'trust' && <TrustView data={data} activeRole={session.role} onRefresh={refresh} onNotify={notify} />}
+              </Suspense>
+            </ViewErrorBoundary>
           )}
         </main>
       </div>

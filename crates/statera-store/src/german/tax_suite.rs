@@ -10,12 +10,13 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::german_tax::{
-    TaxDeadlineItem, compute_gewst_minor, compute_kst_and_solz_minor, estimate_est_single_minor,
-    generate_de_tax_deadlines, is_kleinunternehmer_2025,
+    TaxDeadlineItem, compute_gewst_minor, compute_kst_and_solz_minor,
+    estimate_est_single_minor, generate_de_tax_deadlines, is_corporation_legal_form,
+    is_kleinunternehmer_2025, ustva_zahllast,
 };
-use statera_pqc::sha3_256_hex;
+use statera_core::ledger::MoveState;
 
-use crate::db::{StateraDb, StoreError, to_i64, to_u64};
+use crate::db::{StateraDb, StoreError, to_i64};
 pub use crate::german::tax_exports::{
     render_elster_euer_xml, render_hgb_ebilanz_xbrl, render_susa_csv,
 };
@@ -125,9 +126,12 @@ impl StateraDb {
         let moves = self.list_journal_moves(company_id)?;
         let filings = self.list_tax_filings(company_id)?;
 
-        // Map account_id -> source move IDs for exact provenance drill-down
+        // Map account_id -> posted source move IDs for exact provenance drill-down (drafts excluded)
         let mut acct_moves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for m in &moves {
+            if m.state != MoveState::Posted {
+                continue;
+            }
             for l in &m.lines {
                 let entry = acct_moves.entry(l.account_id).or_default();
                 if !entry.contains(&m.id) {
@@ -169,19 +173,38 @@ impl StateraDb {
         }
         susa_rows.sort_by_key(|r| r.account_code);
 
-        // Credit-normal revenue accounts (SKR03 8xxx / SKR04 4xxx)
-        let rev_19 = -by_code.get(&8400).copied().unwrap_or(0) - by_code.get(&4400).copied().unwrap_or(0);
-        let rev_7 = -by_code.get(&8300).copied().unwrap_or(0) - by_code.get(&4300).copied().unwrap_or(0);
-        let rev_0 = -by_code.get(&8100).copied().unwrap_or(0) - by_code.get(&8120).copied().unwrap_or(0);
+        let is_skr04 = comp.preset.to_ascii_lowercase().contains("skr04")
+            || by_code.contains_key(&3806)
+            || by_code.contains_key(&3801)
+            || by_code.contains_key(&1406)
+            || by_code.contains_key(&1401)
+            || (by_code.contains_key(&4400) && !by_code.contains_key(&8400));
+
+        // Disjoint SKR03 vs SKR04 classification — never mixes SKR04 4400 revenue into SKR03 4xxx expenses!
+        let (rev_19_code, rev_7_code, out_vat_19_code, out_vat_7_code, in_vst_19_code, in_vst_7_code) =
+            if is_skr04 {
+                (4400_u64, 4300_u64, 3806_u64, 3801_u64, 1406_u64, 1401_u64)
+            } else {
+                (8400_u64, 8300_u64, 1776_u64, 1771_u64, 1576_u64, 1571_u64)
+            };
+
+        let rev_19 = -by_code.get(&rev_19_code).copied().unwrap_or(0);
+        let rev_7 = -by_code.get(&rev_7_code).copied().unwrap_or(0);
+        let rev_0 = if is_skr04 {
+            -by_code.get(&4100).copied().unwrap_or(0) - by_code.get(&4120).copied().unwrap_or(0)
+        } else {
+            -by_code.get(&8100).copied().unwrap_or(0)
+                - by_code.get(&8120).copied().unwrap_or(0)
+                - by_code.get(&8125).copied().unwrap_or(0)
+        };
         let total_rev = rev_19 + rev_7 + rev_0;
 
-        // VAT accounts (credit-normal output USt 1776/1771; debit-normal input Vorsteuer 1576/1571)
-        let out_vat_19 = -by_code.get(&1776).copied().unwrap_or(0);
-        let out_vat_7 = -by_code.get(&1771).copied().unwrap_or(0);
-        let in_vorsteuer_19 = by_code.get(&1576).copied().unwrap_or(0);
-        let in_vorsteuer_7 = by_code.get(&1571).copied().unwrap_or(0);
+        let out_vat_19 = -by_code.get(&out_vat_19_code).copied().unwrap_or(0);
+        let out_vat_7 = -by_code.get(&out_vat_7_code).copied().unwrap_or(0);
+        let in_vorsteuer_19 = by_code.get(&in_vst_19_code).copied().unwrap_or(0);
+        let in_vorsteuer_7 = by_code.get(&in_vst_7_code).copied().unwrap_or(0);
         let total_vst = in_vorsteuer_19 + in_vorsteuer_7;
-        let ustva_zahllast = (out_vat_19 + out_vat_7) - total_vst;
+        let ustva_zahllast_val = ustva_zahllast(out_vat_19, out_vat_7, 0, total_vst, 0);
 
         let mut goods = 0_i64;
         let mut personnel = 0_i64;
@@ -193,16 +216,30 @@ impl StateraDb {
         let mut liabilities = 0_i64;
 
         for (&code, &bal) in &by_code {
-            match code {
-                100..=799 => fixed_assets += bal,
-                800..=999 => equity -= bal,
-                1000..=1299 => cash_bank += bal,
-                1300..=1599 | 3960..=3980 => inv_rec += bal,
-                1600..=1799 => liabilities -= bal,
-                3000..=3959 => goods += bal,
-                4100..=4199 => personnel += bal,
-                4200..=4999 => rent_ops += bal,
-                _ => {}
+            if is_skr04 {
+                match code {
+                    1..=999 => fixed_assets += bal,
+                    1000..=1599 => inv_rec += bal,
+                    1600..=1999 => cash_bank += bal,
+                    2000..=2999 => equity -= bal,
+                    3000..=3999 => liabilities -= bal,
+                    5000..=5999 => goods += bal,
+                    6000..=6199 => personnel += bal,
+                    6200..=7999 => rent_ops += bal,
+                    _ => {}
+                }
+            } else {
+                match code {
+                    1..=599 => fixed_assets += bal,
+                    600..=799 | 950..=999 | 1600..=1799 => liabilities -= bal,
+                    800..=949 => equity -= bal,
+                    1000..=1299 => cash_bank += bal,
+                    1300..=1599 | 1800..=1999 | 3960..=3989 => inv_rec += bal,
+                    3000..=3959 => goods += bal,
+                    4000..=4099 | 4200..=4999 => rent_ops += bal,
+                    4100..=4199 => personnel += bal,
+                    _ => {}
+                }
             }
         }
         let rohertrag = total_rev - goods;
@@ -247,42 +284,52 @@ impl StateraDb {
             equity_and_profit_minor: equity_and_profit,
             liabilities_and_vat_minor: liabilities,
             total_passiva_minor: total_passiva,
-            balanced: (total_aktiva - total_passiva).abs() <= 100,
+            balanced: total_aktiva == total_passiva,
         };
 
+        let mut vst_moves = acct_moves.get(&in_vst_19_code).cloned().unwrap_or_default();
+        if let Some(m7) = acct_moves.get(&in_vst_7_code) {
+            for id in m7 {
+                if !vst_moves.contains(id) {
+                    vst_moves.push(*id);
+                }
+            }
+        }
+        let chart_lbl = if is_skr04 { "SKR04" } else { "SKR03" };
         let ustva_kennzahlen = vec![
             UstvaKennzahlRow {
                 kz: "81".to_owned(),
-                label: "Steuerpflichtige Umsätze 19% (SKR03 8400)".to_owned(),
+                label: format!("Steuerpflichtige Umsätze 19% ({chart_lbl} {rev_19_code})"),
                 base_minor: rev_19,
                 tax_minor: out_vat_19,
-                source_move_ids: acct_moves.get(&8400).cloned().unwrap_or_default(),
+                source_move_ids: acct_moves.get(&rev_19_code).cloned().unwrap_or_default(),
             },
             UstvaKennzahlRow {
                 kz: "86".to_owned(),
-                label: "Steuerpflichtige Umsätze 7% (SKR03 8300)".to_owned(),
+                label: format!("Steuerpflichtige Umsätze 7% ({chart_lbl} {rev_7_code})"),
                 base_minor: rev_7,
                 tax_minor: out_vat_7,
-                source_move_ids: acct_moves.get(&8300).cloned().unwrap_or_default(),
+                source_move_ids: acct_moves.get(&rev_7_code).cloned().unwrap_or_default(),
             },
             UstvaKennzahlRow {
                 kz: "66".to_owned(),
-                label: "Abziehbare Vorsteuer aus Rechnungen (SKR03 1576/1571)".to_owned(),
+                label: format!(
+                    "Abziehbare Vorsteuer aus Rechnungen ({chart_lbl} {in_vst_19_code}/{in_vst_7_code})"
+                ),
                 base_minor: 0,
                 tax_minor: -total_vst,
-                source_move_ids: acct_moves.get(&1576).cloned().unwrap_or_default(),
+                source_move_ids: vst_moves,
             },
             UstvaKennzahlRow {
                 kz: "83".to_owned(),
                 label: "Verbleibende USt-Vorauszahlung (+) / Erstattung (-)".to_owned(),
                 base_minor: total_rev,
-                tax_minor: ustva_zahllast,
+                tax_minor: ustva_zahllast_val,
                 source_move_ids: Vec::new(),
             },
         ];
 
-        let lf_lower = comp.legal_form.to_ascii_lowercase();
-        let is_corp = lf_lower.contains("gmbh") || lf_lower.contains("ug") || lf_lower.contains("ag");
+        let is_corp = is_corporation_legal_form(&comp.legal_form);
         let gewst = compute_gewst_minor(ebit, is_corp, hebesatz_pct);
         let (kst, solz) = if is_corp {
             compute_kst_and_solz_minor(ebit)
@@ -295,7 +342,7 @@ impl StateraDb {
         } else {
             to_i64(gewst + est_single).unwrap_or(0)
         };
-        let total_reserve = ustva_zahllast.max(0) + income_or_corp_tax;
+        let total_reserve = ustva_zahllast_val.max(0) + income_or_corp_tax;
         let safe_to_spend = cash_bank - total_reserve;
         let gross_u = u64::try_from((total_rev + out_vat_19 + out_vat_7).max(0)).unwrap_or(0);
         let now = Utc::now();
@@ -307,7 +354,7 @@ impl StateraDb {
             hebesatz_pct,
             dauerfrist,
             liquid_cash_minor: cash_bank,
-            ustva_zahllast_minor: ustva_zahllast,
+            ustva_zahllast_minor: ustva_zahllast_val,
             gewst_est_minor: gewst,
             kst_est_minor: kst,
             solz_est_minor: solz,
@@ -327,135 +374,5 @@ impl StateraDb {
             ),
             filings,
         })
-    }
-
-    /// Stage a tax filing (Step 1 of Lean-proved 2-step ELSTER gate) and seal SHA3-256 into `ML-DSA-65`.
-    pub fn stage_tax_filing(
-        &mut self,
-        company_id: CompanyId,
-        filing_kind: &str,
-        period_label: &str,
-        tax_due_minor: i64,
-        xml_payload: &str,
-        prepared_by: &str,
-    ) -> Result<TaxFilingRow, StoreError> {
-        let sha3 = sha3_256_hex(xml_payload.as_bytes());
-        let now = Utc::now().to_rfc3339();
-        let signer = self.audit_signer()?;
-        let tx = self.conn_mut().transaction()?;
-        tx.execute(
-            "INSERT INTO tax_filings
-             (company_id, filing_kind, period_label, status, tax_due_minor, xml_payload, xml_sha3_hex,
-              transfer_ticket, eric_mode, prepared_by, created_at, submitted_at)
-             VALUES (?1, ?2, ?3, 'awaiting_confirm', ?4, ?5, ?6, '', 'mein_elster_xml', ?7, ?8, '')",
-            params![
-                to_i64(company_id)?,
-                filing_kind.trim(),
-                period_label.trim(),
-                tax_due_minor,
-                xml_payload,
-                sha3,
-                prepared_by.trim(),
-                now
-            ],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        let audit_msg = format!("filing={id}|kind={filing_kind}|period={period_label}|sha3={sha3}");
-        signer.append_tx(&tx, "tax.filing_staged", audit_msg.as_bytes())?;
-        tx.commit()?;
-        Ok(TaxFilingRow {
-            id,
-            company_id,
-            filing_kind: filing_kind.trim().to_owned(),
-            period_label: period_label.trim().to_owned(),
-            status: "awaiting_confirm".to_owned(),
-            tax_due_minor,
-            xml_sha3_hex: sha3,
-            transfer_ticket: String::new(),
-            eric_mode: "mein_elster_xml".to_owned(),
-            prepared_by: prepared_by.trim().to_owned(),
-            created_at: now,
-            submitted_at: String::new(),
-        })
-    }
-
-    /// Finalize Step 2 (Explicit Owner Confirm) and record `TransferTicket` in the `ML-DSA-65` audit chain.
-    pub fn mark_tax_filing_submitted(
-        &mut self,
-        company_id: CompanyId,
-        filing_id: u64,
-        eric_mode: &str,
-        transfer_ticket: &str,
-    ) -> Result<TaxFilingRow, StoreError> {
-        let now = Utc::now().to_rfc3339();
-        let signer = self.audit_signer()?;
-        let tx = self.conn_mut().transaction()?;
-        let changed = tx.execute(
-            "UPDATE tax_filings SET status = 'submitted', eric_mode = ?1, transfer_ticket = ?2, submitted_at = ?3
-             WHERE company_id = ?4 AND id = ?5",
-            params![eric_mode, transfer_ticket, now, to_i64(company_id)?, to_i64(filing_id)?],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound(format!("tax filing #{filing_id}")));
-        }
-        let audit_msg = format!("filing={filing_id}|mode={eric_mode}|ticket={transfer_ticket}");
-        signer.append_tx(&tx, "tax.filing_submitted", audit_msg.as_bytes())?;
-        tx.commit()?;
-        self.list_tax_filings(company_id)?
-            .into_iter()
-            .find(|f| f.id == filing_id)
-            .ok_or_else(|| StoreError::NotFound(format!("tax filing #{filing_id}")))
-    }
-
-    pub fn get_tax_filing_xml(&self, company_id: CompanyId, filing_id: u64) -> Result<(String, String), StoreError> {
-        self.conn_ref()
-            .query_row(
-                "SELECT filing_kind, xml_payload FROM tax_filings WHERE company_id = ?1 AND id = ?2",
-                params![to_i64(company_id)?, to_i64(filing_id)?],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .map_err(|_| StoreError::NotFound(format!("tax filing #{filing_id}")))
-    }
-
-    pub fn list_tax_filings(&self, company_id: CompanyId) -> Result<Vec<TaxFilingRow>, StoreError> {
-        let mut stmt = self.conn_ref().prepare(
-            "SELECT id, filing_kind, period_label, status, tax_due_minor, xml_sha3_hex,
-                    transfer_ticket, eric_mode, prepared_by, created_at, submitted_at
-             FROM tax_filings WHERE company_id = ?1 ORDER BY id DESC LIMIT 50",
-        )?;
-        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, String>(10)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for item in rows {
-            let (id, fk, pl, st, due, sha, tk, em, pb, ca, sa) = item?;
-            out.push(TaxFilingRow {
-                id: to_u64(id)?,
-                company_id,
-                filing_kind: fk,
-                period_label: pl,
-                status: st,
-                tax_due_minor: due,
-                xml_sha3_hex: sha,
-                transfer_ticket: tk,
-                eric_mode: em,
-                prepared_by: pb,
-                created_at: ca,
-                submitted_at: sa,
-            });
-        }
-        Ok(out)
     }
 }

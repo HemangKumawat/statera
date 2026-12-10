@@ -306,18 +306,47 @@ impl StateraDb {
     pub fn evaluate_outbox_job_guard(&self, job: &OutboxJobRow) -> Result<OutboxDecision, StoreError> {
         let answered = self.is_thread_answered(job.company_id, job.contact_id, &job.created_at)?;
         let dnd = match job.contact_id {
-            Some(cid) => self
-                .conn_ref()
-                .query_row(
-                    "SELECT global_dnd FROM crm_contacts WHERE id = ?1",
-                    params![to_i64(cid)?],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?
-                .is_some_and(|v| v != 0),
+            Some(cid) => {
+                let row = self
+                    .conn_ref()
+                    .query_row(
+                        "SELECT global_dnd FROM crm_contacts WHERE id = ?1",
+                        params![to_i64(cid)?],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                // Fail-closed: if contact was DSGVO-erased (missing), block outbound delivery.
+                row != Some(0)
+            }
             None => false,
         };
         Ok(decide_outbox_dispatch(answered, dnd, job.attempts, job.max_attempts))
+    }
+
+    /// Atomically claim a due job (`pending`/`retrying` -> `sending`, or reclaim stale `sending` > 5m)
+    /// so concurrent dispatchers cannot duplicate-send while crashes never strand jobs.
+    pub fn claim_outbox_job(&mut self, job_id: u64) -> Result<bool, StoreError> {
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let stale_before = (now - Duration::seconds(300)).to_rfc3339();
+        let n = self.conn_ref().execute(
+            "UPDATE outbox_jobs SET status = 'sending', next_attempt_at = ?1
+             WHERE id = ?2
+               AND (status IN ('pending', 'retrying') OR (status = 'sending' AND next_attempt_at <= ?3))",
+            params![now_s, to_i64(job_id)?, stale_before],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Push a skipped/deferred job forward by `secs` to prevent head-of-line queue stalls.
+    pub fn defer_outbox_job(&mut self, job_id: u64, secs: i64) -> Result<(), StoreError> {
+        let next_at = (Utc::now() + Duration::seconds(secs.max(10))).to_rfc3339();
+        self.conn_ref().execute(
+            "UPDATE outbox_jobs SET next_attempt_at = ?1
+             WHERE id = ?2 AND status IN ('pending', 'retrying')",
+            params![next_at, to_i64(job_id)?],
+        )?;
+        Ok(())
     }
 
     /// Cancel all pending/retrying follow-up outbox jobs & active DAG enrollments when an inbound reply arrives.

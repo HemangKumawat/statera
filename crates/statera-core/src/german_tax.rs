@@ -42,21 +42,47 @@ const REVERSE_CHARGE_HINTS: &[&str] = &[
     "meta platforms ireland",
     "facebook ireland",
     "google ireland",
-    "google cloud",
+    "google cloud emea",
     "openai",
     "anthropic",
-    "github",
+    "github inc",
     "cloudflare",
     "stripe payments europe",
-    "amazon web services",
-    "aws emea",
     "digitalocean",
-    "vercel",
-    "figma",
-    "notion",
-    "slack",
+    "vercel inc",
+    "figma inc",
+    "notion labs",
+    "slack technologies",
     "microsoft ireland",
 ];
+
+/// Mirrors `Statera.GermanTaxFiling.ustvaZahllast` 1-to-1.
+pub const fn ustva_zahllast(vat19: i64, vat7: i64, rc_out: i64, vorsteuer: i64, rc_in: i64) -> i64 {
+    (vat19 + vat7 + rc_out) - (vorsteuer + rc_in)
+}
+
+/// Mirrors `Statera.GermanTaxFiling.elsterCanTransmit` 1-to-1.
+pub const fn elster_can_transmit(validated: bool, explicit_confirm: bool, ledger_balanced: bool) -> bool {
+    validated && explicit_confirm && ledger_balanced
+}
+
+/// Accurate German legal-form corporation check (`Kapitalgesellschaft`: `GmbH`, `UG`, `AG`, `SE`, `KGaA`).
+/// Explicitly excludes partnerships (`GmbH & Co. KG`, `OHG`, `KG`, `GbR`) and non-corporate strings
+/// like `"Werbeagentur"` or `"Eingetragener Kaufmann"` that falsely matched substring `"ag"`.
+pub fn is_corporation_legal_form(legal_form: &str) -> bool {
+    let lower = legal_form.trim().to_ascii_lowercase();
+    if lower.contains("co. kg") || lower.contains("co.kg") || lower.contains("co kg") {
+        return false;
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| {
+            matches!(
+                tok,
+                "gmbh" | "ggmbh" | "ug" | "ag" | "se" | "kgaa" | "eg" | "ltd" | "sarl" | "sas" | "bv"
+            )
+        })
+}
 
 /// Detect likely `§ 13b UStG` EU/non-EU B2B reverse-charge `SaaS` / ad vendors.
 pub fn is_likely_reverse_charge_vendor(vendor_or_note: &str) -> bool {
@@ -155,10 +181,10 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 reverse_charge_13b: true,
                 compliant: true,
                 explanation: format!(
-                    "Reverse Charge (§ 13b UStG): declare 19% output VAT ({},{} € in KZ 47) AND claim equal 19% Vorsteuer (KZ 67) -> €0.00 net VAT cash impact.{}",
+                    "Reverse Charge (§ 13b UStG): declare 19% output VAT ({},{:02} € in KZ 47/85) AND claim equal 19% Vorsteuer (KZ 67) -> €0.00 net VAT cash impact.{}",
                     rc_vat / 100,
                     rc_vat % 100,
-                    if matched { " Vendor matched known EU/non-EU SaaS/Ads list." } else { "" }
+                    if matched { " Hint: vendor matches foreign SaaS/Ads list — confirm supplier VAT ID & country on invoice." } else { "" }
                 ),
             }
         }
@@ -206,7 +232,11 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 statutory_ref: if rc { "§ 13b UStG (Auto-Detected)".to_owned() } else { "§ 4 Abs. 4 EStG".to_owned() },
                 deductible_net_minor: inp.net_minor,
                 non_deductible_net_minor: 0,
-                deductible_vorsteuer_minor: if rc { inp.net_minor.saturating_mul(1900) / 10_000 } else { vat_minor },
+                deductible_vorsteuer_minor: if rc {
+                    inp.net_minor.saturating_mul(1900).saturating_add(5_000) / 10_000
+                } else {
+                    vat_minor
+                },
                 skr03_debit_account: if rc { 3123 } else { 4980 },
                 skr03_nondeductible_account: None,
                 reverse_charge_13b: rc,
@@ -246,29 +276,29 @@ pub fn compute_kst_and_solz_minor(profit_minor: i64) -> (u64, u64) {
     (kst, solz)
 }
 
-/// Progressive German income tax estimate (`§ 32a EStG` 2025/2026 Grundtarif) for solo owners / freelancers.
+/// Progressive German income tax estimate (`§ 32a EStG` 2026 Grundtarif) for solo owners / freelancers.
 pub fn estimate_est_single_minor(profit_minor: i64) -> u64 {
     if profit_minor <= 0 {
         return 0;
     }
     let eur = u64::try_from(profit_minor).unwrap_or(0) / 100;
-    // 2025/2026 Grundfreibetrag ~ €12,096; smooth progressive brackets up to 42% (> €68,480) & 45% (> €277,825)
-    let tax_eur = if eur <= 12_096 {
+    // 2026 Grundfreibetrag €12,348; smooth progressive brackets up to 42% (> €69,878) & 45% (> €277,825)
+    let tax_eur = if eur <= 12_348 {
         0
-    } else if eur <= 17_443 {
-        let span = eur - 12_096;
+    } else if eur <= 17_799 {
+        let span = eur - 12_348;
         span * 19 / 100
-    } else if eur <= 68_480 {
-        let base = (17_443 - 12_096) * 19 / 100;
-        let span = eur - 17_443;
+    } else if eur <= 69_878 {
+        let base = (17_799 - 12_348) * 19 / 100;
+        let span = eur - 17_799;
         base + span * 32 / 100
     } else if eur <= 277_825 {
-        let base = (17_443 - 12_096) * 19 / 100 + (68_480 - 17_443) * 32 / 100;
-        base + (eur - 68_480) * 42 / 100
+        let base = (17_799 - 12_348) * 19 / 100 + (69_878 - 17_799) * 32 / 100;
+        base + (eur - 69_878) * 42 / 100
     } else {
-        let base = (17_443 - 12_096) * 19 / 100
-            + (68_480 - 17_443) * 32 / 100
-            + (277_825 - 68_480) * 42 / 100;
+        let base = (17_799 - 12_348) * 19 / 100
+            + (69_878 - 17_799) * 32 / 100
+            + (277_825 - 69_878) * 42 / 100;
         base + (eur - 277_825) * 45 / 100
     };
     tax_eur.saturating_mul(100)
@@ -289,7 +319,39 @@ pub struct TaxDeadlineItem {
     pub frequency: String,
 }
 
-/// Generate German statutory tax deadlines (`Fristenwächter`) for a given year/month.
+/// Apply `§ 108 Abs. 3 AO` weekend shift (Saturday -> Monday +2d, Sunday -> Monday +1d).
+fn shift_ao_108_weekend(year: u32, month: u32, day: u32) -> String {
+    // Sakamoto's algorithm (0 = Sunday, 6 = Saturday)
+    const T: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year.saturating_sub(1) } else { year };
+    let m_idx = usize::try_from(month.clamp(1, 12) - 1).unwrap_or(0);
+    let dow = (y + y / 4 - y / 100 + y / 400 + T[m_idx] + day) % 7;
+    let add = match dow {
+        6 => 2, // Saturday -> Monday
+        0 => 1, // Sunday -> Monday
+        _ => 0,
+    };
+    let max_day = match month {
+        2 => {
+            let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100))
+                || year.is_multiple_of(400);
+            if leap { 29 } else { 28 }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let d2 = day + add;
+    if d2 <= max_day {
+        format!("{year:04}-{month:02}-{d2:02}")
+    } else if month == 12 {
+        format!("{:04}-01-{:02}", year + 1, d2 - max_day)
+    } else {
+        format!("{year:04}-{:02}-{:02}", month + 1, d2 - max_day)
+    }
+}
+
+/// Generate German statutory tax deadlines (`Fristenwächter`) with individual quarterly dates
+/// and `§ 108 Abs. 3 AO` weekend shifts (no dropped prepayment dates in `.ics`).
 pub fn generate_de_tax_deadlines(year: u32, month: u32, dauerfrist: bool) -> Vec<TaxDeadlineItem> {
     let (next_y, next_m) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
     let (ust_y, ust_m) = if dauerfrist {
@@ -297,16 +359,16 @@ pub fn generate_de_tax_deadlines(year: u32, month: u32, dauerfrist: bool) -> Vec
     } else {
         (next_y, next_m)
     };
-    vec![
+    let mut items = vec![
         TaxDeadlineItem {
             id: format!("ustva-{year}-{month:02}"),
             filing_kind: "ustva".to_owned(),
             title: format!("UStVA {year}-{month:02} (Umsatzsteuer-Voranmeldung)"),
-            due_date: format!("{ust_y:04}-{ust_m:02}-10"),
+            due_date: shift_ao_108_weekend(ust_y, ust_m, 10),
             statutory_note: if dauerfrist {
-                "§ 18 UStG + Dauerfristverlängerung (+1 Monat, 1/11 Sondervorauszahlung)".to_owned()
+                "§ 18 UStG + Dauerfristverlängerung (+1 Monat, 1/11 Sondervorauszahlung, § 108 Abs. 3 AO)".to_owned()
             } else {
-                "§ 18 Abs. 1 UStG (10. des Folgemonats)".to_owned()
+                "§ 18 Abs. 1 UStG (10. des Folgemonats, § 108 Abs. 3 AO)".to_owned()
             },
             frequency: "monthly".to_owned(),
         },
@@ -314,43 +376,56 @@ pub fn generate_de_tax_deadlines(year: u32, month: u32, dauerfrist: bool) -> Vec
             id: format!("lsta-{year}-{month:02}"),
             filing_kind: "lsta".to_owned(),
             title: format!("Lohnsteuer-Anmeldung {year}-{month:02}"),
-            due_date: format!("{next_y:04}-{next_m:02}-10"),
-            statutory_note: "§ 41a EStG (keine Dauerfristverlängerung möglich)".to_owned(),
+            due_date: shift_ao_108_weekend(next_y, next_m, 10),
+            statutory_note: "§ 41a EStG (keine Dauerfristverlängerung möglich, § 108 Abs. 3 AO)".to_owned(),
             frequency: "monthly".to_owned(),
         },
         TaxDeadlineItem {
             id: format!("zm-{year}-{month:02}"),
             filing_kind: "zm".to_owned(),
             title: format!("Zusammenfassende Meldung (EU B2B ZM) {year}-{month:02}"),
-            due_date: format!("{next_y:04}-{next_m:02}-25"),
+            due_date: shift_ao_108_weekend(next_y, next_m, 25),
             statutory_note: "§ 18a UStG (25. des Folgemonats bei innergemeinschaftlichen Lieferungen)".to_owned(),
             frequency: "monthly".to_owned(),
         },
-        TaxDeadlineItem {
-            id: format!("gewst-vz-{year}"),
+    ];
+    for (q, m) in [(1, 2_u32), (2, 5), (3, 8), (4, 11)] {
+        items.push(TaxDeadlineItem {
+            id: format!("gewst-vz-{year}-q{q}"),
             filing_kind: "gewst".to_owned(),
-            title: format!("Gewerbesteuer-Vorauszahlung Q ({year})"),
-            due_date: format!("{year:04}-02-15 / 05-15 / 08-15 / 11-15"),
-            statutory_note: "§ 19 GewStG (quartalsweise am 15.02., 15.05., 15.08., 15.11.)".to_owned(),
+            title: format!("Gewerbesteuer-Vorauszahlung Q{q}/{year}"),
+            due_date: shift_ao_108_weekend(year, m, 15),
+            statutory_note: "§ 19 GewStG (15.02. / 15.05. / 15.08. / 15.11., § 108 Abs. 3 AO)".to_owned(),
             frequency: "quarterly".to_owned(),
-        },
-        TaxDeadlineItem {
-            id: format!("kst-est-vz-{year}"),
+        });
+    }
+    for (q, m) in [(1, 3_u32), (2, 6), (3, 9), (4, 12)] {
+        items.push(TaxDeadlineItem {
+            id: format!("kst-est-vz-{year}-q{q}"),
             filing_kind: "kst".to_owned(),
-            title: format!("KSt / ESt-Vorauszahlung Q ({year})"),
-            due_date: format!("{year:04}-03-10 / 06-10 / 09-10 / 12-10"),
-            statutory_note: "§ 31 KStG / § 37 EStG (10.03., 10.06., 10.09., 10.12.)".to_owned(),
+            title: format!("KSt / ESt-Vorauszahlung Q{q}/{year}"),
+            due_date: shift_ao_108_weekend(year, m, 10),
+            statutory_note: "§ 31 KStG / § 37 EStG (10.03. / 10.06. / 10.09. / 10.12., § 108 Abs. 3 AO)".to_owned(),
             frequency: "quarterly".to_owned(),
-        },
-        TaxDeadlineItem {
-            id: format!("annual-{year}"),
-            filing_kind: "ebilanz".to_owned(),
-            title: format!("Jahresabschluss / E-Bilanz / Anlage EÜR ({})", year.saturating_sub(1)),
-            due_date: format!("{year:04}-07-31"),
-            statutory_note: "§ 149 AO (31.07. ohne Steuerberater; mit Steuerberater Fristverlängerung)".to_owned(),
-            frequency: "annual".to_owned(),
-        },
-    ]
+        });
+    }
+    items.push(TaxDeadlineItem {
+        id: format!("annual-{year}"),
+        filing_kind: "ebilanz".to_owned(),
+        title: format!("Jahresabschluss / E-Bilanz / Anlage EÜR ({})", year.saturating_sub(1)),
+        due_date: shift_ao_108_weekend(year, 7, 31),
+        statutory_note: "§ 149 AO (31.07. ohne Steuerberater; mit Steuerberater Fristverlängerung)".to_owned(),
+        frequency: "annual".to_owned(),
+    });
+    items
+}
+
+fn escape_ics_text(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(',', "\\,")
+        .replace(';', "\\;")
+        .replace('\n', "\\n")
+        .replace('\r', "")
 }
 
 /// Render an RFC 5545 `.ics` calendar feed for German tax deadlines (`Fristenwächter`).
@@ -359,19 +434,16 @@ pub fn render_tax_deadlines_ics(company_name: &str, items: &[TaxDeadlineItem]) -
     let mut out = String::from(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Statera//DE Tax Fristenwaechter//DE\r\nCALSCALE:GREGORIAN\r\n",
     );
+    let cn = escape_ics_text(company_name);
     for it in items {
-        let day: String = it
-            .due_date
-            .split('/')
-            .next()
-            .unwrap_or(&it.due_date)
-            .trim()
-            .replace('-', "");
+        let day: String = it.due_date.trim().replace('-', "");
         if day.len() == 8 {
             let _ = write!(
                 out,
-                "BEGIN:VEVENT\r\nUID:{}@statera.local\r\nDTSTART;VALUE=DATE:{}\r\nSUMMARY:[Statera Tax] {} ({})\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\n",
-                it.id, day, it.title, company_name, it.statutory_note
+                "BEGIN:VEVENT\r\nUID:{}@statera.local\r\nDTSTAMP:{day}T080000Z\r\nDTSTART;VALUE=DATE:{day}\r\nSUMMARY:[Statera Tax] {} ({cn})\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\n",
+                it.id,
+                escape_ics_text(&it.title),
+                escape_ics_text(&it.statutory_note)
             );
         }
     }

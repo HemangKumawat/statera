@@ -14,7 +14,7 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
   const notes = data.agent_notes ?? [];
 
   const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
-  const [preferGithub, setPreferGithub] = useState(true);
+  const [preferGithub, setPreferGithub] = useState(false);
   const [selectedSvc, setSelectedSvc] = useState<ServiceConnectorStatusRow | null>(null);
   const [secretInput, setSecretInput] = useState('');
   const [modelOrUrl, setModelOrUrl] = useState('');
@@ -345,8 +345,8 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
             style={{ marginTop: 14, padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface)', display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: 8, alignItems: 'end' }}
           >
             <div>
-              <label className="field-label">API Key / Secret for {selectedSvc.manifest.name} (saved to 0600 vault)</label>
-              <input className="input mono" type="password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
+              <label className="field-label">API Key / Secret for {selectedSvc.manifest.name} (ML-KEM-1024 + X25519 encrypted vault)</label>
+              <input className="input mono" type="password" autoComplete="new-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
             </div>
             <div>
               <label className="field-label">Model or Endpoint (optional)</label>

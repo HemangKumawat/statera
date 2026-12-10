@@ -32,7 +32,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
   const unmatchedBanks = data.kpis.unmatched_bank_count;
   const openSessions = data.pos_sessions.filter((s) => s.state === 'opened' || s.state === 'open').length;
   const banksConnected = (data.bank_rails ?? []).length;
-  const ledgerOk = data.verification?.ok ?? true;
+  const ledgerOk = data.verification?.ok === true;
 
   const nodes: {
     label: string;
@@ -87,11 +87,13 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
       await postJson('/api/v3/ontology/rules', {
         rule_kind: 'bank_vendor_account',
         match_pattern: pattern,
-        target_value: 'SKR03 3400 (Wareneingang 19% VSt)',
-        niche_note: 'Promoted via 1-click Reactive Assurance Prompt (Mini-Note 06)',
-        assurance_band: 'auto',
+        target_value: 'Wareneingang / Supplier Review (confirm SKR03/SKR04 account)',
+        niche_note: 'Promoted via 1-click Reactive Assurance Prompt (Mini-Note 06 · PROMPT band)',
+        assurance_band: 'prompt',
       });
-      setRuleLearned(`Learned AUTO rule: "${pattern}" → SKR03 3400 (ML-DSA-65 sealed)`);
+      setRuleLearned(`Learned PROMPT rule: "${pattern}" (ML-DSA-65 sealed, owner review enabled)`);
+    } catch (err) {
+      setRuleLearned(`Could not save rule: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -109,6 +111,8 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
         body_md: `Bank TX #${firstMissing.bank_tx_id} (${firstMissing.booking_date}): ${firstMissing.remittance}. Flagged via Reactive Assurance Card (Mini-Note 06).`,
       });
       setNoteLogged(`Queued for agent/bookkeeper in statera doctor (TX #${firstMissing.bank_tx_id})`);
+    } catch (err) {
+      setNoteLogged(`Could not queue note: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }

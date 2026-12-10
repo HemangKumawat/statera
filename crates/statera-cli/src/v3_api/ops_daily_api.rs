@@ -1,26 +1,19 @@
-//! Daily Operations & Turnkey Self-Host HTTP Endpoints:
+//! Daily Operations HTTP Endpoints:
 //! - Printable 80mm thermal `KassenSichV` guest receipts (`GET /api/v3/pos/receipts/{id}/print.html`)
 //! - End-of-Day `Z-Abschluss` drawer cash count + variance + balanced `SKR03` Z-Report (`POST /api/v3/pos/sessions/z-close`)
 //! - Printable `GoBD` `Z-Abschluss` summary (`GET /api/v3/pos/sessions/{id}/z-report.html`)
-//! - 1-click hot consistent `SQLite` backup download (`GET /api/v3/backup/download`) with `SHA3-256` digest
-//! - Guided in-browser Owner Setup Wizard (`POST /api/v3/onboarding/apply`)
 
 use std::fmt::Write as _;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::bank_drivers::{
-    builtin_german_bank_drivers, detect_german_bank_from_iban,
-};
 use statera_core::banking::{Action, render_qr_svg};
 use statera_core::pos::SessionState;
-use statera_core::service_connectors::builtin_service_connectors;
-use statera_pqc::sha3_256_hex;
 use statera_store::slice2::current_period_id;
 
 use crate::web::AppState;
@@ -90,6 +83,7 @@ pub async fn api_v3_print_pos_receipt(
     let net_minor = u64::try_from(net_u128).unwrap_or(rec.amount_minor);
     let vat_minor = rec.amount_minor.saturating_sub(net_minor);
     let vat_pct = rec.vat_rate_bps / 100;
+    let sig_qr: String = rec.tse_sig_value.chars().take(48).collect();
     let qr_payload = format!(
         "V0;{};Kassenbeleg-V1;Beleg^{}^{};{};{};{};{}",
         rec.tse_serial,
@@ -98,7 +92,7 @@ pub async fn api_v3_print_pos_receipt(
         rec.tse_tx_number,
         rec.tse_sig_counter,
         rec.created_at,
-        &rec.tse_sig_value[..rec.tse_sig_value.len().min(48)]
+        sig_qr
     );
     let qr_svg = render_qr_svg(&qr_payload, 140).unwrap_or_default();
     let badge = if rec.certified_bsi {
@@ -165,7 +159,7 @@ pub async fn api_v3_print_pos_receipt(
         ser = esc(&rec.tse_serial),
         tx_no = rec.tse_tx_number,
         sc = rec.tse_sig_counter,
-        sig = esc(&rec.tse_sig_value[..rec.tse_sig_value.len().min(44)]),
+        sig = esc(&rec.tse_sig_value.chars().take(44).collect::<String>()),
         badge = badge,
         qr_svg = qr_svg,
     );
@@ -229,7 +223,8 @@ pub async fn api_v3_pos_z_close(
     });
     match outcome {
         Ok((res, expected_drawer, variance_minor, next_sid)) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "pos",
                 &format!(
                     "Posted Z-Abschluss for session #{} (sales {}, variance {} ct)",
@@ -321,152 +316,4 @@ pub async fn api_v3_print_z_report(
         now = Utc::now().to_rfc3339(),
     );
     (StatusCode::OK, Html(html)).into_response()
-}
-
-/// 1-click hot consistent `SQLite` backup (`VACUUM INTO`) with `SHA3-256` integrity header.
-pub async fn api_v3_backup_download(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> Response {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let tmp_path = std::env::temp_dir().join(format!(
-        "statera-hot-backup-{}-{}.sqlite",
-        std::process::id(),
-        stamp
-    ));
-    let snap_res = st.pool.write(|db| {
-        let ver = db.verify_all()?;
-        db.snapshot_consistent(&tmp_path)?;
-        Ok(ver.audit_entries_verified)
-    });
-    let audit_links = match snap_res {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            return store_err_response(&e);
-        }
-    };
-    let bytes = match std::fs::read(&tmp_path) {
-        Ok(b) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            b
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("read snapshot: {e}"));
-        }
-    };
-    let sha3_hex = sha3_256_hex(&bytes);
-    let fname = format!("attachment; filename=\"statera-backup-{stamp}.sqlite\"");
-    let mut resp = Response::new(axum::body::Body::from(bytes));
-    *resp.status_mut() = StatusCode::OK;
-    let h = resp.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-sqlite3"));
-    if let Ok(v) = HeaderValue::from_str(&fname) {
-        h.insert(header::CONTENT_DISPOSITION, v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&sha3_hex) {
-        h.insert("x-statera-sha3-256", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&audit_links.to_string()) {
-        h.insert("x-statera-audit-links", v);
-    }
-    resp
-}
-
-#[derive(Debug, Deserialize)]
-pub struct OnboardingApplyBody {
-    pub company_name: String,
-    #[serde(default)]
-    pub legal_form: String,
-    #[serde(default)]
-    pub vat_id: String,
-    #[serde(default)]
-    pub city: String,
-    #[serde(default)]
-    pub iban: String,
-    #[serde(default)]
-    pub profile_slug: String,
-    #[serde(default)]
-    pub ai_provider_slug: String,
-}
-
-/// Guided in-browser Owner Setup Wizard: sets company profile, vertical modules, auto-detected German bank, and BYO-AI in 1 click.
-pub async fn api_v3_onboarding_apply(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<OnboardingApplyBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
-    let cid = session.active_company_id;
-    let res = st.pool.write(|db| {
-        let comp = db.update_company_profile(
-            cid,
-            &b.company_name,
-            if b.legal_form.trim().is_empty() { "GmbH" } else { &b.legal_form },
-            &b.vat_id,
-            &b.iban,
-            &b.city,
-        )?;
-        let mut applied_profile = None;
-        if !b.profile_slug.trim().is_empty() {
-            db.apply_vertical_profile(cid, b.profile_slug.trim())?;
-            applied_profile = Some(b.profile_slug.trim().to_owned());
-        }
-        let mut detected_bank = None;
-        let clean_iban = b.iban.trim();
-        if !clean_iban.is_empty() {
-            let det = detect_german_bank_from_iban(clean_iban);
-            if det.iban_valid_checksum
-                && !det.matched_slug.is_empty()
-                && let Some(manifest) = builtin_german_bank_drivers()
-                    .into_iter()
-                    .find(|d| d.slug == det.matched_slug)
-            {
-                let _ = db.install_bank_driver(cid, &manifest, "bundled", "", b"", true);
-                detected_bank = Some(manifest.name);
-            }
-        }
-        let mut active_ai = None;
-        if !b.ai_provider_slug.trim().is_empty()
-            && let Some(svc) = builtin_service_connectors()
-                .into_iter()
-                .find(|s| s.slug == b.ai_provider_slug.trim())
-        {
-            let _ = db.upsert_service_connector(
-                cid,
-                &svc,
-                "bundled",
-                "",
-                "{}",
-                false,
-                true,
-                true,
-            );
-            active_ai = Some(svc.name);
-        }
-        Ok((comp, applied_profile, detected_bank, active_ai))
-    });
-    match res {
-        Ok((comp, profile, bank, ai)) => {
-            st.emit("security", &format!("Owner Setup Wizard applied for '{}'", comp.name));
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": true,
-                    "company": comp,
-                    "applied_profile": profile,
-                    "auto_installed_bank": bank,
-                    "activated_ai": ai,
-                })),
-            )
-                .into_response()
-        }
-        Err(e) => store_err_response(&e),
-    }
 }

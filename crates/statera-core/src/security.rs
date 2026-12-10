@@ -71,6 +71,7 @@ pub enum BackupCipher {
     Plaintext,
     AgeX25519Only,
     Age1Pq1MlKem768,
+    NativeMlKem1024X25519,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +91,10 @@ pub fn sig_is_post_quantum(s: SigAlg) -> bool {
 }
 
 pub fn backup_is_post_quantum(b: BackupCipher) -> bool {
-    matches!(b, BackupCipher::Age1Pq1MlKem768)
+    matches!(
+        b,
+        BackupCipher::Age1Pq1MlKem768 | BackupCipher::NativeMlKem1024X25519
+    )
 }
 
 /// HGB § 290 / § 311 consolidation classification for multi-entity corporate groups.

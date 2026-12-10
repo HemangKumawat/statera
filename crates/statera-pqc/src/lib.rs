@@ -1,33 +1,73 @@
 //! `statera-pqc` — Real `IWinter` Post-Quantum Cryptography & Tamper-Evident Audit Chain.
 //!
-//! - **TLS 1.3 Transport:** `rustls` + `aws-lc-rs` verified to include `X25519MLKEM768` hybrid KEM.
+//! - **TLS 1.3 Transport:** `rustls` + `aws-lc-rs` with `X25519MLKEM768` + `SECP256R1MLKEM768` FIRST.
 //! - **Audit & Document Signing:** Real NIST FIPS 204 `ML-DSA-65` (`fips204`, `#![forbid(unsafe_code)]`)
-//!   chained over `SHA3-256` hashes for GoBD-ready tamper-evidence.
-//! - **Encrypted Backups:** `age1pq1` (`ML-KEM-768 + X25519`) recipient enforcement (classical `age1...` rejected).
+//!   with explicit domain separation (`SigDomain`) chained over `SHA3-256` hashes.
+//! - **Encrypted Vaults & Backups:** Native hybrid **`ML-KEM-1024 + X25519 + AES-256-GCM`** (`STPQ1`)
+//!   plus `age1pq1` interop (classical `age1...` rejected).
 
+mod age_interop;
 mod crypto_ops;
+pub mod seal;
+pub mod secret_io;
+pub mod tls;
 
-pub use crypto_ops::{
-    WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor,
-    build_tls13_pqc_client_config, build_tls13_pqc_server_config, constant_time_eq,
-    ensure_aws_lc_crypto_provider, hash_password_argon2, load_audit_keypair_file,
-    probe_age_pq_available, random_token_b64url, random_token_hex, save_audit_keypair_0600,
-    verify_password_argon2, verify_totp_sha1, verify_webauthn_assertion,
+pub use age_interop::{
+    LivePqcProbe, decrypt_backup_pq, encrypt_backup_pq, evaluate_live_pqc_profile,
+    evaluate_live_pqc_profile_for_alg, generate_age_pq_key, is_valid_age1pq1_recipient,
+    probe_live_pqc, rustls_supports_x25519_mlkem768,
 };
-
-use std::path::Path;
-use std::process::Command;
+pub use crypto_ops::{
+    WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor, constant_time_eq,
+    hash_password_argon2, load_audit_keypair_file, probe_age_pq_available, random_token_b64url,
+    random_token_hex, save_audit_keypair_0600, verify_password_argon2, verify_totp_sha1,
+    verify_totp_sha1_step, verify_webauthn_assertion,
+};
+pub use seal::{
+    PqSealKeypair, PqSealPublicKey, generate_pq_seal_keypair, load_or_create_pq_seal_keypair_0600,
+    open_bytes_pq, open_stream_pq, seal_bytes_pq, seal_stream_pq,
+};
+pub use secret_io::{SecretString, write_0600_atomic};
+pub use tls::{
+    KxPolicy, PINNED_RELEASE_PUBKEY_HEX, build_pqc_crypto_provider, build_tls13_pqc_client_config,
+    build_tls13_pqc_client_config_owned, build_tls13_pqc_server_config,
+    build_tls13_pqc_server_config_with_policy, ensure_aws_lc_crypto_provider,
+};
 
 use fips204::ml_dsa_65::{self, PK_LEN, SIG_LEN, SK_LEN};
 use fips204::traits::{SerDes, Signer, Verifier};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
-use statera_core::security::{
-    BackupCipher, CryptoProfile, SigAlg, TlsKem, admit_crypto_profile,
-};
+use statera_core::security::SigAlg;
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
 const AUDIT_CONTEXT: &[u8] = b"statera-gobd-audit-v1";
+
+/// Explicit domain separation for `ML-DSA-65` detached signatures so signed exports, webhooks,
+/// backups, or cartridges can NEVER cross-verify as `GoBD` audit-chain signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigDomain {
+    AuditChain,
+    Cartridge,
+    PonsPack,
+    Backup,
+    Export,
+    Webhook,
+}
+
+impl SigDomain {
+    pub const fn context_bytes(self) -> &'static [u8] {
+        match self {
+            Self::AuditChain => AUDIT_CONTEXT,
+            Self::Cartridge => b"statera/cartridge/v1",
+            Self::PonsPack => b"statera/pons-pack/v1",
+            Self::Backup => b"statera/backup/v1",
+            Self::Export => b"statera/export/v1",
+            Self::Webhook => b"statera/webhook/v1",
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum PqcError {
@@ -51,6 +91,12 @@ pub enum PqcError {
 pub struct AuditKeypair {
     pub public_key_hex: String,
     pub secret_key_hex: String,
+}
+
+impl Drop for AuditKeypair {
+    fn drop(&mut self) {
+        self.secret_key_hex.zeroize();
+    }
 }
 
 impl std::fmt::Debug for AuditKeypair {
@@ -78,7 +124,7 @@ pub fn sha3_256_hex(data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// FIPS-validated `SHA-256` hex digest via `aws-lc-rs` (required by Meta CAPI & Google Ads wire specs).
+/// `SHA-256` hex digest via `aws-lc-rs` (required by Meta CAPI & Google Ads wire specs).
 pub fn sha256_hex(data: &[u8]) -> String {
     let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
     hex::encode(d.as_ref())
@@ -128,10 +174,14 @@ pub fn sign_audit_entry(
     prev_hash_hex: &str,
     payload: &[u8],
 ) -> Result<SignedAuditEntry, PqcError> {
-    let sk_bytes = hex::decode(&keypair.secret_key_hex)?;
-    let sk_arr: [u8; SK_LEN] = sk_bytes.try_into().map_err(|_| PqcError::InvalidLength)?;
+    let sk_bytes = Zeroizing::new(hex::decode(&keypair.secret_key_hex)?);
+    let mut sk_arr: [u8; SK_LEN] = sk_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| PqcError::InvalidLength)?;
     let sk = ml_dsa_65::PrivateKey::try_from_bytes(sk_arr)
         .map_err(|e| PqcError::Sign(e.to_string()))?;
+    sk_arr.zeroize();
 
     let payload_hash_hex = sha3_256_hex(payload);
     let entry_hash_hex = compute_entry_hash(seq, prev_hash_hex, &payload_hash_hex);
@@ -197,20 +247,30 @@ pub fn verify_audit_chain(
     Ok(())
 }
 
-/// Sign an arbitrary pack/manifest payload with `ML-DSA-65` (used by `Pons` Tier-1 pack compiler).
-pub fn sign_detached(keypair: &AuditKeypair, payload: &[u8]) -> Result<String, PqcError> {
-    let sk_bytes = hex::decode(&keypair.secret_key_hex)?;
-    let sk_arr: [u8; SK_LEN] = sk_bytes.try_into().map_err(|_| PqcError::InvalidLength)?;
+/// Sign an arbitrary payload with `ML-DSA-65` under an explicit [`SigDomain`] context.
+pub fn sign_detached_in(
+    domain: SigDomain,
+    keypair: &AuditKeypair,
+    payload: &[u8],
+) -> Result<String, PqcError> {
+    let sk_bytes = Zeroizing::new(hex::decode(&keypair.secret_key_hex)?);
+    let mut sk_arr: [u8; SK_LEN] = sk_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| PqcError::InvalidLength)?;
     let sk = ml_dsa_65::PrivateKey::try_from_bytes(sk_arr)
         .map_err(|e| PqcError::Sign(e.to_string()))?;
+    sk_arr.zeroize();
     let digest = sha3_256_hex(payload);
     let sig = sk
-        .try_sign(digest.as_bytes(), AUDIT_CONTEXT)
+        .try_sign(digest.as_bytes(), domain.context_bytes())
         .map_err(|e| PqcError::Sign(e.to_string()))?;
     Ok(hex::encode(sig))
 }
 
-pub fn verify_detached(
+/// Verify an `ML-DSA-65` detached signature under an explicit [`SigDomain`] context.
+pub fn verify_detached_in(
+    domain: SigDomain,
     public_key_hex: &str,
     payload: &[u8],
     signature_hex: &str,
@@ -222,7 +282,60 @@ pub fn verify_detached(
     let sig_bytes = hex::decode(signature_hex)?;
     let sig_arr: [u8; SIG_LEN] = sig_bytes.try_into().map_err(|_| PqcError::InvalidLength)?;
     let digest = sha3_256_hex(payload);
-    Ok(pk.verify(digest.as_bytes(), &sig_arr, AUDIT_CONTEXT))
+    Ok(pk.verify(digest.as_bytes(), &sig_arr, domain.context_bytes()))
+}
+
+/// Verify a cartridge/bank/service manifest against Statera's compile-time pinned release pubkey.
+pub fn verify_pinned_release(payload: &[u8], signature_hex: &str) -> Result<bool, PqcError> {
+    let pk = PINNED_RELEASE_PUBKEY_HEX.trim();
+    if verify_detached_in(SigDomain::Cartridge, pk, payload, signature_hex.trim())? {
+        return Ok(true);
+    }
+    verify_detached_in(SigDomain::AuditChain, pk, payload, signature_hex.trim())
+}
+
+/// Sign an arbitrary pack/manifest payload with `ML-DSA-65` (`SigDomain::Cartridge`).
+pub fn sign_detached(keypair: &AuditKeypair, payload: &[u8]) -> Result<String, PqcError> {
+    sign_detached_in(SigDomain::Cartridge, keypair, payload)
+}
+
+pub fn verify_detached(
+    public_key_hex: &str,
+    payload: &[u8],
+    signature_hex: &str,
+) -> Result<bool, PqcError> {
+    if verify_detached_in(SigDomain::Cartridge, public_key_hex, payload, signature_hex)? {
+        return Ok(true);
+    }
+    verify_detached_in(SigDomain::AuditChain, public_key_hex, payload, signature_hex)
+}
+
+/// Compute replay-resistant timestamped HMAC-SHA256 over `"{unix_ts}.{body}"`.
+pub fn compute_webhook_hmac_v2(secret: &[u8], unix_ts: i64, body: &[u8]) -> String {
+    let mut msg = Vec::with_capacity(24 + body.len());
+    msg.extend_from_slice(unix_ts.to_string().as_bytes());
+    msg.push(b'.');
+    msg.extend_from_slice(body);
+    compute_hmac_sha256_hex(secret, &msg)
+}
+
+/// Verify timestamped HMAC-SHA256 rejecting captures older/newer than `max_skew_secs`.
+pub fn verify_webhook_hmac_v2(
+    secret: &[u8],
+    unix_ts: i64,
+    now_unix: i64,
+    max_skew_secs: i64,
+    body: &[u8],
+    signature_hex: &str,
+) -> bool {
+    if (now_unix - unix_ts).abs() > max_skew_secs {
+        return false;
+    }
+    let mut msg = Vec::with_capacity(24 + body.len());
+    msg.extend_from_slice(unix_ts.to_string().as_bytes());
+    msg.push(b'.');
+    msg.extend_from_slice(body);
+    verify_hmac_sha256_hex(secret, &msg, signature_hex)
 }
 
 /// Compute HMAC-SHA256 hex digest using `aws-lc-rs` (for `statera.thread/1` companion webhooks).
@@ -245,173 +358,10 @@ pub fn verify_hmac_sha256_hex(secret: &[u8], body: &[u8], signature_hex: &str) -
     aws_lc_rs::hmac::verify(&key, body, &sig_bytes).is_ok()
 }
 
-/// Runtime PQC probe details (honestly probed from active crypto provider, DB, and host binaries).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LivePqcProbe {
-    pub tls13_only_compiled: bool,
-    pub tls_x25519_mlkem768_supported: bool,
-    pub age_pq_binary_available: bool,
-    pub audit_sig_alg: SigAlg,
-    pub profile: CryptoProfile,
-}
-
-/// Verify that `rustls` + `aws-lc-rs` exposes hybrid post-quantum `X25519MLKEM768` and can
-/// construct our strict TLS 1.3-only client/server configuration.
-pub fn rustls_supports_x25519_mlkem768() -> bool {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let has_hybrid = provider
-        .kx_groups
-        .iter()
-        .any(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768);
-    has_hybrid && build_tls13_pqc_client_config().is_ok()
-}
-
-/// Honestly probe live PQC posture against active TLS KEM, active DB audit algorithm, and host `age -pq`.
-pub fn probe_live_pqc(zero_cve_gate_pass: bool, audit_sig_alg: SigAlg) -> LivePqcProbe {
-    let tls_ok = rustls_supports_x25519_mlkem768();
-    let age_ok = probe_age_pq_available();
-    let profile = CryptoProfile {
-        tls_kem: if tls_ok {
-            TlsKem::X25519MlKem768
-        } else {
-            TlsKem::X25519Only
-        },
-        audit_sig: audit_sig_alg,
-        backup_cipher: if age_ok {
-            BackupCipher::Age1Pq1MlKem768
-        } else {
-            BackupCipher::Plaintext
-        },
-        zero_cve_gate_pass,
-    };
-    LivePqcProbe {
-        tls13_only_compiled: rustls::ALL_VERSIONS.len() == 1,
-        tls_x25519_mlkem768_supported: tls_ok,
-        age_pq_binary_available: age_ok,
-        audit_sig_alg,
-        profile,
-    }
-}
-
-/// Evaluate enforced `IWinter` PQC profile (for compile-time/DB-enforced algorithm verification).
-pub fn evaluate_live_pqc_profile(zero_cve_gate_pass: bool) -> CryptoProfile {
-    evaluate_live_pqc_profile_for_alg(zero_cve_gate_pass, SigAlg::MlDsa65)
-}
-
-/// Evaluate `IWinter` PQC profile using the actual active `audit_keys` signature algorithm from DB.
-pub fn evaluate_live_pqc_profile_for_alg(
-    zero_cve_gate_pass: bool,
-    audit_sig: SigAlg,
-) -> CryptoProfile {
-    let tls_kem = if rustls_supports_x25519_mlkem768() {
-        TlsKem::X25519MlKem768
-    } else {
-        TlsKem::X25519Only
-    };
-    CryptoProfile {
-        tls_kem,
-        audit_sig,
-        backup_cipher: BackupCipher::Age1Pq1MlKem768,
-        zero_cve_gate_pass,
-    }
-}
-
-pub fn is_valid_age1pq1_recipient(recipient: &str) -> bool {
-    recipient.starts_with("age1pq1")
-        && recipient.len() > 32
-        && recipient.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-}
-
-/// Generate a fresh `age-keygen -pq` keypair (`age1pq1...`) into `key_path`.
-pub fn generate_age_pq_key(key_path: &Path) -> Result<String, PqcError> {
-    let out = Command::new("age-keygen")
-        .arg("-pq")
-        .arg("-o")
-        .arg(key_path)
-        .output()?;
-    if !out.status.success() {
-        return Err(PqcError::BackupFailed(
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ));
-    }
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    for token in combined.split_whitespace() {
-        if is_valid_age1pq1_recipient(token) {
-            return Ok(token.to_owned());
-        }
-    }
-    Err(PqcError::PolicyRejected(
-        "age-keygen -pq did not emit an age1pq1 recipient".to_owned(),
-    ))
-}
-
-/// Encrypt `input_path` to `output_path` strictly requiring an `age1pq1` PQ recipient.
-pub fn encrypt_backup_pq(
-    recipient: &str,
-    input_path: &Path,
-    output_path: &Path,
-) -> Result<(), PqcError> {
-    if !is_valid_age1pq1_recipient(recipient) {
-        return Err(PqcError::PolicyRejected(
-            "classical or invalid age recipient rejected; age1pq1 required by SecurityPqc.lean"
-                .to_owned(),
-        ));
-    }
-    if !probe_age_pq_available() {
-        return Err(PqcError::BackupFailed(
-            "age binary with -pq support (age >= 1.3.0) not found on PATH".to_owned(),
-        ));
-    }
-    let profile = evaluate_live_pqc_profile(true);
-    if !admit_crypto_profile(profile) {
-        return Err(PqcError::PolicyRejected(
-            "live crypto profile failed IWinter PQC admission".to_owned(),
-        ));
-    }
-    let out = Command::new("age")
-        .arg("--encrypt")
-        .arg("-r")
-        .arg(recipient)
-        .arg("-o")
-        .arg(output_path)
-        .arg(input_path)
-        .output()?;
-    if !out.status.success() {
-        return Err(PqcError::BackupFailed(
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Decrypt an `age1pq1` backup using `identity_path`.
-pub fn decrypt_backup_pq(
-    identity_path: &Path,
-    input_path: &Path,
-    output_path: &Path,
-) -> Result<(), PqcError> {
-    let out = Command::new("age")
-        .arg("--decrypt")
-        .arg("-i")
-        .arg(identity_path)
-        .arg("-o")
-        .arg(output_path)
-        .arg(input_path)
-        .output()?;
-    if !out.status.success() {
-        return Err(PqcError::BackupFailed(
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use statera_core::security::admit_crypto_profile;
+
     use super::*;
 
     #[test]

@@ -22,6 +22,8 @@ use statera_store::german::tax_suite::{
     render_elster_euer_xml, render_hgb_ebilanz_xbrl, render_susa_csv,
 };
 
+use crate::egress::{EgressPolicy, pqc_client_for_url};
+use crate::v3_api::tax_audit_api::signed_export_response;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
@@ -78,18 +80,12 @@ pub async fn api_v3_tax_export_euer_xml(
     let cid = session.active_company_id;
     let year = u32::try_from(Utc::now().year()).unwrap_or(2026);
     match st.pool.read(|db| db.compute_tax_cockpit(cid, 410, false)) {
-        Ok(snap) => {
-            let xml = render_elster_euer_xml(&snap, year);
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
-                    (header::CONTENT_DISPOSITION, "attachment; filename=\"statera-anlage-euer.xml\""),
-                ],
-                xml,
-            )
-                .into_response()
-        }
+        Ok(snap) => signed_export_response(
+            &st,
+            "application/xml; charset=utf-8",
+            "attachment; filename=\"statera-anlage-euer.xml\"",
+            render_elster_euer_xml(&snap, year),
+        ),
         Err(e) => store_err_response(&e),
     }
 }
@@ -104,18 +100,12 @@ pub async fn api_v3_tax_export_ebilanz_xbrl(
     let cid = session.active_company_id;
     let year = u32::try_from(Utc::now().year()).unwrap_or(2026);
     match st.pool.read(|db| db.compute_tax_cockpit(cid, 410, false)) {
-        Ok(snap) => {
-            let xml = render_hgb_ebilanz_xbrl(&snap, year);
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
-                    (header::CONTENT_DISPOSITION, "attachment; filename=\"statera-ebilanz-xbrl.xml\""),
-                ],
-                xml,
-            )
-                .into_response()
-        }
+        Ok(snap) => signed_export_response(
+            &st,
+            "application/xml; charset=utf-8",
+            "attachment; filename=\"statera-ebilanz-xbrl.xml\"",
+            render_hgb_ebilanz_xbrl(&snap, year),
+        ),
         Err(e) => store_err_response(&e),
     }
 }
@@ -129,18 +119,12 @@ pub async fn api_v3_tax_export_susa_csv(
     }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.compute_tax_cockpit(cid, 410, false)) {
-        Ok(snap) => {
-            let csv = render_susa_csv(&snap.susa_rows);
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-                    (header::CONTENT_DISPOSITION, "attachment; filename=\"statera-susa.csv\""),
-                ],
-                csv,
-            )
-                .into_response()
-        }
+        Ok(snap) => signed_export_response(
+            &st,
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"statera-susa.csv\"",
+            render_susa_csv(&snap.susa_rows),
+        ),
         Err(e) => store_err_response(&e),
     }
 }
@@ -237,7 +221,14 @@ pub async fn api_v3_tax_prepare_filing(
 
     match res {
         Ok(filing) => {
-            st.emit("accounting", &format!("Staged {} tax filing #{} ({}) awaiting confirmation", filing.filing_kind, filing.id, filing.period_label));
+            st.emit_for(
+                cid,
+                "accounting",
+                &format!(
+                    "Staged {} tax filing #{} ({}) awaiting confirmation",
+                    filing.filing_kind, filing.id, filing.period_label
+                ),
+            );
             (StatusCode::OK, Json(json!({ "ok": true, "filing": filing }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -268,24 +259,100 @@ pub async fn api_v3_tax_submit_filing(
         );
     }
     let cid = session.active_company_id;
-    let has_eric = std::env::var("STATERA_ERIC_SIDECAR_URL").is_ok_and(|s| !s.trim().is_empty());
-    let mode = if has_eric { "eric_sidecar" } else { "mein_elster_xml_sealed" };
-    let ticket = if b.transfer_ticket_override.trim().is_empty() {
-        format!("ELSTER-{}-{id}", Utc::now().format("%Y%m%d%H%M%S"))
-    } else {
-        b.transfer_ticket_override.trim().to_owned()
-    };
-    match st.pool.write(|db| {
+    // Lean 4 ELSTER 2-step gate BEFORE any external network transmission:
+    // verify ledger integrity AND ensure filing is still in `awaiting_confirm`.
+    let (kind, xml) = match st.pool.read(|db| {
         let ver = db.verify_all()?;
         if !ver.ok {
             return Err(statera_store::db::StoreError::Integrity(
                 "Blocked by Lean 4 gate: ledger must verify ok before submission".to_owned(),
             ));
         }
-        db.mark_tax_filing_submitted(cid, id, mode, &ticket)
+        let f = db.get_tax_filing_by_id(cid, id)?;
+        if f.status != "awaiting_confirm" {
+            return Err(statera_store::db::StoreError::Conflict(format!(
+                "tax filing #{id} is already finalized (status={})",
+                f.status
+            )));
+        }
+        db.get_tax_filing_xml(cid, id)
     }) {
+        Ok(v) => v,
+        Err(e) => return store_err_response(&e),
+    };
+
+    let eric_url = std::env::var("STATERA_ERIC_SIDECAR_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let (mode, ticket) = if let Some(url) = eric_url {
+        let (client, parsed) = match pqc_client_for_url(
+            &url,
+            EgressPolicy::ConnectorOrLocal,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, format!("ERiC sidecar URL rejected: {e}")),
+        };
+        let resp = match client
+            .post(parsed)
+            .json(&json!({ "filing_id": id, "filing_kind": kind, "xml": xml }))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return json_err(
+                    StatusCode::BAD_GATEWAY,
+                    format!("ERiC sidecar returned HTTP {}", r.status().as_u16()),
+                );
+            }
+            Err(e) => {
+                return json_err(
+                    StatusCode::BAD_GATEWAY,
+                    format!("ERiC sidecar unreachable: {e}"),
+                );
+            }
+        };
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        let Some(tkt) = body
+            .get("transfer_ticket")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            return json_err(
+                StatusCode::BAD_GATEWAY,
+                "ERiC sidecar returned 200 without a TransferTicket — filing NOT marked submitted",
+            );
+        };
+        ("eric_sidecar", tkt)
+    } else if !b.transfer_ticket_override.trim().is_empty() {
+        (
+            "mein_elster_ticket_recorded",
+            b.transfer_ticket_override.trim().to_owned(),
+        )
+    } else {
+        (
+            "mein_elster_xml_sealed",
+            format!("SEALED-MANUAL-{}-{id}", Utc::now().format("%Y%m%d%H%M%S")),
+        )
+    };
+
+    match st.pool.write(|db| db.mark_tax_filing_submitted(cid, id, mode, &ticket)) {
         Ok(filing) => {
-            st.emit("accounting", &format!("Confirmed tax filing #{} ({}) ticket={}", filing.id, filing.filing_kind, filing.transfer_ticket));
+            st.emit_for(
+                cid,
+                "accounting",
+                &format!(
+                    "Finalized tax filing #{} ({}) status={} ticket={}",
+                    filing.id, filing.filing_kind, filing.status, filing.transfer_ticket
+                ),
+            );
             (StatusCode::OK, Json(json!({ "ok": true, "filing": filing }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -300,18 +367,13 @@ pub async fn api_v3_tax_download_filing_xml(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
-    match st.pool.read(|db| db.get_tax_filing_xml(session.active_company_id, id)) {
+    match st
+        .pool
+        .read(|db| db.get_tax_filing_xml(session.active_company_id, id))
+    {
         Ok((kind, xml)) => {
             let disp = format!("attachment; filename=\"statera-{kind}-filing-{id}.xml\"");
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/xml; charset=utf-8".to_owned()),
-                    (header::CONTENT_DISPOSITION, disp),
-                ],
-                xml,
-            )
-                .into_response()
+            signed_export_response(&st, "application/xml; charset=utf-8", &disp, xml)
         }
         Err(e) => store_err_response(&e),
     }

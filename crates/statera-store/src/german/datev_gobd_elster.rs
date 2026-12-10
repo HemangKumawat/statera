@@ -244,6 +244,7 @@ pub fn render_gobd_index_xml(company_name: &str) -> String {
         <VariablePrimaryKey><Name>seq</Name><Numeric/></VariablePrimaryKey>\n\
         <VariableColumn><Name>event_type</Name><AlphaNumeric/></VariableColumn>\n\
         <VariableColumn><Name>entry_hash_hex</Name><AlphaNumeric/></VariableColumn>\n\
+        <VariableColumn><Name>signature_hex</Name><AlphaNumeric/></VariableColumn>\n\
         <VariableColumn><Name>created_at</Name><AlphaNumeric/></VariableColumn>\n\
       </VariableLength>\n\
     </Table>\n\
@@ -267,8 +268,13 @@ pub fn build_gobd_z3_zip(db: &StateraDb, company_id: CompanyId) -> Result<Vec<u8
     }
     let mut moves_csv = String::new();
     let mut lines_csv = String::new();
+    let _ = ver;
     for mv in &moves {
-        let state_s = if mv.state == MoveState::Posted { "posted" } else { "draft" };
+        let state_s = match mv.state {
+            MoveState::Posted => "posted",
+            MoveState::Cancelled => "cancelled",
+            MoveState::Draft => "draft",
+        };
         let _ = writeln!(moves_csv, "{};{};{};{state_s}", mv.id, mv.period_id, mv.reference.replace(';', ","));
         for l in &mv.lines {
             let _ = writeln!(lines_csv, "{};{};{};{};{}", mv.id, l.account_id, l.debit, l.credit, l.label.replace(';', ","));
@@ -277,33 +283,24 @@ pub fn build_gobd_z3_zip(db: &StateraDb, company_id: CompanyId) -> Result<Vec<u8
 
     let mut audit_csv = String::new();
     let mut stmt = db.conn_ref().prepare(
-        "SELECT seq, event_type, entry_hash_hex, created_at FROM audit_chain ORDER BY seq ASC",
+        "SELECT seq, event_type, entry_hash_hex, signature_hex, created_at FROM audit_chain ORDER BY seq ASC",
     )?;
     let audit_rows = stmt
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (seq, ev, hash, ts) in audit_rows {
-        let _ = writeln!(audit_csv, "{seq};{};{hash};{ts}", ev.replace(';', ","));
+    for (seq, ev, hash, sig, ts) in audit_rows {
+        let _ = writeln!(audit_csv, "{seq};{};{hash};{sig};{ts}", ev.replace(';', ","));
     }
 
-    let verfahren = format!(
-        "# Verfahrensdokumentation nach GoBD (BMF 14.07.2025) & BEG IV\n\n\
-         - **Mandant:** {} (`{}`)\n\
-         - **Steuernummer / USt-IdNr.:** `{}`\n\
-         - **Kontenrahmen:** `{}`\n\
-         - **Exportzeitpunkt (UTC):** `{}`\n\
-         - **Unveraenderbarkeit:** FIPS 204 `ML-DSA-65` + `SHA3-256` Hash-Chain (`{}` Eintraege geprueft, externer `0600` Schluessel: `{}`)\n\
-         - **Aufbewahrungsfristen (BEG IV / § 147 AO):** 10 Jahre Buecher/Abschluesse · 8 Jahre Buchungsbelege · 6 Jahre Handelsbriefe\n",
-        comp.name,
-        comp.legal_form,
-        comp.vat_id,
-        comp.preset,
-        Utc::now().to_rfc3339(),
-        ver.audit_entries_verified,
-        ver.audit_private_key_external,
-    );
+    let verfahren = db.render_verfahrensdokumentation_md(company_id)?;
 
     let mut cursor = Cursor::new(Vec::new());
     {

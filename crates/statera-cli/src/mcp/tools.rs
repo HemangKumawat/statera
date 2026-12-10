@@ -231,7 +231,7 @@ pub(crate) fn handle_tool_call(
                     "MultiTenantSnapshotIsolation.lean", "BegIvDsgvoShredding.lean",
                     "FintsEbicsIdempotency.lean", "WasmCapabilityConfinement.lean"
                 ],
-                "lean_theorems": 220,
+                "lean_theorems": 233,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,

@@ -2,12 +2,14 @@
 //! live SSE broadcast channel, and optional native `TLS 1.3` `X25519MLKEM768` transport.
 
 pub mod auth;
+pub mod live;
 pub mod tls;
 
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+pub use live::{LiveEvent, LiveEventLog};
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -17,7 +19,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_core::connectors::{ThreadWebhookEvent, WebhookOutcome, default_dhh_connector_suite};
 use statera_store::pool::DbPool;
 use statera_store::slice9::FiscalMode;
@@ -26,22 +28,8 @@ use tokio::sync::broadcast;
 use crate::web::auth::{
     AuthCtx, api_auth_login, api_auth_logout, api_auth_me, api_auth_switch_company,
     api_auth_totp_stepup, api_auth_webauthn_challenge, api_auth_webauthn_verify, enforce_cedar,
-    json_err, require_auth, store_err_response,
+    json_err, require_auth, security_and_csrf_layer, store_err_response,
 };
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct LiveEvent {
-    pub seq: u64,
-    pub topic: String,
-    pub summary: String,
-    pub ts: String,
-}
-
-#[derive(Debug, Default)]
-pub struct LiveEventLog {
-    pub seq: u64,
-    pub recent: VecDeque<LiveEvent>,
-}
 
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -75,21 +63,16 @@ impl AppState {
     }
 
     pub fn emit(&self, topic: &str, summary: &str) {
+        self.emit_scoped(None, topic, summary);
+    }
+
+    pub fn emit_for(&self, company_id: u64, topic: &str, summary: &str) {
+        self.emit_scoped(Some(company_id), topic, summary);
+    }
+
+    fn emit_scoped(&self, company_id: Option<u64>, topic: &str, summary: &str) {
         if let Ok(mut guard) = self.events.lock() {
-            guard.seq = guard.seq.saturating_add(1);
-            let ts_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let ev = LiveEvent {
-                seq: guard.seq,
-                topic: topic.to_owned(),
-                summary: summary.to_owned(),
-                ts: ts_secs.to_string(),
-            };
-            guard.recent.push_back(ev.clone());
-            while guard.recent.len() > 80 {
-                let _ = guard.recent.pop_front();
-            }
+            let ev = guard.push(company_id, topic, summary);
             let _ = self.tx_live.send(ev);
         }
     }
@@ -99,22 +82,23 @@ impl AppState {
     }
 
     pub fn events_since(&self, since: u64) -> (u64, Vec<LiveEvent>) {
-        self.events.lock().map_or_else(
-            |_| (0, Vec::new()),
-            |g| {
-                let items = g
-                    .recent
-                    .iter()
-                    .filter(|e| e.seq > since)
-                    .cloned()
-                    .collect();
-                (g.seq, items)
-            },
-        )
+        self.events.lock().map_or_else(|_| (0, Vec::new()), |g| g.since(since))
+    }
+
+    pub fn events_since_for(
+        &self,
+        since: u64,
+        company_id: u64,
+        allow_global: bool,
+    ) -> (u64, Vec<LiveEvent>) {
+        self.events
+            .lock()
+            .map_or_else(|_| (0, Vec::new()), |g| g.since_for(since, company_id, allow_global))
     }
 }
 
-/// Fast `O(1)` readiness check (`GET /up`): checks persistent WAL reader + latest `ML-DSA-65` tip.
+/// Fast `O(1)` readiness check (`GET /up`): checks persistent WAL reader & latest `ML-DSA-65` tip
+/// without blocking on long writer ops (e.g. hot `VACUUM INTO` backups).
 async fn health_up(State(st): State<AppState>) -> impl IntoResponse {
     match st.pool.read(statera_store::db::StateraDb::verify_tip_fast) {
         Ok((true, _)) => (StatusCode::OK, "ok"),
@@ -161,7 +145,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 220,
+        "lean_theorems": 233,
         "verification": rep,
     }))
     .into_response()
@@ -177,6 +161,13 @@ async fn thread_webhook_ingest(
         .get("x-statera-signature")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    if !statera_pqc::verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &body, sig) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "outcome": "rejected_bad_hmac" })),
+        )
+            .into_response();
+    }
     let Ok(mut event) = serde_json::from_slice::<ThreadWebhookEvent>(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid statera.thread/1 JSON payload");
     };
@@ -199,6 +190,12 @@ async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> i
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
+    if session.role != Role::Owner {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Global webhook thread audit requires Owner role",
+        );
+    }
     match st.pool.read(statera_store::db::StateraDb::list_thread_events) {
         Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
         Err(e) => store_err_response(&e),
@@ -209,7 +206,8 @@ async fn api_approvals(State(st): State<AppState>, AuthCtx(session): AuthCtx) ->
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
-    match st.pool.read(statera_store::db::StateraDb::list_proposals) {
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.list_proposals_for_company(cid)) {
         Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -223,7 +221,11 @@ async fn api_approve_proposal(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
-    match st.pool.write(|db| db.approve_proposal(id)) {
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.approve_proposal_for_company(cid, id))
+    {
         Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -430,7 +432,10 @@ pub fn build_router(state: AppState) -> Router {
     )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
-    public.merge(protected).with_state(state)
+    public
+        .merge(protected)
+        .layer(middleware::from_fn(security_and_csrf_layer))
+        .with_state(state)
 }
 
 /// Start Statera HTTP or native `TLS 1.3` `X25519MLKEM768` server.

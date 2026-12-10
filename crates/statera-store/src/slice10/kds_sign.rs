@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use statera_core::CompanyId;
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
@@ -121,6 +121,11 @@ impl StateraDb {
         from_table_id: u64,
         to_table_id: u64,
     ) -> Result<(), StoreError> {
+        if from_table_id == to_table_id {
+            return Err(StoreError::Conflict(
+                "cannot transfer a table onto itself".to_owned(),
+            ));
+        }
         let tables = self.list_pos_tables(company_id)?;
         let src = tables
             .iter()
@@ -133,9 +138,89 @@ impl StateraDb {
         let mut merged = dst.items.clone();
         merged.extend(src.items.clone());
         let guests = dst.guest_count.saturating_add(src.guest_count).max(1);
-        self.save_pos_table_check(company_id, to_table_id, guests, &src.check_note, &merged)?;
-        self.save_pos_table_check(company_id, from_table_id, 0, "", &[])?;
+        // Preserve BOTH allergy/table notes when merging two tables!
+        let merged_note = match (dst.check_note.trim(), src.check_note.trim()) {
+            ("", b) => b.to_owned(),
+            (a, "") => a.to_owned(),
+            (a, b) if a == b => a.to_owned(),
+            (a, b) => format!("{a} | {b}"),
+        };
+        let signer = self.audit_signer()?;
+        let items_json = serde_json::to_string(&merged)?;
+        let now = Utc::now().to_rfc3339();
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pos_table_checks (table_id, company_id, guest_count, note, items_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(table_id) DO UPDATE SET
+               guest_count = excluded.guest_count,
+               note = excluded.note,
+               items_json = excluded.items_json,
+               updated_at = excluded.updated_at",
+            params![
+                to_i64(to_table_id)?,
+                to_i64(company_id)?,
+                to_i64(guests)?,
+                merged_note,
+                items_json,
+                now
+            ],
+        )?;
+        tx.execute(
+            "UPDATE pos_tables SET status = 'occupied' WHERE company_id = ?1 AND id = ?2",
+            params![to_i64(company_id)?, to_i64(to_table_id)?],
+        )?;
+        tx.execute(
+            "INSERT INTO pos_table_checks (table_id, company_id, guest_count, note, items_json, updated_at)
+             VALUES (?1, ?2, 0, '', '[]', ?3)
+             ON CONFLICT(table_id) DO UPDATE SET
+               guest_count = 0, note = '', items_json = '[]', updated_at = excluded.updated_at",
+            params![to_i64(from_table_id)?, to_i64(company_id)?, now],
+        )?;
+        tx.execute(
+            "UPDATE pos_tables SET status = 'free' WHERE company_id = ?1 AND id = ?2",
+            params![to_i64(company_id)?, to_i64(from_table_id)?],
+        )?;
+        tx.execute(
+            "UPDATE pos_table_reservations SET table_id = ?1
+             WHERE company_id = ?2 AND table_id = ?3 AND status = 'seated'",
+            params![to_i64(to_table_id)?, to_i64(company_id)?, to_i64(from_table_id)?],
+        )?;
+        let audit_msg = serde_json::json!({
+            "company_id": company_id,
+            "from_table_id": from_table_id,
+            "to_table_id": to_table_id,
+            "merged_items": merged.len(),
+            "guests": guests,
+        })
+        .to_string();
+        signer.append_tx(&tx, "pos.table_transferred", audit_msg.as_bytes())?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Company-scoped canvas/countersign update (prevents cross-tenant IDOR on bare `request_id`).
+    pub fn store_sign_canvas_and_countersign_for_company(
+        &mut self,
+        company_id: CompanyId,
+        request_id: u64,
+        canvas_b64: &str,
+        countersigner: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let exists: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT id FROM sign_requests WHERE id = ?1 AND company_id = ?2",
+                params![to_i64(request_id)?, to_i64(company_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StoreError::NotFound(format!("sign request #{request_id}")));
+        }
+        self.store_sign_canvas_and_countersign(request_id, canvas_b64, countersigner)
     }
 
     pub fn store_sign_canvas_and_countersign(

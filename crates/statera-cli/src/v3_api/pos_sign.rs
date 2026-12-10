@@ -43,7 +43,8 @@ pub async fn api_v3_fire_kds(
     }) {
         Ok(ticket) => {
             let verb = if b.hold { "Held" } else { "Fired" };
-            st.emit(
+            st.emit_for(
+                cid,
                 "kds",
                 &format!("{verb} KDS ticket #{} for {}", ticket.id, ticket.table_label),
             );
@@ -73,7 +74,7 @@ pub async fn api_v3_kds_status(
         .write(|db| db.advance_kitchen_ticket(cid, id, b.status.trim()))
     {
         Ok(()) => {
-            st.emit("kds", &format!("KDS ticket #{id} -> {}", b.status.trim()));
+            st.emit_for(cid, "kds", &format!("KDS ticket #{id} -> {}", b.status.trim()));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -100,7 +101,7 @@ pub async fn api_v3_transfer_table(
         .write(|db| db.transfer_pos_table(cid, id, b.to_table_id))
     {
         Ok(()) => {
-            st.emit("pos", &format!("Transferred table #{id} -> #{}", b.to_table_id));
+            st.emit_for(cid, "pos", &format!("Transferred table #{id} -> #{}", b.to_table_id));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -152,7 +153,7 @@ pub async fn api_v3_checkout_table_items(
         )
     }) {
         Ok(receipt) => {
-            st.emit("pos", &format!("Split-bill checkout on table #{id}"));
+            st.emit_for(cid, "pos", &format!("Split-bill checkout on table #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "receipt": receipt }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -189,7 +190,7 @@ pub async fn api_v3_award_loyalty(
         .write(|db| db.award_loyalty_points(cid, b.contact_id, b.stamps, b.points))
     {
         Ok(acc) => {
-            st.emit(
+            st.emit_for(cid, 
                 "pos",
                 &format!("Awarded +{} stamps to contact #{}", b.stamps, b.contact_id),
             );
@@ -235,7 +236,7 @@ pub async fn api_v3_upsert_sign_template(
         )
     }) {
         Ok(t) => {
-            st.emit("sign", &format!("Saved E-Sign template {}", t.title));
+            st.emit_for(cid, "sign", &format!("Saved E-Sign template {}", t.title));
             (StatusCode::OK, Json(json!({ "ok": true, "template": t }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -256,14 +257,21 @@ pub async fn api_v3_countersign(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
-    match st
-        .pool
-        .write(|db| db.store_sign_canvas_and_countersign(id, "", Some(b.countersigner_name.trim())))
-    {
+    let cid = session.active_company_id;
+    let display_name = b.countersigner_name.trim();
+    let attributed = if display_name.is_empty() {
+        session.user_email
+    } else {
+        format!("{display_name} ({})", session.user_email)
+    };
+    match st.pool.write(|db| {
+        db.store_sign_canvas_and_countersign_for_company(cid, id, "", Some(&attributed))
+    }) {
         Ok(()) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "sign",
-                &format!("Countersigned contract #{id} by {}", b.countersigner_name.trim()),
+                &format!("Countersigned contract #{id} by {attributed}"),
             );
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }

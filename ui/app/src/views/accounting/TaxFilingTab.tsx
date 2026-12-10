@@ -9,7 +9,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
-import { fmtEur, postJson } from '../../api';
+import { downloadWithRole, fmtEur, postJson } from '../../api';
+import { TaxAuditReadinessCard } from './TaxAuditReadinessCard';
 import { TaxDeductionCard } from './TaxDeductionCard';
 
 interface UstvaKz {
@@ -117,23 +118,39 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
   const [stmtView, setStmtView] = useState<'ustva' | 'bwa' | 'euer' | 'bilanz' | 'susa'>('ustva');
   const [busy, setBusy] = useState<string | null>(null);
 
-  const loadCockpit = useCallback(async () => {
+  const loadCockpit = useCallback(async (signal?: AbortSignal) => {
     try {
       const r = await fetch(`/api/v3/tax/cockpit?hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, {
         credentials: 'same-origin',
+        signal,
       });
       if (r.ok) {
         const j = (await r.json()) as { cockpit?: TaxCockpit };
         if (j.cockpit) setCockpit(j.cockpit);
       }
     } catch (err) {
-      onNotify(String(err), true);
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        onNotify(String(err), true);
+      }
     }
   }, [hebesatz, dauerfrist, onNotify]);
 
   useEffect(() => {
-    void loadCockpit();
+    const ctrl = new AbortController();
+    void loadCockpit(ctrl.signal);
+    return () => ctrl.abort();
   }, [loadCockpit, data.journal_moves.length]);
+
+  const downloadTaxExport = async (url: string, filename: string, label: string) => {
+    try {
+      const meta = await downloadWithRole(url, filename);
+      const shaBit = meta.sha3 ? ` · SHA3 ${meta.sha3.slice(0, 12)}…` : '';
+      const sigBit = meta.mlDsaSig ? ' · ML-DSA-65 signed' : '';
+      onNotify(`Exported ${label}${shaBit}${sigBit}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
 
   const stageFiling = async (kind: 'ustva' | 'euer' | 'ebilanz') => {
     setBusy(`stage:${kind}`);
@@ -279,10 +296,10 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
               <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void stageFiling('ebilanz')}>
                 Stage E-Bilanz
               </button>
-              <a className="btn btn-sm" href="/api/v3/export/elster/ustva.xml" download><Download size={12} /> UStVA.xml</a>
-              <a className="btn btn-sm" href="/api/v3/tax/export/euer.xml" download><Download size={12} /> EÜR.xml</a>
-              <a className="btn btn-sm" href="/api/v3/tax/export/ebilanz.xbrl.xml" download><Download size={12} /> E-Bilanz XBRL</a>
-              <a className="btn btn-sm" href="/api/v3/tax/export/susa.csv" download><Download size={12} /> SuSa.csv</a>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/export/elster/ustva.xml', 'statera-ustva.xml', 'UStVA XML')}><Download size={12} /> UStVA.xml</button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/euer.xml', 'statera-anlage-euer.xml', 'Anlage EÜR XML')}><Download size={12} /> EÜR.xml</button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/ebilanz.xbrl.xml', 'statera-ebilanz-xbrl.xml', 'E-Bilanz XBRL')}><Download size={12} /> E-Bilanz XBRL</button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/susa.csv', 'statera-susa.csv', 'SuSa CSV')}><Download size={12} /> SuSa.csv</button>
             </div>
           </div>
 
@@ -386,26 +403,31 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
 
           {cockpit && cockpit.filings.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
-              {cockpit.filings.slice(0, 4).map((f) => (
-                <div key={f.id} style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', border: `1px solid ${f.status === 'submitted' ? 'var(--ok)' : 'var(--warn)'}`, background: 'var(--surface-2)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                  <div>
-                    <strong style={{ fontSize: 12.5 }}>{f.filing_kind.toUpperCase()} · {f.period_label}</strong>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                      {f.status === 'submitted' ? `✓ ${f.transfer_ticket}` : `SHA3 ${f.xml_sha3_hex.slice(0, 14)}…`}
+              {cockpit.filings.slice(0, 4).map((f) => {
+                const finalized = f.status === 'submitted' || f.status === 'sealed_for_manual_upload';
+                return (
+                  <div key={f.id} style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', border: `1px solid ${finalized ? 'var(--ok)' : 'var(--warn)'}`, background: 'var(--surface-2)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>{f.filing_kind.toUpperCase()} · {f.period_label}</strong>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                        {finalized ? `✓ ${f.transfer_ticket}` : `SHA3 ${f.xml_sha3_hex.slice(0, 14)}…`}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/filings/${f.id}/xml`, `statera-${f.filing_kind}-${f.id}.xml`, `${f.filing_kind.toUpperCase()} #${f.id} XML`)}>XML</button>
+                      {!finalized ? (
+                        <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void confirmSubmit(f.id)}>
+                          <Send size={12} /> Confirm &amp; Seal (Step 2)
+                        </button>
+                      ) : (
+                        <span className="badge badge-ok">
+                          <CheckCircle2 size={11} /> {f.status === 'submitted' ? 'Submitted' : 'Sealed for ELSTER'}
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <a className="btn btn-sm" href={`/api/v3/tax/filings/${f.id}/xml`} download>XML</a>
-                    {f.status !== 'submitted' ? (
-                      <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void confirmSubmit(f.id)}>
-                        <Send size={12} /> Confirm &amp; Seal (Step 2)
-                      </button>
-                    ) : (
-                      <span className="badge badge-ok"><CheckCircle2 size={11} /> Sealed</span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -422,6 +444,9 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
           </div>
         </div>
       </div>
+
+      {/* 4. Betriebsprüfungs-Simulator (§ 193 AO) & Auto-Generated GoBD Verfahrensdokumentation */}
+      <TaxAuditReadinessCard ledgerVersion={data.journal_moves.length} onNotify={onNotify} />
 
       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
         <ShieldCheck size={13} />

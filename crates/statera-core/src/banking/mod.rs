@@ -44,6 +44,7 @@ pub enum Role {
     Manager,
     WaiterPos,
     TaxAdvisor,
+    Betriebspruefer,
     AiAgent,
 }
 
@@ -53,9 +54,10 @@ impl Role {
             "owner" => Some(Self::Owner),
             "manager" => Some(Self::Manager),
             "waiter_pos" | "waiter" | "pos" => Some(Self::WaiterPos),
-            "tax_advisor" | "accountant_readonly" | "accountant" | "steuerberater" | "auditor" => {
+            "tax_advisor" | "accountant_readonly" | "accountant" | "steuerberater" => {
                 Some(Self::TaxAdvisor)
             }
+            "betriebspruefer" | "auditor" | "pruefer" | "z1_auditor" => Some(Self::Betriebspruefer),
             "ai_agent" | "bounded_ai_agent" | "agent" => Some(Self::AiAgent),
             _ => None,
         }
@@ -67,6 +69,7 @@ impl Role {
             Self::Manager => "manager",
             Self::WaiterPos => "waiter_pos",
             Self::TaxAdvisor => "tax_advisor",
+            Self::Betriebspruefer => "betriebspruefer",
             Self::AiAgent => "ai_agent",
         }
     }
@@ -186,7 +189,8 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
                     | Action::RotateKeys
                     | Action::MutateLedger
             ))
-        || (matches!(role, Role::TaxAdvisor) && !matches!(act, Action::ReadLedger))
+        || (matches!(role, Role::TaxAdvisor | Role::Betriebspruefer)
+            && !matches!(act, Action::ReadLedger))
         || (matches!(role, Role::AiAgent)
             && matches!(
                 act,
@@ -200,7 +204,7 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
         (Role::Manager, Action::RotateKeys) => false,
         (Role::Owner | Role::Manager, _)
         | (Role::WaiterPos, Action::RingPos | Action::BookTable)
-        | (Role::TaxAdvisor, Action::ReadLedger)
+        | (Role::TaxAdvisor | Role::Betriebspruefer, Action::ReadLedger)
         | (Role::AiAgent, Action::ReadLedger | Action::BookTable) => true,
         _ => false,
     };
@@ -290,6 +294,18 @@ mod tests {
         );
         assert_eq!(
             eval_role_policy(Role::TaxAdvisor, Action::MutateLedger, true),
+            PolicyDecision::Deny
+        );
+        assert_eq!(
+            eval_role_policy(Role::Betriebspruefer, Action::ReadLedger, false),
+            PolicyDecision::Allow
+        );
+        assert_eq!(
+            eval_role_policy(Role::Betriebspruefer, Action::ExportPii, true),
+            PolicyDecision::Deny
+        );
+        assert_eq!(
+            eval_role_policy(Role::Betriebspruefer, Action::MutateLedger, true),
             PolicyDecision::Deny
         );
         assert_eq!(

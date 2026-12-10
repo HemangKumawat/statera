@@ -31,7 +31,16 @@ impl StateraDb {
         let Some(table) = tables.into_iter().find(|t| t.id == table_id) else {
             return Err(StoreError::NotFound(format!("pos table {table_id}")));
         };
-        if selected_indices.is_empty() || selected_indices.len() >= table.items.len() {
+        let unique_indices: std::collections::BTreeSet<usize> =
+            selected_indices.iter().copied().collect();
+        if unique_indices.is_empty()
+            || unique_indices.iter().any(|&i| i >= table.items.len())
+        {
+            return Err(StoreError::Conflict(
+                "split selection empty or out of range — reload check before settling".to_owned(),
+            ));
+        }
+        if unique_indices.len() == table.items.len() {
             return self.checkout_pos_table(
                 company_id,
                 table_id,
@@ -45,7 +54,7 @@ impl StateraDb {
         let mut selected = Vec::new();
         let mut remaining = Vec::new();
         for (idx, item) in table.items.iter().enumerate() {
-            if selected_indices.contains(&idx) {
+            if unique_indices.contains(&idx) {
                 selected.push(item.clone());
             } else {
                 remaining.push(item.clone());

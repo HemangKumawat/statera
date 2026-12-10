@@ -13,12 +13,18 @@ PORT="${STATERA_PORT:-8432}"
 FISCAL_MODE="${STATERA_FISCAL_MODE:-dev_sandbox}"
 
 mkdir -p "${BIN_DIR}" "${DATA_DIR}"
+chmod 0700 "${DATA_DIR}"
+
+if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet statera.service 2>/dev/null; then
+  echo "==> Stopping running statera.service before upgrade/check..."
+  systemctl --user stop statera.service
+fi
 
 if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
   echo "==> Building embedded React UI..."
   (cd "${REPO_ROOT}/ui/app" && npm ci --no-audit --no-fund && npm run build)
   echo "==> Building single stripped Statera Rust binary..."
-  (cd "${REPO_ROOT}" && cargo build --release --bin statera --features wasm,postgres)
+  (cd "${REPO_ROOT}" && cargo build --release --locked --bin statera --features wasm,postgres)
   install -m 0755 "${REPO_ROOT}/target/release/statera" "${BIN_DIR}/statera"
   strip "${BIN_DIR}/statera" 2>/dev/null || true
 fi
@@ -44,6 +50,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 ExecStart=${BIN_DIR}/statera serve --db ${DB_PATH} --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
 Restart=on-failure
 RestartSec=3
@@ -53,8 +60,12 @@ WantedBy=default.target
 EOF
 
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user daemon-reload || true
-  systemctl --user enable --now statera.service || true
+  systemctl --user daemon-reload
+  systemctl --user enable statera.service
+  systemctl --user restart statera.service
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --retry 15 --retry-delay 1 "http://127.0.0.1:${PORT}/up" >/dev/null
+  fi
 fi
 
 echo ""

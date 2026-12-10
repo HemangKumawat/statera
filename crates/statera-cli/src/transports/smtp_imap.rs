@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmtpEnvelope<'a> {
     pub host: &'a str,
     pub port: u16,
@@ -23,6 +23,61 @@ pub struct SmtpEnvelope<'a> {
     pub subject: &'a str,
     pub body: &'a str,
     pub message_id: &'a str,
+}
+
+impl std::fmt::Debug for SmtpEnvelope<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpEnvelope")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls_mode", &self.tls_mode)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("subject", &self.subject)
+            .field("message_id", &self.message_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MailTls {
+    Implicit,
+    StartTls,
+    Plain,
+}
+
+impl MailTls {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "implicit" | "smtps" | "imaps" | "ssl" | "tls" => Ok(Self::Implicit),
+            "" | "starttls" | "auto" => Ok(Self::StartTls),
+            "none" | "plain" => Ok(Self::Plain),
+            other => Err(format!("unknown SMTP tls_mode '{other}' (expected implicit, starttls, or none)")),
+        }
+    }
+}
+
+fn validate_envelope_addr(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_control() || c == '<' || c == '>' || c == '\r' || c == '\n')
+    {
+        return Err(format!("invalid SMTP {label} address (control or angle chars rejected)"));
+    }
+    Ok(())
+}
+
+fn plaintext_peer_allowed(tcp: &TcpStream) -> bool {
+    tcp.peer_addr().is_ok_and(|a| match a.ip() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback() || v4.is_private() || (o[0] == 100 && (o[1] & 0xC0) == 64)
+        }
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,21 +121,22 @@ async fn read_smtp_reply<R: AsyncRead + Unpin>(
 async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     cmd: &str,
+    label: &str,
     expected_prefix: u16,
 ) -> Result<String, String> {
     stream
         .get_mut()
         .write_all(format!("{cmd}\r\n").as_bytes())
         .await
-        .map_err(|e| format!("SMTP write failed: {e}"))?;
+        .map_err(|e| format!("SMTP {label} write failed: {e}"))?;
     stream
         .get_mut()
         .flush()
         .await
-        .map_err(|e| format!("SMTP flush failed: {e}"))?;
+        .map_err(|e| format!("SMTP {label} flush failed: {e}"))?;
     let (code, reply) = read_smtp_reply(stream).await?;
     if code / 100 != expected_prefix {
-        return Err(format!("SMTP {cmd} rejected ({code}): {reply}"));
+        return Err(format!("SMTP {label} rejected ({code}): {reply}"));
     }
     Ok(reply)
 }
@@ -92,10 +148,11 @@ fn format_rfc5322_body(env: &SmtpEnvelope<'_>) -> String {
         env.from, env.to, clean_sub, env.message_id
     );
     for line in env.body.lines() {
-        if line.starts_with('.') {
+        let sanitized = line.replace('\r', "");
+        if sanitized.starts_with('.') {
             out.push('.');
         }
-        out.push_str(line.trim_end_matches('\r'));
+        out.push_str(&sanitized);
         out.push_str("\r\n");
     }
     out.push_str(".\r\n");
@@ -108,23 +165,23 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     already_greeted: bool,
 ) -> Result<String, String> {
     if already_greeted {
-        let _ = smtp_cmd(&mut io, "EHLO statera.local", 2).await?;
+        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     } else {
         let (code, banner) = read_smtp_reply(&mut io).await?;
         if code != 220 {
             return Err(format!("SMTP banner rejected ({code}): {banner}"));
         }
-        let _ = smtp_cmd(&mut io, "EHLO statera.local", 2).await?;
+        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     }
 
     if !env.username.is_empty() {
         let auth_raw = format!("\0{}\0{}", env.username, env.password);
         let auth_b64 = B64.encode(auth_raw.as_bytes());
-        let _ = smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), 2).await?;
+        let _ = smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await?;
     }
-    let _ = smtp_cmd(&mut io, &format!("MAIL FROM:<{}>", env.from), 2).await?;
-    let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{}>", env.to), 2).await?;
-    let _ = smtp_cmd(&mut io, "DATA", 3).await?;
+    let _ = smtp_cmd(&mut io, &format!("MAIL FROM:<{}>", env.from), "MAIL FROM", 2).await?;
+    let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{}>", env.to), "RCPT TO", 2).await?;
+    let _ = smtp_cmd(&mut io, "DATA", "DATA", 3).await?;
 
     let payload = format_rfc5322_body(env);
     io.get_mut()
@@ -139,19 +196,25 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     if data_code / 100 != 2 {
         return Err(format!("SMTP DATA rejected ({data_code}): {data_reply}"));
     }
-    let _ = smtp_cmd(&mut io, "QUIT", 2).await;
+    let _ = smtp_cmd(&mut io, "QUIT", "QUIT", 2).await;
     Ok(format!("<{}>", env.message_id))
 }
 
-/// Send an email via native async SMTP (plaintext, `STARTTLS`, or implicit `TLS 1.3`).
+/// Send an email via native async SMTP (`STARTTLS` / implicit `TLS 1.3 X25519MLKEM768`,
+/// or local-relay plaintext only when `tls_mode == "none"` and peer is loopback/private).
 pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
+    validate_envelope_addr("from", env.from)?;
+    validate_envelope_addr("to", env.to)?;
+    validate_envelope_addr("message_id", env.message_id)?;
+    let mode = MailTls::parse(env.tls_mode)?;
+
     let addr = format!("{}:{}", env.host, env.port);
     let tcp = TcpStream::connect(&addr)
         .await
         .map_err(|e| format!("SMTP connect {addr} failed: {e}"))?;
 
-    match env.tls_mode.to_ascii_lowercase().as_str() {
-        "implicit" | "smtps" | "tls" => {
+    match mode {
+        MailTls::Implicit => {
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
             let server_name = ServerName::try_from(env.host.to_owned())
                 .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
@@ -161,14 +224,14 @@ pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
                 .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
             run_smtp_dialog(BufReader::new(tls_stream), env, false).await
         }
-        "starttls" => {
+        MailTls::StartTls => {
             let mut io = BufReader::new(tcp);
             let (code, banner) = read_smtp_reply(&mut io).await?;
             if code != 220 {
                 return Err(format!("SMTP banner rejected ({code}): {banner}"));
             }
-            let _ = smtp_cmd(&mut io, "EHLO statera.local", 2).await?;
-            let _ = smtp_cmd(&mut io, "STARTTLS", 2).await?;
+            let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+            let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
             let raw_tcp = io.into_inner();
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
             let server_name = ServerName::try_from(env.host.to_owned())
@@ -179,7 +242,15 @@ pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
                 .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
             run_smtp_dialog(BufReader::new(tls_stream), env, true).await
         }
-        _ => run_smtp_dialog(BufReader::new(tcp), env, false).await,
+        MailTls::Plain => {
+            if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
+                return Err(
+                    "refusing plaintext SMTP AUTH to public internet host (use starttls or implicit)"
+                        .to_owned(),
+                );
+            }
+            run_smtp_dialog(BufReader::new(tcp), env, false).await
+        }
     }
 }
 
@@ -187,15 +258,16 @@ async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
     io: &mut BufReader<S>,
     tag: &str,
     cmd: &str,
+    label: &str,
 ) -> Result<Vec<String>, String> {
     io.get_mut()
         .write_all(format!("{tag} {cmd}\r\n").as_bytes())
         .await
-        .map_err(|e| format!("IMAP write failed: {e}"))?;
+        .map_err(|e| format!("IMAP {label} write failed: {e}"))?;
     io.get_mut()
         .flush()
         .await
-        .map_err(|e| format!("IMAP flush failed: {e}"))?;
+        .map_err(|e| format!("IMAP {label} flush failed: {e}"))?;
     let mut lines = Vec::new();
     let ok_prefix = format!("{tag} OK");
     let bad_prefix = format!("{tag} BAD");
@@ -205,7 +277,7 @@ async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
         let n = io
             .read_line(&mut line)
             .await
-            .map_err(|e| format!("IMAP read failed: {e}"))?;
+            .map_err(|e| format!("IMAP {label} read failed: {e}"))?;
         if n == 0 {
             break;
         }
@@ -214,7 +286,7 @@ async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
         if trimmed.starts_with(&bad_prefix) || trimmed.starts_with(&no_prefix) {
-            return Err(format!("IMAP command '{cmd}' rejected: {trimmed}"));
+            return Err(format!("IMAP command '{label}' rejected: {trimmed}"));
         }
         lines.push(trimmed);
     }
@@ -244,12 +316,17 @@ async fn run_imap_sync<S: AsyncRead + AsyncWrite + Unpin>(
     if !greet.contains("OK") {
         return Err(format!("unexpected IMAP greeting: {greet}"));
     }
-    let esc_user = username.replace('"', "\\\"");
-    let esc_pass = password.replace('"', "\\\"");
-    let _ = imap_send_and_read(&mut io, "A1", &format!("LOGIN \"{esc_user}\" \"{esc_pass}\""))
-        .await?;
-    let _ = imap_send_and_read(&mut io, "A2", "SELECT INBOX").await?;
-    let search_lines = imap_send_and_read(&mut io, "A3", "SEARCH UNSEEN").await?;
+    let esc_user = username.replace('\\', "\\\\").replace('"', "\\\"");
+    let esc_pass = password.replace('\\', "\\\\").replace('"', "\\\"");
+    let _ = imap_send_and_read(
+        &mut io,
+        "A1",
+        &format!("LOGIN \"{esc_user}\" \"{esc_pass}\""),
+        "LOGIN",
+    )
+    .await?;
+    let _ = imap_send_and_read(&mut io, "A2", "SELECT INBOX", "SELECT INBOX").await?;
+    let search_lines = imap_send_and_read(&mut io, "A3", "SEARCH UNSEEN", "SEARCH UNSEEN").await?;
 
     let mut uids = Vec::new();
     for line in search_lines {
@@ -269,6 +346,7 @@ async fn run_imap_sync<S: AsyncRead + AsyncWrite + Unpin>(
             &mut io,
             &tag,
             &format!("FETCH {uid} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)] BODY.PEEK[TEXT])"),
+            "FETCH",
         )
         .await?;
         let mut from_email = String::new();
@@ -308,11 +386,11 @@ async fn run_imap_sync<S: AsyncRead + AsyncWrite + Unpin>(
             });
         }
     }
-    let _ = imap_send_and_read(&mut io, "A9", "LOGOUT").await;
+    let _ = imap_send_and_read(&mut io, "A9", "LOGOUT", "LOGOUT").await;
     Ok(messages)
 }
 
-/// Fetch `UNSEEN` inbound emails via native async IMAP (`plaintext` or implicit `TLS 1.3`).
+/// Fetch `UNSEEN` inbound emails via native async IMAP (implicit `TLS 1.3`, or local plaintext).
 pub async fn imap_fetch_unseen(
     host: &str,
     port: u16,
@@ -335,6 +413,9 @@ pub async fn imap_fetch_unseen(
             .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
         run_imap_sync(BufReader::new(tls_stream), username, password, limit).await
     } else {
+        if !plaintext_peer_allowed(&tcp) {
+            return Err("refusing plaintext IMAP LOGIN to public internet host (enable TLS)".to_owned());
+        }
         run_imap_sync(BufReader::new(tcp), username, password, limit).await
     }
 }

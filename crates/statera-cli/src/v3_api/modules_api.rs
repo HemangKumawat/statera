@@ -61,7 +61,7 @@ pub async fn api_v3_toggle_module(
         .write(|db| db.set_company_module(cid, &module_id, b.enabled, b.cascade))
     {
         Ok(overview) => {
-            st.emit(
+            st.emit_for(cid, 
                 "security",
                 &format!(
                     "Module '{module_id}' {} for company #{cid}",
@@ -85,7 +85,7 @@ pub async fn api_v3_apply_profile(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.apply_vertical_profile(cid, &slug)) {
         Ok(overview) => {
-            st.emit("security", &format!("Applied vertical profile '{slug}'"));
+            st.emit_for(cid, "security", &format!("Applied vertical profile '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -124,7 +124,7 @@ pub async fn api_v3_install_cartridge(
         Ok((cart, overview))
     }) {
         Ok((cartridge, overview)) => {
-            st.emit("security", &format!("Installed Ring-2 cartridge '{}'", cartridge.slug));
+            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}'", cartridge.slug));
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "cartridge": cartridge, "overview": overview })),
@@ -149,7 +149,7 @@ pub async fn api_v3_remove_cartridge(
         db.list_company_modules(cid)
     }) {
         Ok(overview) => {
-            st.emit("security", &format!("Removed Ring-2 cartridge '{slug}'"));
+            st.emit_for(cid, "security", &format!("Removed Ring-2 cartridge '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -178,7 +178,7 @@ pub async fn api_v3_menu_availability(
         .write(|db| db.set_menu_item_86(cid, id, b.sold_out, b.portions_left))
     {
         Ok(()) => {
-            st.emit(
+            st.emit_for(cid, 
                 "pos",
                 &format!(
                     "Menu item #{id} availability updated (sold_out={})",
@@ -221,7 +221,7 @@ pub async fn api_v3_void_table_item(
         )
     }) {
         Ok(audit) => {
-            st.emit(
+            st.emit_for(cid, 
                 "pos",
                 &format!(
                     "GoBD Storno on {}: {} ({})",

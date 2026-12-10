@@ -21,8 +21,9 @@ use statera_core::bank_drivers::{
     validate_bank_driver_manifest,
 };
 use statera_core::banking::Action;
-use statera_pqc::verify_detached;
+use statera_pqc::verify_pinned_release;
 
+use crate::egress::build_pqc_http_client;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
@@ -47,22 +48,30 @@ fn valid_branch(branch: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')
 }
 
-/// Attempt to auto-download a bank mini-module TOML (+ optional `ML-DSA-65` `.sig`) from GitHub.
+fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Attempt to auto-download a bank mini-module TOML (+ `ML-DSA-65` `.sig` verified strictly
+/// against the compiled-in pinned release key) from GitHub over TLS 1.3 `X25519MLKEM768`.
 async fn fetch_bank_driver_from_github(
     repo: &str,
     branch: &str,
     slug: &str,
 ) -> Result<(BankDriverManifest, String, Vec<u8>, bool), String> {
-    if !valid_github_repo(repo) || !valid_branch(branch) {
-        return Err("Invalid GitHub repository or branch identifier".to_owned());
+    if !valid_github_repo(repo) || !valid_branch(branch) || !valid_slug(slug) {
+        return Err("Invalid GitHub repository, branch, or bank driver slug".to_owned());
     }
     let url = format!(
         "https://raw.githubusercontent.com/{repo}/{branch}/cartridges/banks/{slug}/bank.toml"
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = build_pqc_http_client(Duration::from_secs(6), true)?;
     let resp = client
         .get(&url)
         .header("User-Agent", "Statera-Bank-Registry/0.4")
@@ -81,22 +90,28 @@ async fn fetch_bank_driver_from_github(
     let manifest: BankDriverManifest =
         toml::from_str(&text).map_err(|e| format!("invalid bank.toml: {e}"))?;
     validate_bank_driver_manifest(&manifest)?;
+    if manifest.slug != slug {
+        return Err(format!(
+            "manifest slug '{}' does not match requested slug '{slug}'",
+            manifest.slug
+        ));
+    }
 
-    // Check optional ML-DSA-65 signature alongside the GitHub manifest
+    // Verify optional ML-DSA-65 signature strictly against the compiled-in pinned release key
+    // (NEVER fetch a verifying public key from the same untrusted remote repo).
     let sig_url = format!("{url}.sig");
-    let pub_url = format!(
-        "https://raw.githubusercontent.com/{repo}/{branch}/cartridges/release-pubkey.ml-dsa-65.hex"
-    );
     let mut sig_verified = false;
-    if let (Ok(sr), Ok(pr)) = (client.get(&sig_url).send().await, client.get(&pub_url).send().await)
+    if let Ok(sr) = client.get(&sig_url).send().await
         && sr.status().is_success()
-        && pr.status().is_success()
-        && let (Ok(sig_hex), Ok(pub_hex)) = (sr.text().await, pr.text().await)
+        && let Ok(sig_hex) = sr.text().await
     {
-        if verify_detached(pub_hex.trim(), &raw, sig_hex.trim()).unwrap_or(false) {
+        if verify_pinned_release(&raw, sig_hex.trim()).unwrap_or(false) {
             sig_verified = true;
         } else {
-            return Err("ML-DSA-65 signature verification FAILED for downloaded bank.toml".to_owned());
+            return Err(
+                "ML-DSA-65 pinned release signature verification FAILED for downloaded bank.toml"
+                    .to_owned(),
+            );
         }
     }
     Ok((manifest, url, raw, sig_verified))
@@ -196,6 +211,8 @@ pub struct InstallBankDriverBody {
     pub github_repo: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default)]
+    pub allow_unsigned: bool,
 }
 
 pub async fn api_v3_install_bank_driver(
@@ -218,11 +235,18 @@ pub async fn api_v3_install_bank_driver(
         Ok(r) => r,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };
+    if source_kind == "github" && !sig_ok && !b.allow_unsigned {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Refused unsigned remote GitHub bank driver manifest (missing/invalid pinned ML-DSA-65 .sig; pass allow_unsigned=true to override)",
+        );
+    }
     match st.pool.write(|db| {
         db.install_bank_driver(cid, &manifest, &source_kind, &source_url, &raw, sig_ok)
     }) {
         Ok(row) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "accounting",
                 &format!("Installed bank mini-module '{}' ({source_kind})", row.manifest.slug),
             );
@@ -247,7 +271,7 @@ pub async fn api_v3_remove_bank_driver(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.remove_bank_driver(cid, &slug)) {
         Ok(()) => {
-            st.emit("accounting", &format!("Removed bank mini-module '{slug}'"));
+            st.emit_for(cid, "accounting", &format!("Removed bank mini-module '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "removed": slug }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -322,7 +346,7 @@ pub async fn api_v3_connect_bank_account(
         Ok((driver_row, rail))
     }) {
         Ok((driver, account)) => {
-            st.emit(
+            st.emit_for(cid, 
                 "accounting",
                 &format!("Connected bank '{}' ({})", account.account_label, account.iban),
             );

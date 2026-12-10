@@ -143,7 +143,7 @@ pub async fn api_v2_bootstrap(
         let roas = db.compute_cash_roas_summary(cid).ok();
         let employees = db.list_staff_employees(cid).unwrap_or_default();
         let shifts = db.list_staff_shifts(cid).unwrap_or_default();
-        let approvals = db.list_proposals().unwrap_or_default();
+        let approvals = db.list_proposals_for_company(cid).unwrap_or_default();
         let project_tasks = db.list_project_tasks(cid).unwrap_or_default();
         let campaigns = db.list_campaigns(cid).unwrap_or_default();
         let custom_forms = db.list_custom_forms(cid).unwrap_or_default();
@@ -177,7 +177,7 @@ pub async fn api_v2_bootstrap(
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
         body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
-        body.insert("lean_theorems".to_owned(), json!(220));
+        body.insert("lean_theorems".to_owned(), json!(233));
         body.insert("event_seq".to_owned(), json!(seq));
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(sess_clone));
@@ -263,6 +263,31 @@ pub async fn api_v2_bootstrap(
         body.insert("service_connectors".to_owned(), json!(service_connectors));
         body.insert("agent_notes".to_owned(), json!(agent_notes));
         body.insert("learned_rules".to_owned(), json!(learned_rules));
+        // GoBD Z1 Betriebsprüfer isolation: restrict bootstrap strictly to fiscal/ledger/GoBD records
+        // (strip CRM, inbox, HR, loyalty, and internal operator notes).
+        if sess_clone.role == statera_core::banking::Role::Betriebspruefer {
+            for non_ledger_key in [
+                "contacts",
+                "opportunities",
+                "inbox_messages",
+                "inbox_snippets",
+                "banquet_bookings",
+                "workflow_rules",
+                "trigger_links",
+                "capi_outbox",
+                "employees",
+                "shifts",
+                "project_tasks",
+                "campaigns",
+                "custom_forms",
+                "loyalty_accounts",
+                "users",
+                "transport_outbox",
+                "agent_notes",
+            ] {
+                body.insert(non_ledger_key.to_owned(), json!([]));
+            }
+        }
         Ok(serde_json::Value::Object(body))
     });
 

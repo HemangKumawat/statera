@@ -1,14 +1,19 @@
 //! `WebAuthn` FIDO2 challenge/assertion verification, TOTP step-up, and single-use server-minted
 //! `stepup_tokens` bound to `(user_email, action, payload_hash)`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use chrono::{Duration, Utc};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use statera_core::CompanyId;
 use statera_core::banking::Role;
 use statera_pqc::{
     WebAuthnAlg, WebAuthnAssertionInput, random_token_b64url, random_token_hex, sha3_256_hex,
-    verify_totp_sha1, verify_webauthn_assertion,
+    verify_totp_sha1_step, verify_webauthn_assertion,
 };
+
+static TOTP_LAST_STEPS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
 use crate::auth::WebAuthnStepupProof;
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
@@ -57,6 +62,7 @@ impl StateraDb {
         let alg_str = match alg {
             WebAuthnAlg::Es256 => "es256",
             WebAuthnAlg::EdDsa => "ed_dsa",
+            WebAuthnAlg::MlDsa65 => "ml_dsa_65",
         };
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
@@ -89,6 +95,18 @@ impl StateraDb {
         &mut self,
         proof: &WebAuthnStepupProof,
     ) -> Result<(String, u64), StoreError> {
+        self.verify_webauthn_and_mint_stepup_bound(proof, None, None, None)
+    }
+
+    /// Server-bound `WebAuthn` verification pinning session user, expected origin, and RP ID
+    /// (prevents client-supplied origin/RP-ID self-spoofing and cross-user challenge consumption).
+    pub fn verify_webauthn_and_mint_stepup_bound(
+        &mut self,
+        proof: &WebAuthnStepupProof,
+        expected_session_user: Option<&str>,
+        pinned_origin: Option<&str>,
+        pinned_rp_id: Option<&str>,
+    ) -> Result<(String, u64), StoreError> {
         let signer = self.audit_signer()?;
         let now = Utc::now();
         let now_s = now.to_rfc3339();
@@ -108,6 +126,13 @@ impl StateraDb {
         let Some((user_email, action, payload_hash, exp, consumed)) = ch_row else {
             return Err(StoreError::Forbidden("unknown WebAuthn challenge".to_owned()));
         };
+        if let Some(sess_user) = expected_session_user
+            && !user_email.eq_ignore_ascii_case(sess_user)
+        {
+            return Err(StoreError::Forbidden(
+                "WebAuthn challenge belongs to another user".to_owned(),
+            ));
+        }
         if consumed != 0 || exp <= now_s {
             return Err(StoreError::Forbidden(
                 "expired or already-consumed WebAuthn challenge".to_owned(),
@@ -124,7 +149,7 @@ impl StateraDb {
         let Some((cred_db_id, cred_email, pk_hex, alg_s, stored_sc)) = cred_row else {
             return Err(StoreError::Forbidden("unknown WebAuthn credential".to_owned()));
         };
-        if !cred_email.is_empty() && !cred_email.eq_ignore_ascii_case(&user_email) {
+        if cred_email.is_empty() || !cred_email.eq_ignore_ascii_case(&user_email) {
             return Err(StoreError::Forbidden(
                 "WebAuthn credential does not belong to user".to_owned(),
             ));
@@ -136,14 +161,19 @@ impl StateraDb {
         let sig_bytes = hex::decode(&proof.signature_hex).map_err(statera_pqc::PqcError::from)?;
         let alg = if alg_s.eq_ignore_ascii_case("es256") {
             WebAuthnAlg::Es256
+        } else if alg_s.eq_ignore_ascii_case("ml_dsa_65") {
+            WebAuthnAlg::MlDsa65
         } else {
             WebAuthnAlg::EdDsa
         };
 
+        let expected_origin = pinned_origin.unwrap_or(&proof.origin);
+        let expected_rp_id = pinned_rp_id.unwrap_or(&proof.rp_id);
+
         let new_sign_count = verify_webauthn_assertion(&WebAuthnAssertionInput {
             expected_challenge_b64url: &proof.challenge_b64url,
-            expected_origin: &proof.origin,
-            expected_rp_id: &proof.rp_id,
+            expected_origin,
+            expected_rp_id,
             stored_sign_count: to_u64(stored_sc)?,
             public_key_bytes: &pk_bytes,
             alg,
@@ -202,8 +232,16 @@ impl StateraDb {
         let secret_bytes = hex::decode(&sh).map_err(statera_pqc::PqcError::from)?;
         let now = Utc::now();
         let unix_secs = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
-        if !verify_totp_sha1(&secret_bytes, totp_code, unix_secs, 1) {
-            return Err(StoreError::Forbidden("invalid TOTP code".to_owned()));
+        let step_map = TOTP_LAST_STEPS.get_or_init(|| Mutex::new(HashMap::new()));
+        let last_step = step_map
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&email_norm).copied());
+        let Some(matched_step) = verify_totp_sha1_step(&secret_bytes, totp_code, unix_secs, 1, last_step) else {
+            return Err(StoreError::Forbidden("invalid or replayed TOTP code".to_owned()));
+        };
+        if let Ok(mut g) = step_map.lock() {
+            g.insert(email_norm.clone(), matched_step);
         }
         let raw_stepup = random_token_hex(32)?;
         let token_hash = sha3_256_hex(raw_stepup.as_bytes());

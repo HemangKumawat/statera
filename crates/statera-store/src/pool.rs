@@ -2,9 +2,11 @@
 //!
 //! Opened ONCE at server startup so HTTP handlers execute zero per-request `Connection::open()`
 //! and zero per-request DDL (`D16`).
+//! - `read()` sweeps idle readers via `try_lock()` first (eliminates head-of-line blocking).
+//! - Recovers cleanly from poisoned mutexes so one panicked handler can never disable the pool.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use crate::db::{StateraDb, StoreError};
 
@@ -38,18 +40,26 @@ impl DbPool {
         &self.db_path
     }
 
-    /// Execute a read-only query on a persistent WAL reader connection (no writer lock needed).
+    /// Execute a read-only query on any idle persistent WAL reader (falls back to blocking on start).
     pub fn read<T, F>(&self, f: F) -> Result<T, StoreError>
     where
         F: FnOnce(&StateraDb) -> Result<T, StoreError>,
     {
-        let idx = self
+        let n = self.readers.len();
+        let start = self
             .rr_cursor
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % self.readers.len();
-        let guard = self.readers[idx]
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for offset in 0..n {
+            let idx = start.wrapping_add(offset) % n;
+            match self.readers[idx].try_lock() {
+                Ok(guard) => return f(&guard),
+                Err(TryLockError::Poisoned(p)) => return f(&p.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+        }
+        let guard = self.readers[start % n]
             .lock()
-            .map_err(|_| StoreError::Integrity("WAL reader mutex poisoned".to_owned()))?;
+            .unwrap_or_else(PoisonError::into_inner);
         f(&guard)
     }
 
@@ -61,7 +71,17 @@ impl DbPool {
         let mut guard = self
             .writer
             .lock()
-            .map_err(|_| StoreError::Integrity("WAL writer mutex poisoned".to_owned()))?;
+            .unwrap_or_else(PoisonError::into_inner);
+        // Clean up any dangling transaction left by a panicked closure before starting new work.
+        let _ = guard.conn_ref().execute_batch("ROLLBACK");
         f(&mut guard)
+    }
+
+    /// Non-blocking liveness probe for `GET /up` to verify writer mutex is not wedged.
+    pub fn writer_try_ok(&self) -> bool {
+        matches!(
+            self.writer.try_lock(),
+            Ok(_) | Err(TryLockError::WouldBlock)
+        )
     }
 }

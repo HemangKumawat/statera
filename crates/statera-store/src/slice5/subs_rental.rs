@@ -130,6 +130,20 @@ impl StateraDb {
         ids.into_iter().map(|id| self.get_subscription(id)).collect()
     }
 
+    /// Company-scoped subscription billing (prevents cross-tenant IDOR on bare `contract_id`).
+    pub fn bill_subscription_period_for_company(
+        &mut self,
+        company_id: CompanyId,
+        contract_id: u64,
+        period_id: PeriodId,
+    ) -> Result<SubBillResult, StoreError> {
+        let sub = self.get_subscription(contract_id)?;
+        if sub.company_id != company_id {
+            return Err(StoreError::NotFound(format!("subscription #{contract_id}")));
+        }
+        self.bill_subscription_period(contract_id, period_id)
+    }
+
     pub fn bill_subscription_period(
         &mut self,
         contract_id: u64,

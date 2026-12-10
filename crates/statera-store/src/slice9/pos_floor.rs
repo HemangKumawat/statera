@@ -337,15 +337,19 @@ impl StateraDb {
         }
 
         // Once a table has paid in full, mark it immediately empty (`free`, 0 covers)
-        // and complete any seated/active-today reservation so `/book` opens it right away.
+        // and complete ONLY seated or already-started today reservations (never tonight's 19:00 booking
+        // when lunch walk-ins pay at 13:30!).
         self.save_pos_table_check(company_id, table_id, 0, "", &[])?;
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let berlin_now = Utc::now() + chrono::Duration::hours(1);
+        let today = berlin_now.format("%Y-%m-%d").to_string();
+        let now_hhmm = berlin_now.format("%H:%M").to_string();
         self.conn_ref().execute(
             "UPDATE pos_table_reservations
              SET status = 'completed'
              WHERE company_id = ?1 AND table_id = ?2
-               AND (status = 'seated' OR (status = 'booked' AND res_date = ?3))",
-            params![to_i64(company_id)?, to_i64(table_id)?, today],
+               AND (status = 'seated'
+                    OR (status = 'booked' AND res_date = ?3 AND start_time <= ?4))",
+            params![to_i64(company_id)?, to_i64(table_id)?, today, now_hhmm],
         )?;
         Ok(crate::slice34::PosReceiptRow {
             id: now_ms,

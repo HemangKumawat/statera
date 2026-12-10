@@ -36,4 +36,5 @@ pub mod slice9;
 pub mod slice10;
 pub mod transports;
 pub mod tse;
+pub mod vault_pq;
 pub mod wms_mrp;

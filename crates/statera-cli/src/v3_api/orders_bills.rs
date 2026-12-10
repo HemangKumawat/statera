@@ -45,7 +45,7 @@ pub async fn api_v3_create_multiline_order(
         )
     }) {
         Ok((order, lines)) => {
-            st.emit("accounting", &format!("Created multi-line order {}", order.reference));
+            st.emit_for(cid, "accounting", &format!("Created multi-line order {}", order.reference));
             (StatusCode::OK, Json(json!({ "ok": true, "order": order, "lines": lines })))
                 .into_response()
         }
@@ -79,7 +79,7 @@ pub async fn api_v3_credit_note(
     {
         Ok(move_id) => {
             let ref_code = format!("CN-{id}-{move_id}");
-            st.emit(
+            st.emit_for(cid, 
                 "accounting",
                 &format!("Issued credit note {ref_code} (GL #{move_id})"),
             );
@@ -180,7 +180,7 @@ pub async fn api_v3_create_vendor_bill(
         )
     }) {
         Ok(bill) => {
-            st.emit("accounting", &format!("Created vendor bill {}", bill.reference));
+            st.emit_for(cid, "accounting", &format!("Created vendor bill {}", bill.reference));
             (StatusCode::OK, Json(json!({ "ok": true, "bill": bill }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -198,7 +198,7 @@ pub async fn api_v3_post_vendor_bill(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.post_vendor_bill(cid, id)) {
         Ok(bill) => {
-            st.emit(
+            st.emit_for(cid, 
                 "accounting",
                 &format!("Posted vendor bill {} to SKR03 GL", bill.reference),
             );
@@ -241,7 +241,7 @@ pub async fn api_v3_create_asset(
         )
     }) {
         Ok(asset) => {
-            st.emit("accounting", &format!("Registered fixed asset {}", asset.name));
+            st.emit_for(cid, "accounting", &format!("Registered fixed asset {}", asset.name));
             (StatusCode::OK, Json(json!({ "ok": true, "asset": asset }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -256,13 +256,14 @@ pub async fn api_v3_depreciate_asset(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
+    let cid = session.active_company_id;
     let period = current_period_id();
     match st
         .pool
-        .write(|db| db.post_asset_depreciation_step(id, period))
+        .write(|db| db.post_asset_depreciation_step_for_company(cid, id, period))
     {
         Ok(res) => {
-            st.emit("accounting", &format!("Posted AfA depreciation for asset #{id}"));
+            st.emit_for(cid, "accounting", &format!("Posted AfA depreciation for asset #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -298,7 +299,7 @@ pub async fn api_v3_create_subscription(
         )
     }) {
         Ok(sub) => {
-            st.emit("accounting", &format!("Created subscription {}", sub.plan_name));
+            st.emit_for(cid, "accounting", &format!("Created subscription {}", sub.plan_name));
             (StatusCode::OK, Json(json!({ "ok": true, "subscription": sub }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -320,10 +321,14 @@ pub async fn api_v3_bill_subscription(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
+    let cid = session.active_company_id;
     let period = b.period_id.unwrap_or_else(current_period_id);
-    match st.pool.write(|db| db.bill_subscription_period(id, period)) {
+    match st
+        .pool
+        .write(|db| db.bill_subscription_period_for_company(cid, id, period))
+    {
         Ok(res) => {
-            st.emit("accounting", &format!("Billed subscription #{id} for period {period}"));
+            st.emit_for(cid, "accounting", &format!("Billed subscription #{id} for period {period}"));
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -338,9 +343,13 @@ pub async fn api_v3_approve_proposal(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
-    match st.pool.write(|db| db.approve_proposal(id)) {
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.approve_proposal_for_company(cid, id))
+    {
         Ok(res) => {
-            st.emit("approvals", &format!("Approved draft proposal #{id}"));
+            st.emit_for(cid, "approvals", &format!("Approved draft proposal #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
         }
         Err(e) => store_err_response(&e),

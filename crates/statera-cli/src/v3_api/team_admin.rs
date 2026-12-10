@@ -15,7 +15,7 @@ use statera_core::security::ConsolidationMode;
 use statera_store::slice34::NewProduct;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct ProductCreateBody {
@@ -63,7 +63,7 @@ pub async fn api_v3_create_product(
     });
     match res {
         Ok(prod) => {
-            st.emit("inventory", &format!("Added SKU {} ({})", prod.sku, prod.name));
+            st.emit_for(cid, "inventory", &format!("Added SKU {} ({})", prod.sku, prod.name));
             (StatusCode::OK, Json(json!({ "ok": true, "product": prod }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -96,7 +96,7 @@ pub async fn api_v3_adjust_stock(
         .write(|db| db.adjust_stock_and_fifo(cid, b.product_id, b.delta_qty, b.unit_cost_minor))
     {
         Ok(()) => {
-            st.emit(
+            st.emit_for(cid, 
                 "inventory",
                 &format!("Adjusted product #{} by {:+}", b.product_id, b.delta_qty),
             );
@@ -137,7 +137,7 @@ pub async fn api_v3_create_po(
         )
     }) {
         Ok(po) => {
-            st.emit("inventory", &format!("Created PO {} ({})", po.reference, po.supplier_name));
+            st.emit_for(cid, "inventory", &format!("Created PO {} ({})", po.reference, po.supplier_name));
             (StatusCode::OK, Json(json!({ "ok": true, "po": po }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -155,7 +155,7 @@ pub async fn api_v3_delete_shift(
     let cid = session.active_company_id;
     match st.pool.write(|db| db.delete_staff_shift(cid, id)) {
         Ok(()) => {
-            st.emit("team", &format!("Deleted shift #{id}"));
+            st.emit_for(cid, "team", &format!("Deleted shift #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -182,11 +182,20 @@ pub async fn api_v3_claim_shift(
         .write(|db| db.claim_open_shift(cid, id, b.employee_id))
     {
         Ok(()) => {
-            st.emit("team", &format!("Employee #{} claimed shift #{id}", b.employee_id));
+            st.emit_for(cid, "team", &format!("Employee #{} claimed shift #{id}", b.employee_id));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
+}
+
+fn csv_text_cell(raw: &str) -> String {
+    let guard = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{guard}{}\"", raw.replace('"', "\"\""))
 }
 
 /// Real attendance-computed payroll CSV (`GET /api/v2/team/payroll.csv`, `D20`).
@@ -213,11 +222,11 @@ pub async fn api_v3_payroll_csv(
         let hrs_hund = ((r.worked_minutes % 60) * 100) / 60;
         let _ = writeln!(
             csv,
-            "{},\"{}\",\"{}\",\"{}\",{}.{:02},{},{},{hrs_whole}.{hrs_hund:02},{}.{:02}",
+            "{},{},{},{},{}.{:02},{},{},{hrs_whole}.{hrs_hund:02},{}.{:02}",
             r.employee_id,
-            r.name.replace('"', "\"\""),
-            r.role.replace('"', "\"\""),
-            r.venue_name.replace('"', "\"\""),
+            csv_text_cell(&r.name),
+            csv_text_cell(&r.role),
+            csv_text_cell(&r.venue_name),
             r.hourly_rate_minor / 100,
             r.hourly_rate_minor % 100,
             r.completed_sessions,
@@ -256,16 +265,37 @@ pub async fn api_v3_upsert_user(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AppUserBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner role may manage user accounts");
     }
-    let role = Role::parse(&b.role).unwrap_or(Role::WaiterPos);
+    let Some(role) = Role::parse(&b.role) else {
+        return json_err(StatusCode::BAD_REQUEST, format!("unknown role '{}'", b.role));
+    };
     let companies = if b.allowed_companies.is_empty() {
         vec![session.active_company_id]
     } else {
         b.allowed_companies
     };
+    if !companies
+        .iter()
+        .all(|c| session.allowed_companies.contains(c))
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "cannot grant access to companies outside your owner scope",
+        );
+    }
     match st.pool.write(|db| {
+        if let Some(existing) = db.get_auth_user_by_email(&b.email)?
+            && !existing
+                .allowed_companies
+                .iter()
+                .all(|c| session.allowed_companies.contains(c))
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "cannot modify user belonging to another tenant scope".to_owned(),
+            ));
+        }
         db.upsert_auth_user(
             &b.email,
             &b.display_name,
@@ -317,8 +347,11 @@ pub async fn api_v3_upsert_company(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CompanyEntityBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only Owner role may add or modify legal entities",
+        );
     }
     let mode = ConsolidationMode::parse(&b.consolidation_mode);
     match st.pool.write(|db| {
@@ -380,7 +413,7 @@ pub async fn api_v3_receive_test_msg(
         )
     }) {
         Ok(msg) => {
-            st.emit(
+            st.emit_for(cid, 
                 "inbox",
                 &format!("New inbound {} message #{}", ch.as_str(), msg.id),
             );

@@ -45,7 +45,7 @@ pub async fn api_v3_update_workflow_steps(
         )
     }) {
         Ok(rule) => {
-            st.emit("workflows", &format!("Updated steps for workflow {}", rule.name));
+            st.emit_for(cid, "workflows", &format!("Updated steps for workflow {}", rule.name));
             (StatusCode::OK, Json(json!({ "ok": true, "workflow": rule }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -112,7 +112,7 @@ pub async fn api_v3_create_project_task(
         )
     }) {
         Ok(task) => {
-            st.emit("projects", &format!("Created task: {}", task.title));
+            st.emit_for(cid, "projects", &format!("Created task: {}", task.title));
             (StatusCode::OK, Json(json!({ "ok": true, "task": task }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -139,7 +139,7 @@ pub async fn api_v3_move_project_task(
         .write(|db| db.move_project_task(cid, id, b.stage.trim()))
     {
         Ok(()) => {
-            st.emit("projects", &format!("Moved task #{id} -> {}", b.stage.trim()));
+            st.emit_for(cid, "projects", &format!("Moved task #{id} -> {}", b.stage.trim()));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -177,7 +177,7 @@ pub async fn api_v3_create_campaign(
         db.create_and_send_campaign(cid, &b.name, &b.channel, &b.segment, &b.subject, &b.body)
     }) {
         Ok(camp) => {
-            st.emit(
+            st.emit_for(cid, 
                 "marketing",
                 &format!(
                     "Campaign '{}': {} queued, {} blocked",
@@ -212,7 +212,7 @@ pub async fn api_v3_upsert_form(
         db.upsert_custom_form(cid, &b.slug, &b.title, &b.description, &b.fields_json)
     }) {
         Ok(form) => {
-            st.emit("marketing", &format!("Saved hosted form /forms/{}", form.slug));
+            st.emit_for(cid, "marketing", &format!("Saved hosted form /forms/{}", form.slug));
             (StatusCode::OK, Json(json!({ "ok": true, "form": form }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -322,7 +322,7 @@ pub async fn api_v3_enroll_workflow_dag(
         db.enroll_workflow_dag(cid, rule_id, b.contact_id, &b.vars_json, b.quiet_override)
     }) {
         Ok(enrollment) => {
-            st.emit(
+            st.emit_for(cid, 
                 "workflows",
                 &format!("Enrolled contact #{} in DAG rule #{rule_id} -> {}", b.contact_id, enrollment.status),
             );

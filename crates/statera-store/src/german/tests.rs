@@ -278,9 +278,35 @@ fn tax_cockpit_bwa_susa_euer_ebilanz_and_two_step_filing_work() {
         .stage_tax_filing(1, "ustva", "2026-12", snap.ustva_zahllast_minor, &euer_xml, "owner@statera.demo")
         .expect("stage");
     assert_eq!(staged.status, "awaiting_confirm");
-    let sub = db
-        .mark_tax_filing_submitted(1, staged.id, "mein_elster_xml_sealed", "ELSTER-TEST-1")
-        .expect("submit");
-    assert_eq!(sub.status, "submitted");
+    let sealed = db
+        .mark_tax_filing_submitted(1, staged.id, "mein_elster_xml_sealed", "SEALED-TEST-1")
+        .expect("seal");
+    assert_eq!(sealed.status, "sealed_for_manual_upload");
+    // Re-finalizing an already finalized filing must be rejected
+    assert!(
+        db.mark_tax_filing_submitted(1, staged.id, "eric_sidecar", "REPLAY")
+            .is_err()
+    );
+
+    let staged2 = db
+        .stage_tax_filing(1, "euer", "2026", snap.eur.profit_minor, &euer_xml, "owner@statera.demo")
+        .expect("stage2");
+    let sub2 = db
+        .mark_tax_filing_submitted(1, staged2.id, "eric_sidecar", "ERIC-2026-0001")
+        .expect("submit eric");
+    assert_eq!(sub2.status, "submitted");
+
+    // Pre-Audit Betriebsprüfungs-Simulator & 4-section GoBD Verfahrensdokumentation
+    let audit = db.compute_tax_audit_readiness(1, 2026).expect("audit readiness");
+    assert_eq!(audit.checks.len(), 10);
+    assert!(audit.nachschau_ready);
+    let vd_md = db.render_verfahrensdokumentation_md(1).expect("vd md");
+    assert!(vd_md.contains("## 1. Allgemeine Beschreibung"));
+    assert!(vd_md.contains("## 2. Anwenderdokumentation"));
+    assert!(vd_md.contains("`betriebspruefer`"));
+    assert!(vd_md.contains("## 3. Technische Systemdokumentation"));
+    assert!(vd_md.contains("## 4. Betriebsdokumentation"));
+    let vd_html = db.render_verfahrensdokumentation_html(1).expect("vd html");
+    assert!(vd_html.contains("Verfahrensdokumentation"));
     assert!(db.verify_all().expect("verify").ok);
 }

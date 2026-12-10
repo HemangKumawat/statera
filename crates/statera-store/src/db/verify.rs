@@ -1,11 +1,13 @@
 //! Full `O(n)` self-verification (`statera verify`) and fast `O(1)` tip verification (`GET /up`).
 
+use std::collections::HashMap;
+
 use rusqlite::OptionalExtension;
 use statera_core::ledger::{is_balanced, total_credit, total_debit};
 use statera_core::security::{SigAlg, admit_crypto_profile};
 use statera_pqc::{
     SignedAuditEntry, evaluate_live_pqc_profile_for_alg, probe_age_pq_available,
-    verify_audit_chain, verify_audit_entry,
+    verify_audit_entry,
 };
 
 use super::{StateraDb, StoreError, VerificationReport, to_u64};
@@ -40,17 +42,26 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let tip: Option<(i64, String, String, String, String)> = self
+        let tip: Option<(i64, String, String, String, String, String)> = self
             .conn
             .query_row(
-                "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, signature_hex
+                "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, signature_hex, key_id
                  FROM audit_chain ORDER BY seq DESC LIMIT 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
         match (key_row, tip) {
-            (Some((alg_s, pk)), Some((seq, prev, payload, entry_h, sig))) => {
+            (Some((alg_s, fallback_pk)), Some((seq, prev, payload, entry_h, sig, kid))) => {
+                let row_pk = self
+                    .conn
+                    .query_row(
+                        "SELECT public_key_hex FROM audit_keys WHERE key_id = ?1",
+                        rusqlite::params![kid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(fallback_pk);
                 let seq_u = to_u64(seq)?;
                 let entry = SignedAuditEntry {
                     seq: seq_u,
@@ -60,11 +71,11 @@ impl StateraDb {
                     sig_alg: parse_sig_alg(&alg_s),
                     signature_hex: sig,
                 };
-                let valid = verify_audit_entry(&pk, &entry)?;
+                let valid = verify_audit_entry(&row_pk, &entry)?;
                 Ok((valid, seq_u + 1))
             }
-            (None | Some(_), None) => Ok((true, 0)),
-            (None, Some(_)) => Ok((false, 0)),
+            (None, None) => Ok((true, 0)),
+            (Some(_), None) | (None, Some(_)) => Ok((false, 0)),
         }
     }
 
@@ -113,23 +124,32 @@ impl StateraDb {
             ));
         }
 
-        let key_opt: Option<(String, String)> = self
+        let mut keys_by_id: HashMap<String, (SigAlg, String)> = HashMap::new();
+        let mut latest_alg: Option<SigAlg> = None;
+        let mut k_stmt = self
             .conn
-            .query_row(
-                "SELECT alg, public_key_hex FROM audit_keys ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let active_alg = key_opt
-            .as_ref()
-            .map_or(SigAlg::MlDsa65, |(a, _)| parse_sig_alg(a));
+            .prepare("SELECT key_id, alg, public_key_hex FROM audit_keys ORDER BY rowid ASC")?;
+        let k_rows = k_stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for kr in k_rows {
+            let (kid, alg_s, pk) = kr?;
+            let alg = parse_sig_alg(&alg_s);
+            latest_alg = Some(alg);
+            keys_by_id.insert(kid, (alg, pk));
+        }
+        drop(k_stmt);
+        let active_alg = latest_alg.unwrap_or(SigAlg::Ed25519Only);
 
         let mut a_stmt = self.conn.prepare(
-            "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, sig_alg, signature_hex
+            "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, sig_alg, signature_hex, key_id
              FROM audit_chain ORDER BY seq ASC",
         )?;
-        let entries: Vec<SignedAuditEntry> = a_stmt
+        let raw_entries: Vec<(SignedAuditEntry, String)> = a_stmt
             .query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -138,31 +158,67 @@ impl StateraDb {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .map(
-                |(seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, sig_alg_s, signature_hex)| {
-                    Ok(SignedAuditEntry {
-                        seq: to_u64(seq)?,
-                        prev_hash_hex,
-                        payload_hash_hex,
-                        entry_hash_hex,
-                        sig_alg: parse_sig_alg(&sig_alg_s),
-                        signature_hex,
-                    })
+                |(seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, sig_alg_s, signature_hex, key_id)| {
+                    Ok((
+                        SignedAuditEntry {
+                            seq: to_u64(seq)?,
+                            prev_hash_hex,
+                            payload_hash_hex,
+                            entry_hash_hex,
+                            sig_alg: parse_sig_alg(&sig_alg_s),
+                            signature_hex,
+                        },
+                        key_id,
+                    ))
                 },
             )
             .collect::<Result<Vec<_>, StoreError>>()?;
 
-        let audit_count = u64::try_from(entries.len()).map_err(|_| StoreError::IntConv)?;
-        if let Some((_, pk)) = key_opt {
-            if let Err(e) = verify_audit_chain(&pk, &entries) {
-                issues.push(format!("ML-DSA-65 audit chain verification failed: {e}"));
-            }
-        } else if !entries.is_empty() {
+        let audit_count = u64::try_from(raw_entries.len()).map_err(|_| StoreError::IntConv)?;
+        if !move_ids.is_empty() && raw_entries.is_empty() {
+            issues.push("posted ledger moves exist with empty ML-DSA-65 audit chain".to_owned());
+        }
+        if !raw_entries.is_empty() && keys_by_id.is_empty() {
             issues.push("audit entries exist without ML-DSA-65 public key".to_owned());
+        } else {
+            let fallback_pk = keys_by_id.values().next().map(|(_, pk)| pk.as_str());
+            let mut expected_prev = "0".repeat(64);
+            for (idx, (entry, key_id)) in raw_entries.iter().enumerate() {
+                let expected_seq = u64::try_from(idx).map_err(|_| StoreError::IntConv)?;
+                if entry.seq != expected_seq {
+                    issues.push(format!(
+                        "audit sequence gap at index {idx}: got {}",
+                        entry.seq
+                    ));
+                    break;
+                }
+                if entry.prev_hash_hex != expected_prev {
+                    issues.push(format!("broken audit hash link at seq {}", entry.seq));
+                    break;
+                }
+                let pk_opt = keys_by_id
+                    .get(key_id)
+                    .map(|(_, pk)| pk.as_str())
+                    .or(fallback_pk);
+                let Some(pk) = pk_opt else {
+                    issues.push(format!("missing public key '{key_id}' for audit seq {}", entry.seq));
+                    break;
+                };
+                if !verify_audit_entry(pk, entry).unwrap_or(false) {
+                    issues.push(format!(
+                        "invalid ML-DSA-65 signature at seq {} (key_id={key_id})",
+                        entry.seq
+                    ));
+                    break;
+                }
+                expected_prev.clone_from(&entry.entry_hash_hex);
+            }
         }
 
         let stock_quants_checked = to_u64(self.conn.query_row(

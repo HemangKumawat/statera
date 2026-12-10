@@ -1,10 +1,25 @@
 import type { AuthSession, BootstrapPayload, ChatterItem, DocVaultRow } from './types';
 
+export const TAB_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2)}`;
+
+let onUnauthorizedCb: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  onUnauthorizedCb = fn;
+}
+
+function handle401(): never {
+  onUnauthorizedCb?.();
+  throw new UnauthorizedError();
+}
+
 function broadcastChange(): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('statera-live');
-      ch.postMessage({ type: 'refresh', ts: Date.now() });
+      ch.postMessage({ type: 'refresh', tabId: TAB_ID, ts: Date.now() });
       ch.close();
     }
   } catch {
@@ -63,7 +78,7 @@ export async function switchActiveCompany(companyId: number): Promise<AuthSessio
 
 export async function fetchBootstrap(): Promise<BootstrapPayload> {
   const res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
-  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 401) handle401();
   if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
   return res.json() as Promise<BootstrapPayload>;
 }
@@ -115,7 +130,7 @@ export async function postJson<T = Record<string, unknown>>(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 401) handle401();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Request failed (${res.status})`));
@@ -134,7 +149,7 @@ export async function uploadDocumentFile(
     headers: { 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
   });
-  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 401) handle401();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Upload failed (${res.status})`));
@@ -143,29 +158,41 @@ export async function uploadDocumentFile(
   return data as { result: { outcome: string; document: DocVaultRow } };
 }
 
-export async function downloadWithRole(url: string, filename: string): Promise<void> {
+export interface SignedDownloadMeta {
+  sha3?: string;
+  mlDsaSig?: string;
+  backupCipher?: string;
+}
+
+export async function downloadWithRole(url: string, filename: string): Promise<SignedDownloadMeta> {
   const res = await fetch(url, { credentials: 'same-origin' });
-  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 401) handle401();
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     throw new Error(String(err.error ?? `Export failed (${res.status})`));
   }
+  const sha3 = res.headers.get('x-statera-sha3-256') ?? undefined;
+  const mlDsaSig = res.headers.get('x-statera-ml-dsa-65-signature') ?? undefined;
+  const backupCipher = res.headers.get('x-statera-backup-cipher') ?? undefined;
+  const disp = res.headers.get('content-disposition') ?? '';
+  const serverName = disp.match(/filename="([^"]+)"/)?.[1];
   const blob = await res.blob();
   const href = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = href;
-  a.download = filename;
+  a.download = serverName || filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(href);
+  window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  return { sha3, mlDsaSig, backupCipher };
 }
 
 export async function fetchDocDetail(
   id: number
 ): Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }> {
   const res = await fetch(`/api/v2/docs/${id}`, { credentials: 'same-origin' });
-  if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 401) handle401();
   if (!res.ok) throw new Error(`Doc fetch failed (${res.status})`);
   return res.json() as Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }>;
 }
@@ -197,8 +224,34 @@ export function fmtEurCompact(minor: number): string {
   }).format(val);
 }
 
+/**
+ * Locale-safe EUR string to integer cents (`1.234,56` -> `123456`, `1,234.56` -> `123456`,
+ * `12,50` -> `1250`, `1.200` -> `120000`, `12.50` -> `1250`). Prevents 1000× German separator bugs.
+ */
 export function parseEurToMinor(raw: string): number {
-  const normalized = raw.trim().replace(/\s/g, '').replace(',', '.');
+  const cleaned = raw.trim().replace(/[€\s\u00a0]/g, '');
+  if (!cleaned) return 0;
+  let normalized = cleaned;
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastComma >= 0 && lastDot >= 0) {
+    if (lastComma > lastDot) {
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      normalized = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma >= 0) {
+    const after = cleaned.slice(lastComma + 1);
+    normalized =
+      after.length === 3 && /^\d{3}$/.test(after)
+        ? cleaned.replace(/,/g, '')
+        : cleaned.replace(',', '.');
+  } else if (lastDot >= 0) {
+    const after = cleaned.slice(lastDot + 1);
+    if (after.length === 3 && /^\d{3}$/.test(after)) {
+      normalized = cleaned.replace(/\./g, '');
+    }
+  }
   const n = Number.parseFloat(normalized);
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.round(n * 100);

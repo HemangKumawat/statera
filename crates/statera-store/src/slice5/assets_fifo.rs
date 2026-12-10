@@ -96,6 +96,20 @@ impl StateraDb {
         })
     }
 
+    /// Company-scoped monthly depreciation step (prevents cross-tenant IDOR on bare `asset_id`).
+    pub fn post_asset_depreciation_step_for_company(
+        &mut self,
+        company_id: CompanyId,
+        asset_id: u64,
+        period_id: PeriodId,
+    ) -> Result<DepreciationRunResult, StoreError> {
+        let asset = self.get_fixed_asset(asset_id)?;
+        if asset.company_id != company_id {
+            return Err(StoreError::NotFound(format!("fixed asset #{asset_id}")));
+        }
+        self.post_asset_depreciation_step(asset_id, period_id)
+    }
+
     /// Post one monthly depreciation installment idempotently to GL (`4830` / `200`).
     pub fn post_asset_depreciation_step(
         &mut self,

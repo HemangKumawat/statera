@@ -67,9 +67,9 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((_, gname, s_t, e_t)) = overlap {
+        if let Some((_, _gname, s_t, e_t)) = overlap {
             return Err(StoreError::Conflict(format!(
-                "Table '{table_label}' is already booked ({s_t}–{e_t}, {gname})"
+                "Table '{table_label}' is already booked ({s_t}–{e_t})"
             )));
         }
         tx.execute(

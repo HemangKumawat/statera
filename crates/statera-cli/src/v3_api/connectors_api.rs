@@ -14,9 +14,10 @@ use statera_core::banking::Action;
 use statera_core::service_connectors::{
     ServiceConnectorManifest, builtin_service_connectors, validate_service_manifest,
 };
-use statera_pqc::verify_detached;
+use statera_pqc::{SecretString, verify_pinned_release};
 use statera_store::connectors_store::save_connector_secret_0600;
 
+use crate::egress::build_pqc_http_client;
 use crate::v2_api::vault_dir_for_db;
 use crate::v3_api::ai_runner::{probe_service_connector, run_byo_ai_draft};
 use crate::web::AppState;
@@ -35,20 +36,27 @@ fn valid_repo(repo: &str) -> bool {
         })
 }
 
+fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 async fn fetch_service_from_github(
     repo: &str,
     slug: &str,
 ) -> Result<(ServiceConnectorManifest, String, bool), String> {
-    if !valid_repo(repo) {
-        return Err("Invalid GitHub repository format (expected owner/repo)".to_owned());
+    if !valid_repo(repo) || !valid_slug(slug) {
+        return Err("Invalid GitHub repository or service connector slug".to_owned());
     }
     let url = format!(
         "https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = build_pqc_http_client(Duration::from_secs(6), true)?;
     let resp = client
         .get(&url)
         .header("User-Agent", "Statera-Service-Registry/0.4")
@@ -63,21 +71,23 @@ async fn fetch_service_from_github(
     let manifest: ServiceConnectorManifest =
         toml::from_str(&text).map_err(|e| format!("invalid service.toml: {e}"))?;
     validate_service_manifest(&manifest)?;
+    if manifest.slug != slug {
+        return Err(format!(
+            "manifest slug '{}' does not match requested slug '{slug}'",
+            manifest.slug
+        ));
+    }
 
     let mut sig_verified = false;
     let sig_url = format!("{url}.sig");
-    let pub_url = format!(
-        "https://raw.githubusercontent.com/{repo}/main/cartridges/release-pubkey.ml-dsa-65.hex"
-    );
-    if let (Ok(sr), Ok(pr)) = (client.get(&sig_url).send().await, client.get(&pub_url).send().await)
+    if let Ok(sr) = client.get(&sig_url).send().await
         && sr.status().is_success()
-        && pr.status().is_success()
-        && let (Ok(sig_hex), Ok(pub_hex)) = (sr.text().await, pr.text().await)
+        && let Ok(sig_hex) = sr.text().await
     {
-        if verify_detached(pub_hex.trim(), &raw, sig_hex.trim()).unwrap_or(false) {
+        if verify_pinned_release(&raw, sig_hex.trim()).unwrap_or(false) {
             sig_verified = true;
         } else {
-            return Err("ML-DSA-65 signature check FAILED on downloaded service.toml".to_owned());
+            return Err("ML-DSA-65 pinned signature check FAILED on downloaded service.toml".to_owned());
         }
     }
     Ok((manifest, url, sig_verified))
@@ -111,9 +121,11 @@ pub struct InstallServiceBody {
     #[serde(default = "default_obj")]
     pub config_public_json: String,
     #[serde(default)]
-    pub secret_value: Option<String>,
+    pub secret_value: Option<SecretString>,
     #[serde(default)]
     pub set_as_ai_default: bool,
+    #[serde(default)]
+    pub allow_unsigned: bool,
 }
 fn default_obj() -> String { "{}".to_owned() }
 
@@ -136,7 +148,15 @@ pub async fn api_v3_install_service(
     let mut github_note: Option<String> = None;
     let (manifest, source_kind, source_url, sig_ok) = if b.prefer_github {
         match fetch_service_from_github(repo, &slug).await {
-            Ok((m, url, sv)) => (m, "github".to_owned(), url, sv),
+            Ok((m, url, sv)) => {
+                if !sv && !b.allow_unsigned {
+                    return json_err(
+                        StatusCode::FORBIDDEN,
+                        "Refused unsigned remote GitHub service manifest (missing/invalid pinned ML-DSA-65 .sig; pass allow_unsigned=true to override)",
+                    );
+                }
+                (m, "github".to_owned(), url, sv)
+            }
             Err(err) => {
                 github_note = Some(err);
                 let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) else {
@@ -161,19 +181,15 @@ pub async fn api_v3_install_service(
         return json_err(StatusCode::NOT_FOUND, format!("unknown service connector '{slug}'"));
     };
 
-    let has_secret = if let Some(sec) = b.secret_value.as_deref()
-        && !sec.trim().is_empty()
-    {
-        let vault_dir = vault_dir_for_db(&st.db_path);
-        if let Err(e) = save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec) {
-            return store_err_response(&e);
-        }
-        true
-    } else {
-        false
-    };
-
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    let secret_opt = b.secret_value.as_ref().filter(|s| !s.is_empty());
     match st.pool.write(|db| {
+        let has_secret = if let Some(sec) = secret_opt {
+            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec.expose())?;
+            true
+        } else {
+            false
+        };
         db.upsert_service_connector(
             cid,
             &manifest,
@@ -186,7 +202,7 @@ pub async fn api_v3_install_service(
         )
     }) {
         Ok(row) => {
-            st.emit("security", &format!("Configured service connector '{}'", row.manifest.slug));
+            st.emit_for(cid, "security", &format!("Configured service connector '{}'", row.manifest.slug));
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "service": row, "github_note": github_note })),
@@ -207,10 +223,13 @@ pub async fn api_v3_remove_service(
     }
     let cid = session.active_company_id;
     let vault_dir = vault_dir_for_db(&st.db_path);
-    let _ = save_connector_secret_0600(&vault_dir, cid, &slug, "");
-    match st.pool.write(|db| db.remove_service_connector(cid, &slug)) {
+    match st.pool.write(|db| {
+        db.remove_service_connector(cid, &slug)?;
+        let _ = save_connector_secret_0600(&vault_dir, cid, &slug, "");
+        Ok(())
+    }) {
         Ok(()) => {
-            st.emit("security", &format!("Removed service connector '{slug}'"));
+            st.emit_for(cid, "security", &format!("Removed service connector '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "removed": slug }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -428,7 +447,7 @@ pub async fn api_v3_promote_learned_rule(
         )
     }) {
         Ok(rule) => {
-            st.emit("security", &format!("Promoted learned rule '{}' -> '{}'", rule.match_pattern, rule.target_value));
+            st.emit_for(cid, "security", &format!("Promoted learned rule '{}' -> '{}'", rule.match_pattern, rule.target_value));
             (StatusCode::OK, Json(json!({ "ok": true, "rule": rule }))).into_response()
         }
         Err(e) => store_err_response(&e),

@@ -7,19 +7,24 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::CompanyId;
 use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_pqc::verify_password_argon2;
 use statera_store::auth::{AuthenticatedSession, WebAuthnStepupProof};
 use statera_store::db::StoreError;
+use tokio::sync::Semaphore;
 
 use super::AppState;
 
 pub const SESSION_COOKIE_NAME: &str = "statera_session";
+static LOGIN_ARGON2_SLOTS: Semaphore = Semaphore::const_new(2);
+const DUMMY_ARGON2_PHC: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$c3RhdGVyYWR1bW15c2FsdA$9B4vP6nA7K2xM8qT1wR3yU5zL0eF2jH4cV7bN9mK1pQ";
 
 /// Authenticated request context populated solely by [`require_auth`] from DB-backed sessions.
 #[derive(Debug, Clone)]
@@ -91,16 +96,16 @@ pub fn resolve_session_from_headers(
                 return Ok(Some(sess));
             }
             if let Some((email, role_s, cid)) = db.verify_bearer_token(&raw)? {
-                let role = Role::parse(&role_s).unwrap_or(Role::WaiterPos);
-                let allowed = db
-                    .get_auth_user_by_email(&email)?
-                    .map_or_else(|| vec![cid], |u| u.allowed_companies);
+                let Some(role) = Role::parse(&role_s) else {
+                    return Ok(None);
+                };
+                // Bearer API tokens are strictly scoped to their issued company_id.
                 return Ok(Some(AuthenticatedSession {
                     user_id: 0,
                     user_email: email,
                     role,
                     active_company_id: cid,
-                    allowed_companies: allowed,
+                    allowed_companies: vec![cid],
                     expires_at: String::new(),
                 }));
             }
@@ -166,14 +171,85 @@ pub struct LoginBody {
     pub company_id: Option<CompanyId>,
 }
 
-/// `POST /api/v3/auth/login` — verify `Argon2id` password and set `HttpOnly` session cookie.
+/// Global security-header + CSRF origin-verification middleware.
+/// - Cookie-authenticated mutating methods MUST pass `Sec-Fetch-Site` (`same-origin`|`none`)
+///   or `Origin == Host` (Bearer API automation and public `/book`/`/forms`/`/sign` stay untouched).
+/// - Attaches `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `CSP`.
+pub async fn security_and_csrf_layer(req: Request<Body>, next: Next) -> Response {
+    let h = req.headers();
+    let has_cookie = !h.contains_key(header::AUTHORIZATION)
+        && h.get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| c.contains(SESSION_COOKIE_NAME));
+    if has_cookie && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        let same_origin = match h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            Some(site) => matches!(site, "same-origin" | "none"),
+            None => h
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|orig| {
+                    h.get(header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|host| {
+                            orig.split_once("://")
+                                .is_some_and(|(_, auth)| auth.eq_ignore_ascii_case(host))
+                        })
+                }),
+        };
+        if !same_origin {
+            return json_err(StatusCode::FORBIDDEN, "cross-origin cookie request refused");
+        }
+    }
+    let mut resp = next.run(req).await;
+    let out = resp.headers_mut();
+    out.entry("x-content-type-options")
+        .or_insert(HeaderValue::from_static("nosniff"));
+    out.entry("referrer-policy")
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    out.entry("content-security-policy").or_insert(HeaderValue::from_static(
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
+    ));
+    resp
+}
+
+/// `POST /api/v3/auth/login` — verifies `Argon2id` off the WAL writer lock (`spawn_blocking`
+/// bounded by `LOGIN_ARGON2_SLOTS`) with constant-work unknown-email verification, then creates
+/// the DB session in sub-millisecond writer time.
 pub async fn api_auth_login(
     State(st): State<AppState>,
     Json(b): Json<LoginBody>,
 ) -> impl IntoResponse {
-    let res = st
-        .pool
-        .write(|db| db.login_with_password(&b.email, &b.password, b.company_id));
+    let email_norm = b.email.trim().to_ascii_lowercase();
+    let cand = match st.pool.read(|db| db.load_login_candidate(&email_norm)) {
+        Ok(c) => c,
+        Err(e) => return store_err_response(&e),
+    };
+    let hash_to_check = cand
+        .as_ref()
+        .filter(|(_, _, pw_hash, _, _, active)| *active && !pw_hash.is_empty())
+        .map_or_else(|| DUMMY_ARGON2_PHC.to_owned(), |(_, _, h, _, _, _)| h.clone());
+    let pw = b.password.clone();
+    let _slot = LOGIN_ARGON2_SLOTS.acquire().await;
+    let pw_ok = tokio::task::spawn_blocking(move || verify_password_argon2(&pw, &hash_to_check))
+        .await
+        .unwrap_or(false);
+    let Some((uid, role_s, _, allowed_companies, def_c, active)) = cand else {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid credentials");
+    };
+    if !active || !pw_ok {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid credentials");
+    }
+    let Some(role) = Role::parse(&role_s) else {
+        return json_err(StatusCode::UNAUTHORIZED, "account role invalid");
+    };
+    let active_company_id = match b.company_id {
+        Some(cid) if allowed_companies.contains(&cid) => cid,
+        Some(_) => return json_err(StatusCode::FORBIDDEN, "company not in user allowed_companies"),
+        None => def_c,
+    };
+    let res = st.pool.write(|db| {
+        db.create_auth_session(uid, &email_norm, role, active_company_id, &allowed_companies)
+    });
     match res {
         Ok((raw_token, session)) => {
             let cookie = format_session_cookie(&raw_token, 43_200, st.tls_enabled);
@@ -299,17 +375,31 @@ pub async fn api_auth_webauthn_challenge(
     }
 }
 
-/// `POST /api/v3/auth/webauthn/verify` — verify cryptographic `ES256`/`EdDSA` assertion,
-/// advance monotonic `sign_count`, and mint one-time server `stepup_token`.
+/// `POST /api/v3/auth/webauthn/verify` — verify cryptographic `ES256`/`EdDSA`/`ML-DSA-65`
+/// assertion bound to the authenticated session user and server host/origin, advance monotonic
+/// `sign_count`, and mint one-time server `stepup_token`.
 pub async fn api_auth_webauthn_verify(
     State(st): State<AppState>,
-    AuthCtx(_session): AuthCtx,
+    headers: HeaderMap,
+    AuthCtx(session): AuthCtx,
     Json(proof): Json<WebAuthnStepupProof>,
 ) -> impl IntoResponse {
-    match st
-        .pool
-        .write(|db| db.verify_webauthn_and_mint_stepup(&proof))
-    {
+    let origin_hdr = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let host_rp = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.split(':').next().unwrap_or(h).to_owned());
+    match st.pool.write(|db| {
+        db.verify_webauthn_and_mint_stepup_bound(
+            &proof,
+            Some(&session.user_email),
+            origin_hdr.as_deref(),
+            host_rp.as_deref(),
+        )
+    }) {
         Ok((stepup_token, sign_count)) => (
             StatusCode::OK,
             Json(json!({
