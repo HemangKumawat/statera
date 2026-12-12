@@ -231,6 +231,9 @@ pub(crate) fn handle_extra_tool_call(
     if let Some(res) = crate::mcp::phase17_tools::handle_phase17_tool_call(db, cap, name, args) {
         return Some(res);
     }
+    if let Some(res) = crate::mcp::phase18_tools::handle_phase18_tool_call(db, cap, name, args) {
+        return Some(res);
+    }
     let out = match name {
         "statera_doctor" => match check_company(cap, args) {
             Ok(cid) => db.run_statera_doctor(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),

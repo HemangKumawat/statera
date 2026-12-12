@@ -1,0 +1,13 @@
+id = "sci-gefahrstoff-lims"
+name = "Science OS German Gefahrstoffkataster (GefStoffV § 6 Abs. 12 / TRGS 510)"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Science OS"
+profile = "university-lab-de"
+summary = "Statutory German hazardous substance register with TRGS 510 cabinet co-storage conflict detection, CMR 40-year exposure flags & 1-click inspector CSV."
+provides_model = "x_sci.chemical_lot"
+chart_of_accounts = ["Drittmittel"]
+custom_objects = ["x_sci.chemical_lot"]
+fields = ["substance_name", "cas_number", "ghs_pictograms", "h_statements", "cmr_category", "wgk_class", "trgs510_storage_class", "quantity_band", "work_area", "sds_document_ref", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -113,14 +113,20 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
     },
     VerticalProfileSpec {
         slug: "university-lab-de",
-        name: "University Chair, Research Lab & Institute (Drittmittel)",
-        summary: "DFG/BMBF/EU Drittmittel budgets, conflict-free lab instrument & lecture-room booking, chemical/gear inventory, HiWi/WissZeitVG radar & theses.",
+        name: "University Chair, Research Lab & Institute (Drittmittel + Science OS)",
+        summary: "DFG/BMBF/EU Drittmittel budgets, immutable ELN, .czi/.lif/.nd2/.ome.zarr/.h5 auto-sorting, GefStoffV § 6 Abs. 12 Gefahrstoffkataster, OpenIRIS lab booking, campus eduroam & air-gapped Instrument VLANs, HiWi/WissZeitVG radar & x_sci.* add-on hooks.",
         default_chart_preset: "de_uni_drittmittel",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "banquet-events",
-            "inventory-mrp", "projects-field", "team-hr-de", "omarchy-workflows", "voice-blackbox", "compliance-estate",
+            "core-ledger", "inbox-crm", "support-desk", "banquet-events", "reputation-reach",
+            "venue-edge-ops", "science-lab-ops", "inventory-mrp", "projects-field",
+            "team-hr-de", "omarchy-workflows", "voice-blackbox", "compliance-estate",
         ],
-        recommended_cartridges: &["uni-grants-drittmittel", "uni-lab-instruments", "uni-hiwi-contracts"],
+        recommended_cartridges: &[
+            "uni-grants-drittmittel", "uni-lab-instruments", "uni-hiwi-contracts",
+            "sci-eln-experiments", "sci-microscopy-omero-zarr", "sci-core-facility-billing",
+            "sci-gefahrstoff-lims", "sci-cryo-sample-biobank", "sci-fair-dfg-archive",
+            "sci-hpc-beamline-runs", "edge-campus-wifi-cctv-presets",
+        ],
     },
     VerticalProfileSpec {
         slug: "agency-crm",

@@ -2,6 +2,7 @@
 
 mod demo_ops;
 mod demo_phase17;
+mod demo_phase18;
 
 use std::path::Path;
 

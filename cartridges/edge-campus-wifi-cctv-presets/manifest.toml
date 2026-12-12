@@ -1,0 +1,13 @@
+id = "edge-campus-wifi-cctv-presets"
+name = "Campus & Multi-Venue Wi-Fi RF/eduroam & Frigate Local CCTV Presets"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Edge Ops"
+profile = "university-lab-de"
+summary = "Reusable multi-place presets unifying university eduroam/air-gapped Lab Instrument VLANs, gastro guest quotas & DSGVO local CCTV alert rules."
+provides_model = "x_edge.campus_policy"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_edge.campus_policy"]
+fields = ["place_name", "place_kind", "wifi_preset_slug", "airgap_instrument_vlan", "eduroam_radsec_host", "cctv_loitering_sec", "local_vlm_enabled", "retention_hours", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -1,0 +1,13 @@
+id = "sci-cryo-sample-biobank"
+name = "Science OS Cryo-Freezer, LN2 Dewar & Sample Aliquot LIMS"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Science OS"
+profile = "university-lab-de"
+summary = "Barcode/QR sample lineage across -80C freezers and -196C LN2 dewars with box/grid coordinates and S1/S2/S3 biosafety tracking."
+provides_model = "x_sci.sample_aliquot"
+chart_of_accounts = ["Drittmittel"]
+custom_objects = ["x_sci.sample_aliquot"]
+fields = ["sample_uid", "parent_sample_uid", "sample_kind", "project_ref", "biosafety_level", "freezer_id", "box_id", "grid_coord", "storage_temp_c", "custodian_email", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

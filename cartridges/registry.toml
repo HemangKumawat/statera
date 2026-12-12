@@ -626,3 +626,124 @@ verified_official = true
 manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-hardware-rfq-eval/manifest.toml"
 fields = ["project_ref", "supplier_name", "quote_group", "moq", "unit_price_1k_eur", "nre_tooling_eur", "lead_time_days", "certifications", "weighted_score_5", "source_page_ref", "status"]
 summary = "Strict Group A written-price ranking invariant (unpriced quotes never outrank priced quotes), exact source-page citations & CE/RED/RoHS/DIN EN 13501-1 B1 cert gates."
+
+
+[[cartridge]]
+slug = "sci-eln-experiments"
+name = "Science OS Electronic Lab Notebook (eLabFTW / .eln Compatible)"
+source_suite = "Statera Science OS"
+category = "Science & Research Labs"
+profile = "university-lab-de"
+provides_model = "x_sci.experiment"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-eln-experiments/manifest.toml"
+fields = ["eln_code", "title", "project_ref", "author_orcid", "linked_sample_ids", "linked_run_ids", "content_sha3_256", "signed_at", "witness_email", "status"]
+summary = "Immutable SHA3-256 + ML-DSA-65 witnessed Electronic Lab Notebook for patent/IP & DFG GWP compliance, linked to samples & raw datasets."
+
+[[cartridge]]
+slug = "sci-microscopy-omero-zarr"
+name = "Science OS Microscopy Auto-Sorter & OME-Zarr NGFF 0.5 Index"
+source_suite = "Statera Science OS"
+category = "Science & Bioimaging"
+profile = "university-lab-de"
+provides_model = "x_sci.dataset_run"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-microscopy-omero-zarr/manifest.toml"
+fields = ["run_uid", "grant_ref", "project_slug", "instrument_ref", "sample_uid", "source_format", "canonical_rel_path", "derived_zarr_path", "sha3_256_manifest", "retention_until", "status"]
+summary = "Deterministic auto-sorter for Zeiss .czi, Leica .lif, Nikon .nd2 & OME-Zarr NGFF 0.5 into immutable FAIR trees or _quarantine/ with 10y DFG retention."
+
+[[cartridge]]
+slug = "sci-core-facility-billing"
+name = "Science OS Core-Facility Booking & Drittmittel Billing (OpenIRIS)"
+source_suite = "Statera Science OS"
+category = "Science & Core Facilities"
+profile = "university-lab-de"
+provides_model = "x_sci.booking_usage"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-core-facility-billing/manifest.toml"
+fields = ["instrument_ref", "place_name", "user_email", "grant_ref", "safety_briefing_ok", "booking_mode", "billable_minutes", "rate_cents_per_hr", "total_cents", "status"]
+summary = "OpenIRIS-style safety-induction-gated microscope/SEM/cleanroom scheduling with automatic internal/external Drittmittel cost-center billing."
+
+[[cartridge]]
+slug = "sci-gefahrstoff-lims"
+name = "Science OS German Gefahrstoffkataster (GefStoffV § 6 Abs. 12 / TRGS 510)"
+source_suite = "Statera Science OS"
+category = "Science & Lab Safety"
+profile = "university-lab-de"
+provides_model = "x_sci.chemical_lot"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-gefahrstoff-lims/manifest.toml"
+fields = ["substance_name", "cas_number", "ghs_pictograms", "h_statements", "cmr_category", "wgk_class", "trgs510_storage_class", "quantity_band", "work_area", "sds_document_ref", "status"]
+summary = "Statutory German hazardous substance register with TRGS 510 cabinet co-storage conflict detection, CMR 40-year exposure flags & 1-click inspector CSV."
+
+[[cartridge]]
+slug = "sci-cryo-sample-biobank"
+name = "Science OS Cryo-Freezer, LN2 Dewar & Sample Aliquot LIMS"
+source_suite = "Statera Science OS"
+category = "Science & Biobanking"
+profile = "university-lab-de"
+provides_model = "x_sci.sample_aliquot"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-cryo-sample-biobank/manifest.toml"
+fields = ["sample_uid", "parent_sample_uid", "sample_kind", "project_ref", "biosafety_level", "freezer_id", "box_id", "grid_coord", "storage_temp_c", "custodian_email", "status"]
+summary = "Barcode/QR sample lineage across -80C freezers and -196C LN2 dewars with box/grid coordinates and S1/S2/S3 biosafety tracking."
+
+[[cartridge]]
+slug = "sci-fair-dfg-archive"
+name = "Science OS FAIR RO-Crate & DFG 10-Year WORM Archive (DataLad/InvenioRDM)"
+source_suite = "Statera Science OS"
+category = "Science & Archiving"
+profile = "university-lab-de"
+provides_model = "x_sci.archive_bag"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-fair-dfg-archive/manifest.toml"
+fields = ["bag_uid", "grant_ref", "datalad_dataset_id", "invenio_record_id", "doi", "embargo_until", "retention_until", "storage_tier", "fixity_ok", "status"]
+summary = "W3C RO-Crate & DataLad-compatible FAIR bags with DFG GWP Leitlinie 17 10-year immutable retention locks, fixity checks & Zenodo/InvenioRDM DOI links."
+
+[[cartridge]]
+slug = "sci-hpc-beamline-runs"
+name = "Science OS Physics, Optics, HDF5/NeXus & GPU/HPC Run Provenance"
+source_suite = "Statera Science OS"
+category = "Science & Physics/HPC"
+profile = "university-lab-de"
+provides_model = "x_sci.hpc_run"
+required_module = "science-lab-ops"
+chart = "Drittmittel"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-hpc-beamline-runs/manifest.toml"
+fields = ["run_uid", "grant_ref", "beamline_or_cluster", "nexus_nxentry", "code_git_commit", "gpu_hours", "calibration_ref", "output_manifest_sha3", "status"]
+summary = "Links synchrotron/optics HDF5/NeXus runs and ROG/HPC GPU compute jobs directly to Git commits, calibration logs & Drittmittel budgets."
+
+[[cartridge]]
+slug = "edge-campus-wifi-cctv-presets"
+name = "Campus & Multi-Venue Wi-Fi RF/eduroam & Frigate Local CCTV Presets"
+source_suite = "Statera Edge Ops"
+category = "Infrastructure & Edge Ops"
+profile = "university-lab-de"
+provides_model = "x_edge.campus_policy"
+required_module = "venue-edge-ops"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/edge-campus-wifi-cctv-presets/manifest.toml"
+fields = ["place_name", "place_kind", "wifi_preset_slug", "airgap_instrument_vlan", "eduroam_radsec_host", "cctv_loitering_sec", "local_vlm_enabled", "retention_hours", "status"]
+summary = "Reusable multi-place presets unifying university eduroam/air-gapped Lab Instrument VLANs, gastro guest quotas & DSGVO local CCTV alert rules."

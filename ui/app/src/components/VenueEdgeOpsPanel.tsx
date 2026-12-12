@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Camera, FileCheck2, ShieldAlert, ShieldCheck, Wifi } from 'lucide-react';
 import { getJson, postJson } from '../api';
+import { useEdgeTuningBoxes } from './EdgeTuningCards';
 import { ReorderableSectionGrid, type ReorderableBox } from './ReorderableSectionGrid';
 
 interface EdgeCamera {
@@ -155,6 +156,8 @@ export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: 
     }
   };
 
+  const tuningBoxes = useEdgeTuningBoxes(ov?.cameras ?? [], ov?.wifi_nodes ?? [], onNotify);
+
   if (loading && !ov) return <div className="skeleton" style={{ height: 320 }} />;
   if (!ov) return null;
 
@@ -290,7 +293,7 @@ export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="venue-edge-ops-panel">
-      <ReorderableSectionGrid scopeKey="venue-edge-ops" boxes={boxes} reorganiseMode={reorganiseMode} />
+      <ReorderableSectionGrid scopeKey="venue-edge-ops" boxes={[...boxes, ...tuningBoxes]} reorganiseMode={reorganiseMode} />
     </div>
   );
 }

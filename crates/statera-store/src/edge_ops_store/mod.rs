@@ -21,10 +21,12 @@ use crate::db::{StateraDb, StoreError, to_i64};
 const FORBIDDEN_CAMERA_ZONES: &[&str] = &[
     "dining", "dining_room", "guest_hall", "kitchen", "bar", "staff_room", "changing_room",
     "toilet", "restroom", "people_counter", "occupancy", "face_recognition", "lpr",
+    "office", "lab_bench", "lecture_seat", "classroom", "lounge",
 ];
 
 const ALLOWED_CAMERA_ZONES: &[&str] = &[
     "entrance", "delivery_door", "staff_door", "storage", "cold_rooms", "safe", "till_terminal",
+    "laser_interlock_door", "cryo_storage", "cleanroom_airlock", "server_rack", "hazmat_cabinet_door",
 ];
 
 #[expect(
