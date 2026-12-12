@@ -112,6 +112,9 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "delivery-aggregators", method: "GET|POST", path: "/api/v3/delivery/*", summary: "Lieferando, Wolt, Uber Eats & Direct /order webhook & store-pause controls", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "banquet-events", method: "GET|POST", path: "/api/v3/banquet/*", summary: "Multi-venue hall Gantt, cross-entity overlap guard, 3-mode DIN 5008 quote PDF & BEO", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "omarchy-workflows", method: "GET|POST", path: "/api/v3/omarchy-workflows/*", summary: "Declarative *.toml workflows: dry-run sandbox, toggle & GitHub raw-URL import", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "voice-blackbox", method: "GET|POST|PATCH", path: "/api/v3/blackbox/*", summary: "Opt-in RAM-only ±1h diagnostic ring log & 30s pre/post 480p@10fps voice issue/feature captures", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|PUT|DELETE", path: "/api/v3/ui/surfaces/{route}", summary: "Cross-device synced draggable Bento layouts & LLM closed-catalog Adaptive Surface specs", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET", path: "/api/v3/sync/status", summary: "Live multi-computer LAN/SSE sync status, connected peers in RAM & QR onboarding URLs", safety: "read" },
     HttpSurfaceMeta { module_id: "team-hr-de", method: "GET|POST", path: "/api/v2/team/*", summary: "Shift roster, ArbZG/MiLoG/Minijob compliance & DATEV LODAS export", safety: "commit_gated" },
 ];
 

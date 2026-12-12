@@ -451,7 +451,7 @@ fn floor_staff_bootstrap(
                     .filter(|id| {
                         matches!(
                             id.as_str(),
-                            "hospitality-pos" | "reservations-host" | "delivery-aggregators" | "omarchy-workflows"
+                            "hospitality-pos" | "reservations-host" | "delivery-aggregators" | "omarchy-workflows" | "voice-blackbox"
                         )
                     })
                     .collect()

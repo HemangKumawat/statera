@@ -84,7 +84,10 @@ export async function fetchBootstrap(): Promise<BootstrapPayload> {
 }
 
 /** Subscribe to Server-Sent Events (`/api/v3/stream`) for real-time cross-device sync (`D16`). */
-export function subscribeLiveStream(onEvent: (topic: string) => void): () => void {
+export function subscribeLiveStream(
+  onEvent: (topic: string) => void,
+  onStateChange?: (connected: boolean) => void
+): () => void {
   if (typeof EventSource === 'undefined') return () => {};
   const es = new EventSource('/api/v3/stream');
   const topics = [
@@ -107,12 +110,26 @@ export function subscribeLiveStream(onEvent: (topic: string) => void): () => voi
     'team',
     'security',
     'approvals',
+    'ui_surface',
+    'blackbox',
   ];
   const handlers: Array<[string, EventListener]> = topics.map((t) => {
     const fn: EventListener = () => onEvent(t);
     es.addEventListener(t, fn);
     return [t, fn];
   });
+  let wasDisconnected = false;
+  es.onopen = () => {
+    onStateChange?.(true);
+    if (wasDisconnected) {
+      wasDisconnected = false;
+      onEvent('reconnect');
+    }
+  };
+  es.onerror = () => {
+    wasDisconnected = true;
+    onStateChange?.(false);
+  };
   es.onmessage = () => onEvent('message');
   return () => {
     for (const [t, fn] of handlers) {

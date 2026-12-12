@@ -1,0 +1,272 @@
+//! Installable PWA App Shell, Cross-Computer Synced Adaptive UI Surfaces, and
+//! Live Multi-Device LAN Sync Status API.
+//!
+//! - Public PWA shell: `GET /manifest.webmanifest`, `GET /sw.js`, `GET /icon.svg`
+//! - `GET|PUT|DELETE /api/v3/ui/surfaces/{route}` — cross-device synced Bento & LLM adaptive layouts
+//! - `GET /api/v3/sync/status` — live LAN URLs, connected peer devices (RAM), ledger tip & sync seq
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use statera_core::banking::{Action, Role};
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::blackbox_ring::discover_lan_ipv4s;
+
+const PWA_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#111214"/>
+  <text x="64" y="84" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="800" font-size="68" fill="#ffffff">S</text>
+  <rect x="86" y="86" width="22" height="22" rx="6" fill="#c81e3a"/>
+</svg>"##;
+
+const PWA_MANIFEST_JSON: &str = r##"{
+  "name": "Statera — Verified Business & Hospitality OS",
+  "short_name": "Statera",
+  "description": "Formally verified, post-quantum, real-time synced ERP, CRM, POS & Adaptive Workspace.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1013",
+  "theme_color": "#c81e3a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}"##;
+
+const PWA_SW_JS: &str = r"const CACHE = 'statera-shell-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).catch(() => {}));
+  self.skipWaiting();
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))));
+  self.clients.claim();
+});
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/json/')) return;
+  e.respondWith(
+    fetch(e.request)
+      .then((res) => {
+        if (res.ok && (url.pathname === '/' || url.pathname.startsWith('/assets/'))) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(e.request).then((m) => m || caches.match('/')))
+  );
+});
+";
+
+pub fn attach_pwa_public_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/manifest.webmanifest", get(serve_pwa_manifest))
+        .route("/sw.js", get(serve_pwa_sw))
+        .route("/icon.svg", get(serve_pwa_icon))
+}
+
+pub fn pwa_and_surface_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v3/ui/surfaces/{route}",
+            get(api_ui_surface_get)
+                .put(api_ui_surface_put)
+                .delete(api_ui_surface_delete),
+        )
+        .route("/api/v3/sync/status", get(api_sync_status))
+}
+
+pub(crate) fn require_any_workspace_role(
+    session: &statera_store::auth::AuthenticatedSession,
+) -> Result<(), axum::response::Response> {
+    if enforce_cedar(session, Action::ReadLedger, false).is_ok()
+        || enforce_cedar(session, Action::RingPos, false).is_ok()
+        || enforce_cedar(session, Action::TakeOrder, false).is_ok()
+        || enforce_cedar(session, Action::ViewKds, false).is_ok()
+        || enforce_cedar(session, Action::BookTable, false).is_ok()
+    {
+        Ok(())
+    } else {
+        Err(json_err(StatusCode::FORBIDDEN, "Workspace authentication required"))
+    }
+}
+
+async fn serve_pwa_manifest() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+        PWA_MANIFEST_JSON,
+    )
+}
+
+async fn serve_pwa_sw() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        PWA_SW_JS,
+    )
+}
+
+async fn serve_pwa_icon() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        PWA_ICON_SVG,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct SurfaceQuery {
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+async fn api_ui_surface_get(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(route): AxumPath<String>,
+    Query(q): Query<SurfaceQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = require_any_workspace_role(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .read(|db| db.get_adaptive_surface(cid, &session.user_email, &route, q.scope.as_deref()))
+    {
+        Ok(surface) => (StatusCode::OK, Json(json!({ "ok": true, "surface": surface }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SurfacePutBody {
+    #[serde(default = "default_user_scope")]
+    scope: String,
+    surface: Value,
+}
+
+fn default_user_scope() -> String {
+    "user".to_owned()
+}
+
+async fn api_ui_surface_put(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(route): AxumPath<String>,
+    Json(b): Json<SurfacePutBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = require_any_workspace_role(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let owner_email = if b.scope == "company" {
+        if !matches!(session.role, Role::Owner | Role::Manager) {
+            return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can save a shared team layout");
+        }
+        ""
+    } else {
+        session.user_email.as_str()
+    };
+    match st
+        .pool
+        .write(|db| db.upsert_adaptive_surface(cid, owner_email, &route, &b.surface, &session.user_email))
+    {
+        Ok(saved) => {
+            st.emit_for(
+                cid,
+                "ui_surface",
+                &format!("Synced {} layout for '{route}' ({})", saved.scope, session.user_email),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "surface": saved }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_ui_surface_delete(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(route): AxumPath<String>,
+    Query(q): Query<SurfaceQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = require_any_workspace_role(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let owner_email = if q.scope.as_deref() == Some("company") {
+        if !matches!(session.role, Role::Owner | Role::Manager) {
+            return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can reset a shared team layout");
+        }
+        ""
+    } else {
+        session.user_email.as_str()
+    };
+    match st.pool.write(|db| db.delete_adaptive_surface(cid, owner_email, &route)) {
+        Ok(deleted) => {
+            st.emit_for(cid, "ui_surface", &format!("Reset layout for '{route}'"));
+            (StatusCode::OK, Json(json!({ "ok": true, "deleted": deleted }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_sync_status(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(resp) = require_any_workspace_role(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let peers = st.blackbox_ring.peers_for_company(cid);
+    let host_hdr = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1:8080");
+    let scheme = if st.tls_enabled { "https" } else { "http" };
+    let port_part = host_hdr.rsplit_once(':').map(|(_, p)| p);
+    let lan_ips = discover_lan_ipv4s();
+    let lan_urls: Vec<String> = lan_ips
+        .iter()
+        .map(|ip| match port_part {
+            Some(p) => format!("{scheme}://{ip}:{p}"),
+            None => format!("{scheme}://{ip}"),
+        })
+        .collect();
+    let tip = st
+        .pool
+        .read(statera_store::db::StateraDb::verify_tip_fast)
+        .unwrap_or((false, 0));
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "company_id": cid,
+            "user_email": session.user_email,
+            "sync_seq": st.current_seq(),
+            "ledger_tip_ok": tip.0,
+            "ledger_entries": tip.1,
+            "connected_peers": peers,
+            "connected_peer_count": peers.len(),
+            "origin_url": format!("{scheme}://{host_hdr}"),
+            "lan_urls": lan_urls,
+            "pwa_installable": true,
+            "auto_sync_transport": "sse+reconnect-catchup",
+        })),
+    )
+        .into_response()
+}

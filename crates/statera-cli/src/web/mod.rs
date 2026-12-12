@@ -2,6 +2,7 @@
 //! live SSE broadcast channel, and optional native `TLS 1.3` `X25519MLKEM768` transport.
 
 pub mod auth;
+pub mod blackbox_ring;
 pub mod live;
 pub mod passkey_routes;
 pub mod staff_passkey_api;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub tls_enabled: bool,
     pub events: Arc<Mutex<LiveEventLog>>,
     pub tx_live: broadcast::Sender<LiveEvent>,
+    pub blackbox_ring: blackbox_ring::BlackboxRing,
 }
 
 impl AppState {
@@ -61,6 +63,7 @@ impl AppState {
             tls_enabled,
             events: Arc::new(Mutex::new(LiveEventLog::default())),
             tx_live,
+            blackbox_ring: blackbox_ring::BlackboxRing::default(),
         })
     }
 
@@ -347,7 +350,8 @@ async fn odoo_json1_stock_quant(
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::v3_api::delivery_api::attach_delivery_public_routes(
+    let public = crate::v3_api::blackbox_api::attach_pwa_public_routes(
+        crate::v3_api::delivery_api::attach_delivery_public_routes(
         crate::web::passkey_routes::attach_passkey_public_routes(
         crate::v3_api::zenchef_api::attach_zenchef_public_routes(
             crate::support_api::attach_support_public_routes(
@@ -386,7 +390,7 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
-    ));
+    )));
 
     let protected = crate::v3_api::omarchy_workflows_api::attach_omarchy_workflow_routes(
         crate::v3_api::delivery_api::attach_delivery_protected_routes(
@@ -450,6 +454,7 @@ pub fn build_router(state: AppState) -> Router {
 
     public
         .merge(protected)
+        .layer(middleware::from_fn_with_state(state.clone(), blackbox_ring::blackbox_ring_layer))
         .layer(middleware::from_fn(security_and_csrf_layer))
         .with_state(state)
 }

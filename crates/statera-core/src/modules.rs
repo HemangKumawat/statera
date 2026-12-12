@@ -130,6 +130,16 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         default_enabled: true,
     },
     ModuleSpec {
+        id: "voice-blackbox",
+        name: "Floating Mic & RAM Blackbox Recorder (60s + ±1h)",
+        ring: ModuleRing::Ring1FirstParty,
+        category: "Extensibility & Automation",
+        summary: "Opt-in always-floating voice mic with RAM-only 30s pre/post 480p@10fps app dashcam & ±1h diagnostic ring log (zero SSD wear while idling) for instant bug/feature capture.",
+        routes: &[],
+        depends_on: &["core-ledger"],
+        default_enabled: true,
+    },
+    ModuleSpec {
         id: "banquet-events",
         name: "Banquet Halls, Signage & 0%-Fee Tickets",
         ring: ModuleRing::Ring1FirstParty,
@@ -199,7 +209,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "hospitality-pos",
-            "reservations-host", "delivery-aggregators", "omarchy-workflows",
+            "reservations-host", "delivery-aggregators", "omarchy-workflows", "voice-blackbox",
             "banquet-events", "inventory-mrp", "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["haccp-temp-log"],
@@ -210,7 +220,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Zero dining-room clutter: KDS + Auto-86, Lieferando/Wolt/Uber Eats/Foodora + Direct /order, recipes, shifts & Omarchy workflows.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "hospitality-pos", "delivery-aggregators", "omarchy-workflows",
+            "core-ledger", "hospitality-pos", "delivery-aggregators", "omarchy-workflows", "voice-blackbox",
             "inventory-mrp", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["haccp-temp-log"],
@@ -222,7 +232,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host",
-            "omarchy-workflows", "banquet-events", "inventory-mrp", "team-hr-de", "compliance-estate",
+            "omarchy-workflows", "voice-blackbox", "banquet-events", "inventory-mrp", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["sommelier-cellar", "haccp-temp-log"],
     },
@@ -233,7 +243,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr42",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation",
-            "banquet-events", "projects-field", "team-hr-de", "omarchy-workflows", "compliance-estate",
+            "banquet-events", "projects-field", "team-hr-de", "omarchy-workflows", "voice-blackbox", "compliance-estate",
         ],
         recommended_cartridges: &["ngo-donors-skr42", "ngo-members-dues"],
     },
@@ -244,7 +254,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_uni_drittmittel",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "banquet-events",
-            "inventory-mrp", "projects-field", "team-hr-de", "omarchy-workflows", "compliance-estate",
+            "inventory-mrp", "projects-field", "team-hr-de", "omarchy-workflows", "voice-blackbox", "compliance-estate",
         ],
         recommended_cartridges: &["uni-grants-drittmittel", "uni-lab-instruments", "uni-hiwi-contracts"],
     },
@@ -254,7 +264,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Zero gastro/delivery clutter: Inbox, Deals, E-Sign, 58/77 Workflows, Omarchy Overlays, ROAS/CAPI, LiveChat, AI KB & German Books.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox",
             "projects-field", "compliance-estate", "agency-multitenant",
         ],
         recommended_cartridges: &[],
@@ -265,7 +275,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Fast checkout POS, BSI TSE, barcode inventory/FIFO, staff shifts, Omarchy workflows & SKR03 accounting (no tables or delivery apps).",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "hospitality-pos", "omarchy-workflows",
+            "core-ledger", "inbox-crm", "support-desk", "hospitality-pos", "omarchy-workflows", "voice-blackbox",
             "inventory-mrp", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &[],
@@ -276,7 +286,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "CRM, E-Sign quotes, field worksheets, custom Omarchy workflows, recurring subscriptions, shifts & German accounting.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox",
             "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["fleet-vehicles", "repairs-workshop"],
