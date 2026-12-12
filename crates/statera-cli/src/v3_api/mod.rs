@@ -24,6 +24,7 @@ pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
 pub mod pwa_sync_api;
+pub mod reputation_api;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;

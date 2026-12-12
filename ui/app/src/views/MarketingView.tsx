@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { FileInput, GitBranch, Link2, Mail, Star, TrendingUp } from 'lucide-react';
+import { FileInput, GitBranch, Globe, Link2, Mail, Star, TrendingUp } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { fmtDateTime, fmtEur, parseEurToMinor, postJson } from '../api';
 import { WorkflowsTab } from './marketing/WorkflowsTab';
 import { CampaignsFormsTab } from './marketing/CampaignsFormsTab';
+import { SentimentRadarPanel } from './marketing/SentimentRadarPanel';
+import { WebPresenceReachPanel } from './marketing/WebPresenceReachPanel';
 import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 
 interface Props {
@@ -13,7 +15,11 @@ interface Props {
 }
 
 export function MarketingView({ data, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'workflows' | 'campaigns' | 'forms' | 'reputation' | 'roas' | 'links'>('workflows');
+  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
+  const [tab, setTab] = useState<'workflows' | 'campaigns' | 'forms' | 'reputation' | 'presence' | 'roas' | 'links'>(
+    reputationReachEnabled ? 'presence' : 'workflows'
+  );
+  const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [linkSlug, setLinkSlug] = useState('');
   const [linkName, setLinkName] = useState('');
   const [linkTarget, setLinkTarget] = useState('https://example.com/events');
@@ -50,8 +56,13 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
         <button className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
           <FileInput size={14} /> Form Builder &amp; /book ({(data.custom_forms ?? []).length})
         </button>
-        <button className={`tab-btn ${tab === 'reputation' ? 'active' : ''}`} onClick={() => setTab('reputation')}>
-          <Star size={14} /> Reviews ({reviews.length})
+        {reputationReachEnabled && (
+          <button className={`tab-btn ${tab === 'presence' ? 'active' : ''}`} onClick={() => setTab('presence')} data-testid="tab-web-presence">
+            <Globe size={14} /> Web Presence &amp; Reach
+          </button>
+        )}
+        <button className={`tab-btn ${tab === 'reputation' ? 'active' : ''}`} onClick={() => setTab('reputation')} data-testid="tab-sentiment-reviews">
+          <Star size={14} /> Sentiment &amp; Reviews ({reviews.length})
         </button>
         <button className={`tab-btn ${tab === 'roas' ? 'active' : ''}`} onClick={() => setTab('roas')}>
           <TrendingUp size={14} /> Cash ROAS &amp; CAPI
@@ -77,8 +88,14 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
         <CampaignsFormsTab mode={tab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
       )}
 
+      {tab === 'presence' && reputationReachEnabled && (
+        <WebPresenceReachPanel venues={venueNames} onNotify={onNotify} />
+      )}
+
       {tab === 'reputation' && (
-        <div className="kpi-grid">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {reputationReachEnabled && <SentimentRadarPanel venues={venueNames} onNotify={onNotify} />}
+          <div className="kpi-grid">
           <div className="card card-pad col-4" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 600 }}>Average Google Rating</div>
@@ -166,6 +183,7 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
               </div>
             ))}
           </div>
+        </div>
         </div>
       )}
 

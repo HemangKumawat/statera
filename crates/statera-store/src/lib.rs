@@ -28,6 +28,7 @@ pub mod ops_pulse;
 pub mod pg_serializable;
 pub mod pons;
 pub mod pool;
+pub mod reputation_store;
 mod schema;
 pub mod seed;
 pub mod slice2;

@@ -1,0 +1,246 @@
+//! Opt-In `reputation-reach` HTTP API:
+//! - `GET  /api/v3/reputation/overview?venue=...` — aspect sentiment radar + consolidated reach card
+//! - `POST /api/v3/reputation/reviews/ingest` — idempotent single/batch review ingestion + auto-scoring
+//! - `POST /api/v3/reputation/reviews/{id}/reply-draft` — save/approve owner reply draft (draft-only)
+//! - `POST /api/v3/reputation/presence/upsert` — idempotent single/batch external listing/event upsert
+//! - `POST /api/v3/reputation/presence/request-scrape` — queue an AI agent scrape sweep across all places
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Action;
+use statera_core::sentiment::aspects_for_preset;
+use statera_store::reputation_store::{IngestReviewInput, UpsertListingInput};
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+pub fn reputation_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v3/reputation/overview", get(api_reputation_overview))
+        .route("/api/v3/reputation/reviews/ingest", post(api_reputation_ingest_reviews))
+        .route(
+            "/api/v3/reputation/reviews/{id}/reply-draft",
+            post(api_reputation_reply_draft),
+        )
+        .route("/api/v3/reputation/presence/upsert", post(api_presence_upsert))
+        .route(
+            "/api/v3/reputation/presence/request-scrape",
+            post(api_presence_request_scrape),
+        )
+}
+
+fn require_reputation_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {
+    match st.pool.read(|db| db.is_module_enabled(cid, "reputation-reach")) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Module 'reputation-reach' is disabled for this company (enable it in Modules Manager)",
+        )),
+        Err(e) => Err(store_err_response(&e)),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OverviewQuery {
+    #[serde(default)]
+    venue: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+async fn api_reputation_overview(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<OverviewQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reputation_module(&st, cid) {
+        return resp;
+    }
+    match st.pool.read(|db| db.reputation_and_reach_overview(cid, q.venue.as_deref())) {
+        Ok(overview) => {
+            let active_preset = q.preset.as_deref().unwrap_or(&overview.preset);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "overview": overview,
+                    "aspects_catalog": aspects_for_preset(active_preset),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct IngestReviewsBody {
+    #[serde(default)]
+    review: Option<IngestReviewInput>,
+    #[serde(default)]
+    reviews: Vec<IngestReviewInput>,
+}
+
+async fn api_reputation_ingest_reviews(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<IngestReviewsBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reputation_module(&st, cid) {
+        return resp;
+    }
+    let mut batch = b.reviews;
+    if let Some(single) = b.review {
+        batch.push(single);
+    }
+    if batch.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Provide 'review' or non-empty 'reviews' array");
+    }
+    match st.pool.write(|db| {
+        let mut ids = Vec::with_capacity(batch.len());
+        for item in &batch {
+            ids.push(db.upsert_sentiment_review(cid, item)?);
+        }
+        Ok(ids)
+    }) {
+        Ok(ids) => {
+            st.emit_for(cid, "marketing", &format!("Ingested {} review(s) into Sentiment Radar", ids.len()));
+            (StatusCode::CREATED, Json(json!({ "ok": true, "ingested": ids.len(), "ids": ids }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplyDraftBody {
+    reply_draft: String,
+    #[serde(default = "default_reply_status")]
+    reply_status: String,
+}
+
+fn default_reply_status() -> String { "approved".to_owned() }
+
+async fn api_reputation_reply_draft(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(review_id): AxumPath<u64>,
+    Json(b): Json<ReplyDraftBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reputation_module(&st, cid) {
+        return resp;
+    }
+    match st.pool.write(|db| db.save_review_reply_draft(cid, review_id, &b.reply_draft, &b.reply_status)) {
+        Ok(true) => {
+            st.emit_for(cid, "marketing", &format!("Updated review #{review_id} reply draft ({})", b.reply_status));
+            (StatusCode::OK, Json(json!({ "ok": true, "id": review_id, "reply_status": b.reply_status }))).into_response()
+        }
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "Review not found"),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertPresenceBody {
+    #[serde(default)]
+    listing: Option<UpsertListingInput>,
+    #[serde(default)]
+    listings: Vec<UpsertListingInput>,
+}
+
+async fn api_presence_upsert(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<UpsertPresenceBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reputation_module(&st, cid) {
+        return resp;
+    }
+    let mut batch = b.listings;
+    if let Some(single) = b.listing {
+        batch.push(single);
+    }
+    if batch.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Provide 'listing' or non-empty 'listings' array");
+    }
+    match st.pool.write(|db| {
+        let mut ids = Vec::with_capacity(batch.len());
+        for item in &batch {
+            ids.push(db.upsert_web_presence_listing(cid, item)?);
+        }
+        Ok(ids)
+    }) {
+        Ok(ids) => {
+            st.emit_for(cid, "marketing", &format!("Synced {} external web listing(s)", ids.len()));
+            (StatusCode::CREATED, Json(json!({ "ok": true, "synced": ids.len(), "ids": ids }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ScrapeRequestBody {
+    #[serde(default)]
+    venue_name: String,
+    #[serde(default)]
+    targets: Vec<String>,
+}
+
+async fn api_presence_request_scrape(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ScrapeRequestBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reputation_module(&st, cid) {
+        return resp;
+    }
+    let scope = if b.venue_name.trim().is_empty() || b.venue_name == "ALL" {
+        "All Venues".to_owned()
+    } else {
+        b.venue_name.trim().to_owned()
+    };
+    let targets = if b.targets.is_empty() {
+        "Google Maps, TripAdvisor, EventInc, Hochzeitsportal24, Instagram, Facebook Event Pages, Lieferando/Wolt/Uber Eats".to_owned()
+    } else {
+        b.targets.join(", ")
+    };
+    let title = format!("Scrape external web presence, event pages & reviews ({scope})");
+    let body = format!(
+        "Requested by {}. Scrape latest reach, clicks, opening-hours NAP consistency, and new reviews across: {targets}. Push fresh snapshots via MCP `statera_web_presence` (`upsert_listings`) & `statera_sentiment` (`ingest_reviews`).",
+        session.user_email
+    );
+    match st.pool.write(|db| {
+        db.create_agent_note(cid, "scrape_task", "reputation-scrape", &title, &body, "normal", &session.user_email)
+    }) {
+        Ok(note) => {
+            st.emit_for(cid, "marketing", &format!("Queued agent scrape job #{} ({scope})", note.id));
+            (StatusCode::CREATED, Json(json!({ "ok": true, "agent_note_id": note.id, "title": title }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}

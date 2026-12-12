@@ -140,6 +140,16 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         default_enabled: true,
     },
     ModuleSpec {
+        id: "reputation-reach",
+        name: "Sentiment Radar & Consolidated Web Presence Reach",
+        ring: ModuleRing::Ring1FirstParty,
+        category: "Marketing & Agency",
+        summary: "Adaptive aspect-level sentiment tracking across Google Maps, TripAdvisor, Zenchef & Delivery apps plus agent-scraped consolidated event pages, listings & 30d reach hub.",
+        routes: &["marketing"],
+        depends_on: &["core-ledger"],
+        default_enabled: true,
+    },
+    ModuleSpec {
         id: "banquet-events",
         name: "Banquet Halls, Signage & 0%-Fee Tickets",
         ring: ModuleRing::Ring1FirstParty,
@@ -209,7 +219,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "hospitality-pos",
-            "reservations-host", "delivery-aggregators", "omarchy-workflows", "voice-blackbox",
+            "reservations-host", "delivery-aggregators", "omarchy-workflows", "voice-blackbox", "reputation-reach",
             "banquet-events", "inventory-mrp", "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["haccp-temp-log"],
@@ -264,7 +274,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Zero gastro/delivery clutter: Inbox, Deals, E-Sign, 58/77 Workflows, Omarchy Overlays, ROAS/CAPI, LiveChat, AI KB & German Books.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox", "reputation-reach",
             "projects-field", "compliance-estate", "agency-multitenant",
         ],
         recommended_cartridges: &[],
@@ -286,7 +296,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "CRM, E-Sign quotes, field worksheets, custom Omarchy workflows, recurring subscriptions, shifts & German accounting.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox",
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows", "voice-blackbox", "reputation-reach",
             "projects-field", "team-hr-de", "compliance-estate",
         ],
         recommended_cartridges: &["fleet-vehicles", "repairs-workshop"],
