@@ -74,8 +74,8 @@ jobs:
 
       - name: Strict Clippy (-D warnings, Core + Enterprise wasm,postgres)
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy -p statera-cli --all-targets --features wasm,postgres -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p statera-cli --all-targets --locked --features wasm,postgres -- -D warnings
 
       - name: Workspace Tests (Core + Enterprise wasm,postgres)
         run: |
