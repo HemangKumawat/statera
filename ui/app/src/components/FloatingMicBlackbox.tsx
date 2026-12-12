@@ -4,6 +4,7 @@ import { clientBlackboxLog } from '../blackbox/blackboxLog';
 import { RamDashcamRecorder, blobToDataUrl } from '../blackbox/blackboxRecorder';
 import { BlackboxReplayModal } from './BlackboxReplayModal';
 import { calc480pDimensions, type ViewportProfile } from '../layout/useViewportProfile';
+import { assertSyncWritable } from '../sync/syncGuard';
 
 interface Props {
   enabled: boolean;
@@ -198,6 +199,12 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
   const submitCapture = async () => {
     const rec = recorderRef.current;
     if (!rec) return;
+    try {
+      assertSyncWritable();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+      return;
+    }
     setSaving(true);
     stopMicAndSpeech();
     setRecording(false);

@@ -409,3 +409,63 @@
     max-width: none;
   }
 }
+
+/* Fail-Closed Write Lock & Read-Only Safe Mode Banner / Strict Lock Overlay */
+.sync-lock-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 20px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 56px;
+  z-index: 25;
+}
+
+.sync-lock-banner.offline {
+  background: var(--danger);
+  color: #ffffff;
+  border-bottom-color: var(--danger);
+}
+
+.sync-lock-banner.offline .btn {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.sync-lock-banner.reconnecting {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.workspace[data-sync-locked='true'] form button[type='submit'],
+.workspace[data-sync-locked='true'] .btn-primary,
+.workspace[data-sync-locked='true'] input:not([type='search']),
+.workspace[data-sync-locked='true'] textarea {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.sync-strict-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(10, 12, 16, 0.78);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.sync-strict-card {
+  width: min(520px, 100%);
+  background: var(--surface);
+  border: 2px solid var(--danger);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 24px;
+}

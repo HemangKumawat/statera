@@ -46,7 +46,7 @@ podman run -d --name statera \
   -v statera-data:/storage \
   -e STATERA_COMPANY="My Company GmbH" \
   -e STATERA_COUNTRY="DE" \
-  ghcr.io/hemangkumawat/statera:0.4.0
+  ghcr.io/hemangkumawat/statera:0.4.1
 # Open http://localhost:8432  (Stark Varg Obsidian & Chalk · Simple Owner Mode + Pro/Engineer Mode)
 ```
 On **My Own Data Center (Omarchy Server)**: open **App Store › Stores**, enable **Modc**, and install **Statera** with one click.
