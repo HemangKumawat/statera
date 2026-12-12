@@ -311,6 +311,10 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             get(banquet_docs::api_v3_banquet_beo_pdf),
         )
         .route(
+            "/api/v2/banquet/bookings/{id}/quote.pdf",
+            get(banquet_docs::api_v3_banquet_quote_pdf),
+        )
+        .route(
             "/api/v2/banquet/calendar.ics",
             get(banquet_docs::api_v3_banquet_ics_all),
         )

@@ -1,0 +1,16 @@
+slug = "de-aqbanking-hibiscus-bridge"
+name = "AqBanking / Hibiscus Ring-3 FinTS Bridge (All German Banks)"
+country = "DE"
+version = "1.0.0"
+tier = "tier1_verified"
+bic_prefix = "ALL-DE"
+blz_examples = ["10040000", "10050000", "37040044", "12030000"]
+primary_rail = "aqbanking_bridge"
+supported_rails = ["aqbanking_bridge", "fints_3_hbci", "ebics_3", "file_import"]
+fints_url = "http://127.0.0.1:18490"
+ebics_url = ""
+ebics_host_id = ""
+ebics_version = ""
+tan_methods = ["photoTAN", "pushTAN", "chipTAN", "BestSign"]
+notes = "Adopt-before-build Ring-3 local sidecar (deploy/bridges/aqbanking_bridge.py) wrapping battle-tested AqBanking or Hibiscus over HMAC-signed statera.thread/1 JSON. Covers Commerzbank, Berliner Sparkasse, Volksbank, DKB, GLS & 3,000+ German FinTS 3.0 banks with full interactive TAN support and zero GPL contamination in Ring-0 Rust."
+github_path = "cartridges/banks/de-aqbanking-hibiscus-bridge/bank.toml"

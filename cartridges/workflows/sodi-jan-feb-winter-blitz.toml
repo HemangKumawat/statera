@@ -1,0 +1,19 @@
+slug = "sodi-jan-feb-winter-blitz"
+name = "Jan-Feb Winter Hall & Film Location Lead Blitz"
+trigger = "banquet.enquiry.received"
+required_module = "banquet-events"
+
+[[actions]]
+kind = "tag_contact"
+target = "Winter-Blitz-2027"
+template = "Winter-Blitz"
+
+[[actions]]
+kind = "create_task"
+target = "sales"
+template = "Send DIN 5008 hall quote within 2h to {{guest_name}} ({{venue_name}})"
+
+[[actions]]
+kind = "append_chatter"
+target = "booking"
+template = "Winter Blitz lead queued: {{guest_name}} — pitch film set / corporate Q1 / residency block-hire"

@@ -380,6 +380,11 @@ export function BookingDetailDrawer({
             <a className="btn btn-primary btn-sm" href={`/api/v2/banquet/bookings/${booking.id}/beo.pdf`} target="_blank" rel="noreferrer">
               <FileDown size={13} /> Printable BEO PDF
             </a>
+            {canFinance && (
+              <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${booking.id}/quote.pdf?mode=itemized`} target="_blank" rel="noreferrer">
+                <FileDown size={13} /> Quote PDF (DIN 5008)
+              </a>
+            )}
             <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${booking.id}/ics`}>
               <Download size={13} /> Event .ics
             </a>

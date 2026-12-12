@@ -31,6 +31,7 @@ pub enum BankRailKind {
     FinTs3Hbci,
     Ebics3,
     Psd2OpenBanking,
+    AqBankingBridge,
     FileImport,
 }
 
@@ -40,6 +41,9 @@ impl BankRailKind {
             "fints_3_hbci" | "fints" | "hbci" => Self::FinTs3Hbci,
             "ebics_3" | "ebics" => Self::Ebics3,
             "psd2_open_banking" | "psd2" | "open_banking" => Self::Psd2OpenBanking,
+            "aqbanking_bridge" | "aqbanking" | "hibiscus" | "hibiscus_bridge" => {
+                Self::AqBankingBridge
+            }
             _ => Self::FileImport,
         }
     }
@@ -49,6 +53,7 @@ impl BankRailKind {
             Self::FinTs3Hbci => "fints_3_hbci",
             Self::Ebics3 => "ebics_3",
             Self::Psd2OpenBanking => "psd2_open_banking",
+            Self::AqBankingBridge => "aqbanking_bridge",
             Self::FileImport => "file_import",
         }
     }

@@ -98,7 +98,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Sparkles size={16} style={{ color: 'var(--brand)' }} />
-            <h3 className="card-title">1-Click Business Profiles (DHH Majestic Monolith + Omarchy Modularity)</h3>
+            <h3 className="card-title">1-Click Organization Profiles (Restaurants, NGOs, Universities, Agencies &amp; More)</h3>
           </div>
           <span className="badge badge-info">
             {enabledCount}/{totalCount} modules active · {installedCarts} cartridges installed
@@ -110,10 +110,12 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
           {profiles.map((p) => {
             const isExactMatch =
-              overview !== undefined &&
-              overview !== null &&
-              p.enabled_modules.length === overview.enabled_ids.length &&
-              p.enabled_modules.every((m) => overview.enabled_ids.includes(m));
+              overview?.active_profile
+                ? overview.active_profile === p.slug
+                : overview !== undefined &&
+                  overview !== null &&
+                  p.enabled_modules.length === overview.enabled_ids.length &&
+                  p.enabled_modules.every((m) => overview.enabled_ids.includes(m));
             return (
               <div
                 key={p.slug}
@@ -139,7 +141,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    {p.enabled_modules.length} modules
+                    {p.enabled_modules.length} modules{p.default_chart_preset ? ` · ${p.default_chart_preset.replace('de_', '').toUpperCase()}` : ''}
                   </span>
                   <button
                     type="button"

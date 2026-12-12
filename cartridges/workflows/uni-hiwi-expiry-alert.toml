@@ -1,0 +1,14 @@
+slug = "uni-hiwi-expiry-alert"
+name = "University Lab -> Instrument Safety & HiWi Check"
+trigger = "reservation.created"
+required_module = "banquet-events"
+
+[[actions]]
+kind = "create_task"
+target = "lab-manager"
+template = "Verify lab safety briefing & Drittmittel cost center for {{guest_name}} ({{venue_name}})"
+
+[[actions]]
+kind = "append_chatter"
+target = "booking"
+template = "Lab / room reservation logged for {{guest_name}} — safety & grant check queued"

@@ -328,3 +328,99 @@ pub async fn api_zenchef_reply_review(
         Err(e) => store_err_response(&e),
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ExternalReservationSyncBody {
+    /// Source partner keeping native Google Maps Reserve traffic (e.g. `zenchef`, `google_reserve`, `quandoo`, `dish`, `thefork`).
+    pub provider: String,
+    pub external_ref: String,
+    pub venue_name: String,
+    pub res_date: String,
+    pub start_time: String,
+    pub party_size: u64,
+    pub guest_name: String,
+    #[serde(default)]
+    pub guest_email: String,
+    #[serde(default)]
+    pub guest_phone: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default = "default_ext_status")]
+    pub status: String,
+}
+
+fn default_ext_status() -> String {
+    "booked".to_owned()
+}
+
+/// Hybrid Reserve-with-Google / Zenchef / Quandoo / DISH sync endpoint (`POST /api/v3/zenchef/external-sync`).
+/// Keeps Google Maps Reserve volume intact on partner venues while unifying all guests onto Statera's floor plan.
+pub async fn api_zenchef_external_sync(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ExternalReservationSyncBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
+    let provider = b.provider.trim().to_ascii_lowercase();
+    let ext_ref = b.external_ref.trim();
+    if provider.is_empty() || ext_ref.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "provider and external_ref are required");
+    }
+    let marker = format!("[ext:{provider}:{ext_ref}]");
+    let cancel_req = b.status.eq_ignore_ascii_case("cancelled") || b.status.eq_ignore_ascii_case("canceled");
+    match st.pool.write(|db| {
+        let existing = db
+            .list_zenchef_reservations(cid, Some(b.res_date.trim()), Some(b.venue_name.trim()))?
+            .into_iter()
+            .find(|r| r.notes.contains(&marker));
+        if let Some(ex) = existing {
+            if cancel_req && ex.status != "cancelled" {
+                let updated = db.update_reservation_stage(cid, ex.id, "cancelled", None)?;
+                return Ok((updated, true, "cancelled"));
+            }
+            return Ok((ex, true, "deduplicated"));
+        }
+        if cancel_req {
+            return Err(statera_store::db::StoreError::NotFound(format!("external reservation {marker}")));
+        }
+        let notes = if b.notes.trim().is_empty() {
+            marker.clone()
+        } else {
+            format!("{} {marker}", b.notes.trim())
+        };
+        let row = db.book_zenchef_reservation(
+            cid,
+            &ZenchefBookRequest {
+                venue_name: b.venue_name.trim().to_owned(),
+                res_date: b.res_date.trim().to_owned(),
+                start_time: b.start_time.trim().to_owned(),
+                party_size: b.party_size.max(1),
+                guest_name: b.guest_name.trim().to_owned(),
+                guest_email: b.guest_email.trim().to_owned(),
+                guest_phone: b.guest_phone.trim().to_owned(),
+                dietary_tags: String::new(),
+                notes,
+                source: format!("{provider}_bridge"),
+                preferred_table_id: None,
+            },
+        )?;
+        Ok((row, false, "created"))
+    }) {
+        Ok((reservation, deduplicated, action)) => {
+            if !deduplicated || action == "cancelled" {
+                st.emit_for(cid, "pos", &format!("External {provider} sync ({action}): {}", reservation.guest_name));
+            }
+            (StatusCode::OK, Json(json!({ "ok": true, "action": action, "deduplicated": deduplicated, "reservation": reservation }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}

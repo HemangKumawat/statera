@@ -35,13 +35,13 @@ import {
   PublicEnrollView,
   PublicOrderView,
   PublicSignView,
-  ROUTE_TITLES,
   SignView,
   SupportView,
   TeamView,
   TrustView,
   buildNavGroups,
   initialParams,
+  resolveRouteMeta,
 } from './routes';
 
 const ViewSkeleton = () => (
@@ -293,7 +293,7 @@ function WorkspaceApp() {
     );
   }
 
-  const meta = ROUTE_TITLES[route];
+  const meta = resolveRouteMeta(route, data);
 
   return (
     <div className="app-shell">

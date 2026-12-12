@@ -271,6 +271,26 @@ pub fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn std::e
                 return Err("cartridge signing verification failed".into());
             }
         }
+        CartridgesAction::Init { slug, dir, kind } => {
+            let clean: String = slug.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            if clean.is_empty() {
+                return Err("cartridge slug must contain ASCII letters or digits".into());
+            }
+            let (chart, profile_ref, mods) = match kind.trim().to_ascii_lowercase().as_str() {
+                "ngo" | "verein" => ("[\"SKR42\", \"SKR03\"]", "ngo-verein-de", "[\"core-ledger\", \"inbox-crm\", \"banquet-events\", \"projects-field\", \"team-hr-de\", \"omarchy-workflows\"]"),
+                "university" | "uni" | "lab" => ("[\"UNI_DRITTMITTEL\", \"SKR04\"]", "university-lab-de", "[\"core-ledger\", \"inbox-crm\", \"support-desk\", \"banquet-events\", \"inventory-mrp\", \"projects-field\", \"team-hr-de\", \"omarchy-workflows\"]"),
+                "hospitality" => ("[\"SKR03\", \"SKR04\"]", "hospitality-de", "[\"core-ledger\", \"inbox-crm\", \"hospitality-pos\", \"reservations-host\", \"banquet-events\", \"omarchy-workflows\"]"),
+                _ => ("[\"SKR03\", \"SKR04\", \"SKR42\"]", "community-custom", "[\"core-ledger\", \"inbox-crm\", \"banquet-events\", \"projects-field\", \"omarchy-workflows\"]"),
+            };
+            let target_dir = dir.join(&clean);
+            fs::create_dir_all(&target_dir)?;
+            let manifest = format!(
+                "id = \"{clean}\"\nname = \"{clean} Vertical Cartridge\"\nversion = \"0.4.0\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nprofile = \"{profile_ref}\"\nchart_of_accounts = {chart}\nenabled_modules = {mods}\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n"
+            );
+            let mpath = target_dir.join("manifest.toml");
+            fs::write(&mpath, manifest)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "slug": clean, "kind": kind, "manifest": mpath }))?);
+        }
     }
     Ok(())
 }

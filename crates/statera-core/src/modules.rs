@@ -33,6 +33,7 @@ pub struct VerticalProfileSpec {
     pub slug: &'static str,
     pub name: &'static str,
     pub summary: &'static str,
+    pub default_chart_preset: &'static str,
     pub enabled_modules: &'static [&'static str],
     pub recommended_cartridges: &'static [&'static str],
 }
@@ -195,6 +196,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "hospitality-de",
         name: "Hospitality & Multi-Venue Gastro (DE)",
         summary: "Full restaurant POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, banquet halls, recipes, shifts & GoBD books.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "hospitality-pos",
             "reservations-host", "delivery-aggregators", "omarchy-workflows",
@@ -206,6 +208,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "ghost-kitchen-de",
         name: "Ghost Kitchen & Delivery-Only Brand (DE)",
         summary: "Zero dining-room clutter: KDS + Auto-86, Lieferando/Wolt/Uber Eats/Foodora + Direct /order, recipes, shifts & Omarchy workflows.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "hospitality-pos", "delivery-aggregators", "omarchy-workflows",
             "inventory-mrp", "team-hr-de", "compliance-estate",
@@ -216,6 +219,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "fine-dining-de",
         name: "Fine Dining & Wine Bistro (No Delivery Apps)",
         summary: "Floor POS, KDS, Zenchef reservations & waitlist, banquet halls, cellar cartridge & Omarchy workflows — zero delivery app clutter.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host",
             "omarchy-workflows", "banquet-events", "inventory-mrp", "team-hr-de", "compliance-estate",
@@ -223,9 +227,32 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         recommended_cartridges: &["sommelier-cellar", "haccp-temp-log"],
     },
     VerticalProfileSpec {
+        slug: "ngo-verein-de",
+        name: "NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)",
+        summary: "Zero gastro clutter: SKR42 4-sphere fund accounting, members & donors, 0%-fee course/retreat rooms & tickets, volunteer shifts & Omarchy workflows.",
+        default_chart_preset: "de_skr42",
+        enabled_modules: &[
+            "core-ledger", "inbox-crm", "support-desk", "growth-automation",
+            "banquet-events", "projects-field", "team-hr-de", "omarchy-workflows", "compliance-estate",
+        ],
+        recommended_cartridges: &["ngo-donors-skr42", "ngo-members-dues"],
+    },
+    VerticalProfileSpec {
+        slug: "university-lab-de",
+        name: "University Chair, Research Lab & Institute (Drittmittel)",
+        summary: "DFG/BMBF/EU Drittmittel budgets, conflict-free lab instrument & lecture-room booking, chemical/gear inventory, HiWi/WissZeitVG radar & theses.",
+        default_chart_preset: "de_uni_drittmittel",
+        enabled_modules: &[
+            "core-ledger", "inbox-crm", "support-desk", "banquet-events",
+            "inventory-mrp", "projects-field", "team-hr-de", "omarchy-workflows", "compliance-estate",
+        ],
+        recommended_cartridges: &["uni-grants-drittmittel", "uni-lab-instruments", "uni-hiwi-contracts"],
+    },
+    VerticalProfileSpec {
         slug: "agency-crm",
         name: "Marketing Agency & HighLevel Replacement",
         summary: "Zero gastro/delivery clutter: Inbox, Deals, E-Sign, 58/77 Workflows, Omarchy Overlays, ROAS/CAPI, LiveChat, AI KB & German Books.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
             "projects-field", "compliance-estate", "agency-multitenant",
@@ -236,6 +263,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "retail-pos",
         name: "Retail Shop & Offline Edge POS",
         summary: "Fast checkout POS, BSI TSE, barcode inventory/FIFO, staff shifts, Omarchy workflows & SKR03 accounting (no tables or delivery apps).",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "hospitality-pos", "omarchy-workflows",
             "inventory-mrp", "team-hr-de", "compliance-estate",
@@ -246,6 +274,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "services-trades",
         name: "Services, Trades & Field Ops",
         summary: "CRM, E-Sign quotes, field worksheets, custom Omarchy workflows, recurring subscriptions, shifts & German accounting.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
             "projects-field", "team-hr-de", "compliance-estate",
@@ -256,6 +285,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "manufacturing-mrp",
         name: "Manufacturing & Multi-Level BoM",
         summary: "Inventory FIFO/AVCO, multi-level BoM, work orders, Omarchy workflows, quality logs, projects, shifts & full German accounting.",
+        default_chart_preset: "de_skr04",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "omarchy-workflows", "inventory-mrp", "projects-field",
             "team-hr-de", "compliance-estate",
@@ -266,52 +296,79 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         slug: "property-estate",
         name: "Property, Leases & Holding GmbH",
         summary: "HGB multi-entity books, Compliance Radar L1–L14, lease registers, Omarchy workflows, E-Sign & GoBD vault.",
+        default_chart_preset: "de_skr04",
         enabled_modules: &["core-ledger", "inbox-crm", "omarchy-workflows", "projects-field", "compliance-estate"],
+        recommended_cartridges: &[],
+    },
+    VerticalProfileSpec {
+        slug: "community-custom",
+        name: "Custom Organization Base (Clubs, Clinics, Co-ops)",
+        summary: "Clean domain-neutral starter: Books, Calm Mail, Room/Resource Booking, Projects, E-Sign & Omarchy Cartridges — zero industry assumptions.",
+        default_chart_preset: "de_skr03",
+        enabled_modules: &["core-ledger", "inbox-crm", "banquet-events", "projects-field", "omarchy-workflows"],
         recommended_cartridges: &[],
     },
     VerticalProfileSpec {
         slug: "minimal-books",
         name: "Minimal German Books & Omarchy Core (Solo/Freelance)",
         summary: "Ring-0 spine + Omarchy custom workflows: Invoices, Bank Reconciliation, GoBD Vault, DATEV/ELSTER & your own TOML recipes.",
+        default_chart_preset: "de_skr03",
         enabled_modules: &["core-ledger", "omarchy-workflows"],
         recommended_cartridges: &[],
     },
 ];
 
 pub const BUILTIN_CARTRIDGES: &[BuiltinCartridgeSpec] = &[
-    BuiltinCartridgeSpec {
-        slug: "fleet-vehicles",
-        name: "Fleet & Delivery Vehicles",
-        version: "0.4.0",
-        summary: "Vehicle registry, odometer logs, driver assignment, and maintenance alerts (Ring-2 signed extension).",
-        provides_model: "x_fleet.vehicle",
-        required_module: "core-ledger",
-    },
-    BuiltinCartridgeSpec {
-        slug: "repairs-workshop",
-        name: "Repairs & Equipment Maintenance",
-        version: "0.4.0",
-        summary: "Asset repair orders, warranty flags, parts & labor cost tracking for kitchen/field gear.",
-        provides_model: "x_repairs.order",
-        required_module: "core-ledger",
-    },
-    BuiltinCartridgeSpec {
-        slug: "haccp-temp-log",
-        name: "HACCP Kitchen Fridge & Cold-Chain Log",
-        version: "0.4.0",
-        summary: "Daily cold-room & pass temperature checklist stored as GoBD-auditable custom object records.",
-        provides_model: "x_haccp.temp_check",
-        required_module: "hospitality-pos",
-    },
-    BuiltinCartridgeSpec {
-        slug: "sommelier-cellar",
-        name: "Wine Cellar & Vintage Allocation",
-        version: "0.4.0",
-        summary: "Bin tracking, vintage tasting notes, supplier provenance, and banquet pairing allocations.",
-        provides_model: "x_cellar.bottle",
-        required_module: "hospitality-pos",
-    },
+    BuiltinCartridgeSpec { slug: "fleet-vehicles", name: "Fleet & Delivery Vehicles", version: "0.4.0", summary: "Vehicle registry, odometer logs, driver assignment & maintenance alerts.", provides_model: "x_fleet.vehicle", required_module: "core-ledger" },
+    BuiltinCartridgeSpec { slug: "repairs-workshop", name: "Repairs & Equipment Maintenance", version: "0.4.0", summary: "Asset repair orders, warranty flags, parts & labor cost tracking.", provides_model: "x_repairs.order", required_module: "core-ledger" },
+    BuiltinCartridgeSpec { slug: "haccp-temp-log", name: "HACCP Kitchen Fridge & Cold-Chain Log", version: "0.4.0", summary: "Daily cold-room & pass temperature checklist stored as GoBD-auditable custom records.", provides_model: "x_haccp.temp_check", required_module: "hospitality-pos" },
+    BuiltinCartridgeSpec { slug: "sommelier-cellar", name: "Wine Cellar & Vintage Allocation", version: "0.4.0", summary: "Bin tracking, vintage notes, provenance & banquet pairing allocations.", provides_model: "x_cellar.bottle", required_module: "hospitality-pos" },
+    BuiltinCartridgeSpec { slug: "ngo-donors-skr42", name: "NGO Donations & § 10b EStG Receipts (SKR42)", version: "0.4.0", summary: "4-sphere SKR42 donation ledger (Ideell/Zweckbetrieb) & Zuwendungsbestaetigung archive.", provides_model: "x_ngo.donation", required_module: "core-ledger" },
+    BuiltinCartridgeSpec { slug: "ngo-members-dues", name: "NGO Members, SEPA Dues & Volunteers", version: "0.4.0", summary: "Member registry, annual SEPA pain.008 dues & Ehrenamtspauschale (§ 3 Nr. 26a) cap tracker.", provides_model: "x_ngo.member", required_module: "inbox-crm" },
+    BuiltinCartridgeSpec { slug: "uni-grants-drittmittel", name: "University Grants & Drittmittel Cost Centers", version: "0.4.0", summary: "DFG / BMBF / EU Horizon project budgets, burn-rate & overhead compliance tracker.", provides_model: "x_uni.grant", required_module: "core-ledger" },
+    BuiltinCartridgeSpec { slug: "uni-lab-instruments", name: "Lab Instruments & Safety-Briefing Booking", version: "0.4.0", summary: "Microscope, SEM, MRI & cleanroom booking slots gated by safety induction records.", provides_model: "x_uni.instrument", required_module: "banquet-events" },
+    BuiltinCartridgeSpec { slug: "uni-hiwi-contracts", name: "HiWi / PhD Contracts & WissZeitVG Radar", version: "0.4.0", summary: "Student assistant monthly hour caps & 60-day contract renewal alerts.", provides_model: "x_uni.hiwi_contract", required_module: "team-hr-de" },
 ];
+
+/// Declarative domain vocabulary overlays per vertical profile so ONE binary adapts cleanly
+/// to Restaurants, NGOs (`e.V.`), Universities, Clinics, and Custom Organizations.
+#[must_use]
+pub fn route_labels_for_profile(profile_slug: Option<&str>) -> std::collections::BTreeMap<String, String> {
+    let pairs: &[(&str, &str)] = match profile_slug.unwrap_or("") {
+        "ngo-verein-de" => &[
+            ("banquet", "Courses & Rooms"),
+            ("pipeline", "Grants & Donors"),
+            ("contacts", "Members & Donors"),
+            ("projects", "Programs & Initiatives"),
+            ("team", "Volunteers & Team"),
+            ("sign", "Agreements & Waivers"),
+            ("accounting", "SKR42 Funds & Bank"),
+            ("documents", "Receipts & Archive"),
+            ("marketing", "Outreach & Campaigns"),
+        ],
+        "university-lab-de" => &[
+            ("banquet", "Labs & Lecture Rooms"),
+            ("pipeline", "Grants & Proposals"),
+            ("contacts", "Students, PIs & Partners"),
+            ("inventory", "Lab Inventory & POs"),
+            ("projects", "Research & Theses"),
+            ("team", "HiWis, PhDs & Shifts"),
+            ("sign", "Lab Safety & Contracts"),
+            ("accounting", "Drittmittel & Budgets"),
+            ("documents", "Publications & Archive"),
+        ],
+        "community-custom" => &[
+            ("banquet", "Rooms & Resources"),
+            ("pipeline", "Requests & Deals"),
+            ("contacts", "Directory & Members"),
+            ("projects", "Projects & Tasks"),
+            ("team", "People & Shifts"),
+            ("accounting", "Books & Bank"),
+        ],
+        _ => &[],
+    };
+    pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
 
 pub fn find_module(id: &str) -> Option<&'static ModuleSpec> {
     MODULE_CATALOG.iter().find(|m| m.id == id)

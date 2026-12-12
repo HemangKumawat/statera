@@ -289,6 +289,14 @@ pub enum CartridgesAction {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
     },
+    /// Scaffold a fresh Omarchy-style vertical cartridge pack (NGO, University, Clinic, Club, etc.)
+    Init {
+        slug: String,
+        #[arg(long, default_value = "cartridges")]
+        dir: PathBuf,
+        #[arg(long, default_value = "custom")]
+        kind: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

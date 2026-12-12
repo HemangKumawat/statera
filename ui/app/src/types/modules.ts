@@ -24,6 +24,8 @@ export interface InstalledCartridgeRow {
 
 export interface ModuleOverview {
   company_id: number;
+  active_profile?: string | null;
+  route_labels?: Record<string, string>;
   modules: CompanyModuleState[];
   cartridges: InstalledCartridgeRow[];
   enabled_ids: string[];
@@ -34,6 +36,7 @@ export interface VerticalProfileSpec {
   slug: string;
   name: string;
   summary: string;
+  default_chart_preset?: string;
   enabled_modules: string[];
   recommended_cartridges: string[];
 }

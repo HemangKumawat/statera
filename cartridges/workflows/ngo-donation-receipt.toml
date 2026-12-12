@@ -1,0 +1,14 @@
+slug = "ngo-donation-receipt"
+name = "NGO Donation -> § 10b EStG Receipt & Donor Thank-You"
+trigger = "invoice.posted"
+required_module = "omarchy-workflows"
+
+[[actions]]
+kind = "tag_contact"
+target = "Spender-SKR42"
+template = "Donor"
+
+[[actions]]
+kind = "create_task"
+target = "treasurer"
+template = "Issue § 10b EStG Zuwendungsbestaetigung for {{guest_name}} and vault in GoBD"

@@ -27,19 +27,30 @@ Shipped compiled into the single binary, toggled cleanly per legal entity via SQ
 | `agency-multitenant` | Marketing & Agency | *(Sub-Accounts / Snapshots)* | `growth-automation` |
 
 - **Zero data loss:** Disabling a module hides its UI routes/tiles cleanly while preserving every historical GoBD/ledger entry.
-- **1-Click Vertical Profiles:** `hospitality-de`, `agency-crm`, `retail-pos`, `services-trades`, `manufacturing-mrp`, `property-estate`, `minimal-books`.
+- **1-Click Universal Organization Profiles (Restaurants, NGOs, Universities, Agencies & Custom Orgs):**
+  - `hospitality-de`, `ghost-kitchen-de`, `fine-dining-de` (`SKR03` / `SKR04`)
+  - `ngo-verein-de` — German NGO / *Gemeinnütziger Verein e.V.* (**DATEV `SKR42`** 4-sphere funds, *Courses & Rooms*, *Grants & Donors*, *Volunteers & Team*, § 10b EStG receipts — zero restaurant/POS clutter)
+  - `university-lab-de` — University Chair / Research Lab (**`Drittmittel`** DFG/BMBF/EU cost centers, *Labs & Lecture Rooms* conflict-free booking, *Lab Inventory*, *Research & Theses*, *HiWis & WissZeitVG*)
+  - `agency-crm`, `retail-pos`, `services-trades`, `manufacturing-mrp`, `property-estate`, `community-custom`, `minimal-books`
+- **Declarative Domain Vocabulary Overlays:** Each profile projects native domain route titles (`route_labels`) over the shared Ring-0/Ring-1 engine so ONE static Rust binary feels 100% native to a restaurant, an NGO, a university physics chair, or a clinic without code forks.
 
 ### Ring 2 — Installable / Removable Cartridges (`ML-DSA-65` + Fuel-Metered WASM)
 - Stored in `installed_cartridges` + namespaced `x_*` `custom_objects` (never touching Ring-0 tables).
-- Ships with built-in installable packs (`fleet-vehicles`, `repairs-workshop`, `haccp-temp-log`, `sommelier-cellar`) plus custom `x_*` cartridge installation via UI or CLI:
+- Ships with built-in packs (`fleet-vehicles`, `repairs-workshop`, `haccp-temp-log`, `sommelier-cellar`, `ngo-donors-skr42`, `ngo-members-dues`, `uni-grants-drittmittel`, `uni-lab-instruments`, `uni-hiwi-contracts`) plus declarative Omarchy scaffolding for ANY domain:
   ```bash
   statera module list
-  statera module profile agency-crm
+  statera module profile ngo-verein-de         # or university-lab-de / hospitality-de
   statera module enable hospitality-pos
   statera module disable banquet-events
-  statera module install fleet-vehicles
-  statera module remove fleet-vehicles
+  statera module install uni-lab-instruments
+  statera cartridges init my-clinic --kind custom
+  statera cartridges verify --dir cartridges
   ```
+
+### Ring 3 — Optional Local Companion Bridges (HMAC-Signed `statera.thread/1`, Zero GPL/Proprietary FFI in Ring 0)
+- **AqBanking / Hibiscus FinTS Bridge** (`BankRailKind::AqBankingBridge`, `deploy/bridges/aqbanking_bridge.py`): retires StarMoney on Commerzbank, Sparkasse & 3,000+ German banks with interactive photoTAN/pushTAN and Passkey-gated SEPA `pain.001` dispatch.
+- **ELSTER ERiC Sidecar** (`/api/v3/elster/eric/{validate,transmit}`): official German tax transmission boundary.
+- **Hybrid Zenchef / Reserve-with-Google Sync** (`POST /api/v3/zenchef/external-sync`): preserves Google Maps Reserve traffic on partner venues while unifying all guests onto Statera's host desk.
 
 ## Practical Real-World Automation Loops
 1. **POS ↔ Live Table `/book` Loop:** Online reservation atomically marks table `Booked` on the floor plan; 1-tap `Seat Guests` sets live headcount; full payment (`Pay Card`/`Pay Cash`) immediately clears table to `Empty` (`status = 'free'`, `guest_count = 0`) and reopens `/book`.

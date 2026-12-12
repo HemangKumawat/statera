@@ -1,0 +1,22 @@
+id = "university-lab-de"
+name = "German University Chair, Research Lab & Institute (Drittmittel)"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+profile = "university-lab-de"
+chart_of_accounts = ["UNI_DRITTMITTEL", "SKR04"]
+vat_regimes = ["hoheitlich_exempt", "auftragsforschung_19_pct"]
+banking_rails = ["aqbanking_bridge", "ebics_3_0", "camt_053"]
+enabled_modules = [
+  "core-ledger",
+  "inbox-crm",
+  "support-desk",
+  "banquet-events",
+  "inventory-mrp",
+  "projects-field",
+  "team-hr-de",
+  "omarchy-workflows",
+  "compliance-estate"
+]
+custom_objects = ["x_uni.grant", "x_uni.instrument", "x_uni.hiwi_contract"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

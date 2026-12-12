@@ -45,24 +45,37 @@ export interface NavItemSpec {
   badge?: number;
 }
 
+export function resolveRouteMeta(
+  route: AppRoute,
+  data: BootstrapPayload | null
+): { title: string; subtitle: string } {
+  const base = ROUTE_TITLES[route];
+  const custom = data?.modules?.route_labels?.[route];
+  return custom ? { title: custom, subtitle: base.subtitle } : base;
+}
+
 export function buildNavGroups(
   data: BootstrapPayload | null,
   uxMode: UxMode
 ): Array<{ label: string; items: NavItemSpec[] }> {
   const allowed = data?.modules?.allowed_routes;
+  const labels = data?.modules?.route_labels ?? {};
+  const lbl = (route: AppRoute, fallback: string) => labels[route] ?? fallback;
   const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
+  const hasPos = !allowed || allowed.includes('pos');
   if (uxMode === 'simple') {
     return [
       {
         label: 'Owner Essentials',
         items: keep([
-          { route: 'overview', label: 'Overview', Icon: LayoutDashboard },
-          { route: 'inbox', label: 'Inbox', Icon: Inbox, badge: data?.kpis.inbox_count },
-          { route: 'support', label: 'AI Support Desk', Icon: Headphones },
-          { route: 'banquet', label: 'Banquet & Calendar', Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
-          { route: 'accounting', label: 'Accounting & Bank', Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
-          { route: 'documents', label: 'Documents Vault', Icon: FileText, badge: data?.documents.length },
-          { route: 'pos', label: 'Restaurant POS', Icon: UtensilsCrossed },
+          { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
+          { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+          { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
+          { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
+          { route: 'projects', label: lbl('projects', 'Projects & Tasks'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+          { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
+          { route: 'documents', label: lbl('documents', 'Documents Vault'), Icon: FileText, badge: data?.documents.length },
+          { route: 'pos', label: lbl('pos', 'Restaurant POS'), Icon: UtensilsCrossed },
         ]),
       },
     ];
@@ -71,35 +84,35 @@ export function buildNavGroups(
     {
       label: 'Daily Operations',
       items: keep([
-        { route: 'overview', label: 'Overview', Icon: LayoutDashboard },
-        { route: 'inbox', label: 'Inbox', Icon: Inbox, badge: data?.kpis.inbox_count },
-        { route: 'support', label: 'AI Support Desk', Icon: Headphones },
-        { route: 'pipeline', label: 'Pipeline Deals', Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
-        { route: 'banquet', label: 'Banquet & Calendar', Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
-        { route: 'projects', label: 'Projects & Tasks', Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+        { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
+        { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+        { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
+        { route: 'pipeline', label: lbl('pipeline', 'Pipeline Deals'), Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
+        { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
+        { route: 'projects', label: lbl('projects', 'Projects & Tasks'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
       ]),
     },
     {
       label: 'Money & Documents',
       items: keep([
-        { route: 'accounting', label: 'Accounting & Bank', Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
-        { route: 'documents', label: 'Documents Vault', Icon: FileText, badge: data?.documents.length },
-        { route: 'inventory', label: 'Inventory & POs', Icon: Package, badge: data?.kpis.stock_skus_count },
-        { route: 'sign', label: 'E-Sign Contracts', Icon: FileSignature, badge: data?.kpis.pending_sign_count },
+        { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
+        { route: 'documents', label: lbl('documents', 'Documents Vault'), Icon: FileText, badge: data?.documents.length },
+        { route: 'inventory', label: lbl('inventory', 'Inventory & POs'), Icon: Package, badge: data?.kpis.stock_skus_count },
+        { route: 'sign', label: lbl('sign', 'E-Sign Contracts'), Icon: FileSignature, badge: data?.kpis.pending_sign_count },
       ]),
     },
     {
-      label: 'Hospitality & Growth',
+      label: hasPos ? 'Hospitality & Growth' : 'People & Growth',
       items: keep([
-        { route: 'pos', label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: data?.kpis.open_kds_count || data?.pos_tables.filter((t) => t.items.length > 0).length },
-        { route: 'contacts', label: 'Contacts & Lists', Icon: Users, badge: data?.contacts.length },
-        { route: 'marketing', label: 'Marketing & Flows', Icon: Megaphone, badge: data?.workflow_rules.filter((w) => w.active).length },
-        { route: 'team', label: 'Team & Shifts', Icon: Clock, badge: data?.employees.length },
+        { route: 'pos', label: lbl('pos', 'POS & Kitchen KDS'), Icon: UtensilsCrossed, badge: data?.kpis.open_kds_count || data?.pos_tables.filter((t) => t.items.length > 0).length },
+        { route: 'contacts', label: lbl('contacts', 'Contacts & Lists'), Icon: Users, badge: data?.contacts.length },
+        { route: 'marketing', label: lbl('marketing', 'Marketing & Flows'), Icon: Megaphone, badge: data?.workflow_rules.filter((w) => w.active).length },
+        { route: 'team', label: lbl('team', 'Team & Shifts'), Icon: Clock, badge: data?.employees.length },
       ]),
     },
     {
       label: 'Platform',
-      items: keep([{ route: 'trust' as AppRoute, label: 'Modules, Proofs & API', Icon: ShieldCheck, badge: data?.modules?.enabled_ids.length ?? data?.lean_theorems }]),
+      items: keep([{ route: 'trust' as AppRoute, label: lbl('trust', 'Modules, Proofs & API'), Icon: ShieldCheck, badge: data?.modules?.enabled_ids.length ?? data?.lean_theorems }]),
     },
   ].filter((g) => g.items.length > 0);
 }

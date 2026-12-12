@@ -9,6 +9,8 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, PolicyDecision, eval_role_policy};
+use statera_core::idempotency::InvoiceLine;
+use statera_store::german::{DeInvoiceExtended, DeInvoiceSpec, QuoteDisplayMode, render_din5008_zugferd_pdfa3};
 use statera_store::slice9::banquet_rooms_conflict;
 use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
 
@@ -129,6 +131,100 @@ pub async fn api_v3_banquet_beo_pdf(
         [
             (header::CONTENT_TYPE, "application/pdf"),
             (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-beo.pdf\""),
+        ],
+        pdf,
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BanquetQuoteQuery {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub food_per_guest_minor: Option<u64>,
+    #[serde(default)]
+    pub hall_minor: Option<u64>,
+}
+
+/// Branded DIN 5008 + `ZUGFeRD` 2.3 + EPC069-12 `GiroCode` QR Banquet Quote PDF
+/// (`Itemized` | `Grouped` | `LumpSum`, 7% food / 19% hall & drinks split VAT).
+pub async fn api_v3_banquet_quote_pdf(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Query(q): Query<BanquetQuoteQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = deny_betriebspruefer(&session, "banquet commercial quotes") {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.read(|db| {
+        let bookings = db.list_banquet_bookings(cid)?;
+        let comp = db.get_company(cid).ok();
+        Ok((bookings, comp))
+    });
+    let Ok((bookings, comp)) = res else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+        return resp;
+    }
+    let food_unit = q.food_per_guest_minor.unwrap_or(4_500);
+    let guests = bk.guests.max(1);
+    let food_net = food_unit.saturating_mul(guests);
+    let hall_net = q.hall_minor.unwrap_or(180_000);
+    let (seller_name, seller_vat, seller_iban, seller_city) = comp.map_or_else(
+        || ("Statera Gastro GmbH".to_owned(), "DE000000000".to_owned(), "DE89370400440532013000".to_owned(), "Berlin".to_owned()),
+        |c| (c.name, c.vat_id, c.iban, c.city),
+    );
+    let spec = DeInvoiceSpec {
+        invoice_number: format!("ANG-BQ-{}-{id}", Utc::now().format("%Y%m")),
+        issue_date: Utc::now().format("%Y-%m-%d").to_string(),
+        seller_name,
+        seller_vat_id: seller_vat,
+        buyer_name: if bk.contact_name.trim().is_empty() { bk.title.clone() } else { bk.contact_name.clone() },
+        buyer_vat_id: String::new(),
+        buyer_reference: format!("{} / {}", bk.venue_name, bk.room_name),
+        lines: vec![
+            InvoiceLine { description: format!("Speisen & Menue ({guests} Gaeste, {})", bk.title), net_minor: food_net, rate_bps: 700 },
+            InvoiceLine { description: format!("Saalmiete {} ({}) & Getraenkepauschale", bk.room_name, bk.occ_from), net_minor: hall_net, rate_bps: 1900 },
+        ],
+    };
+    let mut ext = DeInvoiceExtended::from_base(spec);
+    if !seller_iban.trim().is_empty() {
+        ext.seller_iban = seller_iban;
+    }
+    if !seller_city.trim().is_empty() {
+        ext.seller_city = seller_city;
+    }
+    if bk.option_expires_at.trim().is_empty() {
+        "Unverbindliches Angebot | 14 Tage gueltig | 30% Anzahlung bei Buchung."
+            .clone_into(&mut ext.payment_terms_note);
+    } else {
+        bk.option_expires_at.trim().clone_into(&mut ext.due_date);
+        ext.payment_terms_note = format!(
+            "Unverbindliches Angebot | Option gueltig bis {} | 30% Anzahlung bei Buchung.",
+            bk.option_expires_at.trim()
+        );
+    }
+    let mode = match q.mode.as_deref().unwrap_or("itemized").trim().to_ascii_lowercase().as_str() {
+        "grouped" => QuoteDisplayMode::Grouped,
+        "lump_sum" | "lumpsum" | "pauschal" => QuoteDisplayMode::LumpSum,
+        _ => QuoteDisplayMode::Itemized,
+    };
+    let pdf = render_din5008_zugferd_pdfa3(&ext, mode);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf"),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-quote-din5008.pdf\""),
         ],
         pdf,
     )

@@ -2,7 +2,7 @@
 //! Per-company Ring-0 / Ring-1 module toggles (dependency-checked, zero data loss),
 //! 1-click vertical profile switches, and Ring-2 signed cartridge install / remove.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::Utc;
 use rusqlite::{TransactionBehavior, params};
@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::modules::{
     BUILTIN_CARTRIDGES, MODULE_CATALOG, ModuleRing, VERTICAL_PROFILES, find_builtin_cartridge,
-    find_module, find_profile, required_dependencies, validate_disable_module,
+    find_module, find_profile, required_dependencies, route_labels_for_profile,
+    validate_disable_module,
 };
 use statera_pqc::sha3_256_hex;
 
@@ -45,6 +46,8 @@ pub struct InstalledCartridgeRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleOverview {
     pub company_id: CompanyId,
+    pub active_profile: Option<String>,
+    pub route_labels: BTreeMap<String, String>,
     pub modules: Vec<CompanyModuleState>,
     pub cartridges: Vec<InstalledCartridgeRow>,
     pub enabled_ids: Vec<String>,
@@ -110,9 +113,21 @@ impl StateraDb {
                 locked: spec.ring == ModuleRing::Ring0Core,
             });
         }
+        let active_profile = overrides
+            .iter()
+            .find_map(|(k, &on)| if on { k.strip_prefix("profile:").map(ToOwned::to_owned) } else { None })
+            .or_else(|| {
+                VERTICAL_PROFILES
+                    .iter()
+                    .find(|p| p.enabled_modules.len() == enabled_ids.len() && p.enabled_modules.iter().all(|m| enabled_ids.iter().any(|e| e == m)))
+                    .map(|p| p.slug.to_owned())
+            });
+        let route_labels = route_labels_for_profile(active_profile.as_deref());
         let cartridges = self.list_cartridges_status(company_id)?;
         Ok(ModuleOverview {
             company_id,
+            active_profile,
+            route_labels,
             modules,
             cartridges,
             enabled_ids,
@@ -215,7 +230,19 @@ impl StateraDb {
                 params![to_i64(company_id)?, spec.id, i64::from(on), now],
             )?;
         }
+        tx.execute(
+            "DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'",
+            params![to_i64(company_id)?],
+        )?;
+        tx.execute(
+            "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+             VALUES (?1, ?2, 1, ?3)",
+            params![to_i64(company_id)?, format!("profile:{}", profile.slug), now],
+        )?;
         tx.commit()?;
+        if !profile.default_chart_preset.is_empty() && profile.default_chart_preset != "de_skr03" {
+            let _ = self.seed_chart_preset(company_id, profile.default_chart_preset);
+        }
         for cart in profile.recommended_cartridges {
             let _ = self.install_cartridge(company_id, cart, None, None, None);
         }

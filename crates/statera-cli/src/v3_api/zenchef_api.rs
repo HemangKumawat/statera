@@ -16,8 +16,9 @@ use statera_core::growth::Channel;
 use statera_store::zenchef_store::ZenchefBookRequest;
 
 use crate::v3_api::zenchef_host_api::{
-    api_zenchef_host_book, api_zenchef_host_overview, api_zenchef_promote_waitlist,
-    api_zenchef_reply_review, api_zenchef_update_stage, api_zenchef_upsert_shift,
+    api_zenchef_external_sync, api_zenchef_host_book, api_zenchef_host_overview,
+    api_zenchef_promote_waitlist, api_zenchef_reply_review, api_zenchef_update_stage,
+    api_zenchef_upsert_shift,
 };
 use crate::web::AppState;
 use crate::web::auth::{json_err, store_err_response};
@@ -489,4 +490,5 @@ pub fn attach_zenchef_protected_routes(router: Router<AppState>) -> Router<AppSt
         .route("/api/v3/zenchef/reservations/{id}/stage", post(api_zenchef_update_stage))
         .route("/api/v3/zenchef/waitlist/{id}/promote", post(api_zenchef_promote_waitlist))
         .route("/api/v3/zenchef/reviews/{id}/reply", post(api_zenchef_reply_review))
+        .route("/api/v3/zenchef/external-sync", post(api_zenchef_external_sync))
 }
