@@ -358,6 +358,7 @@ pub fn build_router(state: AppState) -> Router {
                                 Router::new()
                                     .route("/", get(crate::v2_api::serve_spa_index))
                                     .route("/up", get(health_up))
+                                    .route("/llms.txt", get(crate::v3_api::agent_native_api::api_llms_txt))
                                     .route("/web/version", get(crate::json2::web_version))
                                     .route(
                                         "/xmlrpc",

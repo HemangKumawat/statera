@@ -4,6 +4,7 @@
 //! in `proof/*.lean` 1-to-1 and is differentially verified against `proof/Oracle.lean`.
 
 pub mod agent_gate;
+pub mod agent_manifest;
 pub mod attribution;
 pub mod bank_drivers;
 pub mod banking;

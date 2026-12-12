@@ -259,6 +259,18 @@ pub enum Commands {
         #[arg(long, default_value_t = 1)]
         company: u64,
     },
+    /// Self-describing CLI command table (`--group <g> --json`, Omarchy `bin/omarchy` style)
+    Commands {
+        #[arg(long, default_value = "")]
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// DHH × Omarchy AI-Native agent tools (`skills-link`, `mcp-config`, `manifest`, `make`, `notes`, `look`)
+    Agent {
+        #[command(subcommand)]
+        action: crate::cli::agent_cli::AgentAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -231,7 +231,9 @@ pub(crate) fn handle_tool_call(
                     "MultiTenantSnapshotIsolation.lean", "BegIvDsgvoShredding.lean",
                     "FintsEbicsIdempotency.lean", "WasmCapabilityConfinement.lean"
                 ],
-                "lean_theorems": 243,
+                "lean_proof_modules_count": statera_core::LEAN_PROOF_MODULES,
+                "lean_theorems": statera_core::LEAN_THEOREMS,
+                "lanyon_verified_specs": statera_core::LANYON_VERIFIED_SPECS,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -351,7 +353,8 @@ pub(crate) fn handle_tool_call(
             Err(e) => e,
         },
         "statera_post_move" => handle_post_move(db, cap, args),
-        _ => err_text(format!("unknown tool: {name}")),
+        other => super::ops_tools::handle_extra_tool_call(db, cap, other, args)
+            .unwrap_or_else(|| err_text(format!("unknown tool: {other}"))),
     }
 }
 

@@ -1,5 +1,6 @@
 //! CLI command dispatcher including key-separated `age1pq1` backup + `--verify-restore` (`D8`).
 
+pub mod agent_cli;
 pub mod args;
 pub mod commerce_ops;
 pub mod growth_ops;
@@ -407,6 +408,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("statera doctor detected integrity failure".into());
             }
         }
+        Commands::Commands { group, json } => agent_cli::run_commands_cli(&group, json)?,
+        Commands::Agent { action } => agent_cli::run_agent_cli(&cli.db, action)?,
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

@@ -175,6 +175,56 @@ pub fn load_model_records(
             .into_iter()
             .map(|r| json!(r))
             .collect(),
+        "pos.table" => db
+            .list_pos_tables(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "pos.menu_item" => db
+            .list_menu_items(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "zenchef.reservation" => db
+            .list_zenchef_reservations(company_id, None, None)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "delivery.order" => db
+            .list_delivery_orders(company_id, None, 200)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "banquet.booking" => db
+            .list_banquet_bookings(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "team.shift" => db
+            .list_staff_shifts(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "bank.transaction" => db
+            .list_bank_transactions(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "doc.file" => db
+            .list_doc_vault(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "omarchy.workflow" => db
+            .list_omarchy_workflows(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "agent.note" => db
+            .list_agent_notes(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
         "subscription.contract" => db
             .list_subscriptions(company_id)?
             .into_iter()

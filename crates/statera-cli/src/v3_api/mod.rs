@@ -3,6 +3,7 @@
 //! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
 //! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
 
+pub mod agent_native_api;
 pub mod ai_probe;
 pub mod ai_runner;
 pub mod backup_onboarding_api;
@@ -488,4 +489,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(tax_audit_api::tax_routes())
         .merge(calm_mail_api::calm_mail_routes())
         .merge(cartridge_pack_api::cartridge_pack_routes())
+        .merge(agent_native_api::agent_native_routes())
 }

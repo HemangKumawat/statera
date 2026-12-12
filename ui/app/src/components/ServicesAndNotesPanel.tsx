@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Activity, Bot, CheckCircle2, CloudDownload, KeyRound, Plus, Sparkles, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
 import type { BootstrapPayload, ServiceConnectorStatusRow } from '../types';
 import { postJson } from '../api';
+import { AgentNativeDiscoveryCard } from './AgentNativeDiscoveryCard';
 
 interface Props {
   data: BootstrapPayload;
@@ -359,6 +360,7 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
       </div>
 
       {/* Section 3: Owner <-> Agent Mini-Notes, Gripes & Live Doctor (DHH x Omarchy x Soma) */}
+      <AgentNativeDiscoveryCard onNotify={onNotify} />
       <div className="kpi-grid">
         <div className="card card-pad col-5">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
