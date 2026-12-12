@@ -21,6 +21,7 @@ pub mod modules_api;
 pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
 pub mod orders_bills;
+pub mod phase17_api;
 pub mod pos_booking;
 pub mod pos_sign;
 pub mod pwa_sync_api;

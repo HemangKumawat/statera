@@ -16,6 +16,7 @@ import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import { fmtDateTime, fmtEur, fmtEurCompact, postJson } from '../api';
 import { AdaptiveBentoGrid, type BentoTileSpec } from '../components/AdaptiveBentoGrid';
 import { ComplianceFlowStrip } from '../components/ComplianceFlowStrip';
+import { EdgeOpsOverviewTile } from '../components/EdgeOpsOverviewTile';
 import { ReachOverviewTile } from '../components/ReachOverviewTile';
 import { OVERVIEW_DEFAULT_LAYOUTS } from '../layout/overviewLayouts';
 import type { ViewportProfile } from '../layout/useViewportProfile';
@@ -91,6 +92,7 @@ export function OverviewView({
   };
 
   const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
+  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
 
   const tiles = useMemo<BentoTileSpec[]>(
     () => [
@@ -102,6 +104,18 @@ export function OverviewView({
               badge: 'All Places',
               render: () => (
                 <ReachOverviewTile venue={selectedVenue} onOpenMarketing={() => onNavigate('marketing')} />
+              ),
+            } satisfies BentoTileSpec,
+          ]
+        : []),
+      ...(edgeOpsEnabled
+        ? [
+            {
+              id: 'edge',
+              title: 'Edge Ops: Local CCTV & Wi-Fi',
+              badge: 'DSGVO Local',
+              render: () => (
+                <EdgeOpsOverviewTile venue={selectedVenue} onOpenEdgeOps={() => onNavigate('trust')} />
               ),
             } satisfies BentoTileSpec,
           ]

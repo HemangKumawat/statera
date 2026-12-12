@@ -1,6 +1,7 @@
 //! Deterministic, zero-PII multi-venue hospitality workspace seeder (`statera seed-demo`).
 
 mod demo_ops;
+mod demo_phase17;
 
 use std::path::Path;
 

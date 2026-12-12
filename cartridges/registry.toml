@@ -415,3 +415,214 @@ verified_official = true
 manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-delivery-virtual-brands/manifest.toml"
 fields = ["brand_name", "kitchen_venue", "platforms", "commission_pct", "markup_pct", "active_hours", "status"]
 summary = "Optional Ring-2 virtual delivery storefronts sharing one physical kitchen, margin/commission rules & hours."
+
+
+[[cartridge]]
+slug = "seva-sankalpa-mentoring"
+name = "SevaHub Sankalpa Mentoring & S1-S8 Timers"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Community Ops"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.sankalpa"
+required_module = "projects-field"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-sankalpa-mentoring/manifest.toml"
+fields = ["owner_id", "intention", "starts_on", "due_on", "mentor_id", "team_lead_ids", "centre", "visibility", "extensions_used", "timezone", "status"]
+summary = "6-state Sankalpa mentoring reducer (draft/active/due/meeting/completed/dropped), mentor!=owner separation, S1-S8 timers & append-only audit."
+
+[[cartridge]]
+slug = "seva-courses-zpp-de"
+name = "SevaHub ZPP § 20 SGB V Prevention Courses & SKY Follow-Ups"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Courses"
+profile = "seva-hub-aol-de"
+provides_model = "x_zpp.course_pack"
+required_module = "banquet-events"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-courses-zpp-de/manifest.toml"
+fields = ["course_code", "zpp_concept_id", "instructor_name", "instructor_cert_ref", "city_slug", "cohort_dates", "attendance_pct", "krankenkasse_receipt_ref", "civicrm_ref", "status"]
+summary = "German § 20 SGB V Praeventionskurs cohorts, >=80% attendance Krankenkasse certificate packs (zero fabricated dates/claims), SKY follow-ups & O21 CiviCRM sync ref."
+
+[[cartridge]]
+slug = "seva-volunteers-reimbursements"
+name = "SevaHub Volunteer Reimbursements (SKR42/DATEV) & AI Sevaks"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Finance"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.reimbursement"
+required_module = "core-ledger"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-volunteers-reimbursements/manifest.toml"
+fields = ["sevak_name", "entity_code", "vendor", "invoice_no", "gross_eur", "vat_eur", "approver_id", "gobd_doc_id", "ttl_12m_expires_on", "status"]
+summary = "Replaces Tally reimbursement forms with GoBD OCR invoice intake into SKR42/DATEV (e.V. vs gGmbH) plus 12-month auto-purge Call for AI Sevaks profiles."
+
+[[cartridge]]
+slug = "seva-outreach-venues"
+name = "SevaHub Outreach Venues, Sponsors & Multi-City Chapters"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Outreach"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.outreach_venue"
+required_module = "growth-automation"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-outreach-venues/manifest.toml"
+fields = ["venue_name", "country", "postal_code", "venue_type", "niche_score_100", "is_hidden_gem", "sponsor_receipt_10b", "chapter_city_slug", "url", "status"]
+summary = "OSM/niche outreach venue discovery (1-100 score, hidden gems), air-gapped sponsor pipeline with § 10b EStG receipts & single-source multi-city chapter config."
+
+[[cartridge]]
+slug = "seva-governance-commons"
+name = "SevaHub Live Ideas, Gurudev Overwatch & Role Toolkits"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Governance"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.live_idea"
+required_module = "projects-field"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-governance-commons/manifest.toml"
+fields = ["title", "cluster_id", "parallel_count", "build_on_count", "votes_count", "overwatch_focus", "demand_people_min3", "persona_toolkit", "lead_decision", "status"]
+summary = "Gurudev Overwatch focus queue, Live Ideas clustering/voting, min-3-people quorum-2 self-building demand loop & 5-question Grill-Me persona toolkit onboarding."
+
+[[cartridge]]
+slug = "seva-meeting-voice-intake"
+name = "SevaHub Meeting Bot, Voice Notes & WA Task Parity"
+source_suite = "SevaHub / Art of Living"
+category = "NGO & Comms"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.meeting_request"
+required_module = "inbox-crm"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-meeting-voice-intake/manifest.toml"
+fields = ["meeting_code", "requester_email", "provider", "scheduled_at", "voice_timing", "wa_task_ref", "category", "explicit_consent_ok", "status"]
+summary = "Org-domain meeting-bot intake (AOL-M-NNNN), pre/post voice-note queue with explicit requester consent (never stamped on passive participants) & WA-T-NNN task parity."
+
+[[cartridge]]
+slug = "seva-consent-shred-ledger"
+name = "SevaHub Art. 9 Consent, T1 Air-Gap & Deletion Proof Ledger"
+source_suite = "SevaHub / Art of Living"
+category = "Governance & DSGVO"
+profile = "seva-hub-aol-de"
+provides_model = "x_seva.consent_record"
+required_module = "compliance-estate"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-consent-shred-ledger/manifest.toml"
+fields = ["subject_ref", "consent_scope", "text_sha256", "kb_tier", "local_only_t1_enforced", "h6_special_cat_cleared", "revoked_at", "deletion_recheck_zero", "status"]
+summary = "GDPR Art. 9(2)(a) verifiable consent registry, cascading store deletion_proof (recheck=0 + 30d restore replay), T1 local-only zero-cloud lock & H6 special-category guard."
+
+[[cartridge]]
+slug = "krishi-whatsapp-campaigns"
+name = "Krishi Deck WhatsApp Campaign Engine (WhaGrOU)"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Marketing & Messaging"
+profile = "agency-crm"
+provides_model = "x_wa.campaign"
+required_module = "growth-automation"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-whatsapp-campaigns/manifest.toml"
+fields = ["campaign_name", "group_slug", "transport_mode", "daily_cap_250", "jitter_sec_range", "quiet_hours_23_07", "bilingual_divider", "stop_blacklist_count", "status"]
+summary = "Bilingual WhatsApp campaign engine with 250/day cap, 8-25s jitter, 30-send cool-down, 23:00-07:00 quiet hours, immutable STOP blacklist & official Cloud API default."
+
+[[cartridge]]
+slug = "krishi-media-dub-pipeline"
+name = "Krishi Deck Multilingual Media, Clips & Dubbing Pipeline"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Media & Production"
+profile = "agency-crm"
+provides_model = "x_media.dub_job"
+required_module = "projects-field"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-media-dub-pipeline/manifest.toml"
+fields = ["source_video_id", "target_locale", "mode", "credits_used", "speaker_similarity", "naturalness_mos", "round_trip_wer", "ai_voice_label_c2pa", "posted_url", "status"]
+summary = "Credit-gated dubbing/subtitles/clips ledger (Stream2Reelz/GurudevSM), QA MOS/WER thresholds, mandatory EU AI Act Art. 50 / C2PA voice labels & zero unauthorized cloning."
+
+[[cartridge]]
+slug = "krishi-compute-capability-gateway"
+name = "Krishi Deck Zero-SSH GPU/LLM Compute Capability Gateway"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Infrastructure & AI Ops"
+profile = "agency-crm"
+provides_model = "x_compute.capability_key"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-compute-capability-gateway/manifest.toml"
+fields = ["project_slug", "public_key_id", "use_class", "allowed_models", "license_wall_ok", "max_vram_mib", "vram_measured_smi", "max_gpu_sec_day", "revoked_oneway", "status"]
+summary = "Zero-SSH partner compute keys with Lean-proved commercial vs CC BY-NC/AGPL license wall, local-nvidia-smi measured VRAM + 4 GiB owner floor & one-way instant revoke."
+
+[[cartridge]]
+slug = "krishi-city-event-press-portal"
+name = "Krishi Deck Cloneable City Event & RBAC Press Portal"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Events & Press"
+profile = "seva-hub-aol-de"
+provides_model = "x_event.city_portal"
+required_module = "banquet-events"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-city-event-press-portal/manifest.toml"
+fields = ["city_slug", "event_title", "venue_name", "capacity", "dates_range", "public_kit_url", "press_contacts_rbac_only", "pii_leak_lint_passed", "status"]
+summary = "Build-once multi-city event portals & journalist accreditation with hard Cedar RBAC isolation preventing private press emails/phones from ever serializing into public HTML/JS."
+
+[[cartridge]]
+slug = "krishi-festival-pledge-goals"
+name = "Krishi Deck Festival Pledge & Zero-PII Team Challenges"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Events & Community"
+profile = "seva-hub-aol-de"
+provides_model = "x_festival.pledge_goal"
+required_module = "growth-automation"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-festival-pledge-goals/manifest.toml"
+fields = ["campaign_slug", "metric_kind", "target_count", "verified_ledger_count", "team_name", "challenge_ends_at", "public_pii_stripped", "status"]
+summary = "Server-rendered acts-of-kindness & meditation pledge counters strictly backed by real ledger rows (never synthetic/inflated counts) & zero-PII team leaderboards."
+
+[[cartridge]]
+slug = "krishi-seo-aeo-ads-ops"
+name = "Krishi Deck SEO/AEO llms.txt & Google/Meta Ads CPA Ops"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Marketing & SEO"
+profile = "agency-crm"
+provides_model = "x_seo.article"
+required_module = "growth-automation"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-seo-aeo-ads-ops/manifest.toml"
+fields = ["slug", "locale", "topic_cluster", "target_keyword", "aeo_llms_txt_included", "reviewer", "bug_assignee", "ad_spend_eur", "cpa_eur", "status"]
+summary = "Multi-locale SEO/AEO article clusters, llms.txt export, stakeholder bug routing & Google/Meta Ads CPA tracking reconciled directly against Ring-0 True Cash ROAS."
+
+[[cartridge]]
+slug = "krishi-hardware-rfq-eval"
+name = "Krishi Deck Hardware & Event RFQ Supplier Evaluator (NAADA)"
+source_suite = "Krishi Deck / Agency Ops"
+category = "Procurement & Supply"
+profile = "manufacturing-mrp"
+provides_model = "x_rfq.supplier_quote"
+required_module = "inventory-mrp"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-hardware-rfq-eval/manifest.toml"
+fields = ["project_ref", "supplier_name", "quote_group", "moq", "unit_price_1k_eur", "nre_tooling_eur", "lead_time_days", "certifications", "weighted_score_5", "source_page_ref", "status"]
+summary = "Strict Group A written-price ranking invariant (unpriced quotes never outrank priced quotes), exact source-page citations & CE/RED/RoHS/DIN EN 13501-1 B1 cert gates."
