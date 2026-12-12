@@ -6,6 +6,7 @@ import {
   browserSupportsWebAuthn,
   fetchAuthPolicy,
   signInWithPasskey,
+  signInWithPassword,
   signInWithSandboxPasskey,
 } from '../webauthn';
 
@@ -28,6 +29,7 @@ const ROLE_META: Record<RoleKey, { badge: string; scope: string; tone: string }>
 export function LoginGate({ onSignedIn }: Props) {
   const [policy, setPolicy] = useState<AuthPolicyResponse | null>(null);
   const [emailHint, setEmailHint] = useState('');
+  const [password, setPassword] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [showInvite, setShowInvite] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,6 +69,20 @@ export function LoginGate({ onSignedIn }: Props) {
     }
   };
 
+  const handlePasswordSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const { session, fiscal_mode } = await signInWithPassword(emailHint, password);
+      onSignedIn(session, fiscal_mode);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openInvite = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = inviteCode.trim();
@@ -76,6 +92,7 @@ export function LoginGate({ onSignedIn }: Props) {
   };
 
   const isSandbox = policy?.fiscal_mode === 'dev_sandbox' && (policy.sandbox_accounts?.length ?? 0) > 0;
+  const isOpenKitchen = policy !== null && policy.passkey_only === false;
 
   return (
     <div className="auth-gate">
@@ -84,10 +101,12 @@ export function LoginGate({ onSignedIn }: Props) {
           <div className="brand-cube">S</div>
           <div>
             <div style={{ fontWeight: 800, fontSize: 16 }}>
-              {policy?.rp_name || 'Statera'} · Passkey-Only Access
+              {policy?.rp_name || 'Statera'} · {isOpenKitchen ? 'Open-Kitchen Mode' : 'Passkey-Only Access'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              Zero Passwords · FIDO2/WebAuthn · ML-DSA-65 · 255 Lean 4 Theorems
+              {isOpenKitchen
+                ? `Zero-Friction Evaluation · Auto-Seals on First Master Passkey · ${policy?.lean_theorems ?? 286} Lean 4 Theorems`
+                : `Zero Passwords · FIDO2/WebAuthn · ML-DSA-65 · ${policy?.lean_theorems ?? 286} Lean 4 Theorems`}
             </div>
           </div>
         </div>
@@ -100,33 +119,62 @@ export function LoginGate({ onSignedIn }: Props) {
             padding: '8px 10px',
             borderRadius: 'var(--radius-sm)',
             background: 'var(--surface-2)',
-            border: '1px solid var(--border)',
+            border: `1px solid ${isOpenKitchen ? 'var(--warn)' : 'var(--border)'}`,
             fontSize: 12,
             marginBottom: 14,
           }}
         >
-          <ShieldCheck size={15} style={{ color: 'var(--ok)', flexShrink: 0 }} />
+          <ShieldCheck size={15} style={{ color: isOpenKitchen ? 'var(--warn)' : 'var(--ok)', flexShrink: 0 }} />
           <span>
-            <strong>Passkey-Only Policy Active</strong> — Password login is disabled for every account.
-            Sign in with FaceID, TouchID, YubiKey, or Bitwarden Passkey.
+            {isOpenKitchen ? (
+              <>
+                <strong>Open-Kitchen Mode Active</strong> — Evaluate freely with password or sandbox roles below.
+                Enrolling the first Owner/Master Passkey automatically seals password login forever (Lean-proved).
+              </>
+            ) : (
+              <>
+                <strong>Passkey-Only Policy Active</strong> — Password login is disabled for every account.
+                Sign in with FaceID, TouchID, YubiKey, or Bitwarden Passkey.
+              </>
+            )}
           </span>
         </div>
 
-        <form onSubmit={(e) => void handlePasskeySignIn(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <form
+          onSubmit={(e) => void (isOpenKitchen && password ? handlePasswordSignIn(e) : handlePasskeySignIn(e))}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+        >
           <div>
             <label className="field-label" htmlFor="statera-email-hint">
-              Email (optional — leave blank for instant passkey picker)
+              Email {isOpenKitchen ? '(Open-Kitchen password or passkey hint)' : '(optional — leave blank for instant passkey picker)'}
             </label>
             <input
               id="statera-email-hint"
               className="input"
               type="email"
               autoComplete="username webauthn"
-              placeholder="waiter@your-restaurant.de (optional)"
+              placeholder="owner@statera.local"
               value={emailHint}
               onChange={(e) => setEmailHint(e.target.value)}
             />
           </div>
+
+          {isOpenKitchen && (
+            <div>
+              <label className="field-label" htmlFor="statera-open-kitchen-pw">
+                Password (Open-Kitchen evaluation only — disabled once Master Passkey enrolls)
+              </label>
+              <input
+                id="statera-open-kitchen-pw"
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter password or pick a Sandbox Role below"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+          )}
 
           {error && (
             <div style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5 }}>
@@ -134,16 +182,23 @@ export function LoginGate({ onSignedIn }: Props) {
             </div>
           )}
 
-          <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !secureCtx}>
-            <Fingerprint size={17} />
-            <span>
-              {busy
-                ? 'Waiting for Passkey…'
-                : secureCtx
-                  ? 'Sign in with Passkey'
-                  : 'Native WebAuthn Requires HTTPS (Use Sandbox Roles Below)'}
-            </span>
-          </button>
+          {isOpenKitchen && password ? (
+            <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !emailHint.trim()}>
+              <KeyRound size={17} />
+              <span>{busy ? 'Signing in…' : 'Sign in (Open-Kitchen Mode)'}</span>
+            </button>
+          ) : (
+            <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !secureCtx}>
+              <Fingerprint size={17} />
+              <span>
+                {busy
+                  ? 'Waiting for Passkey…'
+                  : secureCtx
+                    ? 'Sign in with Passkey'
+                    : 'Native WebAuthn Requires HTTPS (Use Sandbox Roles Below)'}
+              </span>
+            </button>
+          )}
         </form>
 
         <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>

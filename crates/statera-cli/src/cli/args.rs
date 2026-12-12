@@ -220,6 +220,13 @@ pub enum Commands {
     Door,
     /// Seed a zero-PII multi-entity demo workspace
     SeedDemo,
+    /// One-command Open-Kitchen hospitality demo (seeds German restaurant & launches UI; auto-seals on first Master/Chef passkey)
+    Demo {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
     /// Lossless scoped migration commands (`statera migrate odoo --scope core-books`)
     Migrate {
         #[command(subcommand)]

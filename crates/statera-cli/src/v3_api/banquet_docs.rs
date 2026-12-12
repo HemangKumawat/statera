@@ -8,11 +8,23 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, PolicyDecision, eval_role_policy};
+use statera_store::slice9::banquet_rooms_conflict;
 use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
 
+fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> Result<(), axum::response::Response> {
+    deny_betriebspruefer(session, "banquet BEO and calendar feeds")?;
+    if eval_role_policy(session.role, Action::ReadLedger, false) == PolicyDecision::Allow
+        || eval_role_policy(session.role, Action::BookTable, false) == PolicyDecision::Allow
+        || eval_role_policy(session.role, Action::ViewKds, false) == PolicyDecision::Allow
+    {
+        return Ok(());
+    }
+    enforce_cedar(session, Action::BookTable, false)
+}
+
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_betriebspruefer, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v3_edit_banquet(
     State(st): State<AppState>,
@@ -23,7 +35,17 @@ pub async fn api_v3_edit_banquet(
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(orig) = list.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &orig.venue_name)
+    {
+        return resp;
+    }
     match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
         Ok(booking) => {
             st.emit_for(cid, "banquet", &format!("Updated booking #{id} ({})", booking.title));
@@ -38,7 +60,7 @@ pub async fn api_v3_banquet_beo_pdf(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_banquet_read(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -53,6 +75,9 @@ pub async fn api_v3_banquet_beo_pdf(
     let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+        return resp;
+    }
     let tasks: Vec<_> = all_tasks
         .into_iter()
         .filter(|t| t.linked_booking_id == Some(id))
@@ -65,6 +90,11 @@ pub async fn api_v3_banquet_beo_pdf(
             bk.contact_name, bk.event_type, bk.guests
         ),
         format!("Status: {}", bk.state.to_ascii_uppercase()),
+        if bk.option_expires_at.trim().is_empty() {
+            "Optionsfrist: keine hinterlegt".to_owned()
+        } else {
+            format!("Option gueltig bis: {}", bk.option_expires_at.trim())
+        },
         "------------------------------------------------------------------------".to_owned(),
         format!("Raumbelegung (Aufbau bis Abbau): {}  ->  {}", bk.occ_from, bk.occ_until),
         format!("Event-Zeit (Gaeste):             {}  ->  {}", bk.event_start, bk.event_end),
@@ -109,11 +139,12 @@ pub async fn api_v3_banquet_ics_all(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_banquet_read(&session) {
         return resp;
     }
     let cid = session.active_company_id;
-    match st.pool.read(|db| db.render_banquet_ics(cid, None)) {
+    let allowed_venues = session.allowed_venues;
+    match st.pool.read(|db| db.render_banquet_ics_for_venues(cid, None, &allowed_venues)) {
         Ok(ics) => (
             StatusCode::OK,
             [
@@ -132,10 +163,17 @@ pub async fn api_v3_banquet_ics_one(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_banquet_read(&session) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(bk) = list.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &bk.venue_name)
+    {
+        return resp;
+    }
     match st.pool.read(|db| db.render_banquet_ics(cid, Some(id))) {
         Ok(ics) => (
             StatusCode::OK,
@@ -166,7 +204,7 @@ pub async fn api_v3_public_slots(
 ) -> impl IntoResponse {
     let cid = q.company_id.unwrap_or(1);
     let date = if q.date.trim().is_empty() {
-        Utc::now().format("%Y-%m-%d").to_string()
+        statera_store::slice9::berlin_today_and_hhmm().0
     } else {
         q.date.trim().to_owned()
     };
@@ -197,7 +235,7 @@ pub async fn api_v3_public_slots(
             let busy = bookings.iter().any(|b| {
                 (b.state == "option" || b.state == "bestaetigt")
                     && b.venue_name.eq_ignore_ascii_case(&v.venue_name)
-                    && b.room_name.eq_ignore_ascii_case(&v.room_name)
+                    && banquet_rooms_conflict(&b.room_name, &v.room_name)
                     && b.occ_from < cand_until
                     && cand_from < b.occ_until
             });
@@ -297,7 +335,7 @@ pub async fn api_v3_gobd_bundle(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;

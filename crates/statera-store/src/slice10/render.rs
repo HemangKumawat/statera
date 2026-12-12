@@ -45,25 +45,52 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
         out
     }
 
-    let mut stream = String::from("BT\n/F1 15 Tf\n48 790 Td\n");
-    let _ = writeln!(stream, "({}) Tj", pdf_escape(title));
-    stream.push_str("/F1 10 Tf\n0 -22 Td\n14 TL\n");
-    for line in lines.iter().take(48) {
-        let _ = writeln!(stream, "({}) Tj T*", pdf_escape(line));
+    const LINES_PER_PAGE: usize = 46;
+    let chunks: Vec<&[String]> = if lines.is_empty() {
+        vec![&[]]
+    } else {
+        lines.chunks(LINES_PER_PAGE).collect()
+    };
+    let page_count = chunks.len();
+    // Object IDs: 1=Catalog, 2=Pages, 3=Font, then per page i: page_id = 4 + 2*i, content_id = 5 + 2*i
+    let mut kids = String::new();
+    let mut objs = Vec::with_capacity(3 + page_count * 2);
+    objs.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned());
+    for i in 0..page_count {
+        if i > 0 {
+            kids.push(' ');
+        }
+        let _ = write!(kids, "{} 0 R", 4 + i * 2);
     }
-    stream.push_str("ET\n");
+    objs.push(format!(
+        "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n"
+    ));
+    objs.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned());
 
-    let objs = [
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_owned(),
-        format!(
-            "4 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let page_id = 4 + idx * 2;
+        let content_id = page_id + 1;
+        let mut stream = String::from("BT\n/F1 14 Tf\n48 792 Td\n");
+        let heading = if page_count > 1 {
+            format!("{title} (Seite {}/{page_count})", idx + 1)
+        } else {
+            title.to_owned()
+        };
+        let _ = writeln!(stream, "({}) Tj", pdf_escape(&heading));
+        stream.push_str("/F1 10 Tf\n0 -22 Td\n14 TL\n");
+        for line in *chunk {
+            let _ = writeln!(stream, "({}) Tj T*", pdf_escape(line));
+        }
+        stream.push_str("ET\n");
+        objs.push(format!(
+            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {content_id} 0 R /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n"
+        ));
+        objs.push(format!(
+            "{content_id} 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
             stream.len(),
             stream
-        ),
-        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
-    ];
+        ));
+    }
 
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
@@ -109,6 +136,15 @@ impl StateraDb {
         company_id: CompanyId,
         booking_id: Option<u64>,
     ) -> Result<String, StoreError> {
+        self.render_banquet_ics_for_venues(company_id, booking_id, &[])
+    }
+
+    pub fn render_banquet_ics_for_venues(
+        &self,
+        company_id: CompanyId,
+        booking_id: Option<u64>,
+        allowed_venues: &[String],
+    ) -> Result<String, StoreError> {
         let bookings = self.list_banquet_bookings(company_id)?;
         let mut ics = String::from(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Statera//Banquet Calendar//DE\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:Statera Belegungsplan\r\nX-WR-TIMEZONE:Europe/Berlin\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n",
@@ -117,11 +153,23 @@ impl StateraDb {
             if b.state == "storniert" {
                 continue;
             }
+            if !allowed_venues.is_empty()
+                && !allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&b.venue_name))
+            {
+                continue;
+            }
             if let Some(only) = booking_id
                 && b.id != only
             {
                 continue;
             }
+            let esc = |s: &str| {
+                s.replace('\\', "\\\\")
+                    .replace('\r', "")
+                    .replace('\n', "\\n")
+                    .replace(',', "\\,")
+                    .replace(';', "\\;")
+            };
             let uid = format!("statera-banquet-{}@statera.local", b.id);
             let _ = write!(
                 ics,
@@ -129,13 +177,13 @@ impl StateraDb {
                 to_ics_local_dt(&b.occ_from),
                 to_ics_local_dt(&b.occ_until),
                 b.state.to_uppercase(),
-                b.title,
+                esc(&b.title),
                 b.guests,
-                b.venue_name,
-                b.room_name,
-                b.contact_name,
-                b.event_type,
-                b.notes.replace('\n', " ")
+                esc(&b.venue_name),
+                esc(&b.room_name),
+                esc(&b.contact_name),
+                esc(&b.event_type),
+                esc(&b.notes)
             );
         }
         ics.push_str("END:VCALENDAR\r\n");

@@ -234,6 +234,12 @@ impl StateraDb {
             "Sichern Sie sich jetzt die letzten freien Termine im Kaminzimmer oder Seesaal.",
             Some(false),
         );
+        // Mark synthetic demo-seeded campaign outbox jobs as historical (`demo-seed`) so connecting live SMTP never emails demo addresses.
+        let _ = self.conn_ref().execute(
+            "UPDATE outbox_jobs SET status = 'sent', external_id = 'demo-seed', sent_at = created_at
+             WHERE company_id = 1 AND thread_key LIKE 'campaign:%' AND status = 'pending'",
+            [],
+        );
         let _ = self.upsert_custom_form(
             1,
             "banquet-enquiry",

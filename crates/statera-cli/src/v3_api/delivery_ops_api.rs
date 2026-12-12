@@ -48,6 +48,9 @@ pub async fn api_delivery_overview(
     AuthCtx(session): AuthCtx,
     Query(q): Query<DeliveryOverviewQuery>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "delivery operations") {
+        return resp;
+    }
     if enforce_cedar(&session, Action::TakeOrder, false).is_err()
         && enforce_cedar(&session, Action::ViewKds, false).is_err()
         && enforce_cedar(&session, Action::ReadLedger, false).is_err()
@@ -197,6 +200,17 @@ pub async fn api_delivery_pause_channels(
         return json_err(StatusCode::FORBIDDEN, "Pausing delivery channels requires Kitchen, Waiter POS, or Manager role");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty() {
+        let Some(ch_id) = b.channel_id else {
+            return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff may only pause a specific channel in their venue");
+        };
+        if let Ok(chs) = st.pool.read(|db| db.list_delivery_channels(cid))
+            && let Some(ch) = chs.into_iter().find(|c| c.id == ch_id)
+            && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &ch.venue_name)
+        {
+            return resp;
+        }
+    }
     let reason = if b.reason.trim().is_empty() {
         "Kitchen peak rush"
     } else {
@@ -228,6 +242,13 @@ pub async fn api_delivery_sync_menu(
         return json_err(StatusCode::FORBIDDEN, "Master Menu Push requires Owner, Manager, or Waiter POS role");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(chs) = st.pool.read(|db| db.list_delivery_channels(cid))
+        && let Some(ch) = chs.into_iter().find(|c| c.id == channel_id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &ch.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.sync_master_menu_to_channel(cid, channel_id))
@@ -271,6 +292,13 @@ pub async fn api_delivery_accept_order(
     if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
     }
+    if !session.allowed_venues.is_empty()
+        && let Ok(ords) = st.pool.read(|db| db.list_delivery_orders(cid, None, 200))
+        && let Some(o) = ords.into_iter().find(|x| x.id == order_id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &o.venue_name)
+    {
+        return resp;
+    }
     let fiscal = st.fiscal_mode;
     match st
         .pool
@@ -307,6 +335,13 @@ pub async fn api_delivery_advance_status(
         return json_err(StatusCode::FORBIDDEN, "Updating delivery status requires KDS or POS access");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(ords) = st.pool.read(|db| db.list_delivery_orders(cid, None, 200))
+        && let Some(o) = ords.into_iter().find(|x| x.id == order_id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &o.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.advance_delivery_order_status(cid, order_id, b.status.trim(), b.reason.trim()))
@@ -326,6 +361,9 @@ pub async fn api_delivery_simulate_webhook(
     AuthCtx(session): AuthCtx,
     AxumPath(platform_slug): AxumPath<String>,
 ) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Delivery webhook simulator requires Owner or Manager role");
+    }
     if st.fiscal_mode != FiscalMode::DevSandbox {
         return json_err(StatusCode::FORBIDDEN, "Delivery webhook simulator is disabled in de_prod mode");
     }
@@ -357,8 +395,8 @@ pub async fn api_delivery_reconcile(
     AuthCtx(session): AuthCtx,
     Json(req): Json<DeliveryReconcileReq>,
 ) -> impl IntoResponse {
-    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
-        return json_err(StatusCode::FORBIDDEN, "Payout reconciliation requires Owner, Manager, or Tax Advisor role");
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Payout reconciliation requires Owner or Manager role");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.reconcile_delivery_settlement(cid, &req)) {

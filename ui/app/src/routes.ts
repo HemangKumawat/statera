@@ -35,7 +35,7 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
-  trust: { title: 'Trust, Proofs & API', subtitle: '267 Lean 4 theorems · 35 modules · Passkey-Only WebAuthn · ML-DSA-65 + ML-KEM-1024' },
+  trust: { title: 'Trust, Proofs & API', subtitle: 'Kernel-checked Lean 4 proofs · Passkey-Only WebAuthn · ML-DSA-65 + ML-KEM-1024' },
 };
 
 export interface NavItemSpec {
@@ -133,7 +133,8 @@ export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRou
   const r = qs.get('view') as AppRoute | null;
   const l = qs.get('lang');
   const savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
-  const savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'pro';
+  // ponytail: calm Owner Essentials on first boot (DHH ONCE style); Pro stays 1 click away in TopBar
+  const savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'simple';
   const savedLocale = localStorage.getItem('statera_locale');
   return {
     theme: th === 'obsidian' || th === 'chalk' ? th : savedTheme,

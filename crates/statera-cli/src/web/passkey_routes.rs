@@ -60,6 +60,7 @@ pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
     let fiscal = st.fiscal_mode;
     let res = st.pool.read(move |db| {
         let policy = db.get_auth_policy(1)?;
+        let master_passkeys = db.count_master_passkeys(1)?;
         let sandbox_accounts = if fiscal == FiscalMode::DevSandbox {
             db.list_staff_accounts_with_passkeys(1)?
                 .into_iter()
@@ -77,21 +78,32 @@ pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
         } else {
             Vec::new()
         };
-        Ok((policy, sandbox_accounts))
+        Ok((policy, master_passkeys, sandbox_accounts))
     });
     match res {
-        Ok((policy, sandbox_accounts)) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "passkey_only": policy.passkey_only || fiscal == FiscalMode::DeProd,
-                "allow_synced_passkeys": policy.allow_synced_passkeys,
-                "rp_name": policy.rp_name,
-                "fiscal_mode": fiscal.as_str(),
-                "sandbox_accounts": sandbox_accounts,
-            })),
-        )
-            .into_response(),
+        Ok((policy, master_passkeys, sandbox_accounts)) => {
+            let effective = statera_core::passkey_hospitality::effective_passkey_only(
+                fiscal == FiscalMode::DeProd,
+                policy.passkey_only,
+                master_passkeys,
+            );
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "passkey_only": effective,
+                    "auto_sealed": master_passkeys > 0,
+                    "master_passkeys": master_passkeys,
+                    "seal_mode": if effective { "sealed" } else { "open_kitchen" },
+                    "allow_synced_passkeys": policy.allow_synced_passkeys,
+                    "rp_name": policy.rp_name,
+                    "fiscal_mode": fiscal.as_str(),
+                    "lean_theorems": statera_core::LEAN_THEOREMS,
+                    "sandbox_accounts": sandbox_accounts,
+                })),
+            )
+                .into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -239,15 +251,25 @@ pub async fn api_passkey_register_verify(
         db.complete_passkey_invite_registration(&proof, origin_hdr.as_deref(), rp_hdr.as_deref())
     }) {
         Ok((raw_token, session)) => {
+            let auto_sealed = matches!(
+                session.role,
+                statera_core::banking::Role::Owner | statera_core::banking::Role::Manager
+            );
             st.emit(
                 "auth",
                 &format!(
-                    "Enrolled passkey & signed in {} ({})",
+                    "Enrolled passkey & signed in {} ({}){}",
                     session.user_email,
-                    session.role.as_str()
+                    session.role.as_str(),
+                    if auto_sealed { " — passkey-only auto-sealed" } else { "" }
                 ),
             );
-            session_ok_response(&st, &raw_token, &session, &json!({ "enrolled": true }))
+            session_ok_response(
+                &st,
+                &raw_token,
+                &session,
+                &json!({ "enrolled": true, "auto_sealed": auto_sealed }),
+            )
         }
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::FORBIDDEN, m),
         Err(StoreError::Pqc(e)) => json_err(StatusCode::BAD_REQUEST, e.to_string()),

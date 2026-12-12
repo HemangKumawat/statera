@@ -223,11 +223,7 @@ pub async fn api_v3_public_get_form(
     State(st): State<AppState>,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    let forms = st
-        .pool
-        .read(|db| db.list_custom_forms(1))
-        .unwrap_or_default();
-    let Some(form) = forms.into_iter().find(|f| f.slug == slug) else {
+    let Ok(Some(form)) = st.pool.read(|db| db.get_custom_form_by_slug(&slug)) else {
         return json_err(StatusCode::NOT_FOUND, "Form not found");
     };
     (StatusCode::OK, Json(json!({ "ok": true, "form": form }))).into_response()
@@ -256,13 +252,17 @@ pub async fn api_v3_public_submit_form(
         b.name.trim().to_owned()
     };
     let res = st.pool.write(|db| {
+        let form = db
+            .get_custom_form_by_slug(&slug)?
+            .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("form {slug}")))?;
+        let form_cid = form.company_id;
         let _ = db.increment_form_submissions(&slug);
         let contact = db
-            .upsert_crm_contact(1, &name, b.email.trim(), b.phone.trim(), &format!("form:{slug}"), None)
+            .upsert_crm_contact(form_cid, &name, b.email.trim(), b.phone.trim(), &format!("form:{slug}"), None)
             .ok();
         if let Some(ref c) = contact {
             let _ = db.ingest_inbox_message(
-                1,
+                form_cid,
                 c.id,
                 SixChannel::Email,
                 "inbound",
@@ -270,7 +270,7 @@ pub async fn api_v3_public_submit_form(
                 &format!("form-{slug}"),
             );
             let _ = db.create_crm_opportunity(&NewOpportunity {
-                company_id: 1,
+                company_id: form_cid,
                 contact_id: c.id,
                 pipeline_name: "Events & Banquets",
                 stage_name: "Anfrage",
@@ -278,13 +278,13 @@ pub async fn api_v3_public_submit_form(
                 monetary_value_minor: 250_000,
                 vendor_id: None,
             });
-            let _ = db.fire_event_workflows(1, "banquet_enquiry", Some(c.id));
+            let _ = db.fire_event_workflows(form_cid, "banquet_enquiry", Some(c.id));
         }
-        Ok(contact)
+        Ok((form_cid, contact))
     });
     match res {
-        Ok(contact) => {
-            st.emit("marketing", &format!("New submission on /forms/{slug} from {name}"));
+        Ok((form_cid, contact)) => {
+            st.emit_for(form_cid, "marketing", &format!("New submission on /forms/{slug} from {name}"));
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "slug": slug, "contact": contact })),
@@ -337,6 +337,9 @@ pub async fn api_v3_list_workflow_enrollments(
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "CRM workflow enrollments") {
         return resp;
     }
     match st

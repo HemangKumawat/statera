@@ -295,58 +295,22 @@ impl StateraDb {
             .collect())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "transport outbox columns")]
-    pub fn queue_transport_outbox(
-        &mut self,
-        company_id: CompanyId,
-        channel: &str,
-        recipient: &str,
-        subject: &str,
-        body: &str,
-        mode: &str,
-        status: &str,
-    ) -> Result<(), StoreError> {
-        let now = Utc::now().to_rfc3339();
-        self.conn_ref().execute(
-            "INSERT INTO transport_outbox (company_id, channel, recipient, subject, body, mode, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![to_i64(company_id)?, channel, recipient, subject, body, mode, status, now],
-        )?;
-        Ok(())
-    }
-
+    /// Unified view over canonical `outbox_jobs` (polled by the live SMTP/OpenWA/webhook dispatcher).
     pub fn list_transport_outbox(&self, company_id: CompanyId) -> Result<Vec<OutboxDispatchRow>, StoreError> {
-        let mut stmt = self.conn_ref().prepare(
-            "SELECT id, channel, recipient, subject, body, mode, status, created_at
-             FROM transport_outbox WHERE company_id = ?1 AND channel != 'capi' ORDER BY id DESC LIMIT 50",
-        )?;
-        let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for item in rows {
-            let (id, ch, rec, sub, body, mode, st, ca) = item?;
-            out.push(OutboxDispatchRow {
-                id: to_u64(id)?,
-                channel: ch,
-                recipient: rec,
-                subject: sub,
-                body,
-                mode,
-                status: st,
-                created_at: ca,
-            });
-        }
-        Ok(out)
+        let jobs = self.list_outbox_jobs(company_id, 50)?;
+        Ok(jobs
+            .into_iter()
+            .map(|j| OutboxDispatchRow {
+                id: j.id,
+                channel: j.channel,
+                recipient: j.destination,
+                subject: j.subject,
+                body: j.payload_json,
+                mode: if j.status == "sent" { "live".to_owned() } else { "outbox_jobs".to_owned() },
+                status: j.status,
+                created_at: j.created_at,
+            })
+            .collect())
     }
 
     /// Compute real payroll rows from completed `staff_attendance` (`check_in` -> `check_out`) intervals (`D20`).

@@ -8,6 +8,7 @@ pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
+pub mod calm_mail_api;
 pub mod campaigns_inv;
 pub mod connectors_api;
 pub mod crm;
@@ -149,6 +150,25 @@ async fn api_v3_workspace(
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
+    // GoBD Z1 Betriebsprüfer isolation: external tax auditors are restricted strictly to fiscal records.
+    if session.role == statera_core::banking::Role::Betriebspruefer
+        && matches!(
+            section.as_str(),
+            "contacts"
+                | "opportunities"
+                | "banquet_bookings"
+                | "inbox"
+                | "pos_tables"
+                | "employees"
+                | "shifts"
+                | "tasks"
+        )
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "GoBD Z1 Betriebspruefer scope excludes non-fiscal CRM/inbox/HR records",
+        );
+    }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| match section.as_str() {
         "contacts" => Ok(Some(paginate(db.list_crm_contacts(cid)?, q.offset, q.limit))),
@@ -214,12 +234,8 @@ pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
             get(banquet_docs::api_v3_public_slots),
         )
         .route(
-            "/api/v2/public/tables",
-            get(pos_booking::api_v3_public_tables),
-        )
-        .route(
-            "/api/v2/public/table-book",
-            post(pos_booking::api_v3_public_table_book),
+            "/api/v2/public/sign/{token}/certificate.pdf",
+            get(pos_sign::api_v3_public_sign_certificate_pdf),
         )
         .route(
             "/api/v2/public/forms/{slug}",
@@ -469,4 +485,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             post(connectors_api::api_v3_quarantine_learned_rule),
         )
         .merge(tax_audit_api::tax_routes())
+        .merge(calm_mail_api::calm_mail_routes())
 }

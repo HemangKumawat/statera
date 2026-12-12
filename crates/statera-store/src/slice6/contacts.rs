@@ -261,4 +261,94 @@ impl StateraDb {
             .optional()?;
         Ok(matches!(row, Some((b, 1)) if b == "consent"))
     }
+
+    /// Initiate UWG § 7 / DSGVO Double-Opt-In: records `pending_doi` (`granted = 0`, so
+    /// `has_explicit_consent` remains `false`) and enqueues a verification email in `outbox_jobs`.
+    pub fn initiate_double_opt_in(
+        &mut self,
+        contact_id: u64,
+        channel: Channel,
+        source: &str,
+    ) -> Result<String, StoreError> {
+        let c = self.get_crm_contact(contact_id)?;
+        let token = statera_pqc::random_token_hex(16)?;
+        let ch_str = format!("{channel:?}").to_ascii_lowercase();
+        let signer = self.audit_signer()?;
+        let now = Utc::now().to_rfc3339();
+        let ev = format!("doi_pending:{token}:{source}");
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO crm_consent (company_id, contact_id, channel, basis, granted, evidence, recorded_at)
+             VALUES (?1, ?2, ?3, 'pending_doi', 0, ?4, ?5)",
+            params![to_i64(c.company_id)?, to_i64(contact_id)?, ch_str, ev, now],
+        )?;
+        signer.append_tx(
+            &tx,
+            "crm.consent.doi_init",
+            format!("contact={contact_id}|ch={ch_str}|src={source}").as_bytes(),
+        )?;
+        tx.commit()?;
+        if !c.email_lower.trim().is_empty() {
+            let confirm_path = format!("/api/v3/public/consent/confirm/{token}");
+            let payload = serde_json::json!({
+                "type": "uwg_double_opt_in",
+                "channel": ch_str,
+                "confirm_path": confirm_path,
+                "token": token,
+                "body": format!("Bitte bestaetigen Sie Ihre Einwilligung (UWG § 7 Double-Opt-In): {confirm_path}"),
+            });
+            self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+                company_id: c.company_id,
+                channel: "email",
+                contact_id: Some(contact_id),
+                thread_key: &format!("doi:{contact_id}:{ch_str}"),
+                destination: &c.email_lower,
+                subject: "Einwilligung bestaetigen (Double-Opt-In)",
+                payload_json: &payload.to_string(),
+                idempotency_key: &format!("doi:{token}"),
+                max_attempts: 4,
+            })?;
+        }
+        Ok(token)
+    }
+
+    /// Complete UWG § 7 Double-Opt-In from the emailed verification token (idempotent & audited).
+    pub fn confirm_double_opt_in(&mut self, token: &str) -> Result<Option<(u64, String)>, StoreError> {
+        let clean = token.trim();
+        if clean.len() < 16 || !clean.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let prefix = format!("doi_pending:{clean}:%");
+        let found: Option<(i64, String)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT contact_id, channel FROM crm_consent
+                 WHERE basis = 'pending_doi' AND evidence LIKE ?1
+                 ORDER BY id DESC LIMIT 1",
+                params![prefix],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((cid_i, ch_str)) = found else {
+            return Ok(None);
+        };
+        let contact_id = to_u64(cid_i)?;
+        let channel = match ch_str.as_str() {
+            "sms" => Channel::Sms,
+            "whatsapp" => Channel::Whatsapp,
+            _ => Channel::Email,
+        };
+        let conf_ev = format!("doi_confirmed:{clean}");
+        let already: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM crm_consent WHERE contact_id = ?1 AND evidence = ?2",
+            params![cid_i, conf_ev],
+            |r| r.get(0),
+        )?;
+        if already == 0 {
+            self.record_crm_consent(contact_id, channel, ConsentBasis::Consent, true, &conf_ev)?;
+        }
+        Ok(Some((contact_id, ch_str)))
+    }
 }

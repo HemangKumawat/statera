@@ -6,6 +6,7 @@ import AvcoFifoGlEquality
 import BankingAndSecurity
 import BegIvDsgvoShredding
 import BridgeSafety
+import CalmMail
 import CashBasisVatConservation
 import Commerce
 import ConsolidationControlGate
@@ -37,7 +38,7 @@ import WasmCapabilityConfinement
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
 
-Directly imports all 32 kernel-checked proof modules (zero hand-copied mirror
+Directly imports all 36 kernel-checked proof modules (zero hand-copied mirror
 predicates; any drift between proved theorems and the differential oracle is a
 compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/
@@ -643,6 +644,26 @@ def checkOmarchyWorkflow (wfEn modEn safe urlOk dry : Bool) (cnt d mx : Nat) : S
 def checkModuleGate (ring0 modEn : Bool) : String :=
   if Statera.OmarchyWorkflows.canAccessModuleEndpoint ring0 modEn then "allow" else "deny"
 
+def parseSenderRule (s : String) : Statera.CalmMail.SenderRule :=
+  match s with
+  | "allow_imbox" => .allowImbox
+  | "allow_feed" => .allowFeed
+  | "allow_paper_trail" => .allowPaperTrail
+  | "human_blocked_spam" => .humanBlockedSpam
+  | _ => .unscreened
+
+def checkCalmMailRoute (rule : String) (cold inv news : Bool) : String :=
+  match Statera.CalmMail.routeIncoming (parseSenderRule rule) cold inv news with
+  | .screener => "screener"
+  | .imbox => "imbox"
+  | .theFeed => "the_feed"
+  | .paperTrail => "paper_trail"
+  | .probableSpam => "probable_spam"
+  | .spam => "spam"
+
+def checkEffectivePasskey (deProd polPo : Bool) (masters : Nat) : String :=
+  if Statera.PasskeyAndHospitality.effectivePasskeyOnly deProd polPo masters then "sealed" else "open_kitchen"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -753,6 +774,10 @@ def evalLine (line : String) : String :=
         (c.toNat?.getD 0) (d.toNat?.getD 0) (m.toNat?.getD 0)
   | ["module_gate", r0, me] =>
       checkModuleGate (parseBool r0) (parseBool me)
+  | ["calm_mail_route", r, c, i, n] =>
+      checkCalmMailRoute r (parseBool c) (parseBool i) (parseBool n)
+  | ["effective_passkey", dp, pp, m] =>
+      checkEffectivePasskey (parseBool dp) (parseBool pp) (m.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

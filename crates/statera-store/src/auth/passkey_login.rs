@@ -106,6 +106,20 @@ const fn default_es256() -> i32 {
 }
 
 impl StateraDb {
+    /// Count active (non-revoked) real Master/Chef (`owner` or `manager`) passkeys for a company.
+    /// Excludes ephemeral `sandbox-passkey-%` preview keys so `statera demo` remains Open-Kitchen
+    /// until a real hardware/device Master/Chef passkey is enrolled.
+    pub fn count_master_passkeys(&self, company_id: CompanyId) -> Result<usize, StoreError> {
+        let count: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM passkey_credentials
+             WHERE company_id = ?1 AND revoked = 0 AND role IN ('owner', 'manager')
+               AND credential_id NOT LIKE 'sandbox-passkey-%'",
+            params![to_i64(company_id)?],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// Load company authentication policy (`passkey_only` defaults to `true` for every company).
     pub fn get_auth_policy(&self, company_id: CompanyId) -> Result<AuthPolicyRow, StoreError> {
         let row: Option<(i64, i64, String, String)> = self

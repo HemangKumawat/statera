@@ -60,17 +60,18 @@ impl StateraDb {
         }
 
         // 2. German Hospitality Menu (19% Dine-In / 7% Takeaway automatic VAT)
+        // 2026 German § 12 Abs. 2 Nr. 15 UStG: Food = 7% (Takeaway tier), Beverages = 19% (DineIn tier)
         let menu_spec: &[(&str, &str, &str, u64, DiningMode, &str)] = &[
-            ("Seeblick Pavillon", "Bankett", "Hochzeitsbuffet Deluxe p.P.", 8900, DiningMode::DineIn, "A,C,G"),
+            ("Seeblick Pavillon", "Bankett", "Hochzeitsbuffet Deluxe p.P.", 8900, DiningMode::Takeaway, "A,C,G"),
             ("Seeblick Pavillon", "Bankett", "Sektempfang & Fingerfood p.P.", 2400, DiningMode::DineIn, "O"),
             ("Seeblick Pavillon", "Getränke", "Getränkepauschale 6h p.P.", 5400, DiningMode::DineIn, "O"),
-            ("Kaminhaus Bistro", "Hauptgerichte", "Wiener Schnitzel vom Kalb", 2850, DiningMode::DineIn, "A,C,G"),
-            ("Kaminhaus Bistro", "Hauptgerichte", "Zanderfilet gebraten", 2690, DiningMode::DineIn, "D,G"),
-            ("Kaminhaus Bistro", "Vorspeisen", "Burrata & geschmorte Tomaten", 1450, DiningMode::DineIn, "G"),
-            ("Kaminhaus Bistro", "Dessert", "Kaiserschmarrn mit Zwetschgen", 1250, DiningMode::DineIn, "A,C,G"),
+            ("Kaminhaus Bistro", "Hauptgerichte", "Wiener Schnitzel vom Kalb", 2850, DiningMode::Takeaway, "A,C,G"),
+            ("Kaminhaus Bistro", "Hauptgerichte", "Zanderfilet gebraten", 2690, DiningMode::Takeaway, "D,G"),
+            ("Kaminhaus Bistro", "Vorspeisen", "Burrata & geschmorte Tomaten", 1450, DiningMode::Takeaway, "G"),
+            ("Kaminhaus Bistro", "Dessert", "Kaiserschmarrn mit Zwetschgen", 1250, DiningMode::Takeaway, "A,C,G"),
             ("Kaminhaus Bistro", "Getränke", "Riesling Grauburgunder 0.75l", 3400, DiningMode::DineIn, "O"),
-            ("Ecklokal Nord", "Hauptgerichte", "Hausgemachter Smash Burger & Fries", 1790, DiningMode::DineIn, "A,C,G"),
-            ("Ecklokal Nord", "Hauptgerichte", "Trüffel-Tagliatelle", 1950, DiningMode::DineIn, "A,C,G"),
+            ("Ecklokal Nord", "Hauptgerichte", "Hausgemachter Smash Burger & Fries", 1790, DiningMode::Takeaway, "A,C,G"),
+            ("Ecklokal Nord", "Hauptgerichte", "Trüffel-Tagliatelle", 1950, DiningMode::Takeaway, "A,C,G"),
             ("Ecklokal Nord", "Getränke", "Pilsner vom Fass 0.4l", 490, DiningMode::DineIn, "A"),
             ("Ecklokal Nord", "Getränke", "Espresso Martini", 1150, DiningMode::DineIn, ""),
             ("Ecklokal Nord", "Takeaway", "Lunchbox Schnitzel (7% Außer-Haus)", 1490, DiningMode::Takeaway, "A,C"),
@@ -234,6 +235,11 @@ impl StateraDb {
                     event_start: (*from).to_owned(),
                     event_end: (*until).to_owned(),
                     state: (*state).to_owned(),
+                    option_expires_at: if *state == "option" {
+                        from.get(..10).unwrap_or("").to_owned()
+                    } else {
+                        String::new()
+                    },
                     notes: String::new(),
                 },
             );
@@ -468,6 +474,11 @@ impl StateraDb {
             source_posted: true,
             revenue_minor: 1_761_200,
         });
+        let _ = self.conn_ref().execute(
+            "UPDATE outbox_jobs SET status = 'sent', external_id = 'demo-seed', sent_at = created_at
+             WHERE idempotency_key = 'capi:1:meta_capi:evt-becker-inv-1' AND status = 'pending'",
+            [],
+        );
 
         let rep = self.verify_all()?;
         Ok(format!(

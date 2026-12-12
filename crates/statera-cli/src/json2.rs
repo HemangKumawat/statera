@@ -108,6 +108,18 @@ pub async fn json2_dispatch(
             "Invalid apikey",
         );
     };
+    if role.eq_ignore_ascii_case("betriebspruefer")
+        && !matches!(
+            model.as_str(),
+            "account.move" | "sale.order" | "pos.session" | "product.product" | "res.users"
+        )
+    {
+        return json2_error(
+            StatusCode::FORBIDDEN,
+            "statera.auth.GoBdZ1ScopeDenied",
+            "GoBD Z1 Betriebsprüfer scope is restricted to ledger and fiscal models",
+        );
+    }
     if !token_readonly {
         let Some(parsed_role) = Role::parse(&role) else {
             return json2_error(

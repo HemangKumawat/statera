@@ -7,6 +7,7 @@ pub mod agent_gate;
 pub mod attribution;
 pub mod bank_drivers;
 pub mod banking;
+pub mod calm_mail;
 pub mod commerce;
 pub mod connectors;
 pub mod delivery;
@@ -42,3 +43,10 @@ pub type LocationId = u64;
 pub type ProductId = u64;
 pub type MinorUnits = u64;
 pub type Qty = u64;
+
+/// Single source of truth for Statera's kernel-checked Lean 4 verification suite
+/// (matches `bash proof/check.sh`: 36 spec modules + `Oracle.lean` = 37 modules, 286 theorems).
+pub const LEAN_SPEC_MODULES: usize = 36;
+pub const LEAN_PROOF_MODULES: usize = 37;
+pub const LEAN_THEOREMS: usize = 286;
+pub const LEAN_ORACLE_VECTORS: usize = 103;

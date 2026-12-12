@@ -175,8 +175,11 @@ fn parse_lieferando(v: &Value) -> Result<NormalizedDeliveryOrder, String> {
             let modifiers = it
                 .get("children")
                 .and_then(Value::as_array)
-                .map(|c| c.iter().filter_map(|x| x.get("name").and_then(Value::as_str).map(str::to_owned)).collect())
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |c| {
+                    c.iter()
+                        .filter_map(|x| x.get("name").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                });
             items.push(NormalizedDeliveryItem {
                 external_sku: sku,
                 name,
@@ -242,8 +245,11 @@ fn parse_wolt(raw: &Value) -> Result<NormalizedDeliveryOrder, String> {
             let modifiers = it
                 .get("options")
                 .and_then(Value::as_array)
-                .map(|opts| opts.iter().filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_owned)).collect())
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |opts| {
+                    opts.iter()
+                        .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                });
             items.push(NormalizedDeliveryItem {
                 external_sku: sku,
                 name,

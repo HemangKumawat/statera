@@ -6,6 +6,7 @@ pub mod auth;
 pub mod bank_drivers_store;
 pub mod banking_rails;
 pub mod bridges;
+pub mod calm_mail_store;
 pub mod compliance;
 pub mod connectors_store;
 pub mod ontology_rules;

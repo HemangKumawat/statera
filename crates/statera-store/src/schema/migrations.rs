@@ -367,6 +367,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     ] {
         add_column_if_missing(conn, "crm_contacts", col, decl)?;
     }
+    add_column_if_missing(conn, "banquet_bookings", "option_expires_at", "TEXT NOT NULL DEFAULT ''")?;
 
     Ok(())
 }

@@ -17,7 +17,7 @@ use statera_store::slice9::NewBanquetBooking;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v2_create_banquet(
     State(st): State<AppState>,
@@ -27,10 +27,13 @@ pub async fn api_v2_create_banquet(
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.create_banquet_booking(cid, &b)) {
         Ok(row) => {
-            st.emit("banquet", &format!("Created booking #{} ({})", row.id, row.title));
+            st.emit_for(cid, "banquet", &format!("Created booking #{} ({})", row.id, row.title));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -52,12 +55,19 @@ pub async fn api_v2_transition_banquet(
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(orig) = list.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &orig.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.transition_banquet_booking(cid, id, &b.state))
     {
         Ok(row) => {
-            st.emit("banquet", &format!("Booking #{id} -> {}", row.state));
+            st.emit_for(cid, "banquet", &format!("Booking #{id} -> {}", row.state));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -137,7 +147,8 @@ pub async fn api_v2_upload_doc(
         Ok(res)
     }) {
         Ok(res) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "docs",
                 &format!("Auto-sorted document {}", res.document.canonical_filename),
             );

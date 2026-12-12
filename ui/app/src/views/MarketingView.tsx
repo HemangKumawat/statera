@@ -4,6 +4,7 @@ import type { BootstrapPayload } from '../types';
 import { fmtDateTime, fmtEur, parseEurToMinor, postJson } from '../api';
 import { WorkflowsTab } from './marketing/WorkflowsTab';
 import { CampaignsFormsTab } from './marketing/CampaignsFormsTab';
+import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -22,17 +23,26 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
   const [spendEur, setSpendEur] = useState('350.00');
 
   const [reviewContactId, setReviewContactId] = useState<number>(data.contacts[0]?.id ?? 1);
-  const [reviewReplyBody, setReviewReplyBody] = useState(
-    'Herzlichen Dank für Ihre wunderbare 5-Sterne-Bewertung! Wir freuen uns schon auf Ihren nächsten Besuch.'
-  );
+  const [reviewReplyDrafts, setReviewReplyDrafts] = useState<Record<number, string>>({});
+  const [showLegacyRules, setShowLegacyRules] = useState(false);
 
   const reviews = data.inbox_messages.filter((m) => m.channel.toLowerCase() === 'gmb');
+  const parsedRatings = reviews
+    .map((r) => {
+      const m = r.body.match(/\[(\d(?:\.\d)?)\s*\/\s*5/);
+      return m ? Number.parseFloat(m[1]) : null;
+    })
+    .filter((n): n is number => n !== null && Number.isFinite(n));
+  const avgGoogleRating =
+    parsedRatings.length > 0
+      ? (parsedRatings.reduce((a, b) => a + b, 0) / parsedRatings.length).toFixed(1)
+      : '—';
 
   return (
     <div>
       <div className="tabs" style={{ flexWrap: 'wrap' }}>
         <button className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
-          <GitBranch size={14} /> Workflows ({data.workflow_rules.length})
+          <GitBranch size={14} /> Automations &amp; Omarchy
         </button>
         <button className={`tab-btn ${tab === 'campaigns' ? 'active' : ''}`} onClick={() => setTab('campaigns')}>
           <Mail size={14} /> Broadcast Campaigns ({(data.campaigns ?? []).length})
@@ -51,7 +61,17 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
         </button>
       </div>
 
-      {tab === 'workflows' && <WorkflowsTab data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'workflows' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-sm" onClick={() => setShowLegacyRules((v) => !v)}>
+              {showLegacyRules ? 'Hide Legacy Trigger Rules' : `Legacy Rules (${data.workflow_rules.length})`}
+            </button>
+          </div>
+          {showLegacyRules && <WorkflowsTab data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+        </div>
+      )}
 
       {(tab === 'campaigns' || tab === 'forms') && (
         <CampaignsFormsTab mode={tab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
@@ -63,9 +83,11 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
             <div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 600 }}>Average Google Rating</div>
               <div className="num" style={{ fontSize: 34, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
-                4.9 <Star size={24} style={{ color: 'var(--warn)', fill: 'var(--warn)' }} />
+                {avgGoogleRating} <Star size={24} style={{ color: 'var(--warn)', fill: 'var(--warn)' }} />
               </div>
-              <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Anti-storm review guard enforced (1 invite/event)</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                {parsedRatings.length > 0 ? `Computed from ${parsedRatings.length} verified reviews` : 'No rated Google reviews yet'} · Anti-storm guard active
+              </div>
             </div>
 
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -112,16 +134,24 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
                 <div style={{ fontSize: 13.5, marginBottom: 10 }}>{rev.body}</div>
                 {rev.direction === 'inbound' && (
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <input className="input" value={reviewReplyBody} onChange={(e) => setReviewReplyBody(e.target.value)} />
+                    <input
+                      className="input"
+                      placeholder="Write thoughtful owner reply…"
+                      value={reviewReplyDrafts[rev.id] ?? ''}
+                      onChange={(e) => setReviewReplyDrafts((d) => ({ ...d, [rev.id]: e.target.value }))}
+                    />
                     <button
                       className="btn btn-sm btn-primary"
                       onClick={async () => {
+                        const body = (reviewReplyDrafts[rev.id] ?? '').trim();
+                        if (!body) return onNotify('Enter a reply first', true);
                         try {
                           await postJson('/api/v2/inbox/reply', {
                             contact_id: rev.contact_id,
                             channel: 'gmb',
-                            body: reviewReplyBody,
+                            body,
                           });
+                          setReviewReplyDrafts((d) => ({ ...d, [rev.id]: '' }));
                           onNotify('Published GBP review reply');
                           await onRefresh();
                         } catch (err) {

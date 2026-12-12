@@ -296,7 +296,7 @@ async fn api_upsert_transport_config(
             if !row.secret_ref.is_empty() {
                 "[REDACTED]".clone_into(&mut row.secret_ref);
             }
-            st.emit("transports", &format!("Updated transport {}", row.channel));
+            st.emit_for(row.company_id, "transports", &format!("Updated transport {}", row.channel));
             (StatusCode::OK, Json(json!({ "ok": true, "config": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -325,6 +325,9 @@ fn default_max_att() -> u32 {
 
 async fn api_list_outbox(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "outbound transport outbox") {
         return resp;
     }
     let cid = session.active_company_id;
@@ -437,7 +440,7 @@ async fn api_sync_imap_now(
     });
     match ingest_res {
         Ok(()) => {
-            st.emit("inbox", &format!("IMAP synced {imported} inbound emails (retired {retired} follow-ups)"));
+            st.emit_for(cid, "inbox", &format!("IMAP synced {imported} inbound emails (retired {retired} follow-ups)"));
             (StatusCode::OK, Json(json!({ "ok": true, "imported": imported, "retired_followups": retired }))).into_response()
         }
         Err(e) => store_err_response(&e),

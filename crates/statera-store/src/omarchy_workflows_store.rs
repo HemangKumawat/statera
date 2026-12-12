@@ -290,7 +290,7 @@ impl StateraDb {
                 WorkflowAdmitOutcome::Execute => {
                     for act in &wf.spec.actions {
                         let rendered = render_workflow_template(&act.template, event);
-                        let status = self.apply_safe_workflow_action(company_id, &wf.slug, &act.kind, &act.target, &rendered);
+                        let status = self.apply_safe_workflow_action(company_id, &wf.slug, &act.kind, &act.target, &rendered, event);
                         executed.push(ExecutedActionLog {
                             kind: act.kind.clone(),
                             target: act.target.clone(),
@@ -357,14 +357,26 @@ impl StateraDb {
         })
     }
 
-    fn apply_safe_workflow_action(
-        &mut self,
-        company_id: CompanyId,
-        slug: &str,
-        kind: &str,
-        target: &str,
-        rendered: &str,
-    ) -> String {
+    fn apply_workflow_contact_tag(&mut self, company_id: CompanyId, tag: &str, event: &Value) -> String {
+        let clean = tag.trim();
+        let cid = event["contact_id"].as_u64().or_else(|| {
+            let email = event["guest_email"].as_str().or_else(|| event["customer_email"].as_str()).or_else(|| event["email"].as_str()).unwrap_or("").trim();
+            let name = event["guest_name"].as_str().or_else(|| event["customer_name"].as_str()).unwrap_or("Workflow Contact").trim();
+            if email.is_empty() && name.is_empty() { return None; }
+            self.upsert_crm_contact(company_id, name, email, "", "omarchy-workflow", None).ok().map(|c| c.id)
+        });
+        let Some(cid) = cid else { return format!("tag_skipped_no_contact:{clean}"); };
+        let existing: String = self.conn_ref().query_row("SELECT tags_json FROM crm_contacts WHERE company_id = ?1 AND id = ?2", params![to_i64(company_id).unwrap_or(1), to_i64(cid).unwrap_or(0)], |r| r.get(0)).unwrap_or_else(|_| "[]".to_owned());
+        let mut tags: Vec<String> = serde_json::from_str(&existing).unwrap_or_default();
+        if !clean.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) { tags.push(clean.to_owned()); }
+        let serialized = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_owned());
+        match self.conn_ref().execute("UPDATE crm_contacts SET tags_json = ?1 WHERE company_id = ?2 AND id = ?3", params![serialized, to_i64(company_id).unwrap_or(1), to_i64(cid).unwrap_or(0)]) {
+            Ok(_) => format!("contact_tagged:#{cid}:{clean}"),
+            Err(e) => format!("tag_err:{e}"),
+        }
+    }
+
+    fn apply_safe_workflow_action(&mut self, company_id: CompanyId, slug: &str, kind: &str, target: &str, rendered: &str, event: &Value) -> String {
         match kind.trim().to_ascii_lowercase().as_str() {
             "pause_delivery" => {
                 let mins = rendered.trim().parse::<u64>().unwrap_or(30).clamp(5, 180);
@@ -372,24 +384,41 @@ impl StateraDb {
                 format!("paused_delivery_{mins}m")
             }
             "emit_webhook" => {
-                let payload = json!({ "workflow": slug, "target": target, "body": rendered });
-                let _ = self.conn_ref().execute(
-                    "INSERT INTO delivery_sync_outbox
-                     (company_id, channel_id, platform, action, target_url, payload_json, status, created_at)
-                     VALUES (?1, 0, 'omarchy', 'workflow_webhook', ?2, ?3, 'queued', ?4)",
-                    params![
-                        to_i64(company_id).unwrap_or(1),
-                        target,
-                        payload.to_string(),
-                        Utc::now().to_rfc3339()
-                    ],
-                );
-                "webhook_queued".to_owned()
+                let payload = json!({ "workflow": slug, "target": target, "body": rendered, "event": event });
+                let idem = format!("omarchy:{slug}:{target}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+                match self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+                    company_id, channel: "webhook", contact_id: event["contact_id"].as_u64(),
+                    thread_key: &format!("omarchy:{slug}"), destination: target, subject: slug,
+                    payload_json: &payload.to_string(), idempotency_key: &idem, max_attempts: 4,
+                }) {
+                    Ok(job) => format!("webhook_outbox:#{}", job.id),
+                    Err(e) => format!("webhook_err:{e}"),
+                }
             }
-            "create_task" => format!("task_logged:{target}"),
-            "tag_contact" => format!("contact_tagged:{target}"),
-            "append_chatter" => format!("chatter_appended:{target}"),
-            _ => format!("notified:{target}"),
+            "create_task" => {
+                let venue = event["venue_name"].as_str().unwrap_or("All Venues");
+                let title = if rendered.trim().is_empty() { slug } else { rendered.trim() };
+                match self.create_project_task(company_id, "Omarchy Workflows", venue, title, rendered, target, "normal", "", event["booking_id"].as_u64()) {
+                    Ok(t) => format!("task_created:#{}", t.id),
+                    Err(e) => format!("task_err:{e}"),
+                }
+            }
+            "tag_contact" => self.apply_workflow_contact_tag(company_id, target, event),
+            "append_chatter" => {
+                let rec_id = event["booking_id"].as_u64().or_else(|| event["contact_id"].as_u64()).unwrap_or(0);
+                let rec_type = if target.trim().is_empty() { "workflow" } else { target.trim() };
+                match self.add_chatter(company_id, rec_type, rec_id, "note", &format!("omarchy:{slug}"), rendered, "") {
+                    Ok(c) => format!("chatter_created:#{}", c.id),
+                    Err(e) => format!("chatter_err:{e}"),
+                }
+            }
+            _ => {
+                let body = format!("[{target}] {rendered}");
+                match self.add_chatter(company_id, "staff_alert", 0, "alert", &format!("omarchy:{slug}"), &body, "") {
+                    Ok(c) => format!("staff_notified:#{}", c.id),
+                    Err(e) => format!("notify_err:{e}"),
+                }
+            }
         }
     }
 

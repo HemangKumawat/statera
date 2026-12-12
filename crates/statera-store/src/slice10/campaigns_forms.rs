@@ -1,7 +1,7 @@
 //! DSGVO consent-verified campaigns (`D9`), workflow step updates, event triggers, and custom forms.
 
 use chrono::Utc;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use statera_core::growth::{Channel, SendDecision, SendPolicyInput, SendPurpose, evaluate_send_intent};
 use statera_core::CompanyId;
 
@@ -83,7 +83,7 @@ impl StateraDb {
             _ => Channel::Email,
         };
 
-        let mut queued_recipients: Vec<String> = Vec::new();
+        let mut queued_recipients: Vec<(u64, String)> = Vec::new();
         for c in &contacts {
             let meta_seg = metas
                 .iter()
@@ -115,7 +115,7 @@ impl StateraDb {
                 } else {
                     c.phone_e164.clone()
                 };
-                queued_recipients.push(recipient);
+                queued_recipients.push((c.id, recipient));
             } else {
                 blocked += 1;
             }
@@ -125,13 +125,6 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for recipient in &queued_recipients {
-            tx.execute(
-                "INSERT INTO transport_outbox (company_id, channel, recipient, subject, body, mode, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'safe_outbox', 'queued', ?6)",
-                params![to_i64(company_id)?, channel, recipient, subject, body, now],
-            )?;
-        }
         tx.execute(
             "INSERT INTO email_campaigns
              (company_id, name, channel, segment, subject, body, status, sent_count, blocked_dnd_count, created_at)
@@ -152,6 +145,20 @@ impl StateraDb {
         let audit = format!("campaign.send|id={id}|sent={sent}|blocked_dnd={blocked}");
         signer.append_tx(&tx, "campaign.send", audit.as_bytes())?;
         tx.commit()?;
+        for (cid, recipient) in &queued_recipients {
+            let payload = serde_json::json!({ "campaign_id": id, "subject": subject.trim(), "body": body.trim() });
+            self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+                company_id,
+                channel: channel.trim(),
+                contact_id: Some(*cid),
+                thread_key: &format!("campaign:{id}:{cid}"),
+                destination: recipient,
+                subject: subject.trim(),
+                payload_json: &payload.to_string(),
+                idempotency_key: &format!("campaign:{id}:{cid}"),
+                max_attempts: 4,
+            })?;
+        }
         Ok(EmailCampaignRow {
             id,
             company_id,
@@ -214,17 +221,48 @@ impl StateraDb {
         description: &str,
         fields_json: &str,
     ) -> Result<CustomFormRow, StoreError> {
+        let clean = slug.trim();
+        if let Some(existing) = self.get_custom_form_by_slug(clean)?
+            && existing.company_id != company_id
+        {
+            return Err(StoreError::Conflict(format!("Form slug '{clean}' is already owned by another entity")));
+        }
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO custom_forms (company_id, slug, title, description, fields_json, submissions_count, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
              ON CONFLICT(slug) DO UPDATE SET title=excluded.title, description=excluded.description, fields_json=excluded.fields_json",
-            params![to_i64(company_id)?, slug.trim(), title.trim(), description.trim(), fields_json, now],
+            params![to_i64(company_id)?, clean, title.trim(), description.trim(), fields_json, now],
         )?;
         self.list_custom_forms(company_id)?
             .into_iter()
-            .find(|f| f.slug == slug.trim())
-            .ok_or_else(|| StoreError::NotFound(format!("form {slug}")))
+            .find(|f| f.slug == clean)
+            .ok_or_else(|| StoreError::NotFound(format!("form {clean}")))
+    }
+
+    /// Resolve a public custom form by unique `slug` across entities so submissions route to its owning `company_id`.
+    pub fn get_custom_form_by_slug(&self, slug: &str) -> Result<Option<CustomFormRow>, StoreError> {
+        let row = self
+            .conn_ref()
+            .query_row(
+                "SELECT id, company_id, slug, title, description, fields_json, submissions_count, created_at
+                 FROM custom_forms WHERE slug = ?1",
+                params![slug.trim()],
+                |r| {
+                    Ok(CustomFormRow {
+                        id: u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                        company_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(1),
+                        slug: r.get(2)?,
+                        title: r.get(3)?,
+                        description: r.get(4)?,
+                        fields_json: r.get(5)?,
+                        submissions_count: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                        created_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     pub fn list_custom_forms(&self, company_id: CompanyId) -> Result<Vec<CustomFormRow>, StoreError> {

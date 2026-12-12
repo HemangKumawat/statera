@@ -22,9 +22,7 @@ use statera_store::db::StateraDb;
 use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
 use statera_store::slice9::FiscalMode;
 
-use crate::cli::args::{
-    CartridgesAction, Cli, Commands, MigrateAction, ModuleAction, PolicyCliAction, PonsAction,
-};
+use crate::cli::args::{Cli, Commands, PolicyCliAction, PonsAction};
 use crate::{door, mcp, web};
 
 fn normalized_parent(path: &Path) -> PathBuf {
@@ -241,7 +239,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "product": "Statera",
                 "version": env!("CARGO_PKG_VERSION"),
                 "company": db.company_name(1)?,
-                "lean_theorems": 275,
+                "lean_theorems": statera_core::LEAN_THEOREMS,
+                "lean_modules": statera_core::LEAN_PROOF_MODULES,
                 "verification": rep,
                 "trial_balance": db.trial_balance(1)?,
                 "orders": db.list_sales_orders(1)?,
@@ -358,92 +357,47 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let summary = db.seed_hospitality_demo(&vault_dir)?;
             println!("{summary}");
         }
-        Commands::Migrate { action } => match action {
-            MigrateAction::Odoo {
-                scope,
-                bundle,
-                filestore,
-            } => {
-                let raw = fs::read_to_string(&bundle)?;
-                if scope == "core-books" {
-                    let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle =
-                        serde_json::from_str(&raw)?;
-                    let mut db = StateraDb::open(&cli.db)?;
-                    let vault_dir = cli
-                        .db
-                        .parent()
-                        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-                        .join("vault");
-                    let report = db.migrate_odoo_core_books(
-                        &parsed,
-                        filestore.as_deref(),
-                        Some(&vault_dir),
-                    )?;
-                    println!("{}", serde_json::to_string_pretty(&report)?);
-                    if !report.filestore_sha256_mismatches.is_empty()
-                        || report.trial_balance_diff_minor != 0
-                    {
-                        return Err("Odoo migration parity check failed".into());
-                    }
-                } else if scope == "valuation" {
-                    let layers: Vec<statera_store::wms_mrp::OdooValuationLayerImport> =
-                        serde_json::from_str(&raw)?;
-                    let mut db = StateraDb::open(&cli.db)?;
-                    let report = db.migrate_odoo_valuation_layers(1, &layers)?;
-                    println!("{}", serde_json::to_string_pretty(&report)?);
-                    if report.diff_minor != 0 {
-                        return Err("Odoo valuation migration diff != 0".into());
-                    }
-                } else {
-                    return Err(format!(
-                        "unsupported scope '{scope}' (supported: core-books, valuation)"
-                    )
-                    .into());
-                }
+        Commands::Demo { host, port } => {
+            let mut db = StateraDb::open(&cli.db)?;
+            let vault_dir = cli
+                .db
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                .join("vault");
+            if db.list_companies().map_or(true, |c| c.is_empty()) {
+                let summary = db.seed_hospitality_demo(&vault_dir)?;
+                println!("{summary}");
             }
-        },
+            let master_pks = db.count_master_passkeys(1).unwrap_or(0);
+            drop(db);
+            println!(
+                "Statera Hospitality Demo -> http://{host}:{port}  [seal_mode: {}]",
+                if master_pks > 0 {
+                    "sealed (passkey-only active)"
+                } else {
+                    "open_kitchen (auto-seals on first Master/Chef passkey registration)"
+                }
+            );
+            let demo_webhook_secret =
+                statera_pqc::random_token_hex(16).unwrap_or_default();
+            web::run_server(
+                cli.db,
+                &host,
+                port,
+                demo_webhook_secret,
+                FiscalMode::DevSandbox,
+                None,
+                None,
+            )
+            .await?;
+        }
+        Commands::Migrate { action } => workflow_cli::run_migrate_cli(&cli.db, action)?,
         Commands::DiffOdoo {
             all_entities: _,
             expected,
-        } => {
-            let raw = fs::read_to_string(&expected)?;
-            let snaps: Vec<statera_store::cutover::ExpectedEntitySnapshot> =
-                serde_json::from_str(&raw)?;
-            let db = StateraDb::open(&cli.db)?;
-            let report = db.diff_odoo_all_entities(&snaps)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            if !report.all_passed {
-                return Err("statera diff-odoo detected non-zero variance".into());
-            }
-        }
-        Commands::Cartridges { action } => match action {
-            CartridgesAction::Verify { dir } => {
-                let rep = statera_store::cutover::verify_signed_cartridges_dir(&dir)?;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
-                if !rep.all_valid {
-                    return Err("cartridge ML-DSA-65 verification failed".into());
-                }
-            }
-            CartridgesAction::SignPublic { dir } => {
-                let rep = statera_store::cutover::sign_cartridges_dir_public_only(&dir)?;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
-                if !rep.all_valid {
-                    return Err("cartridge signing verification failed".into());
-                }
-            }
-        },
-        Commands::Module { action } => {
-            let mut db = StateraDb::open(&cli.db)?;
-            let out = match action {
-                ModuleAction::List { company } => serde_json::to_value(db.list_company_modules(company)?)?,
-                ModuleAction::Enable { id, company } => serde_json::to_value(db.set_company_module(company, &id, true, false)?)?,
-                ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
-                ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
-                ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
-                ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
-            };
-            println!("{}", serde_json::to_string_pretty(&out)?);
-        }
+        } => workflow_cli::run_diff_odoo_cli(&cli.db, &expected)?,
+        Commands::Cartridges { action } => workflow_cli::run_cartridges_cli(action)?,
+        Commands::Module { action } => workflow_cli::run_module_cli(&cli.db, action)?,
         Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action).await?,
         Commands::Doctor { company } => {
             let db = StateraDb::open(&cli.db)?;

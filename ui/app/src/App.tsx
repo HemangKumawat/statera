@@ -90,6 +90,12 @@ function WorkspaceApp() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [fiscalMode, setFiscalMode] = useState<string>('de_prod');
   const [focusRecord, setFocusRecord] = useState<{ route: AppRoute; id: number } | null>(null);
+  const [banquetDraft, setBanquetDraft] = useState<{
+    title: string;
+    contactName: string;
+    contactId?: number;
+    opportunityId?: number;
+  } | null>(null);
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [error, setError] = useState<string>('');
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -192,12 +198,13 @@ function WorkspaceApp() {
     session?.role === 'order_taker' ||
     session?.role === 'kitchen_kds' ||
     session?.role === 'host_desk';
+  const floorCanBanquet = session?.role === 'host_desk' || session?.role === 'kitchen_kds';
 
   useEffect(() => {
-    if (isFloorRole && route !== 'pos') {
+    if (isFloorRole && route !== 'pos' && !(floorCanBanquet && route === 'banquet')) {
       setRoute('pos');
     }
-  }, [isFloorRole, route]);
+  }, [isFloorRole, floorCanBanquet, route]);
 
   useEffect(() => {
     if (signedIn) void refresh();
@@ -369,7 +376,7 @@ function WorkspaceApp() {
           {!isFloorRole && (
             <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
               <ShieldCheck size={15} />
-              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 255 })}</span>
+              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 286 })}</span>
             </button>
           )}
         </div>
@@ -414,10 +421,30 @@ function WorkspaceApp() {
                 {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
                 {route === 'support' && <SupportView onNotify={notify} />}
                 {route === 'pipeline' && (
-                  <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
+                  <PipelineView
+                    data={data}
+                    focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null}
+                    onClearFocus={clearFocus}
+                    onScheduleHall={(draft) => {
+                      setBanquetDraft(draft);
+                      navigate('banquet');
+                    }}
+                    onRefresh={refresh}
+                    onNotify={notify}
+                    onNavigate={navigate}
+                  />
                 )}
                 {route === 'banquet' && (
-                  <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
+                  <BanquetView
+                    data={data}
+                    selectedVenue={selectedVenue}
+                    focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null}
+                    onClearFocus={clearFocus}
+                    prefillDraft={banquetDraft}
+                    onClearPrefill={() => setBanquetDraft(null)}
+                    onRefresh={refresh}
+                    onNotify={notify}
+                  />
                 )}
                 {route === 'documents' && (
                   <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::attribution::{AdDestination, SixChannel};
 use statera_core::banking::{Action, Role};
-use statera_core::growth::{Channel, ConsentBasis, hospitality_snapshot_preset};
+use statera_core::growth::{Channel, hospitality_snapshot_preset};
 use statera_store::slice6::NewOpportunity;
 use statera_store::slice7::CapiDispatchRequest;
 use statera_store::slice9::{ContactMetaRow, NewBanquetBooking};
@@ -126,10 +126,13 @@ pub async fn api_v2_request_review(
         "sms" => Channel::Sms,
         _ => Channel::Whatsapp,
     };
-    match st
-        .pool
-        .write(|db| db.request_review_for_source(b.contact_id, ch, &b.source_doc))
-    {
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        if db.get_crm_contact(b.contact_id)?.company_id != cid {
+            return Err(statera_store::db::StoreError::NotFound(format!("contact #{}", b.contact_id)));
+        }
+        db.request_review_for_source(b.contact_id, ch, &b.source_doc)
+    }) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": res.created, "result": res }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -250,10 +253,9 @@ pub struct PublicEnquiryBody {
     pub message: String,
     #[serde(default)]
     pub utm_source: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub dsgvo_consent: bool,
 }
-fn default_true() -> bool { true }
 
 pub async fn api_v2_public_enquiry(
     State(st): State<AppState>,
@@ -268,8 +270,8 @@ pub async fn api_v2_public_enquiry(
     let res = st.pool.write(|db| {
         let contact = db.upsert_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), utm, None)?;
         if b.dsgvo_consent {
-            let _ = db.record_crm_consent(contact.id, Channel::Email, ConsentBasis::Consent, true, "banquet-form-opt-in");
-            let _ = db.record_crm_consent(contact.id, Channel::Whatsapp, ConsentBasis::Consent, true, "banquet-form-opt-in");
+            // UWG § 7 Double-Opt-In: keep explicit consent false until guest clicks emailed link.
+            db.initiate_double_opt_in(contact.id, Channel::Email, "banquet-form-opt-in")?;
         }
         let _ = db.upsert_contact_meta(&ContactMetaRow {
             contact_id: contact.id,
@@ -299,20 +301,12 @@ pub async fn api_v2_public_enquiry(
             .create_banquet_booking(
                 cid,
                 &NewBanquetBooking {
-                    venue_name: b.venue_name.clone(),
-                    room_name: b.room_name.clone(),
-                    title: title.clone(),
-                    contact_id: Some(contact.id),
-                    opportunity_id: opp.as_ref().map(|o| o.id),
-                    contact_name: contact.name.clone(),
-                    event_type: b.event_type.clone(),
-                    guests: b.guests,
-                    occ_from: format!("{}T{s_t}", b.event_date.trim()),
-                    occ_until: format!("{}T{e_t}", b.event_date.trim()),
-                    event_start: format!("{}T{s_t}", b.event_date.trim()),
-                    event_end: format!("{}T{e_t}", b.event_date.trim()),
-                    state: "anfrage".to_owned(),
-                    notes: b.message.clone(),
+                    venue_name: b.venue_name.clone(), room_name: b.room_name.clone(), title: title.clone(),
+                    contact_id: Some(contact.id), opportunity_id: opp.as_ref().map(|o| o.id),
+                    contact_name: contact.name.clone(), event_type: b.event_type.clone(), guests: b.guests,
+                    occ_from: format!("{}T{s_t}", b.event_date.trim()), occ_until: format!("{}T{e_t}", b.event_date.trim()),
+                    event_start: format!("{}T{s_t}", b.event_date.trim()), event_end: format!("{}T{e_t}", b.event_date.trim()),
+                    state: "anfrage".to_owned(), option_expires_at: String::new(), notes: b.message.clone(),
                 },
             )
             .ok();
@@ -332,7 +326,8 @@ pub async fn api_v2_public_enquiry(
     });
     match res {
         Ok((contact, opp, booking, auto_runs)) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "banquet",
                 &format!(
                     "New public banquet enquiry from {} ({} workflow runs)",
@@ -432,21 +427,15 @@ pub async fn api_v2_create_shift(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ShiftBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return crate::web::auth::json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may create HR shifts");
+    }
+    if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) {
         return resp;
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        db.create_staff_shift(
-            cid,
-            b.employee_id,
-            b.venue_name.trim(),
-            b.role.trim(),
-            b.shift_date.trim(),
-            b.start_time.trim(),
-            b.end_time.trim(),
-            b.notes.trim(),
-        )
+        db.create_staff_shift(cid, b.employee_id, b.venue_name.trim(), b.role.trim(), b.shift_date.trim(), b.start_time.trim(), b.end_time.trim(), b.notes.trim())
     }) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -469,13 +458,17 @@ pub async fn api_v2_policy_check(
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "policy simulator audit writes") {
+        return resp;
+    }
     let cid = session.active_company_id;
     let role = Role::parse(&b.role).unwrap_or(Role::WaiterPos);
     let action = Action::parse(&b.action).unwrap_or(Action::ReadLedger);
-    match st
-        .pool
-        .write(|db| db.evaluate_and_log_policy(cid, role, action, b.passkey_verified))
-    {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        let dec = statera_core::banking::eval_role_policy(role, action, b.passkey_verified);
+        return (StatusCode::OK, Json(json!({ "ok": true, "result": { "role": role.as_str(), "action": action.as_str(), "decision": format!("{dec:?}").to_ascii_lowercase(), "logged": false } }))).into_response();
+    }
+    match st.pool.write(|db| db.evaluate_and_log_policy(cid, role, action, b.passkey_verified)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
         Err(e) => store_err_response(&e),
     }

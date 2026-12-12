@@ -351,7 +351,11 @@ pub fn compute_hmac_sha256_hex(secret: &[u8], body: &[u8]) -> String {
 }
 
 /// Constant-time HMAC-SHA256 verification using `aws-lc-rs::hmac::verify`.
+/// Rejects empty secrets unconditionally so unconfigured webhooks fail closed.
 pub fn verify_hmac_sha256_hex(secret: &[u8], body: &[u8], signature_hex: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     let clean = signature_hex
         .trim()
         .strip_prefix("sha256=")
@@ -393,5 +397,11 @@ mod tests {
         assert!(!is_valid_age1pq1_recipient(
             "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
         ));
+    }
+
+    #[test]
+    fn empty_hmac_secret_is_always_rejected() {
+        let sig = compute_hmac_sha256_hex(b"", b"payload");
+        assert!(!verify_hmac_sha256_hex(b"", b"payload", &sig));
     }
 }

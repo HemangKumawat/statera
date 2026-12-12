@@ -17,23 +17,25 @@ interface Props {
 }
 
 const LEAN_MODULES = [
+  { name: 'CalmMail.lean (HEY Screener · Non-Destructive Block · SSE Sync)', theorems: 7, scope: 'Auto-routing never drops mail to spam, human-only block moves existing+future to searchable reversible spam, monotonic mailRev & GoBD preservation' },
   { name: 'OmarchyWorkflows.lean (Modular Ring-1 Gates · Custom TOML Safety)', theorems: 8, scope: 'Forbids Ring-0 ledger/TSE/audit mutation from user workflows, SSRF-safe HTTPS webhooks, recursion depth & action-count caps, dry-run non-mutation & disabled Ring-1 module endpoint blocking' },
   { name: 'DeliveryAggregators.lean (Lieferando · Wolt · Uber Eats · Direct €0)', theorems: 12, scope: 'Fail-closed HMAC/API-key webhooks, idempotency, German Saldierungsverbot gross booking & cent conservation, 7%/19% Außer-Haus VAT, EU § 13b reverse charge, markup monotonicity, busy pause & exact-cent settlement' },
-  { name: 'PasskeyAndHospitality.lean (Passkey-Only · Staff RBAC · Zenchef)', theorems: 12, scope: 'Passkey-only zero-password enforcement, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
+  { name: 'PasskeyAndHospitality.lean (Open-Kitchen Auto-Seal · Staff RBAC · Zenchef)', theorems: 16, scope: 'Progressive Open-Kitchen -> Passkey-Only auto-seal, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
   { name: 'SupportDeskSafety.lean (AI Support Desk · 6-Digit OTP · Portal)', theorems: 10, scope: 'OTP binding & attempt cap, AI escalation silence, custom-domain portal isolation' },
   { name: 'TaxAuditCompliance.lean (§ 193 / § 146b AO · GoBD Z1)', theorems: 10, scope: 'Kassenminusprüfung, Lückenprüfung, float-free Benford N≥30 & non-critical severity, 2026 § 12 Abs. 2 Nr. 15 UStG 7% food / 19% drinks, Z1 AuditorGrant strict scoping' },
   { name: 'GermanTaxFiling.lean (ELSTER · GewSt · KSt · Deductions)', theorems: 10, scope: 'UStVA § 13b VAT neutrality, Bewirtung 70/30 conservation, GWG €800, Geschenk €50 Freigrenze, Kleinunternehmer 2025 €25k/€100k, GewSt/KSt bounds & 2-step ELSTER submit gate' },
   { name: 'SecurityPqc.lean (ML-DSA-65 · ML-KEM-1024 · TLS 1.3)', theorems: 10, scope: 'Universal non-PQ profile rejection, native ML-KEM-1024+X25519 backup sealing & inductive collision-resistant audit-chain history uniqueness' },
-  { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 32, scope: 'ConsolidationControlGate (HGB § 290/311), CashBasisVatConservation, FxRevaluationBalance, AvcoFifoGlEquality, ArbzgMilogCompliance, MinijobCrossEntityAlert' },
-  { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 16, scope: 'MultiTenantSnapshotIsolation, BegIvDsgvoShredding (6-mo purge), FintsEbicsIdempotency' },
-  { name: 'WasmCapabilityConfinement.lean', theorems: 6, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
+  { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 28, scope: 'ConsolidationControlGate (6), CashBasisVatConservation (5), FxRevaluationBalance (5), AvcoFifoGlEquality (4), ArbzgMilogCompliance (4), MinijobCrossEntityAlert (4)' },
+  { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 13, scope: 'MultiTenantSnapshotIsolation (5), BegIvDsgvoShredding (4), FintsEbicsIdempotency (4)' },
+  { name: 'WasmCapabilityConfinement.lean', theorems: 5, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
   { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL 58/77 workflow budget, DND halt, DSGVO consent, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
   { name: 'BankingAndSecurity.lean', theorems: 15, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + Betriebspruefer Z1 read-only' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
-  { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'Period locks, bank reconciliation, FIFO/AVCO cost layers, half-open overlap guard' },
-  { name: 'Ledger & Core Safety Suite (×10)', theorems: 60, scope: 'Double-entry balance, idempotency, PosTse, Commerce, Inventory, AgentGate, Bridge, Extension, Pons' },
-  { name: 'Oracle.lean (Differential Bridge)', theorems: 6, scope: '97/97 live Rust ↔ Lean differential executable oracle test vectors across all 35 spec modules' },
+  { name: 'TransportsAndPayments.lean', theorems: 12, scope: 'Webhook HMAC verification, outbox DND/answer retirement, persistent DAG restart safety' },
+  { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'ReconcileAndLocks (10), ValuationAndMrp (10), SubscriptionsAndRental (10)' },
+  { name: 'Ledger & Core Safety Suite (×10)', theorems: 62, scope: 'Ledger (8), Idempotency (6), PosTse (6), Commerce (6), Inventory (6), AgentGate (6), ApprovalAndUstva (6), BridgeSafety (6), ExtensionSafety (6), PonsStaticSafety (6)' },
+  { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
@@ -284,11 +286,13 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
-      {/* 32 Lean 4 Proof Modules Table */}
+      {/* Kernel-Checked Lean 4 Proof Modules Table */}
       <div className="card">
         <div className="card-head">
-          <h3 className="card-title">Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · 67 Oracle Vectors)</h3>
-          <span className="badge badge-ok"><CheckCircle2 size={12} /> All 32 Modules Passing</span>
+          <h3 className="card-title">
+            Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · {data.lean_oracle_vectors ?? 103} Oracle Vectors)
+          </h3>
+          <span className="badge badge-ok"><CheckCircle2 size={12} /> All {data.lean_modules ?? 37} Modules Passing</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">

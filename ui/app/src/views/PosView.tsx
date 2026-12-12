@@ -61,47 +61,39 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [selectedItemIdx, setSelectedItemIdx] = useState<number[]>([]);
   const [activeSeat, setActiveSeat] = useState<number | null>(1);
   const [catFilter, setCatFilter] = useState('ALL');
+  const [kds86Query, setKds86Query] = useState('');
   const [showAddMenu, setShowAddMenu] = useState(false);
 
   const [mVenue, setMVenue] = useState(venueOptions[0]);
   const [mCat, setMCat] = useState('Hauptgang');
   const [mName, setMName] = useState('');
   const [mPrice, setMPrice] = useState('24.90');
-  const [mDining, setMDining] = useState<'dine_in' | 'takeaway'>('dine_in');
+  const [mDining, setMDining] = useState<'dine_in' | 'takeaway'>('takeaway');
   const [tseReceipt, setTseReceipt] = useState<TseReceiptInfo | null>(null);
 
-  const menuCategories = useMemo(
-    () => ['ALL', ...Array.from(new Set(data.menu_items.map((m) => m.category)))],
-    [data.menu_items]
+  const activeMenuVenue = activeTable?.venue_name || (selectedVenue !== 'ALL' ? selectedVenue : '');
+  const venueMenu = useMemo(
+    () => (activeMenuVenue ? data.menu_items.filter((m) => !m.venue_name || m.venue_name === 'ALL' || m.venue_name === activeMenuVenue) : data.menu_items),
+    [data.menu_items, activeMenuVenue]
   );
-  const visibleMenu = data.menu_items.filter((m) => catFilter === 'ALL' || m.category === catFilter);
-
+  const menuCategories = useMemo(() => ['ALL', ...Array.from(new Set(venueMenu.map((m) => m.category)))], [venueMenu]);
+  const visibleMenu = venueMenu.filter((m) => catFilter === 'ALL' || m.category === catFilter);
   const scopedTables = useMemo(
     () => (selectedVenue === 'ALL' ? data.pos_tables : data.pos_tables.filter((t) => t.venue_name === selectedVenue)),
     [data.pos_tables, selectedVenue]
   );
-  const liveStats = useMemo(() => {
-    const guestsInside = scopedTables.filter((t) => t.status === 'occupied').reduce((s, t) => s + t.guest_count, 0);
-    const totalSeats = scopedTables.reduce((s, t) => s + t.seats, 0);
-    const occupied = scopedTables.filter((t) => t.status === 'occupied').length;
-    const booked = scopedTables.filter((t) => t.status === 'reserved').length;
-    const empty = scopedTables.filter((t) => t.status === 'free').length;
-    return { guestsInside, totalSeats, occupied, booked, empty };
-  }, [scopedTables]);
+  const liveStats = useMemo(() => ({
+    guestsInside: scopedTables.filter((t) => t.status === 'occupied').reduce((s, t) => s + t.guest_count, 0),
+    totalSeats: scopedTables.reduce((s, t) => s + t.seats, 0),
+    occupied: scopedTables.filter((t) => t.status === 'occupied').length,
+    booked: scopedTables.filter((t) => t.status === 'reserved').length,
+    empty: scopedTables.filter((t) => t.status === 'free').length,
+  }), [scopedTables]);
 
   const updateCheck = async (table: PosTable, nextItems: PosCheckItem[], nextGuestCount?: number) => {
     try {
-      const gc =
-        nextGuestCount !== undefined
-          ? nextGuestCount
-          : nextItems.length === 0
-            ? table.guest_count
-            : Math.max(1, table.guest_count || activeSeat || Math.min(2, table.seats));
-      await postJson(`/api/v2/pos/tables/${table.id}/check`, {
-        guest_count: gc,
-        note: table.check_note,
-        items: nextItems,
-      });
+      const gc = nextGuestCount !== undefined ? nextGuestCount : nextItems.length === 0 ? table.guest_count : Math.max(1, table.guest_count || activeSeat || Math.min(2, table.seats));
+      await postJson(`/api/v2/pos/tables/${table.id}/check`, { guest_count: gc, note: table.check_note, items: nextItems });
       setSelectedItemIdx([]);
       await onRefresh();
     } catch (err) {
@@ -111,31 +103,13 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
   const addItemToTable = (item: MenuItem) => {
     if (!activeTable) return;
-    if (item.sold_out) {
-      onNotify(`${item.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
-      return;
-    }
+    if (item.sold_out) return onNotify(`${item.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
     const targetSeat = activeSeat;
-    const existingIdx = activeTable.items.findIndex(
-      (i) => i.menu_item_id === item.id && (i.seat_no ?? null) === targetSeat
-    );
-    const next =
-      existingIdx >= 0
-        ? activeTable.items.map((i, idx) => (idx === existingIdx ? { ...i, qty: i.qty + 1 } : i))
-        : [
-            ...activeTable.items,
-            {
-              menu_item_id: item.id,
-              name: item.name,
-              qty: 1,
-              unit_minor: item.price_minor,
-              vat_bps: item.vat_bps,
-              course: item.category,
-              seat_no: targetSeat,
-            },
-          ];
-    const minCovers = Math.max(activeTable.guest_count, targetSeat ?? 1);
-    void updateCheck(activeTable, next, minCovers);
+    const existingIdx = activeTable.items.findIndex((i) => i.menu_item_id === item.id && (i.seat_no ?? null) === targetSeat);
+    const next = existingIdx >= 0
+      ? activeTable.items.map((i, idx) => (idx === existingIdx ? { ...i, qty: i.qty + 1 } : i))
+      : [...activeTable.items, { menu_item_id: item.id, name: item.name, qty: 1, unit_minor: item.price_minor, vat_bps: item.vat_bps, course: item.category, seat_no: targetSeat }];
+    void updateCheck(activeTable, next, Math.max(activeTable.guest_count, targetSeat ?? 1));
   };
 
   const toggleMenu86 = async (item: MenuItem, e: React.MouseEvent) => {
@@ -199,7 +173,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               <ChefHat size={14} /> Kitchen Display (KDS · {openKdsCount})
             </button>
           )}
-          {canCheckout && (
+          {canEditMenu && (
             <button className={`tab-btn ${subTab === 'sessions' ? 'active' : ''}`} onClick={() => setSubTab('sessions')}>
               <Receipt size={14} /> Z-Reports ({data.pos_sessions.length})
             </button>
@@ -310,6 +284,11 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                             Booked {t.active_reservation?.start_time ?? ''} ({t.active_reservation?.party_size ?? t.seats}p)
                           </div>
                         )}
+                        {(t.active_reservation?.dietary_tags || t.check_note) && (
+                          <div style={{ fontSize: 9.5, color: 'var(--danger)', fontWeight: 700, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 110 }} title={t.active_reservation?.dietary_tags || t.check_note}>
+                            {t.active_reservation?.dietary_tags || t.check_note}
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -389,33 +368,52 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
         )}
 
         {subTab === 'reservations' && canBookTable && (
-          <PosZenchefTab data={data} selectedVenue={selectedVenue} canEditShifts={canEditMenu} onRefresh={onRefresh} onNotify={onNotify} />
+          <PosZenchefTab
+            data={data}
+            selectedVenue={selectedVenue}
+            canEditShifts={canEditMenu}
+            onOpenTable={(tableId) => {
+              const target = data.pos_tables.find((t) => t.id === tableId);
+              if (target) setSelectedFloor(`${target.venue_name} · ${target.floor_name}`);
+              setSelectedTableId(tableId);
+              setSubTab('floor');
+            }}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+          />
         )}
 
         {subTab === 'delivery' && canDelivery && (
           <PosDeliveryTab selectedVenue={selectedVenue} venueOptions={venueOptions} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 
-        {subTab === 'sessions' && canCheckout && (
+        {subTab === 'sessions' && canEditMenu && (
           <PosZCloseTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
 
         {subTab === 'kds' && canKds && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {canMenu86 && (
-              <div className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: 12.5 }}>Kitchen Auto-86 (Sold-Out Lock):</strong>
-                {data.menu_items.slice(0, 12).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`btn btn-sm ${item.sold_out ? 'btn-primary' : ''}`}
-                    style={item.sold_out ? { background: 'var(--danger)', borderColor: 'var(--danger)' } : undefined}
-                    onClick={(e) => void toggleMenu86(item, e)}
-                  >
-                    {item.sold_out ? `86'd: ${item.name}` : item.name}
-                  </button>
-                ))}
+              <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 12.5 }}>Kitchen Auto-86 (Sold-Out Lock · {data.menu_items.length} dishes):</strong>
+                  <input className="input" style={{ maxWidth: 220 }} placeholder="Filter dish name…" value={kds86Query} onChange={(e) => setKds86Query(e.target.value)} />
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 140, overflowY: 'auto' }}>
+                  {data.menu_items
+                    .filter((item) => !kds86Query.trim() || item.name.toLowerCase().includes(kds86Query.trim().toLowerCase()))
+                    .map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`btn btn-sm ${item.sold_out ? 'btn-primary' : ''}`}
+                        style={item.sold_out ? { background: 'var(--danger)', borderColor: 'var(--danger)' } : undefined}
+                        onClick={(e) => void toggleMenu86(item, e)}
+                      >
+                        {item.sold_out ? `86'd: ${item.name}` : item.name}
+                      </button>
+                    ))}
+                </div>
               </div>
             )}
             <PosKdsVouchersTab mode="kds" data={data} onRefresh={onRefresh} onNotify={onNotify} />

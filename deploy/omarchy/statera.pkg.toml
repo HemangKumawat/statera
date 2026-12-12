@@ -22,8 +22,9 @@ starter_cartridges = [
 [security]
 unsafe_code = false
 passkey_only = true
+passkey_auto_seal = true
 tls_kem = "X25519MLKEM768"
 audit_sig = "ML-DSA-65"
 backup_cipher = "ML-KEM-1024+X25519/age1pq1"
-lean_modules = 36
-lean_theorems = 275
+lean_modules = 37
+lean_theorems = 286

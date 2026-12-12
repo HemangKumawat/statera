@@ -13,6 +13,7 @@ use statera_core::ghl_parity::{
 };
 
 use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::calm_mail::{HeuristicSignals, SenderRule, route_incoming};
 use statera_core::delivery::{
     CommissionTaxRegime, DeliveryStatus, WebhookOutcome, can_auto_accept_delivery,
     can_transition_delivery, check_payout_reconcile, compute_delivery_settlement,
@@ -23,7 +24,7 @@ use statera_core::omarchy_workflows::{
 };
 use statera_core::passkey_hospitality::{
     LoginMethod, admit_service_slot, check_webauthn_login_sign_count, decide_waitlist_promotion,
-    eval_login_policy, eval_passkey_invite,
+    effective_passkey_only, eval_login_policy, eval_passkey_invite,
 };
 use statera_core::wasm_ext::{WasmHostCap, WasmPluginManifest, evaluate_wasm_plugin};
 
@@ -395,6 +396,30 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
         (
             "module_gate|1|0".to_owned(),
             if can_access_module_endpoint(true, false) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|1|0|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals { looks_like_cold_pitch: true, looks_like_invoice_or_receipt: false, looks_like_newsletter: false }).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|0|1|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals { looks_like_cold_pitch: false, looks_like_invoice_or_receipt: true, looks_like_newsletter: false }).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|human_blocked_spam|0|0|0".to_owned(),
+            route_incoming(SenderRule::HumanBlockedSpam, HeuristicSignals::default()).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|0|0|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals::default()).as_str().to_owned(),
+        ),
+        (
+            "effective_passkey|0|1|0".to_owned(),
+            if effective_passkey_only(false, true, 0) { "sealed" } else { "open_kitchen" }.to_owned(),
+        ),
+        (
+            "effective_passkey|0|1|1".to_owned(),
+            if effective_passkey_only(false, true, 1) { "sealed" } else { "open_kitchen" }.to_owned(),
         ),
     ]
 }

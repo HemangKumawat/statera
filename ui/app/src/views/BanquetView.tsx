@@ -13,13 +13,31 @@ import type { BanquetBooking, BootstrapPayload } from '../types';
 import { fmtDateTime, fmtShortDate, postJson } from '../api';
 import { BookingDetailDrawer, NewBookingModal } from './banquet/BanquetModals';
 
+export interface BanquetDraftPrefill {
+  title: string;
+  contactName: string;
+  contactId?: number;
+  opportunityId?: number;
+}
+
 interface Props {
   data: BootstrapPayload;
   selectedVenue: string;
   focusId?: number | null;
   onClearFocus?: () => void;
+  prefillDraft?: BanquetDraftPrefill | null;
+  onClearPrefill?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
+}
+
+const TODAY_ISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
+
+function roomsOverlap(roomA: string, roomB: string): boolean {
+  const split = (s: string) => s.split(/[+&/]/).map((p) => p.trim().toLowerCase()).filter(Boolean);
+  const a = split(roomA);
+  const b = split(roomB);
+  return a.some((x) => b.includes(x));
 }
 
 function addDays(isoDate: string, days: number): string {
@@ -34,12 +52,21 @@ function dayLabel(isoDate: string): string {
   return dt.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
 }
 
-export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefresh, onNotify }: Props) {
+export function BanquetView({
+  data,
+  selectedVenue,
+  focusId,
+  onClearFocus,
+  prefillDraft,
+  onClearPrefill,
+  onRefresh,
+  onNotify,
+}: Props) {
   const [viewMode, setViewMode] = useState<'gantt' | 'list'>('gantt');
   const [spanDays, setSpanDays] = useState<7 | 10 | 21>(10);
   const [startDate, setStartDate] = useState(() => {
     const first = data.banquet_bookings[0]?.occ_from?.slice(0, 10);
-    return first || '2026-12-09';
+    return first || TODAY_ISO;
   });
   const [selectedBooking, setSelectedBooking] = useState<BanquetBooking | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -51,7 +78,14 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
 
   const [draftVenue, setDraftVenue] = useState(visibleVenues[0]?.venue_name ?? 'Main Venue');
   const [draftRoom, setDraftRoom] = useState(visibleVenues[0]?.room_name ?? 'Main Hall');
-  const [draftDate, setDraftDate] = useState('2026-12-12');
+  const [draftDate, setDraftDate] = useState(TODAY_ISO);
+  const canEditBanquet = Boolean(data.capabilities?.book_table ?? (data.session?.role === 'owner' || data.session?.role === 'manager'));
+
+  useEffect(() => {
+    if (prefillDraft) {
+      setShowNew(true);
+    }
+  }, [prefillDraft]);
 
   useEffect(() => {
     if (focusId) {
@@ -131,9 +165,11 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
               <List size={13} style={{ marginRight: 4 }} /> List
             </button>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
-            <Plus size={14} /> Book Room
-          </button>
+          {canEditBanquet && (
+            <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+              <Plus size={14} /> Book Room
+            </button>
+          )}
         </div>
       </div>
 
@@ -162,18 +198,18 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
                     </div>
                   </td>
                   {days.map((d) => {
-                    const dayBookings = bookings.filter(
-                      (b) =>
-                        b.venue_name === room.venue_name &&
-                        b.room_name === room.room_name &&
-                        b.occ_from.slice(0, 10) === d
-                    );
+                    const dayBookings = bookings.filter((b) => {
+                      if (b.venue_name !== room.venue_name || !roomsOverlap(b.room_name, room.room_name)) return false;
+                      const fromDay = b.occ_from.slice(0, 10);
+                      const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
+                      return fromDay <= d && d <= untilDay;
+                    });
                     return (
                       <td
                         key={d}
-                        style={{ padding: 5, verticalAlign: 'top', borderLeft: '1px solid var(--border)', cursor: 'pointer' }}
+                        style={{ padding: 5, verticalAlign: 'top', borderLeft: '1px solid var(--border)', cursor: canEditBanquet ? 'pointer' : 'default' }}
                         onClick={() => {
-                          if (dayBookings.length === 0) {
+                          if (canEditBanquet && dayBookings.length === 0) {
                             setDraftVenue(room.venue_name);
                             setDraftRoom(room.room_name);
                             setDraftDate(d);
@@ -182,33 +218,55 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
                         }}
                       >
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          {dayBookings.map((b) => (
-                            <button
-                              key={b.id}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedBooking(b);
-                              }}
-                              style={{
-                                ...stateStyle(b.state),
-                                borderRadius: 6,
-                                padding: '5px 7px',
-                                textAlign: 'left',
-                                cursor: 'pointer',
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                lineHeight: 1.25,
-                              }}
-                            >
-                              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {b.title}
-                              </div>
-                              <div className="num" style={{ fontSize: 10.5, opacity: 0.9, marginTop: 2 }}>
-                                {b.occ_from.slice(11, 16)}–{b.occ_until.slice(11, 16)} · {b.guests}p
-                              </div>
-                            </button>
-                          ))}
+                          {dayBookings.map((b) => {
+                            const fromDay = b.occ_from.slice(0, 10);
+                            const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
+                            const isMulti = fromDay !== untilDay;
+                            const spanText = !isMulti
+                              ? `${b.occ_from.slice(11, 16)}–${b.occ_until.slice(11, 16)}`
+                              : d === fromDay
+                                ? `${b.occ_from.slice(11, 16)}→ (Tag 1)`
+                                : d === untilDay
+                                  ? `→${b.occ_until.slice(11, 16)} (Ende)`
+                                  : '↔ Ganztägig';
+                            const optExpired =
+                              b.state === 'option' &&
+                              Boolean(b.option_expires_at) &&
+                              b.option_expires_at! < TODAY_ISO;
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                title={`Setup: ${b.occ_from} – ${b.occ_until} | Event: ${b.event_start} – ${b.event_end}${b.option_expires_at ? ` | Option bis ${b.option_expires_at}` : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedBooking(b);
+                                }}
+                                style={{
+                                  ...stateStyle(b.state),
+                                  borderRadius: 6,
+                                  padding: '5px 7px',
+                                  textAlign: 'left',
+                                  cursor: 'pointer',
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  lineHeight: 1.25,
+                                }}
+                              >
+                                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {b.title}
+                                </div>
+                                <div className="num" style={{ fontSize: 10.5, opacity: 0.9, marginTop: 2 }}>
+                                  {spanText} · {b.guests}p
+                                </div>
+                                {b.state === 'option' && b.option_expires_at && (
+                                  <div className="num" style={{ fontSize: 9.5, marginTop: 2, color: optExpired ? 'var(--danger)' : undefined, fontWeight: 700 }}>
+                                    {optExpired ? `⚠ Abgelaufen ${b.option_expires_at}` : `Opt bis ${b.option_expires_at}`}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       </td>
                     );
@@ -244,29 +302,41 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{b.venue_name}</div>
                     </td>
                     <td className="num" style={{ fontSize: 12.5 }}>
-                      {fmtDateTime(b.occ_from)} → {b.occ_until.slice(11, 16)}
+                      <div>{fmtDateTime(b.occ_from)} → {fmtDateTime(b.occ_until)}</div>
+                      {(b.event_start !== b.occ_from || b.event_end !== b.occ_until) && (
+                        <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                          Gäste: {b.event_start.slice(0, 10) !== b.event_end.slice(0, 10) ? `${fmtDateTime(b.event_start)} → ${fmtDateTime(b.event_end)}` : `${b.event_start.slice(11, 16)}–${b.event_end.slice(11, 16)}`}
+                        </div>
+                      )}
                     </td>
                     <td className="num">{b.guests}</td>
                     <td>
-                      <span
-                        className={`badge ${
-                          b.state === 'bestaetigt'
-                            ? 'badge-ok'
-                            : b.state === 'option'
-                              ? 'badge-warn'
-                              : b.state === 'storniert'
-                                ? 'badge-neutral'
-                                : 'badge-info'
-                        }`}
-                      >
-                        {b.state}
-                      </span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
+                        <span
+                          className={`badge ${
+                            b.state === 'bestaetigt'
+                              ? 'badge-ok'
+                              : b.state === 'option'
+                                ? 'badge-warn'
+                                : b.state === 'storniert'
+                                  ? 'badge-neutral'
+                                  : 'badge-info'
+                          }`}
+                        >
+                          {b.state}
+                        </span>
+                        {b.state === 'option' && b.option_expires_at && (
+                          <span className={`badge ${b.option_expires_at < TODAY_ISO ? 'badge-danger' : 'badge-neutral'}`} style={{ fontSize: 10 }}>
+                            {b.option_expires_at < TODAY_ISO ? `Abgelaufen ${b.option_expires_at}` : `bis ${b.option_expires_at}`}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6 }}>
                       <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${b.id}/beo.pdf`} target="_blank" rel="noreferrer">
                         <FileDown size={12} /> BEO PDF
                       </a>
-                      {b.state !== 'bestaetigt' && b.state !== 'storniert' && (
+                      {canEditBanquet && b.state !== 'bestaetigt' && b.state !== 'storniert' && (
                         <button className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
                           Bestätigen
                         </button>
@@ -286,7 +356,11 @@ export function BanquetView({ data, selectedVenue, focusId, onClearFocus, onRefr
         initialVenue={draftVenue}
         initialRoom={draftRoom}
         initialDate={draftDate}
-        onClose={() => setShowNew(false)}
+        prefill={prefillDraft}
+        onClose={() => {
+          setShowNew(false);
+          onClearPrefill?.();
+        }}
         onRefresh={onRefresh}
         onNotify={onNotify}
       />

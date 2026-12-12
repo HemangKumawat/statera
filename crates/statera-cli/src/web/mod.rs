@@ -147,7 +147,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 275,
+        "lean_theorems": statera_core::LEAN_THEOREMS,
         "verification": rep,
     }))
     .into_response()

@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
-use statera_core::growth::{Channel, ConsentBasis, DndStatus};
+use statera_core::growth::DndStatus;
 use statera_store::slice6::GhlExportBundle;
 use statera_store::slice9::ContactMetaRow;
 use statera_store::slice10::UpdateDealFields;
@@ -149,12 +149,18 @@ pub async fn api_v3_merge_contacts(
     if b.survivor_id == b.loser_id {
         return json_err(StatusCode::BAD_REQUEST, "Cannot merge a contact into itself");
     }
-    match st
-        .pool
-        .write(|db| db.merge_crm_contacts(b.survivor_id, b.loser_id))
-    {
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let s = db.get_crm_contact(b.survivor_id)?;
+        let l = db.get_crm_contact(b.loser_id)?;
+        if s.company_id != cid || l.company_id != cid {
+            return Err(statera_store::db::StoreError::NotFound("contact not in active company".to_owned()));
+        }
+        db.merge_crm_contacts(b.survivor_id, b.loser_id)
+    }) {
         Ok(survivor) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "contacts",
                 &format!("Merged contact #{} into #{}", b.loser_id, b.survivor_id),
             );
@@ -221,13 +227,7 @@ pub async fn api_v3_import_csv(
             let phone = cols.get(2).copied().unwrap_or("");
             let venue = cols.get(3).copied().unwrap_or("Main Venue");
             if let Ok(c) = db.upsert_crm_contact(cid, name, email, phone, "csv-import", None) {
-                let _ = db.record_crm_consent(
-                    c.id,
-                    Channel::Email,
-                    ConsentBasis::Consent,
-                    true,
-                    "csv-import",
-                );
+                // UWG § 7 / DSGVO Art. 7: never auto-grant promotional consent on cold CSV import.
                 let _ = db.upsert_contact_meta(&ContactMetaRow {
                     contact_id: c.id,
                     lead_score: 65,
@@ -268,14 +268,14 @@ pub async fn api_v3_export_contacts_csv(
         let tags = c.tags.join("|");
         let _ = writeln!(
             csv,
-            "{},\"{}\",\"{}\",\"{}\",{},\"{}\",\"{}\"",
+            "{},{},{},{},{},{},{}",
             c.id,
-            c.name.replace('"', "\"\""),
-            c.email_lower.replace('"', "\"\""),
-            c.phone_e164.replace('"', "\"\""),
+            crate::v3_api::team_admin::csv_text_cell(&c.name),
+            crate::v3_api::team_admin::csv_text_cell(&c.email_lower),
+            crate::v3_api::team_admin::csv_text_cell(&c.phone_e164),
             c.global_dnd,
-            tags.replace('"', "\"\""),
-            c.source_utm.replace('"', "\"\"")
+            crate::v3_api::team_admin::csv_text_cell(&tags),
+            crate::v3_api::team_admin::csv_text_cell(&c.source_utm)
         );
     }
     (

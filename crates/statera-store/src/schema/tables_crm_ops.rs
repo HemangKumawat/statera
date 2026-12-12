@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS banquet_bookings (
     event_start TEXT NOT NULL DEFAULT '',
     event_end TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'anfrage',
+    option_expires_at TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     source_model TEXT,
     source_id TEXT,

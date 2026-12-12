@@ -49,7 +49,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
   const [ordVatId, setOrdVatId] = useState('');
   const [draftLines, setDraftLines] = useState<DraftLine[]>([
     { description: 'Saalmiete & Technik', qty: 1, unit_net_eur: '1800.00', vat_rate_bps: 1900, discount_pct: 0 },
-    { description: '3-Gang-Bankettmenü pro Gast', qty: 80, unit_net_eur: '65.00', vat_rate_bps: 1900, discount_pct: 5 },
+    { description: '3-Gang-Bankettmenü pro Gast (§ 12 Abs. 2 Nr. 15 UStG)', qty: 80, unit_net_eur: '65.00', vat_rate_bps: 700, discount_pct: 5 },
     { description: 'Mitternachtssnack Takeaway-Box', qty: 40, unit_net_eur: '12.50', vat_rate_bps: 700, discount_pct: 0 },
   ]);
 
@@ -175,12 +175,16 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           <a className="btn btn-sm" href="/api/v2/export/gobd-bundle.json">
             <Download size={13} /> GoBD Bundle
           </a>
-          <button className="btn btn-sm" onClick={() => setShowNewBill(true)}>
-            <Plus size={14} /> Vendor Bill
-          </button>
-          <button className="btn btn-sm btn-primary" onClick={() => setShowNewOrder(true)}>
-            <Plus size={14} /> Multi-Line Quote/Invoice
-          </button>
+          {Boolean(data.capabilities?.mutate_ledger) && (
+            <>
+              <button className="btn btn-sm" onClick={() => setShowNewBill(true)}>
+                <Plus size={14} /> Vendor Bill
+              </button>
+              <button className="btn btn-sm btn-primary" onClick={() => setShowNewOrder(true)}>
+                <Plus size={14} /> Multi-Line Quote/Invoice
+              </button>
+            </>
+          )}
         </div>
       </div>
 

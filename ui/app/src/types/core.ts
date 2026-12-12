@@ -184,6 +184,7 @@ export interface BanquetBooking {
   event_start: string;
   event_end: string;
   state: 'anfrage' | 'option' | 'bestaetigt' | 'storniert';
+  option_expires_at?: string;
   notes: string;
   created_at: string;
 }

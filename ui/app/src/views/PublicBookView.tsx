@@ -30,7 +30,7 @@ interface BanquetSlotItem {
   available: boolean;
 }
 
-const TODAY_ISO = new Date().toISOString().slice(0, 10);
+const TODAY_ISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
 const DIETARY_CHIPS = ['Vegan', 'Vegetarisch', 'Glutenfrei', 'Nussallergie', 'Kinderstuhl', 'Geburtstag', 'Fensterplatz'];
 
 export function PublicBookView() {
@@ -59,6 +59,7 @@ export function PublicBookView() {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [guests, setGuests] = useState('60');
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState('');
   const [managePath, setManagePath] = useState('');
   const [error, setError] = useState('');
@@ -143,7 +144,7 @@ export function PublicBookView() {
             guest_phone: phone.trim(),
             dietary_tags: selectedTags.join(', '),
             notes: notes.trim(),
-            dsgvo_consent: true,
+            dsgvo_consent: marketingOptIn,
           }
         );
         setManagePath(res.manage_path ?? '');
@@ -174,7 +175,7 @@ export function PublicBookView() {
         slot_end: selBanquet.end,
         message: `Online Slot ${selBanquet.start}–${selBanquet.end} über /book`,
         utm_source: 'public-book-picker',
-        dsgvo_consent: true,
+        dsgvo_consent: marketingOptIn,
       });
       setManagePath('');
       setSubmittedMsg(
@@ -340,6 +341,10 @@ export function PublicBookView() {
                     ))}
                   </div>
                   <input className="input" placeholder="Special request (allergies, wheelchair, terrace preference…)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
+                    <input type="checkbox" checked={marketingOptIn} onChange={(e) => setMarketingOptIn(e.target.checked)} />
+                    Optional (DSGVO Art. 7 / UWG): Send me seasonal menu offers &amp; invitations (opt out anytime).
+                  </label>
                   <button type="submit" className="btn btn-primary btn-lg">
                     <Send size={15} /> {waitlistMode ? 'Join Waitlist Now' : 'Confirm Table Reservation'}
                   </button>
@@ -396,6 +401,10 @@ export function PublicBookView() {
                     <input className="input" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
                     <input className="input num" type="number" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} placeholder="Guests" />
                   </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
+                    <input type="checkbox" checked={marketingOptIn} onChange={(e) => setMarketingOptIn(e.target.checked)} />
+                    Optional (DSGVO Art. 7): Also email me seasonal banquet offers.
+                  </label>
                   <button type="submit" className="btn btn-primary btn-lg"><Send size={15} /> Request Banquet Slot</button>
                 </form>
               )}

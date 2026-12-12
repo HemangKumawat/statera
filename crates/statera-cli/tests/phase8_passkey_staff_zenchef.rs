@@ -68,11 +68,30 @@ async fn phase8_passkey_only_qr_enrollment_staff_tiers_and_zenchef_replacement()
     .await;
     assert_eq!(st_sbx_prod, StatusCode::FORBIDDEN);
 
-    // 2. DevSandbox also enforces Passkey-Only Policy on /api/v3/auth/login
+    // 2. Progressive Passkey Auto-Seal in DevSandbox:
+    //    (a) Before any Master/Owner passkey is enrolled, Open-Kitchen Mode keeps passkey_only=false
+    //        (zero cold-boot enrollment wall).
     let app = build_router(
         AppState::open(ws.db_path.clone(), "sec-p8".to_owned(), FiscalMode::DevSandbox, false)
             .expect("dev state"),
     );
+    let (st_pol0, body_pol0, _) = send_req(&app, Method::GET, "/api/v3/auth/policy", &[], None).await;
+    assert_eq!(st_pol0, StatusCode::OK, "{body_pol0}");
+    let pol0: Value = serde_json::from_str(&body_pol0).expect("pol0 json");
+    assert_eq!(pol0["seal_mode"], "open_kitchen");
+    assert_eq!(pol0["passkey_only"], false);
+    assert_eq!(pol0["master_passkeys"], 0);
+
+    // 3. Owner enrolls & signs in via real WebAuthn Passkey -> auto-seals Passkey-Only Mode immediately!
+    let owner_ck = passkey_login_cookie(&app, &ws.db_path, "owner@statera.demo", Some(1)).await;
+    let (st_pol1, body_pol1, _) = send_req(&app, Method::GET, "/api/v3/auth/policy", &[], None).await;
+    assert_eq!(st_pol1, StatusCode::OK, "{body_pol1}");
+    let pol1: Value = serde_json::from_str(&body_pol1).expect("pol1 json");
+    assert_eq!(pol1["seal_mode"], "sealed");
+    assert_eq!(pol1["auto_sealed"], true);
+    assert_eq!(pol1["passkey_only"], true);
+
+    //    (b) Immediately after Master passkey enrollment, password login is forbidden (403 passkey_only_policy).
     let (st_pw_dev, body_pw_dev, _) = send_req(
         &app,
         Method::POST,
@@ -82,9 +101,9 @@ async fn phase8_passkey_only_qr_enrollment_staff_tiers_and_zenchef_replacement()
     )
     .await;
     assert_eq!(st_pw_dev, StatusCode::FORBIDDEN, "{body_pw_dev}");
+    assert!(body_pw_dev.contains("passkey_only_policy"));
 
-    // 3. Owner signs in via real WebAuthn Passkey and mints a single-use QR invite for an Order Taker
-    let owner_ck = passkey_login_cookie(&app, &ws.db_path, "owner@statera.demo", Some(1)).await;
+    //    Owner mints a single-use QR invite for an Order Taker
     let owner_hdr = [("cookie", owner_ck.as_str()), ("host", "statera.local")];
     let (st_inv, inv_body, _) = send_req(
         &app,

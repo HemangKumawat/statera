@@ -59,7 +59,7 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Kernel-Check All 33 Proof Modules (243 Theorems, 0 sorryAx)
+      - name: Kernel-Check All 37 Proof Modules (286 Theorems, 0 sorryAx)
         run: bash proof/check.sh
 
       - name: Strict Clippy (-D warnings, Core + Enterprise wasm,postgres)

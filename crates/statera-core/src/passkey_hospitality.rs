@@ -35,6 +35,23 @@ impl LoginOutcome {
     }
 }
 
+/// Mirrors `Statera.PasskeyAndHospitality.effectivePasskeyOnly`.
+/// Open-Kitchen mode (`false`) while `master_passkeys == 0` outside `de_prod`;
+/// auto-seals unconditionally to `true` the instant the first Master/Chef passkey is enrolled.
+pub const fn effective_passkey_only(
+    de_prod: bool,
+    policy_passkey_only: bool,
+    master_passkeys: usize,
+) -> bool {
+    if master_passkeys > 0 {
+        true
+    } else if de_prod {
+        policy_passkey_only
+    } else {
+        false
+    }
+}
+
 /// Mirrors `Statera.PasskeyAndHospitality.evalLoginPolicy`.
 #[expect(
     clippy::fn_params_excessive_bools,
@@ -269,6 +286,15 @@ mod tests {
         assert_eq!(
             eval_login_policy(true, true, true, true, LoginMethod::Passkey),
             LoginOutcome::Allow
+        );
+        // Progressive Passkey Auto-Seal invariants (mirrors Lean 4 theorems 1-4).
+        assert!(!effective_passkey_only(false, true, 0));
+        assert!(effective_passkey_only(false, false, 1));
+        assert!(effective_passkey_only(true, false, 1));
+        assert!(effective_passkey_only(true, true, 0));
+        assert_eq!(
+            eval_login_policy(effective_passkey_only(false, false, 1), true, true, true, LoginMethod::Password),
+            LoginOutcome::DenyPasskeyOnly
         );
         assert_eq!(
             eval_passkey_invite(true, true, 100, 200),

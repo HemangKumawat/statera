@@ -11,9 +11,13 @@ export interface SandboxDemoAccount {
 export interface AuthPolicyResponse {
   ok: boolean;
   passkey_only: boolean;
+  auto_sealed?: boolean;
+  master_passkeys?: number;
+  seal_mode?: 'open_kitchen' | 'sealed';
   allow_synced_passkeys: boolean;
   rp_name: string;
   fiscal_mode: string;
+  lean_theorems?: number;
   sandbox_accounts: SandboxDemoAccount[];
 }
 
@@ -64,6 +68,29 @@ export async function fetchAuthPolicy(): Promise<AuthPolicyResponse> {
   const res = await fetch('/api/v3/auth/policy', { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`Auth policy check failed (${res.status})`);
   return res.json() as Promise<AuthPolicyResponse>;
+}
+
+/** Open-Kitchen password sign-in (only accepted by server while master_passkeys == 0 outside de_prod). */
+export async function signInWithPassword(
+  email: string,
+  password: string
+): Promise<{ session: AuthSession; fiscal_mode: string }> {
+  const res = await fetch('/api/v3/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim(), password }),
+  });
+  const out = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    session?: AuthSession;
+    fiscal_mode?: string;
+  };
+  if (!res.ok || out.ok === false || !out.session) {
+    throw new Error(out.error ?? 'Sign-in refused');
+  }
+  return { session: out.session, fiscal_mode: out.fiscal_mode ?? 'dev_sandbox' };
 }
 
 /** Real FIDO2/WebAuthn Passkey Sign-In (`navigator.credentials.get`). */

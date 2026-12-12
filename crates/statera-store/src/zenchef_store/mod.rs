@@ -5,6 +5,7 @@
 //! - Guest Self-Service Link (`/booking/{manage_token}`), Waitlist Auto-Fill & Verified Reviews
 
 mod lifecycle;
+mod waitlist_reviews;
 
 use chrono::Utc;
 use rusqlite::{TransactionBehavior, params};
@@ -256,6 +257,17 @@ impl StateraDb {
         res_date: &str,
         party_size: u64,
     ) -> Result<Vec<ZenchefSlotView>, StoreError> {
+        self.query_zenchef_availability_excluding(company_id, venue_name, res_date, party_size, None)
+    }
+
+    pub(crate) fn query_zenchef_availability_excluding(
+        &self,
+        company_id: CompanyId,
+        venue_name: &str,
+        res_date: &str,
+        party_size: u64,
+        exclude_reservation_id: Option<u64>,
+    ) -> Result<Vec<ZenchefSlotView>, StoreError> {
         let mut shifts = self.list_dining_service_shifts(company_id, Some(venue_name))?;
         if shifts.is_empty() {
             shifts = vec![
@@ -278,11 +290,19 @@ impl StateraDb {
             .into_iter()
             .filter(|t| venue_name.is_empty() || t.venue_name.eq_ignore_ascii_case(venue_name))
             .collect();
-        let day_res = self.list_zenchef_reservations(company_id, Some(res_date), Some(venue_name))?;
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let day_res: Vec<_> = self
+            .list_zenchef_reservations(company_id, Some(res_date), Some(venue_name))?
+            .into_iter()
+            .filter(|r| exclude_reservation_id != Some(r.id))
+            .collect();
+        let (today, now_hhmm) = crate::slice9::pos_floor::berlin_today_and_hhmm();
+        let now_m = hhmm_to_mins(&now_hhmm).unwrap_or(0);
 
         let mut slots = Vec::new();
         for sh in shifts {
+            if !waitlist_reviews::shift_matches_date(&sh.days_mask, res_date) {
+                continue;
+            }
             let Some(s_min) = hhmm_to_mins(&sh.start_time) else { continue };
             let Some(e_min) = hhmm_to_mins(&sh.end_time) else { continue };
             let step = sh.slot_interval_mins.max(15);
@@ -301,7 +321,11 @@ impl StateraDb {
                 let free_candidates: Vec<TableCandidate> = venue_tables
                     .iter()
                     .filter(|t| {
-                        let live_occ = res_date == today && t.status == "occupied";
+                        // Live occupied table only blocks slots overlapping the current service window, never tonight's dinner from lunch.
+                        let live_occ = res_date == today
+                            && t.status == "occupied"
+                            && cur < now_m.saturating_add(sh.turn_duration_mins)
+                            && now_m < cur.saturating_add(sh.turn_duration_mins);
                         let overlaps = day_res.iter().any(|r| {
                             !matches!(r.status.as_str(), "cancelled" | "no_show" | "completed")
                                 && (r.table_id == t.id || r.combined_table_ids.contains(&t.id))
@@ -373,45 +397,50 @@ impl StateraDb {
                 "guest_name and party_size > 0 required".to_owned(),
             ));
         }
-        let avail = self.query_zenchef_availability(
-            company_id,
-            &req.venue_name,
-            &req.res_date,
-            req.party_size,
-        )?;
-        let slot = avail
-            .into_iter()
-            .find(|s| s.start == req.start_time.trim())
-            .ok_or_else(|| {
-                StoreError::Conflict(format!(
-                    "No active dining service slot at {} for '{}'",
-                    req.start_time, req.venue_name
-                ))
-            })?;
+        let avail = self.query_zenchef_availability(company_id, &req.venue_name, &req.res_date, req.party_size)?;
+        let slot = avail.into_iter().find(|s| s.start == req.start_time.trim()).ok_or_else(|| {
+            StoreError::Conflict(format!("No active dining service slot at {} for '{}'", req.start_time, req.venue_name))
+        })?;
         if !slot.available {
-            return Err(StoreError::Conflict(format!(
-                "Slot {} is unavailable ({}) — guest may join the waitlist",
-                slot.start, slot.outcome
-            )));
+            return Err(StoreError::Conflict(format!("Slot {} is unavailable ({}) — guest may join the waitlist", slot.start, slot.outcome)));
         }
-        let primary_table_id = req
-            .preferred_table_id
-            .or_else(|| slot.assigned_table_ids.first().copied())
-            .ok_or_else(|| StoreError::Conflict("no free table available".to_owned()))?;
-        let combined_ids = if req.preferred_table_id.is_some() {
-            vec![primary_table_id]
+        let (today, now_hhmm) = crate::slice9::pos_floor::berlin_today_and_hhmm();
+        let (primary_table_id, combined_ids, table_label) = if let Some(pref_tid) = req.preferred_table_id {
+            let tbl = self
+                .list_pos_tables(company_id)?
+                .into_iter()
+                .find(|t| t.id == pref_tid)
+                .ok_or_else(|| StoreError::NotFound(format!("pos table #{pref_tid}")))?;
+            if !req.venue_name.trim().is_empty() && !tbl.venue_name.eq_ignore_ascii_case(req.venue_name.trim()) {
+                return Err(StoreError::Conflict(format!("Table '{}' belongs to '{}', not '{}'", tbl.label, tbl.venue_name, req.venue_name)));
+            }
+            if tbl.seats < req.party_size {
+                return Err(StoreError::Conflict(format!("Table '{}' seats {}, party needs {}", tbl.label, tbl.seats, req.party_size)));
+            }
+            let day_res = self.list_zenchef_reservations(company_id, Some(&req.res_date), Some(&tbl.venue_name))?;
+            let conflicts = day_res.iter().any(|r| {
+                !matches!(r.status.as_str(), "cancelled" | "no_show" | "completed")
+                    && (r.table_id == pref_tid || r.combined_table_ids.contains(&pref_tid))
+                    && r.start_time.as_str() < slot.end.as_str()
+                    && slot.start.as_str() < r.end_time.as_str()
+            });
+            let slot_m = hhmm_to_mins(&slot.start).unwrap_or(0);
+            let now_m = hhmm_to_mins(&now_hhmm).unwrap_or(0);
+            let live_occ = req.res_date.trim() == today && tbl.status == "occupied"
+                && slot_m < now_m.saturating_add(slot.turn_duration_mins)
+                && now_m < slot_m.saturating_add(slot.turn_duration_mins);
+            if conflicts || live_occ {
+                return Err(StoreError::Conflict(format!("Preferred table '{}' is unavailable for {}–{}", tbl.label, slot.start, slot.end)));
+            }
+            (pref_tid, vec![pref_tid], tbl.label)
         } else {
-            slot.assigned_table_ids.clone()
+            let tid = slot.assigned_table_ids.first().copied().ok_or_else(|| StoreError::Conflict("no free table available".to_owned()))?;
+            let lbl = if slot.assigned_table_label.is_empty() { format!("Tisch #{tid}") } else { slot.assigned_table_label.clone() };
+            (tid, slot.assigned_table_ids.clone(), lbl)
         };
         let combined_json = serde_json::to_string(&combined_ids)?;
-        let table_label = if slot.assigned_table_label.is_empty() {
-            format!("Tisch #{primary_table_id}")
-        } else {
-            slot.assigned_table_label.clone()
-        };
         let manage_token = random_token_hex(16)?;
         let now = Utc::now().to_rfc3339();
-        let today = Utc::now().format("%Y-%m-%d").to_string();
 
         let tx = self
             .conn_mut()
@@ -423,32 +452,17 @@ impl StateraDb {
               manage_token, dining_stage, dietary_tags, source, deposit_minor, combined_table_ids_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'booked', ?12, ?13, ?14, 'booked', ?15, ?16, ?17, ?18)",
             params![
-                to_i64(company_id)?,
-                to_i64(primary_table_id)?,
-                req.venue_name.trim(),
-                table_label,
-                req.guest_name.trim(),
-                req.guest_email.trim(),
-                req.guest_phone.trim(),
-                to_i64(req.party_size)?,
-                req.res_date.trim(),
-                slot.start,
-                slot.end,
-                req.notes.trim(),
-                now,
-                manage_token,
-                req.dietary_tags.trim(),
-                req.source.trim(),
-                to_i64(slot.no_show_fee_minor)?,
-                combined_json
+                to_i64(company_id)?, to_i64(primary_table_id)?, req.venue_name.trim(), table_label,
+                req.guest_name.trim(), req.guest_email.trim(), req.guest_phone.trim(), to_i64(req.party_size)?,
+                req.res_date.trim(), slot.start, slot.end, req.notes.trim(), now, manage_token,
+                req.dietary_tags.trim(), req.source.trim(), to_i64(slot.no_show_fee_minor)?, combined_json
             ],
         )?;
         let res_id = to_u64(tx.last_insert_rowid())?;
         if req.res_date.trim() == today {
             for tid in &combined_ids {
                 tx.execute(
-                    "UPDATE pos_tables SET status = 'reserved'
-                     WHERE company_id = ?1 AND id = ?2 AND status = 'free'",
+                    "UPDATE pos_tables SET status = 'reserved' WHERE company_id = ?1 AND id = ?2 AND status = 'free'",
                     params![to_i64(company_id)?, to_i64(*tid)?],
                 )?;
             }
@@ -467,12 +481,9 @@ impl StateraDb {
             company_id,
             "reservation.created",
             &serde_json::json!({
-                "reservation_id": res_id,
-                "guest_name": req.guest_name.trim(),
-                "party_size": req.party_size,
-                "res_date": req.res_date.trim(),
-                "start_time": slot.start,
-                "venue_name": req.venue_name.trim(),
+                "reservation_id": res_id, "guest_name": req.guest_name.trim(), "guest_email": req.guest_email.trim(),
+                "party_size": req.party_size, "res_date": req.res_date.trim(),
+                "start_time": slot.start, "venue_name": req.venue_name.trim(),
             }),
         );
         self.list_zenchef_reservations(company_id, Some(&req.res_date), None)?

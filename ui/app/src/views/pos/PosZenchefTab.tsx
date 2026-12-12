@@ -1,91 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CalendarCheck2,
-  CheckCircle2,
-  Clock,
-  Code2,
-  Copy,
-  Plus,
-  Star,
-  UserCheck,
-  Users,
-  XCircle,
-} from 'lucide-react';
+import { AlertTriangle, CalendarCheck2, CheckCircle2, Clock, Code2, Copy, Plus, Star, UserCheck, Users, XCircle } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
 import { postJson } from '../../api';
 
 interface ServiceShift {
-  id: number;
-  venue_name: string;
-  name: string;
-  start_time: string;
-  end_time: string;
-  slot_interval_mins: number;
-  turn_duration_mins: number;
-  max_covers_per_slot: number;
-  min_party_size: number;
-  max_party_size: number;
-  no_show_fee_minor: number;
+  id: number; venue_name: string; name: string; start_time: string; end_time: string;
+  slot_interval_mins: number; turn_duration_mins: number; max_covers_per_slot: number;
+  min_party_size: number; max_party_size: number; no_show_fee_minor: number;
 }
-
 interface HostReservation {
-  id: number;
-  table_id: number;
-  combined_table_ids: number[];
-  venue_name: string;
-  table_label: string;
-  guest_name: string;
-  guest_email: string;
-  guest_phone: string;
-  party_size: number;
-  res_date: string;
-  start_time: string;
-  end_time: string;
-  status: string;
-  dining_stage: string;
-  dietary_tags: string;
-  source: string;
-  notes: string;
-  manage_token: string;
-  guest_no_show_count: number;
-  guest_visit_count: number;
-  guest_vip: boolean;
+  id: number; table_id: number; combined_table_ids: number[]; venue_name: string; table_label: string;
+  guest_name: string; guest_email: string; guest_phone: string; party_size: number; res_date: string;
+  start_time: string; end_time: string; status: string; dining_stage: string; dietary_tags: string;
+  source: string; notes: string; manage_token: string; guest_no_show_count: number;
+  guest_visit_count: number; guest_vip: boolean;
 }
-
 interface WaitlistItem {
-  id: number;
-  venue_name: string;
-  res_date: string;
-  desired_time: string;
-  guest_name: string;
-  guest_phone: string;
-  party_size: number;
-  notes: string;
-  status: string;
+  id: number; venue_name: string; res_date: string; desired_time: string;
+  guest_name: string; guest_phone: string; party_size: number; notes: string; status: string;
 }
-
 interface DiningReview {
-  id: number;
-  venue_name: string;
-  guest_name: string;
-  rating: number;
-  comment: string;
-  owner_reply: string;
-  created_at: string;
+  id: number; venue_name: string; guest_name: string; rating: number;
+  comment: string; owner_reply: string; created_at: string;
 }
-
 interface Props {
-  data: BootstrapPayload;
-  selectedVenue: string;
-  canEditShifts: boolean;
-  onRefresh: () => Promise<void>;
+  data: BootstrapPayload; selectedVenue: string; canEditShifts: boolean;
+  onOpenTable?: (tableId: number) => void; onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
 
-export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, onNotify }: Props) {
+export function PosZenchefTab({ data, selectedVenue, canEditShifts, onOpenTable, onRefresh, onNotify }: Props) {
   const [date, setDate] = useState(TODAY);
   const [shifts, setShifts] = useState<ServiceShift[]>([]);
   const [reservations, setReservations] = useState<HostReservation[]>([]);
@@ -107,6 +53,12 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
   const [bEmail, setBEmail] = useState('');
   const [bTags, setBTags] = useState('');
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [showShiftForm, setShowShiftForm] = useState(false);
+  const [shName, setShName] = useState('Dinner');
+  const [shStart, setShStart] = useState('17:30');
+  const [shEnd, setShEnd] = useState('22:30');
+  const [shCap, setShCap] = useState('24');
+  const [shFeeEur, setShFeeEur] = useState('25');
 
   const loadOverview = useCallback(async () => {
     try {
@@ -133,11 +85,31 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
     void loadOverview();
   }, [loadOverview]);
 
-  const setStage = async (id: number, stage: string, guestName: string) => {
+  const setStage = async (id: number, stage: string, guestName: string, openTableId?: number) => {
     try {
       await postJson(`/api/v3/zenchef/reservations/${id}/stage`, { stage });
       onNotify(`${guestName} → ${stage}`);
       await Promise.all([loadOverview(), onRefresh()]);
+      if (openTableId && onOpenTable) onOpenTable(openTableId);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSaveShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/v3/zenchef/shifts', {
+        venue_name: selectedVenue === 'ALL' ? venueOptions[0] : selectedVenue,
+        name: shName.trim() || 'Dinner',
+        start_time: shStart,
+        end_time: shEnd,
+        max_covers_per_slot: Number(shCap) || 24,
+        no_show_fee_minor: Math.round((Number(shFeeEur) || 0) * 100),
+      });
+      setShowShiftForm(false);
+      onNotify(`Saved pacing shift '${shName.trim()}'`);
+      await loadOverview();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
     }
@@ -204,7 +176,7 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
   const embedSnippet = `<script src="${window.location.origin}/reserve.js" data-venue="${selectedVenue === 'ALL' ? venueOptions[0] : selectedVenue}"></script>`;
   const avgStars = reviews.length > 0
     ? (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1)
-    : '5.0';
+    : '—';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -313,8 +285,13 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
                             </button>
                           )}
                           {r.status === 'booked' && (
-                            <button type="button" className="btn btn-sm btn-primary" onClick={() => void setStage(r.id, 'seated', r.guest_name)}>
-                              <UserCheck size={11} /> Seat
+                            <button type="button" className="btn btn-sm btn-primary" onClick={() => void setStage(r.id, 'seated', r.guest_name, r.table_id)}>
+                              <UserCheck size={11} /> Seat &amp; POS
+                            </button>
+                          )}
+                          {r.status === 'seated' && onOpenTable && (
+                            <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenTable(r.table_id)}>
+                              Open POS
                             </button>
                           )}
                           {r.status === 'booked' && (
@@ -349,7 +326,7 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
               <h3 className="card-title" style={{ marginBottom: 10 }}>Live Waitlist Queue ({waitlist.length})</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {waitlist.map((w) => {
-                  const fitting = freeTables.filter((t) => t.seats >= w.party_size);
+                  const fitting = freeTables.filter((t) => t.seats >= w.party_size && (!w.venue_name || t.venue_name === w.venue_name));
                   return (
                     <div key={w.id} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: 13 }}>
@@ -417,7 +394,24 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onRefresh, o
       {/* Service Pacing Shifts & Verified Reviews */}
       <div className="kpi-grid">
         <div className="card card-pad col-6">
-          <h3 className="card-title" style={{ marginBottom: 10 }}>Service Shifts &amp; Kitchen Pacing ({shifts.length})</h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 className="card-title">Service Shifts &amp; Kitchen Pacing ({shifts.length})</h3>
+            {canEditShifts && (
+              <button type="button" className="btn btn-sm" onClick={() => setShowShiftForm((v) => !v)}>
+                <Plus size={12} /> {showShiftForm ? 'Close' : 'Edit / Add Shift'}
+              </button>
+            )}
+          </div>
+          {showShiftForm && canEditShifts && (
+            <form onSubmit={(e) => void handleSaveShift(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 82px 82px 68px 68px auto', gap: 6, marginBottom: 10, padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+              <input className="input" value={shName} onChange={(e) => setShName(e.target.value)} placeholder="Shift" required />
+              <input className="input num" type="time" value={shStart} onChange={(e) => setShStart(e.target.value)} required />
+              <input className="input num" type="time" value={shEnd} onChange={(e) => setShEnd(e.target.value)} required />
+              <input className="input num" type="number" min={1} value={shCap} onChange={(e) => setShCap(e.target.value)} title="Max covers/slot" />
+              <input className="input num" type="number" min={0} value={shFeeEur} onChange={(e) => setShFeeEur(e.target.value)} title="No-show €" />
+              <button type="submit" className="btn btn-sm btn-primary">Save</button>
+            </form>
+          )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {shifts.map((s) => (
               <div key={s.id} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>

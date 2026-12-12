@@ -1,0 +1,26 @@
+# Omarchy Server / Podman Quadlet unit for Statera (drop into ~/.config/containers/systemd/statera.container)
+# Enable with: systemctl --user daemon-reload && systemctl --user start statera
+[Unit]
+Description=Statera — Formally Verified Rust Hospitality ERP, POS & Calm CRM
+After=network-online.target
+
+[Container]
+Image=ghcr.io/hemangkumawat/statera:0.4.0
+ContainerName=statera
+PublishPort=127.0.0.1:8432:8080
+Volume=%h/.local/share/statera:/storage:Z
+Environment=STATERA_DB=/storage/statera.db
+Environment=STATERA_FISCAL_MODE=de_prod
+Environment=STATERA_COMPANY=My Restaurant GmbH
+Environment=STATERA_COUNTRY=DE
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=64m
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

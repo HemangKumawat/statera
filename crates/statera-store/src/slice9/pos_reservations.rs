@@ -29,7 +29,7 @@ impl StateraDb {
                 "Table reservation requires guest_name, res_date, and valid start_time < end_time".to_owned(),
             ));
         }
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let (today, _) = crate::slice9::pos_floor::berlin_today_and_hhmm();
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn_mut()
@@ -187,88 +187,12 @@ impl StateraDb {
         Ok(out)
     }
 
-    /// Check in a booked reservation -> seats the table with real `guest_count` (`occupied`).
-    pub fn seat_pos_table_reservation(
-        &mut self,
-        company_id: CompanyId,
-        reservation_id: u64,
-        actual_guests: Option<u64>,
-    ) -> Result<PosTableReservationRow, StoreError> {
-        let all = self.list_pos_table_reservations(company_id, None)?;
-        let Some(mut res) = all.into_iter().find(|r| r.id == reservation_id) else {
-            return Err(StoreError::NotFound(format!("table reservation {reservation_id}")));
-        };
-        let covers = actual_guests.unwrap_or(res.party_size).max(1);
-        let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE pos_table_reservations SET status = 'seated', party_size = ?1
-             WHERE company_id = ?2 AND id = ?3",
-            params![to_i64(covers)?, to_i64(company_id)?, to_i64(reservation_id)?],
-        )?;
-        tx.execute(
-            "INSERT INTO pos_table_checks (table_id, company_id, guest_count, note, items_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, '[]', ?5)
-             ON CONFLICT(table_id) DO UPDATE SET
-               guest_count = excluded.guest_count,
-               note = CASE WHEN pos_table_checks.note = '' THEN excluded.note ELSE pos_table_checks.note END,
-               updated_at = excluded.updated_at",
-            params![
-                to_i64(res.table_id)?,
-                to_i64(company_id)?,
-                to_i64(covers)?,
-                format!("Booked: {}", res.guest_name),
-                now
-            ],
-        )?;
-        tx.execute(
-            "UPDATE pos_tables SET status = 'occupied' WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, to_i64(res.table_id)?],
-        )?;
-        tx.commit()?;
-        "seated".clone_into(&mut res.status);
-        res.party_size = covers;
-        Ok(res)
-    }
-
-    pub fn cancel_pos_table_reservation(
-        &mut self,
-        company_id: CompanyId,
-        reservation_id: u64,
-    ) -> Result<(), StoreError> {
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let tid: Option<i64> = tx
-            .query_row(
-                "SELECT table_id FROM pos_table_reservations WHERE company_id = ?1 AND id = ?2",
-                params![to_i64(company_id)?, to_i64(reservation_id)?],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(table_id) = tid else {
-            return Err(StoreError::NotFound(format!("table reservation {reservation_id}")));
-        };
-        tx.execute(
-            "UPDATE pos_table_reservations SET status = 'cancelled' WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, to_i64(reservation_id)?],
-        )?;
-        tx.execute(
-            "UPDATE pos_tables SET status = 'free'
-             WHERE company_id = ?1 AND id = ?2 AND status = 'reserved'",
-            params![to_i64(company_id)?, table_id],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Cross-entity banquet bookings query for `/book` so shared rooms booked by Entity #2 show busy on Entity #1.
     pub fn list_all_blocking_banquet_bookings(&self) -> Result<Vec<BanquetBookingRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
             "SELECT id, company_id, venue_name, room_name, title, contact_id, opportunity_id, contact_name,
-                    event_type, guests, occ_from, occ_until, event_start, event_end, state, notes, created_at
+                    event_type, guests, occ_from, occ_until, event_start, event_end, state,
+                    COALESCE(option_expires_at, ''), notes, created_at
              FROM banquet_bookings
              WHERE state IN ('option', 'bestaetigt')
              ORDER BY occ_from ASC",
@@ -292,11 +216,12 @@ impl StateraDb {
                 r.get::<_, String>(14)?,
                 r.get::<_, String>(15)?,
                 r.get::<_, String>(16)?,
+                r.get::<_, String>(17)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, cid, vn, rn, title, contact_id, opp_id, cn, et, g, of, ou, es, ee, st, notes, ca) = row?;
+            let (id, cid, vn, rn, title, contact_id, opp_id, cn, et, g, of, ou, es, ee, st, exp, notes, ca) = row?;
             out.push(BanquetBookingRow {
                 id: to_u64(id)?,
                 company_id: to_u64(cid)?,
@@ -313,6 +238,7 @@ impl StateraDb {
                 event_start: es,
                 event_end: ee,
                 state: st,
+                option_expires_at: exp,
                 notes,
                 created_at: ca,
             });
@@ -323,7 +249,6 @@ impl StateraDb {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use statera_core::pos::PaymentMethod;
 
     use crate::db::{StateraDb, StoreError};
@@ -337,7 +262,7 @@ mod tests {
         let tid = db
             .upsert_pos_table(1, "Bistro", "Main", 1, "Tisch 1", 4, 30, 30, "rect")
             .expect("table");
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let (today, _) = crate::slice9::pos_floor::berlin_today_and_hhmm();
 
         // 1. Online booking marks table reserved and rejects overlapping double-book
         let res = db
@@ -374,7 +299,7 @@ mod tests {
         assert!(matches!(dup, Err(StoreError::Conflict(_))));
 
         // 2. Seat guests -> occupied + live guest_count = 3
-        db.seat_pos_table_reservation(1, res.id, Some(3)).expect("seat");
+        db.update_reservation_stage(1, res.id, "seated", Some(3)).expect("seat");
         let seated = &db.list_pos_tables(1).expect("t")[0];
         assert_eq!(seated.status, "occupied");
         assert_eq!(seated.guest_count, 3);

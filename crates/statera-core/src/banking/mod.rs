@@ -90,19 +90,6 @@ impl Role {
             Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk
         )
     }
-
-    /// Role-scoped SPA routes (`None` means governed by company module selection).
-    pub const fn role_allowed_routes(self) -> Option<&'static [&'static str]> {
-        match self {
-            Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk => {
-                Some(&["pos"])
-            }
-            Self::TaxAdvisor | Self::Betriebspruefer => {
-                Some(&["overview", "accounting", "documents", "trust"])
-            }
-            Self::Owner | Self::Manager | Self::AiAgent => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

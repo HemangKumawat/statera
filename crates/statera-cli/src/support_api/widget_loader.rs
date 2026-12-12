@@ -38,12 +38,15 @@ function pageContext(){
 }
 fetch(origin+'/api/v3/support/widget/'+encodeURIComponent(pk)+'/config').then(function(r){return r.json();}).then(function(cfg){
   if(!cfg||!cfg.ok)return;
-  var accent=cfg.accent_color||'#0f766e',left=cfg.position==='bottom-left';
+  var rawAcc=String(cfg.accent_color||'').trim();
+  var accent=/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawAcc)?rawAcc:'#0f766e',left=cfg.position==='bottom-left';
   var btn=document.createElement('button');
   btn.type='button';
   btn.setAttribute('aria-label','Open support chat');
   btn.style.cssText='position:fixed;bottom:20px;'+(left?'left:20px;':'right:20px;')+'z-index:2147483000;display:flex;align-items:center;gap:8px;padding:12px 18px;border-radius:999px;border:0;background:'+accent+';color:#fff;font:600 14px/1 system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.22);transition:transform .15s ease';
-  btn.innerHTML='<span style="width:9px;height:9px;border-radius:50%;background:#34d399;display:inline-block"></span><span>'+(cfg.brand_title||'Support')+'</span>';
+  var dot=document.createElement('span');dot.style.cssText='width:9px;height:9px;border-radius:50%;background:#34d399;display:inline-block';
+  var lbl=document.createElement('span');lbl.textContent=String(cfg.brand_title||'Support');
+  btn.appendChild(dot);btn.appendChild(lbl);
   var wrap=document.createElement('div');
   wrap.style.cssText='display:none;position:fixed;bottom:78px;'+(left?'left:20px;':'right:20px;')+'width:380px;max-width:calc(100vw - 24px);height:580px;max-height:calc(100vh - 104px);z-index:2147483000;border-radius:16px;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.28);border:1px solid rgba(15,23,42,.12);background:#fff';
   var ifr=document.createElement('iframe');
@@ -84,7 +87,15 @@ pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
     };
     let brand = esc_html(&cfg.brand_title);
     let welcome = esc_html(&cfg.welcome_message);
-    let accent = esc_html(&cfg.accent_color);
+    let raw_acc = cfg.accent_color.trim();
+    let accent = if (raw_acc.len() == 4 || raw_acc.len() == 7)
+        && raw_acc.starts_with('#')
+        && raw_acc[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        raw_acc.to_owned()
+    } else {
+        "#0f766e".to_owned()
+    };
     let pk = esc_html(&cfg.public_key);
     let slug = esc_html(&cfg.support_portal_slug);
 

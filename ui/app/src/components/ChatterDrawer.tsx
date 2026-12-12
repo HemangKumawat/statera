@@ -10,6 +10,7 @@ interface Props {
   subtitle?: string;
   recordType: string;
   recordId: number;
+  readOnly?: boolean;
   children?: React.ReactNode;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -21,6 +22,7 @@ export function ChatterDrawer({
   subtitle,
   recordType,
   recordId,
+  readOnly = false,
   children,
   onNotify,
 }: Props) {
@@ -50,7 +52,6 @@ export function ChatterDrawer({
     try {
       await postJson(`/api/v2/chatter/${recordType}/${recordId}`, {
         kind,
-        author: 'Team',
         body: body.trim(),
         due_date: kind === 'activity' ? dueDate : '',
       });
@@ -97,54 +98,58 @@ export function ChatterDrawer({
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <span style={{ fontWeight: 700, fontSize: 13.5 }}>Chatter &amp; Scheduled Activities</span>
-              <div className="seg-toggle">
-                <button
-                  type="button"
-                  className={`seg-btn ${kind === 'note' ? 'active' : ''}`}
-                  onClick={() => setKind('note')}
-                >
-                  <StickyNote size={12} style={{ marginRight: 4 }} />
-                  Log note
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${kind === 'activity' ? 'active' : ''}`}
-                  onClick={() => setKind('activity')}
-                >
-                  <CalendarClock size={12} style={{ marginRight: 4 }} />
-                  Schedule task
-                </button>
-              </div>
+              {!readOnly && (
+                <div className="seg-toggle">
+                  <button
+                    type="button"
+                    className={`seg-btn ${kind === 'note' ? 'active' : ''}`}
+                    onClick={() => setKind('note')}
+                  >
+                    <StickyNote size={12} style={{ marginRight: 4 }} />
+                    Log note
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${kind === 'activity' ? 'active' : ''}`}
+                    onClick={() => setKind('activity')}
+                  >
+                    <CalendarClock size={12} style={{ marginRight: 4 }} />
+                    Schedule task
+                  </button>
+                </div>
+              )}
             </div>
 
-            <form onSubmit={handleAdd} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-              <textarea
-                className="textarea"
-                style={{ minHeight: 68 }}
-                placeholder={
-                  kind === 'activity'
-                    ? 'Follow-up call, menu tasting, contract check...'
-                    : 'Write an internal note visible to your team...'
-                }
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-              />
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                {kind === 'activity' && (
-                  <input
-                    type="date"
-                    className="input"
-                    style={{ width: 170 }}
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                  />
-                )}
-                <button type="submit" className="btn btn-primary btn-sm" disabled={saving || !body.trim()}>
-                  <MessageSquarePlus size={14} />
-                  {kind === 'activity' ? 'Schedule activity' : 'Post note'}
-                </button>
-              </div>
-            </form>
+            {!readOnly && (
+              <form onSubmit={handleAdd} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 68 }}
+                  placeholder={
+                    kind === 'activity'
+                      ? 'Follow-up call, menu tasting, contract check...'
+                      : 'Write an internal note visible to your team...'
+                  }
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  {kind === 'activity' && (
+                    <input
+                      type="date"
+                      className="input"
+                      style={{ width: 170 }}
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                    />
+                  )}
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={saving || !body.trim()}>
+                    <MessageSquarePlus size={14} />
+                    {kind === 'activity' ? 'Schedule activity' : 'Post note'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {items.length === 0 && (
@@ -166,9 +171,10 @@ export function ChatterDrawer({
                     {item.kind === 'activity' && (
                       <button
                         type="button"
-                        onClick={() => void toggleDone(item.id)}
-                        style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer', color: item.done ? 'var(--ok)' : 'var(--warn)' }}
-                        title="Toggle complete"
+                        disabled={readOnly}
+                        onClick={() => { if (!readOnly) void toggleDone(item.id); }}
+                        style={{ border: 0, background: 'transparent', padding: 0, cursor: readOnly ? 'default' : 'pointer', color: item.done ? 'var(--ok)' : 'var(--warn)' }}
+                        title={readOnly ? 'Read-only activity' : 'Toggle complete'}
                       >
                         {item.done ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                       </button>

@@ -185,7 +185,7 @@ pub fn detect_german_bank_from_iban(raw_iban: &str) -> IbanBankMatch {
         blz,
         matched_slug: drv.map_or_else(|| "de-universal-fints-ebics".to_owned(), |d| d.slug.clone()),
         bank_name: drv.map_or_else(|| "German Bank (Universal)".to_owned(), |d| d.name.clone()),
-        bic_hint: drv.map_or_default(|d| d.bic_prefix.clone()),
+        bic_hint: drv.map_or_else(String::new, |d| d.bic_prefix.clone()),
         recommended_rail: drv.map_or_else(|| "fints_3_hbci".to_owned(), |d| d.primary_rail.clone()),
     }
 }

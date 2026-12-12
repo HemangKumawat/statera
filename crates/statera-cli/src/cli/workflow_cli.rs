@@ -14,7 +14,7 @@ use statera_core::omarchy_workflows::{
 };
 use statera_store::db::StateraDb;
 
-use crate::egress::build_pqc_http_client;
+use crate::cli::args::{CartridgesAction, MigrateAction, ModuleAction};
 
 const MAX_REMOTE_WORKFLOW_BYTES: usize = 65_536;
 
@@ -87,9 +87,14 @@ pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
 /// enforce size cap (`<= 64 KiB`), and validate against the Lean-proved safety envelope.
 pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, String), String> {
     let resolved = normalize_workflow_source_url(raw_url)?;
-    let client = build_pqc_http_client(Duration::from_secs(8), true)?;
+    let (client, pinned_url) = crate::egress::pqc_client_for_url(
+        &resolved,
+        crate::egress::EgressPolicy::PublicHttps,
+        Duration::from_secs(8),
+    )
+    .await?;
     let resp = client
-        .get(&resolved)
+        .get(pinned_url)
         .header("User-Agent", "Statera-Omarchy-Workflow-Installer/0.4")
         .send()
         .await
@@ -203,6 +208,84 @@ pub async fn run_workflow_cli(
             println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "removed": slug }))?);
         }
     }
+    Ok(())
+}
+
+pub fn run_migrate_cli(db_path: &Path, action: MigrateAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        MigrateAction::Odoo { scope, bundle, filestore } => {
+            let raw = fs::read_to_string(&bundle)?;
+            if scope == "core-books" {
+                let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle = serde_json::from_str(&raw)?;
+                let mut db = StateraDb::open(db_path)?;
+                let vault_dir = db_path
+                    .parent()
+                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                    .join("vault");
+                let report = db.migrate_odoo_core_books(&parsed, filestore.as_deref(), Some(&vault_dir))?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report.filestore_sha256_mismatches.is_empty() || report.trial_balance_diff_minor != 0 {
+                    return Err("Odoo migration parity check failed".into());
+                }
+            } else if scope == "valuation" {
+                let layers: Vec<statera_store::wms_mrp::OdooValuationLayerImport> = serde_json::from_str(&raw)?;
+                let mut db = StateraDb::open(db_path)?;
+                let report = db.migrate_odoo_valuation_layers(1, &layers)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report.diff_minor != 0 {
+                    return Err("Odoo valuation migration diff != 0".into());
+                }
+            } else {
+                return Err(format!("unsupported scope '{scope}' (supported: core-books, valuation)").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run_diff_odoo_cli(db_path: &Path, expected: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = fs::read_to_string(expected)?;
+    let snaps: Vec<statera_store::cutover::ExpectedEntitySnapshot> = serde_json::from_str(&raw)?;
+    let db = StateraDb::open(db_path)?;
+    let report = db.diff_odoo_all_entities(&snaps)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !report.all_passed {
+        return Err("statera diff-odoo detected non-zero variance".into());
+    }
+    Ok(())
+}
+
+pub fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        CartridgesAction::Verify { dir } => {
+            let rep = statera_store::cutover::verify_signed_cartridges_dir(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if !rep.all_valid {
+                return Err("cartridge ML-DSA-65 verification failed".into());
+            }
+        }
+        CartridgesAction::SignPublic { dir } => {
+            let rep = statera_store::cutover::sign_cartridges_dir_public_only(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if !rep.all_valid {
+                return Err("cartridge signing verification failed".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), Box<dyn std::error::Error>> {
+    let mut db = StateraDb::open(db_path)?;
+    let out = match action {
+        ModuleAction::List { company } => serde_json::to_value(db.list_company_modules(company)?)?,
+        ModuleAction::Enable { id, company } => serde_json::to_value(db.set_company_module(company, &id, true, false)?)?,
+        ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
+        ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
+        ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
+        ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
+    };
+    println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
 }
 

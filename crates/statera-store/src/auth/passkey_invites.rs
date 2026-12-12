@@ -305,6 +305,25 @@ impl StateraDb {
             proof.credential_id.trim()
         );
         signer.append_tx(&tx, "auth.passkey_enrolled", audit.as_bytes())?;
+        // Progressive Passkey Auto-Seal: enrolling the first Master/Owner/Chef passkey
+        // automatically locks the company to passkey-only enforcement in the same atomic tx.
+        if matches!(invite.role, Role::Owner | Role::Manager) {
+            tx.execute(
+                "INSERT INTO company_auth_policy (company_id, passkey_only, allow_synced_passkeys, rp_name, updated_at)
+                 VALUES (?1, 1, 1, 'Statera', ?2)
+                 ON CONFLICT(company_id) DO UPDATE SET
+                   passkey_only = 1,
+                   updated_at = excluded.updated_at",
+                params![to_i64(invite.company_id)?, now_s],
+            )?;
+            let seal_audit = format!(
+                "auth.passkey_auto_sealed|company={}|actor={}|role={}",
+                invite.company_id,
+                invite.user_email,
+                invite.role.as_str()
+            );
+            signer.append_tx(&tx, "auth.passkey_auto_sealed", seal_audit.as_bytes())?;
+        }
         tx.commit()?;
 
         let user = self

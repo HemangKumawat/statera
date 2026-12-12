@@ -15,9 +15,11 @@ interface ManagedReservation {
   dining_stage: string;
   dietary_tags: string;
   notes: string;
+  manage_token?: string;
 }
 
 export function PublicBookingManageView({ token }: { token: string }) {
+  const [activeToken, setActiveToken] = useState(token);
   const [resv, setResv] = useState<ManagedReservation | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -27,26 +29,51 @@ export function PublicBookingManageView({ token }: { token: string }) {
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [reviewed, setReviewed] = useState(false);
+  const [showModify, setShowModify] = useState(false);
+  const [modDate, setModDate] = useState('');
+  const [modTime, setModTime] = useState('');
+  const [modParty, setModParty] = useState('2');
+  const [availSlots, setAvailSlots] = useState<string[]>([]);
 
   useEffect(() => {
-    void fetch(`/api/v3/public/booking/${encodeURIComponent(token)}`)
+    setActiveToken(token);
+  }, [token]);
+
+  useEffect(() => {
+    if (!showModify || !resv || !modDate) return;
+    const qs = new URLSearchParams({ venue: resv.venue_name, date: modDate, party_size: modParty || '2' });
+    void fetch(`/api/v3/public/reservations/availability?${qs.toString()}`)
+      .then((r) => r.json())
+      .then((d: { slots?: Array<{ start: string; available: boolean }> }) => {
+        const list = Array.from(new Set((d.slots ?? []).filter((s) => s.available || s.start === resv.start_time).map((s) => s.start)));
+        setAvailSlots(list);
+        if (list.length > 0 && !list.includes(modTime)) setModTime(list[0]);
+      })
+      .catch(() => setAvailSlots([]));
+  }, [showModify, resv, modDate, modParty]);
+
+  useEffect(() => {
+    void fetch(`/api/v3/public/booking/${encodeURIComponent(activeToken)}`)
       .then(async (r) => {
         const d = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; reservation?: ManagedReservation };
         if (!r.ok || d.ok === false || !d.reservation) {
           throw new Error(d.error ?? 'Reservation link not found.');
         }
         setResv(d.reservation);
+        setModDate(d.reservation.res_date);
+        setModTime(d.reservation.start_time);
+        setModParty(String(d.reservation.party_size));
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setLoading(false));
-  }, [token]);
+  }, [activeToken]);
 
   const runAction = async (action: 'confirm' | 'cancel') => {
     setBusy(true);
     setError('');
     try {
       const out = await postJson<{ reservation: ManagedReservation }>(
-        `/api/v3/public/booking/${encodeURIComponent(token)}/action`,
+        `/api/v3/public/booking/${encodeURIComponent(activeToken)}/action`,
         { action }
       );
       setResv(out.reservation);
@@ -62,12 +89,36 @@ export function PublicBookingManageView({ token }: { token: string }) {
     }
   };
 
+  const submitModify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const out = await postJson<{ reservation: ManagedReservation; manage_path?: string }>(
+        `/api/v3/public/booking/${encodeURIComponent(activeToken)}/modify`,
+        { res_date: modDate, start_time: modTime, party_size: Number(modParty) || 2 }
+      );
+      setResv(out.reservation);
+      const nextToken = out.reservation.manage_token || out.manage_path?.split('/booking/')[1];
+      if (nextToken) setActiveToken(nextToken);
+      setShowModify(false);
+      setMsg(`Updated reservation to ${out.reservation.res_date} ${out.reservation.start_time} (${out.reservation.party_size}p · ${out.reservation.table_label}).`);
+      if (out.manage_path && out.manage_path !== window.location.pathname) {
+        window.history.replaceState(null, '', out.manage_path);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      await postJson(`/api/v3/public/booking/${encodeURIComponent(token)}/review`, {
+      await postJson(`/api/v3/public/booking/${encodeURIComponent(activeToken)}/review`, {
         rating,
         food_rating: rating,
         service_rating: rating,
@@ -138,26 +189,54 @@ export function PublicBookingManageView({ token }: { token: string }) {
                 </div>
               )}
 
-              {resv.status !== 'cancelled' && resv.status !== 'completed' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-lg"
-                    disabled={busy || resv.dining_stage === 'confirmed'}
-                    onClick={() => void runAction('confirm')}
-                  >
-                    <CheckCircle2 size={15} /> {resv.dining_stage === 'confirmed' ? 'Confirmed' : 'Confirm Attendance'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-lg"
-                    style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
-                    disabled={busy}
-                    onClick={() => void runAction('cancel')}
-                  >
-                    <XCircle size={15} /> Cancel Table
-                  </button>
+              {resv.status === 'seated' && (
+                <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: 13 }}>
+                  You are currently seated at <strong>{resv.table_label}</strong>. Please speak with your host or server for any changes.
                 </div>
+              )}
+
+              {resv.status === 'booked' && (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={busy || resv.dining_stage === 'confirmed'}
+                      onClick={() => void runAction('confirm')}
+                    >
+                      <CheckCircle2 size={15} /> {resv.dining_stage === 'confirmed' ? 'Confirmed' : 'Confirm'}
+                    </button>
+                    <button type="button" className="btn" disabled={busy} onClick={() => setShowModify((v) => !v)}>
+                      <Clock size={15} /> {showModify ? 'Close' : 'Modify'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
+                      disabled={busy}
+                      onClick={() => void runAction('cancel')}
+                    >
+                      <XCircle size={15} /> Cancel
+                    </button>
+                  </div>
+                  {showModify && (
+                    <form onSubmit={(e) => void submitModify(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 100px 80px auto', gap: 8, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'end' }}>
+                      <div><label className="field-label">Date</label><input type="date" className="input num" value={modDate} onChange={(e) => setModDate(e.target.value)} required /></div>
+                      <div>
+                        <label className="field-label">Time</label>
+                        {availSlots.length > 0 ? (
+                          <select className="select num" value={availSlots.includes(modTime) ? modTime : availSlots[0]} onChange={(e) => setModTime(e.target.value)}>
+                            {availSlots.map((s) => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        ) : (
+                          <input type="time" className="input num" value={modTime} onChange={(e) => setModTime(e.target.value)} required />
+                        )}
+                      </div>
+                      <div><label className="field-label">Guests</label><input type="number" min={1} max={24} className="input num" value={modParty} onChange={(e) => setModParty(e.target.value)} required /></div>
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Save</button>
+                    </form>
+                  )}
+                </>
               )}
 
               {!reviewed && resv.status !== 'cancelled' && (

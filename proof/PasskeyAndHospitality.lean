@@ -99,9 +99,41 @@ def decideWaitlistPromotion (waitlistPartySize freedTableSeats : Nat)
   else if waitlistPartySize > freedTableSeats then .denyExceedsSeats
   else .promote
 
+/-- Progressive Passkey Auto-Seal (Zero-Wall Open-Kitchen → Auto-Lock on First Master/Chef Passkey):
+    - While `masterPasskeys == 0` in non-`de_prod` setup/demo mode, passkey-only stays unsealed
+      (`false`) so strangers and new restaurant owners hit zero cold-boot enrollment wall.
+    - The exact instant the first Master/Owner/Chef account registers a passkey
+      (`masterPasskeys > 0`), passkey-only enforcement automatically seals (`true`).
+    - In `de_prod`, passkey-only is enforced if `masterPasskeys > 0` OR `policyPasskeyOnly = true`. -/
+def effectivePasskeyOnly (deProd policyPasskeyOnly : Bool) (masterPasskeys : Nat) : Bool :=
+  if masterPasskeys > 0 then true
+  else if deProd then policyPasskeyOnly
+  else false
+
 -- ============================================================================
--- 12 Kernel-Checked Theorems (Zero sorryAx)
+-- 16 Kernel-Checked Theorems (Zero sorryAx)
 -- ============================================================================
+
+theorem open_kitchen_before_master_passkey (policy : Bool) :
+    effectivePasskeyOnly false policy 0 = false := by
+  rfl
+
+theorem auto_seals_on_first_master_passkey (deProd policy : Bool) (n : Nat) (h : n > 0) :
+    effectivePasskeyOnly deProd policy n = true := by
+  unfold effectivePasskeyOnly
+  simp [h]
+
+theorem auto_seal_blocks_password_login (deProd policy active enrolled valid : Bool)
+    (n : Nat) (h : n > 0) :
+    evalLoginPolicy (effectivePasskeyOnly deProd policy n) active enrolled valid .password =
+      .denyPasskeyOnly := by
+  rw [auto_seals_on_first_master_passkey deProd policy n h]
+  rfl
+
+theorem auto_seal_is_monotone (deProd policy : Bool) (n m : Nat) (h : n > 0) (hle : n ≤ m) :
+    effectivePasskeyOnly deProd policy m = true := by
+  have hm : m > 0 := Nat.lt_of_lt_of_le h hle
+  exact auto_seals_on_first_master_passkey deProd policy m hm
 
 theorem passkey_only_forbids_password_login (active enrolled valid : Bool) :
     evalLoginPolicy true active enrolled valid .password = .denyPasskeyOnly := by
@@ -197,6 +229,10 @@ theorem waitlist_promotion_never_exceeds_table_seats (party seats : Nat) (waitin
           omega
         exact ⟨hWt, hPos, Nat.le_of_not_lt hGt⟩
 
+#print axioms open_kitchen_before_master_passkey
+#print axioms auto_seals_on_first_master_passkey
+#print axioms auto_seal_blocks_password_login
+#print axioms auto_seal_is_monotone
 #print axioms passkey_only_forbids_password_login
 #print axioms passkey_login_allow_requires_all_guards
 #print axioms invite_replay_always_denied

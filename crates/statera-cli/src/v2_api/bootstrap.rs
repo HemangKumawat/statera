@@ -197,7 +197,9 @@ pub async fn api_v2_bootstrap(
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
         body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
-        body.insert("lean_theorems".to_owned(), json!(255));
+        body.insert("lean_theorems".to_owned(), json!(statera_core::LEAN_THEOREMS));
+        body.insert("lean_modules".to_owned(), json!(statera_core::LEAN_PROOF_MODULES));
+        body.insert("lean_oracle_vectors".to_owned(), json!(statera_core::LEAN_ORACLE_VECTORS));
         body.insert("event_seq".to_owned(), json!(seq));
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(sess_clone));
@@ -285,29 +287,24 @@ pub async fn api_v2_bootstrap(
         body.insert("service_connectors".to_owned(), json!(service_connectors));
         body.insert("agent_notes".to_owned(), json!(agent_notes));
         body.insert("learned_rules".to_owned(), json!(learned_rules));
-        // GoBD Z1 Betriebsprüfer isolation: restrict bootstrap strictly to fiscal/ledger/GoBD records
-        // (strip CRM, inbox, HR, loyalty, and internal operator notes).
+        // GoBD Z1 Betriebsprüfer isolation: restrict bootstrap strictly to fiscal/ledger/GoBD records.
         if sess_clone.role == statera_core::banking::Role::Betriebspruefer {
-            for non_ledger_key in [
-                "contacts",
-                "opportunities",
-                "inbox_messages",
-                "inbox_snippets",
-                "banquet_bookings",
-                "workflow_rules",
-                "trigger_links",
-                "capi_outbox",
-                "employees",
-                "shifts",
-                "project_tasks",
-                "campaigns",
-                "custom_forms",
-                "loyalty_accounts",
-                "users",
-                "transport_outbox",
-                "agent_notes",
+            for k in [
+                "contacts", "opportunities", "inbox_messages", "inbox_snippets", "banquet_bookings",
+                "pos_tables", "workflow_rules", "trigger_links", "capi_outbox", "employees",
+                "shifts", "approvals", "project_tasks", "campaigns", "custom_forms", "gift_vouchers",
+                "loyalty_accounts", "users", "transport_outbox", "agent_notes", "sign_templates", "sign_requests",
+                "kitchen_tickets", "learned_rules", "bank_rails", "service_connectors",
+                "menu_items", "venues",
             ] {
-                body.insert(non_ledger_key.to_owned(), json!([]));
+                body.insert(k.to_owned(), json!([]));
+            }
+            body.insert("roas".to_owned(), json!(null));
+            body.insert("ops_pulse".to_owned(), json!(null));
+            if let Some(kpis) = body.get_mut("kpis").and_then(serde_json::Value::as_object_mut) {
+                for f in ["pipeline_open_minor", "inbox_count", "active_bookings_count", "open_kds_count", "open_tasks_count"] {
+                    kpis.insert(f.to_owned(), json!(0));
+                }
             }
         }
         Ok(serde_json::Value::Object(body))
@@ -388,13 +385,32 @@ fn floor_staff_bootstrap(
         } else {
             Vec::new()
         };
+        let can_banquet_diary = matches!(
+            role,
+            statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds
+        );
+        let banquet_bookings: Vec<_> = if can_banquet_diary {
+            db.list_banquet_bookings(cid)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|b| venue_ok(&b.venue_name))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let active_bookings_count = banquet_bookings
+            .iter()
+            .filter(|b| b.state == "option" || b.state == "bestaetigt")
+            .count();
         let open_kds_count = kitchen_tickets.iter().filter(|k| k.status != "served").count();
         let auth_policy = db.get_auth_policy(cid).ok();
 
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
         body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
-        body.insert("lean_theorems".to_owned(), json!(255));
+        body.insert("lean_theorems".to_owned(), json!(statera_core::LEAN_THEOREMS));
+        body.insert("lean_modules".to_owned(), json!(statera_core::LEAN_PROOF_MODULES));
+        body.insert("lean_oracle_vectors".to_owned(), json!(statera_core::LEAN_ORACLE_VECTORS));
         body.insert("event_seq".to_owned(), json!(seq));
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(session));
@@ -408,7 +424,7 @@ fn floor_staff_bootstrap(
             "kpis".to_owned(),
             json!({
                 "pipeline_open_minor": 0, "unmatched_bank_count": 0, "pending_sign_count": 0,
-                "active_bookings_count": 0, "documents_count": 0, "inbox_count": 0,
+                "active_bookings_count": active_bookings_count, "documents_count": 0, "inbox_count": 0,
                 "open_kds_count": open_kds_count, "open_tasks_count": 0,
                 "vendor_bills_count": 0, "stock_skus_count": 0,
             }),
@@ -422,6 +438,7 @@ fn floor_staff_bootstrap(
         body.insert("kitchen_tickets".to_owned(), json!(kitchen_tickets));
         body.insert("gift_vouchers".to_owned(), json!(gift_vouchers));
         body.insert("pos_voids".to_owned(), json!(pos_voids));
+        body.insert("banquet_bookings".to_owned(), json!(banquet_bookings));
         let floor_enabled: Vec<String> = db.list_company_modules(cid).map_or_else(
             |_| vec!["hospitality-pos".to_owned()],
             |m| {
@@ -436,12 +453,17 @@ fn floor_staff_bootstrap(
                     .collect()
             },
         );
+        let floor_routes: Vec<&str> = if can_banquet_diary {
+            vec!["pos", "banquet"]
+        } else {
+            vec!["pos"]
+        };
         body.insert(
             "modules".to_owned(),
-            json!({ "enabled_ids": floor_enabled, "allowed_routes": ["pos"], "modules": [], "cartridges": [] }),
+            json!({ "enabled_ids": floor_enabled, "allowed_routes": floor_routes, "modules": [], "cartridges": [] }),
         );
         for empty_key in [
-            "contacts", "opportunities", "inbox_messages", "inbox_snippets", "banquet_bookings",
+            "contacts", "opportunities", "inbox_messages", "inbox_snippets",
             "orders", "order_lines", "vendor_bills", "bank_transactions", "sepa_batches",
             "trial_balance", "journal_moves", "documents", "sign_templates", "sign_requests",
             "workflow_rules", "trigger_links", "capi_outbox", "employees", "shifts", "approvals",

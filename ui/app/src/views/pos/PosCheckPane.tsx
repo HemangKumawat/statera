@@ -275,13 +275,17 @@ export function PosCheckPane({
               <span>Guests at table</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button type="button" className="btn btn-sm btn-icon" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
-                <Minus size={12} />
-              </button>
+              {canTakeOrder && (
+                <button type="button" className="btn btn-sm btn-icon" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
+                  <Minus size={12} />
+                </button>
+              )}
               <strong className="num" style={{ minWidth: 22, textAlign: 'center' }}>{activeTable.guest_count}</strong>
-              <button type="button" className="btn btn-sm btn-icon" onClick={() => adjustGuests(1)}>
-                <Plus size={12} />
-              </button>
+              {canTakeOrder && (
+                <button type="button" className="btn btn-sm btn-icon" onClick={() => adjustGuests(1)}>
+                  <Plus size={12} />
+                </button>
+              )}
             </div>
           </div>
         )}

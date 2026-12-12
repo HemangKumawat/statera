@@ -11,7 +11,7 @@ use statera_core::omarchy_workflows::can_access_module_endpoint;
 use statera_store::zenchef_store::ZenchefBookRequest;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct HostOverviewQuery {
@@ -59,16 +59,18 @@ pub async fn api_zenchef_host_overview(
     };
     let allowed_venues = session.allowed_venues;
     match st.pool.read(|db| {
-        let shifts = db.list_dining_service_shifts(cid, venue_f.as_deref())?;
+        let mut shifts = db.list_dining_service_shifts(cid, venue_f.as_deref())?;
         let mut reservations =
             db.list_zenchef_reservations(cid, date_f.as_deref(), venue_f.as_deref())?;
         let mut waitlist = db.list_waitlist(cid, date_f.as_deref())?;
-        let reviews = db.list_dining_reviews(cid, venue_f.as_deref())?;
+        let mut reviews = db.list_dining_reviews(cid, venue_f.as_deref())?;
         if !allowed_venues.is_empty() {
+            shifts.retain(|s| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&s.venue_name)));
             reservations
                 .retain(|r| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&r.venue_name)));
             waitlist
                 .retain(|w| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&w.venue_name)));
+            reviews.retain(|rv| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&rv.venue_name)));
         }
         Ok((shifts, reservations, waitlist, reviews))
     }) {
@@ -140,6 +142,12 @@ pub async fn api_zenchef_upsert_shift(
         );
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
     match st.pool.write(|db| {
         db.upsert_dining_service_shift(
             cid,
@@ -170,6 +178,12 @@ pub async fn api_zenchef_host_book(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
     match st.pool.write(|db| db.book_zenchef_reservation(cid, &b)) {
         Ok(booking) => {
             st.emit_for(
@@ -211,6 +225,16 @@ pub async fn api_zenchef_update_stage(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_zenchef_reservations(cid, None, None))
+        && let Some(target) = list.into_iter().find(|r| r.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &target.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.update_reservation_stage(cid, id, &b.stage, b.actual_guests))
@@ -245,6 +269,16 @@ pub async fn api_zenchef_promote_waitlist(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if !session.allowed_venues.is_empty()
+        && let Ok(wl) = st.pool.read(|db| db.list_waitlist(cid, None))
+        && let Some(entry) = wl.into_iter().find(|w| w.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &entry.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.promote_waitlist_to_table(cid, id, b.table_id))
@@ -279,6 +313,16 @@ pub async fn api_zenchef_reply_review(
         );
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) {
+        return resp;
+    }
+    if !session.allowed_venues.is_empty()
+        && let Ok(revs) = st.pool.read(|db| db.list_dining_reviews(cid, None))
+        && let Some(rv) = revs.into_iter().find(|r| r.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &rv.venue_name)
+    {
+        return resp;
+    }
     match st.pool.write(|db| db.reply_dining_review(cid, id, &b.reply)) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(e) => store_err_response(&e),

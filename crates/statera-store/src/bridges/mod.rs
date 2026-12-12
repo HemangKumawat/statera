@@ -262,6 +262,7 @@ impl StateraDb {
                     event_start: b.occ_from.clone(),
                     event_end: b.occ_until.clone(),
                     state: "bestaetigt".to_owned(),
+                    option_expires_at: String::new(),
                     notes: format!("Imported from legacy PMS {}", b.legacy_id),
                 },
             )?;

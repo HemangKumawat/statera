@@ -173,6 +173,15 @@ pub async fn api_v3_menu_availability(
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(items) = st.pool.read(|db| db.list_menu_items(cid))
+        && let Some(m) = items.into_iter().find(|x| x.id == id)
+        && !m.venue_name.is_empty()
+        && m.venue_name != "ALL"
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &m.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.set_menu_item_86(cid, id, b.sold_out, b.portions_left))
@@ -209,6 +218,13 @@ pub async fn api_v3_void_table_item(
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+        && let Some(t) = tbls.into_iter().find(|x| x.id == table_id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
+    }
     let actor = session.user_email;
     match st.pool.write(|db| {
         db.void_pos_table_item(

@@ -55,6 +55,7 @@ export interface PosTableReservation {
   start_time: string;
   end_time: string;
   status: string;
+  dietary_tags?: string;
   notes: string;
   created_at: string;
 }
@@ -372,6 +373,8 @@ export interface BootstrapPayload {
   ok: boolean;
   version: string;
   lean_theorems: number;
+  lean_modules?: number;
+  lean_oracle_vectors?: number;
   event_seq: number;
   fiscal_mode?: string;
   session?: AuthSession;

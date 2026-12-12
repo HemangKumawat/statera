@@ -76,7 +76,7 @@ pub async fn api_v2_create_order(
         })
     }) {
         Ok(ord) => {
-            st.emit("accounting", &format!("Created order {}", ord.reference));
+            st.emit_for(cid, "accounting", &format!("Created order {}", ord.reference));
             (StatusCode::OK, Json(json!({ "ok": true, "order": ord }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -97,7 +97,7 @@ pub async fn api_v2_confirm_order(
         .write(|db| db.confirm_sales_order_for_company(cid, id))
     {
         Ok(r) => {
-            st.emit("accounting", &format!("Confirmed order #{id}"));
+            st.emit_for(cid, "accounting", &format!("Confirmed order #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -120,7 +120,7 @@ pub async fn api_v2_invoice_order(
         Ok(r)
     }) {
         Ok(r) => {
-            st.emit("accounting", &format!("Invoiced order #{id}"));
+            st.emit_for(cid, "accounting", &format!("Invoiced order #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -210,7 +210,7 @@ pub async fn api_v2_reconcile_tx(
         .write(|db| db.reconcile_bank_tx(cid, id, b.matched_ref.trim()))
     {
         Ok(move_id) => {
-            st.emit("accounting", &format!("Reconciled bank tx #{id} -> move #{move_id}"));
+            st.emit_for(cid, "accounting", &format!("Reconciled bank tx #{id} -> move #{move_id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "move_id": move_id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -285,7 +285,7 @@ pub async fn api_v2_sepa_batch(
     });
     match res {
         Ok(row) => {
-            st.emit("accounting", &format!("SEPA batch {} ({:?})", row.msg_id, row.outcome));
+            st.emit_for(cid, "accounting", &format!("SEPA batch {} ({:?})", row.msg_id, row.outcome));
             (StatusCode::OK, Json(json!({ "ok": true, "batch": row }))).into_response()
         }
         Err(e) => store_err_response(&e),

@@ -9,10 +9,10 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::growth::{Channel, ConsentBasis};
+use statera_core::growth::Channel;
 use statera_store::zenchef_store::ZenchefBookRequest;
 
 use crate::v3_api::zenchef_host_api::{
@@ -67,7 +67,7 @@ pub async fn api_public_zenchef_availability(
     Query(q): Query<ZenchefAvailQuery>,
 ) -> impl IntoResponse {
     let cid = q.company_id.unwrap_or(1);
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let (today, _) = statera_store::slice9::berlin_today_and_hhmm();
     let date = if q.date.trim().is_empty() {
         today
     } else {
@@ -204,13 +204,8 @@ pub async fn api_public_zenchef_book(
             )
             && b.dsgvo_consent
         {
-            let _ = db.record_crm_consent(
-                c.id,
-                Channel::Email,
-                ConsentBasis::Consent,
-                true,
-                "zenchef-online-book",
-            );
+            // UWG § 7 Double-Opt-In: record pending_doi (granted=0) & enqueue verification email.
+            db.initiate_double_opt_in(c.id, Channel::Email, "zenchef-online-book")?;
         }
         Ok(booking)
     });
@@ -325,6 +320,12 @@ pub async fn api_public_booking_action(
                 "booking link not found".to_owned(),
             ));
         };
+        if existing.status != "booked" {
+            return Err(statera_store::db::StoreError::Conflict(format!(
+                "Cannot {stage} reservation in status '{}' — contact the host desk",
+                existing.status
+            )));
+        }
         db.update_reservation_stage(existing.company_id, existing.id, stage, None)
     });
     match res {
@@ -335,6 +336,50 @@ pub async fn api_public_booking_action(
                 &format!("Guest {} -> {} ({})", updated.guest_name, stage, updated.table_label),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "reservation": updated }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GuestModifyBookingBody {
+    #[serde(default)]
+    pub res_date: String,
+    pub start_time: String,
+    pub party_size: u64,
+    #[serde(default)]
+    pub dietary_tags: Option<String>,
+}
+
+pub async fn api_public_booking_modify(
+    State(st): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+    Json(b): Json<GuestModifyBookingBody>,
+) -> impl IntoResponse {
+    if b.party_size == 0 || b.start_time.trim().is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "start_time and party_size > 0 required");
+    }
+    if !b.res_date.trim().is_empty() && NaiveDate::parse_from_str(b.res_date.trim(), "%Y-%m-%d").is_err() {
+        return json_err(StatusCode::BAD_REQUEST, "res_date must be YYYY-MM-DD");
+    }
+    let res = st.pool.write(|db| {
+        let Some(existing) = db.get_reservation_by_manage_token(&token)? else {
+            return Err(statera_store::db::StoreError::NotFound("booking link not found".to_owned()));
+        };
+        db.modify_zenchef_reservation(
+            existing.company_id,
+            existing.id,
+            &b.res_date,
+            &b.start_time,
+            b.party_size,
+            b.dietary_tags.as_deref(),
+        )
+    });
+    match res {
+        Ok(updated) => {
+            let manage_path = format!("/booking/{}", updated.manage_token);
+            st.emit_for(updated.company_id, "pos", &format!("Guest {} modified booking -> {} {} ({}p @ {})", updated.guest_name, updated.res_date, updated.start_time, updated.party_size, updated.table_label));
+            (StatusCode::OK, Json(json!({ "ok": true, "reservation": updated, "manage_path": manage_path }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -368,6 +413,20 @@ pub async fn api_public_booking_review(
                 "booking link not found".to_owned(),
             ));
         };
+        if matches!(existing.status.as_str(), "cancelled" | "no_show") {
+            return Err(statera_store::db::StoreError::Conflict(
+                "cancelled or no-show bookings cannot submit a dining review".to_owned(),
+            ));
+        }
+        if db
+            .list_dining_reviews(existing.company_id, None)?
+            .iter()
+            .any(|r| r.reservation_id == Some(existing.id))
+        {
+            return Err(statera_store::db::StoreError::Conflict(
+                "a dining review has already been submitted for this booking".to_owned(),
+            ));
+        }
         db.submit_dining_review(
             existing.company_id,
             &existing.venue_name,
@@ -387,27 +446,39 @@ pub async fn api_public_booking_review(
     }
 }
 
+/// Public UWG § 7 / DSGVO Double-Opt-In confirmation link (`GET /api/v3/public/consent/confirm/{token}`).
+pub async fn api_public_consent_confirm(
+    State(st): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> impl IntoResponse {
+    match st.pool.write(|db| db.confirm_double_opt_in(&token)) {
+        Ok(Some((contact_id, channel))) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            format!(
+                "<!doctype html><meta charset=utf-8><title>Einwilligung bestaetigt</title>\
+                 <main style='font-family:system-ui;max-width:520px;margin:48px auto;padding:24px'>\
+                 <h1>Einwilligung bestaetigt (UWG &sect; 7 Double-Opt-In)</h1>\
+                 <p>Contact #{contact_id} ({channel}) opt-in is now sealed in the ML-DSA-65 audit chain.</p></main>"
+            ),
+        )
+            .into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "double-opt-in confirmation token not found"),
+        Err(e) => store_err_response(&e),
+    }
+}
+
 pub fn attach_zenchef_public_routes(router: Router<AppState>) -> Router<AppState> {
     router
         .route("/reserve.js", get(api_reserve_embed_js))
-        .route(
-            "/api/v3/public/reservations/availability",
-            get(api_public_zenchef_availability),
-        )
-        .route(
-            "/api/v3/public/reservations/book",
-            post(api_public_zenchef_book),
-        )
+        .route("/api/v3/public/reservations/availability", get(api_public_zenchef_availability))
+        .route("/api/v3/public/reservations/book", post(api_public_zenchef_book))
         .route("/api/v3/public/waitlist", post(api_public_waitlist_join))
         .route("/api/v3/public/booking/{token}", get(api_public_booking_get))
-        .route(
-            "/api/v3/public/booking/{token}/action",
-            post(api_public_booking_action),
-        )
-        .route(
-            "/api/v3/public/booking/{token}/review",
-            post(api_public_booking_review),
-        )
+        .route("/api/v3/public/booking/{token}/action", post(api_public_booking_action))
+        .route("/api/v3/public/booking/{token}/modify", post(api_public_booking_modify))
+        .route("/api/v3/public/booking/{token}/review", post(api_public_booking_review))
+        .route("/api/v3/public/consent/confirm/{token}", get(api_public_consent_confirm))
 }
 
 pub fn attach_zenchef_protected_routes(router: Router<AppState>) -> Router<AppState> {
@@ -415,16 +486,7 @@ pub fn attach_zenchef_protected_routes(router: Router<AppState>) -> Router<AppSt
         .route("/api/v3/zenchef/overview", get(api_zenchef_host_overview))
         .route("/api/v3/zenchef/shifts", post(api_zenchef_upsert_shift))
         .route("/api/v3/zenchef/reservations", post(api_zenchef_host_book))
-        .route(
-            "/api/v3/zenchef/reservations/{id}/stage",
-            post(api_zenchef_update_stage),
-        )
-        .route(
-            "/api/v3/zenchef/waitlist/{id}/promote",
-            post(api_zenchef_promote_waitlist),
-        )
-        .route(
-            "/api/v3/zenchef/reviews/{id}/reply",
-            post(api_zenchef_reply_review),
-        )
+        .route("/api/v3/zenchef/reservations/{id}/stage", post(api_zenchef_update_stage))
+        .route("/api/v3/zenchef/waitlist/{id}/promote", post(api_zenchef_promote_waitlist))
+        .route("/api/v3/zenchef/reviews/{id}/reply", post(api_zenchef_reply_review))
 }

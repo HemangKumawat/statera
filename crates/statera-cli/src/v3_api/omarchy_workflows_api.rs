@@ -217,7 +217,12 @@ pub async fn api_omarchy_workflow_test(
         .pool
         .write(|db| db.run_omarchy_workflow(cid, &slug, &ev, b.dry_run, 0))
     {
-        Ok(run) => (StatusCode::OK, Json(json!({ "ok": true, "run": run }))).into_response(),
+        Ok(run) => {
+            if !run.dry_run && run.outcome == "executed" {
+                st.emit_for(cid, "workflow", &format!("Executed Omarchy workflow '{}' ({} actions)", run.workflow_slug, run.actions_executed.len()));
+            }
+            (StatusCode::OK, Json(json!({ "ok": true, "run": run }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }

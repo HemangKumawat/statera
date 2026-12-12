@@ -13,6 +13,12 @@ fn esc_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn sanitize_hex_color(raw: &str) -> String {
+    let s = raw.trim();
+    let ok = (s.len() == 4 || s.len() == 7) && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if ok { s.to_owned() } else { "#0f766e".to_owned() }
+}
+
 pub fn render_support_portal_html(
     cfg: &SupportWidgetConfig,
     public_tickets: &[SupportTicketRow],
@@ -20,7 +26,7 @@ pub fn render_support_portal_html(
 ) -> String {
     let brand = esc_html(&cfg.brand_title);
     let company = esc_html(&cfg.company_name);
-    let accent = esc_html(&cfg.accent_color);
+    let accent = sanitize_hex_color(&cfg.accent_color);
     let pk = esc_html(&cfg.public_key);
     let slug = esc_html(&cfg.support_portal_slug);
     let domain_badge = if cfg.dns_verified && !cfg.custom_domain.is_empty() {
@@ -112,7 +118,12 @@ function loadPriv(){{
     var list=document.getElementById("privList");list.innerHTML="";
     (j.tickets||[]).forEach(function(t){{
       var div=document.createElement("div");div.className="trow";
-      div.innerHTML="<div><strong>"+t.ticket_number+" · "+t.subject+"</strong><div class='muted'>"+t.body+"</div></div><span class='badge'>"+t.status+" ("+t.visibility+")</span>";
+      var left=document.createElement("div"),st=document.createElement("strong"),bd=document.createElement("div"),sp=document.createElement("span");
+      st.textContent=(t.ticket_number||"")+" · "+(t.subject||"");
+      bd.className="muted";bd.textContent=t.body||"";
+      left.appendChild(st);left.appendChild(bd);
+      sp.className="badge";sp.textContent=(t.status||"")+" ("+(t.visibility||"")+")";
+      div.appendChild(left);div.appendChild(sp);
       list.appendChild(div);
     }});
   }});
