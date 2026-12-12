@@ -1,0 +1,13 @@
+id = "krishi-festival-pledge-goals"
+name = "Krishi Deck Festival Pledge & Zero-PII Team Challenges"
+version = "0.5.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Krishi Deck / Agency Ops"
+profile = "seva-hub-aol-de"
+summary = "Server-rendered acts-of-kindness & meditation pledge counters strictly backed by real ledger rows (never synthetic/inflated counts) & zero-PII team leaderboards."
+provides_model = "x_festival.pledge_goal"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_festival.pledge_goal"]
+fields = ["campaign_slug", "metric_kind", "target_count", "verified_ledger_count", "team_name", "challenge_ends_at", "public_pii_stripped", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

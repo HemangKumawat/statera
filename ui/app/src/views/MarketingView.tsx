@@ -1,24 +1,35 @@
-import { useState } from 'react';
-import { FileInput, GitBranch, Globe, Link2, Mail, Star, TrendingUp } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { FileInput, GitBranch, Globe, Link2, Mail, Send, Star, TrendingUp } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { fmtDateTime, fmtEur, parseEurToMinor, postJson } from '../api';
 import { WorkflowsTab } from './marketing/WorkflowsTab';
 import { CampaignsFormsTab } from './marketing/CampaignsFormsTab';
 import { SentimentRadarPanel } from './marketing/SentimentRadarPanel';
+import { SocialAutopilotPanel } from './marketing/SocialAutopilotPanel';
 import { WebPresenceReachPanel } from './marketing/WebPresenceReachPanel';
 import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 
 interface Props {
   data: BootstrapPayload;
+  initialTab?: string;
+  reorganiseMode?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function MarketingView({ data, onRefresh, onNotify }: Props) {
+type MktTab = 'workflows' | 'campaigns' | 'forms' | 'social' | 'reputation' | 'presence' | 'roas' | 'links';
+
+export function MarketingView({ data, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
   const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
-  const [tab, setTab] = useState<'workflows' | 'campaigns' | 'forms' | 'reputation' | 'presence' | 'roas' | 'links'>(
-    reputationReachEnabled ? 'presence' : 'workflows'
+  const socialAutopilotEnabled = Boolean(data.modules?.enabled_ids?.includes('postiz-social-autopilot'));
+  const [tab, setTab] = useState<MktTab>(
+    socialAutopilotEnabled ? 'social' : reputationReachEnabled ? 'presence' : 'workflows'
   );
+  useEffect(() => {
+    if (initialTab && ['workflows', 'campaigns', 'forms', 'social', 'reputation', 'presence', 'roas', 'links'].includes(initialTab)) {
+      setTab(initialTab as MktTab);
+    }
+  }, [initialTab]);
   const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [linkSlug, setLinkSlug] = useState('');
   const [linkName, setLinkName] = useState('');
@@ -56,6 +67,11 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
         <button className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
           <FileInput size={14} /> Form Builder &amp; /book ({(data.custom_forms ?? []).length})
         </button>
+        {socialAutopilotEnabled && (
+          <button className={`tab-btn ${tab === 'social' ? 'active' : ''}`} onClick={() => setTab('social')} data-testid="tab-social-autopilot">
+            <Send size={14} /> Social Autopilot
+          </button>
+        )}
         {reputationReachEnabled && (
           <button className={`tab-btn ${tab === 'presence' ? 'active' : ''}`} onClick={() => setTab('presence')} data-testid="tab-web-presence">
             <Globe size={14} /> Web Presence &amp; Reach
@@ -86,6 +102,10 @@ export function MarketingView({ data, onRefresh, onNotify }: Props) {
 
       {(tab === 'campaigns' || tab === 'forms') && (
         <CampaignsFormsTab mode={tab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
+      )}
+
+      {tab === 'social' && socialAutopilotEnabled && (
+        <SocialAutopilotPanel venues={venueNames} reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'presence' && reputationReachEnabled && (

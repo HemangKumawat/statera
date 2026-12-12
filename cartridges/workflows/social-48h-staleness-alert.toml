@@ -1,0 +1,9 @@
+slug = "social-48h-staleness-alert"
+name = "Social Autopilot 48h Staleness -> Draft Post & Sentiment Sync Reminder"
+trigger = "review.received"
+required_module = "omarchy-workflows"
+
+[[actions]]
+kind = "create_task"
+target = "marketing"
+template = "Channel idle >48h or urgent social comment received for {{venue_name}}: draft approved Postiz post & reply within <24h negative SLA"

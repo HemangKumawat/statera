@@ -1,0 +1,13 @@
+id = "seva-outreach-venues"
+name = "SevaHub Outreach Venues, Sponsors & Multi-City Chapters"
+version = "0.5.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "SevaHub / Art of Living"
+profile = "seva-hub-aol-de"
+summary = "OSM/niche outreach venue discovery (1-100 score, hidden gems), air-gapped sponsor pipeline with § 10b EStG receipts & single-source multi-city chapter config."
+provides_model = "x_seva.outreach_venue"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_seva.outreach_venue"]
+fields = ["venue_name", "country", "postal_code", "venue_type", "niche_score_100", "is_hidden_gem", "sponsor_receipt_10b", "chapter_city_slug", "url", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

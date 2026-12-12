@@ -33,6 +33,7 @@ pub fn reputation_routes() -> Router<AppState> {
             "/api/v3/reputation/presence/request-scrape",
             post(api_presence_request_scrape),
         )
+        .merge(crate::v3_api::phase17_api::phase17_routes())
 }
 
 fn require_reputation_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {

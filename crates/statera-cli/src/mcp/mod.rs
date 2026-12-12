@@ -6,6 +6,7 @@
 
 mod blackbox_tools;
 pub mod ops_tools;
+mod phase17_tools;
 mod reputation_tools;
 mod tools;
 
@@ -62,6 +63,7 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
             list.extend(ops_tools::extra_tool_definitions());
             list.extend(blackbox_tools::blackbox_tool_definitions());
             list.extend(reputation_tools::reputation_tool_definitions());
+            list.extend(phase17_tools::phase17_tool_definitions());
             json!({ "tools": list })
         }
         "tools/call" => {

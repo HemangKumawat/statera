@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, Radio, ShieldCheck, Sparkles } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
@@ -8,10 +8,13 @@ import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
 import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
+import { VenueEdgeOpsPanel } from '../components/VenueEdgeOpsPanel';
 
 interface Props {
   data: BootstrapPayload;
   activeRole: RoleKey;
+  initialTab?: string;
+  reorganiseMode?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -38,8 +41,17 @@ const LEAN_MODULES = [
   { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
 ];
 
-export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'modules' | 'workflows' | 'services' | 'setup' | 'v4' | 'security'>('modules');
+type TrustTab = 'modules' | 'edge' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
+
+export function TrustView({ data, activeRole, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
+  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
+  const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
+  const [tab, setTab] = useState<TrustTab>('modules');
+  useEffect(() => {
+    if (initialTab && ['modules', 'edge', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
+      setTab(initialTab as TrustTab);
+    }
+  }, [initialTab]);
   const [role, setRole] = useState('order_taker');
   const [action, setAction] = useState('ring_pos');
   const [passkey, setPasskey] = useState(false);
@@ -79,6 +91,11 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
           <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
         </button>
+        {edgeOpsEnabled && (
+          <button type="button" className={`tab-btn ${tab === 'edge' ? 'active' : ''}`} onClick={() => setTab('edge')} data-testid="tab-edge-ops">
+            <Radio size={14} /> Edge Ops (CCTV &amp; Wi-Fi)
+          </button>
+        )}
         <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
           <Code2 size={14} /> Omarchy Workflows (*.toml)
         </button>
@@ -97,6 +114,10 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
       </div>
 
       {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+
+      {tab === 'edge' && edgeOpsEnabled && (
+        <VenueEdgeOpsPanel venues={venueNames} reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      )}
 
       {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
 

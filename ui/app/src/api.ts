@@ -173,6 +173,44 @@ export async function postJson<T = Record<string, unknown>>(
   return data as T;
 }
 
+export async function getJson<T = Record<string, unknown>>(url: string): Promise<T> {
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (res.status === 401) handle401();
+  markSyncAlive();
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(String(data.error ?? `Request failed (${res.status})`));
+  }
+  return data as T;
+}
+
+export async function putJson<T = Record<string, unknown>>(
+  url: string,
+  body: Record<string, unknown> = {}
+): Promise<T> {
+  assertSyncWritable();
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
+  if (res.status === 401) handle401();
+  markSyncAlive();
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(String(data.error ?? `Request failed (${res.status})`));
+  }
+  broadcastChange();
+  return data as T;
+}
+
 export async function uploadDocumentFile(
   file: File
 ): Promise<{ result: { outcome: string; document: DocVaultRow } }> {

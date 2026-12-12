@@ -337,6 +337,7 @@ impl StateraDb {
         let _ = self.seed_omarchy_workflows_demo(1);
         let _ = self.seed_delivery_aggregators_demo(1);
         self.seed_reputation_and_presence_demo(1);
+        self.seed_phase17_demo(1);
         Ok(())
     }
 

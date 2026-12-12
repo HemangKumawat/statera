@@ -15,6 +15,7 @@ import { type LocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { InkOverlay } from './components/InkOverlay';
 import { LoginGate } from './components/LoginGate';
+import { QuickSliceDock } from './components/QuickSliceDock';
 import { SyncLockBanner } from './components/SyncLockBanner';
 import { TopBarControls } from './components/TopBarControls';
 import { ViewErrorBoundary } from './components/ViewErrorBoundary';
@@ -96,6 +97,8 @@ function WorkspaceApp() {
   const [sseConnected, setSseConnected] = useState(true);
   const [syncOpen, setSyncOpen] = useState(false);
   const [surfaceSyncTick, setSurfaceSyncTick] = useState(0);
+  const [reorganiseMode, setReorganiseMode] = useState(false);
+  const [tabHint, setTabHint] = useState<{ route: AppRoute; tab: string } | null>(null);
   const viewport = useViewportProfile();
 
   useEffect(() => {
@@ -254,10 +257,11 @@ function WorkspaceApp() {
   }, [signedIn, activeCompanyId, refresh]);
 
   const navigate = useCallback((next: AppRoute) => {
-    setRoute(next);
-    setMobileOpen(false);
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    setRoute(next); setMobileOpen(false); window.scrollTo({ top: 0, behavior: 'instant' });
   }, []);
+  const jumpQuick = useCallback((next: AppRoute, tab?: string) => {
+    setTabHint(tab ? { route: next, tab } : null); navigate(next);
+  }, [navigate]);
 
   const handleSelectRecord = useCallback((targetRoute: AppRoute, id: number) => {
     setFocusRecord({ route: targetRoute, id });
@@ -401,6 +405,7 @@ function WorkspaceApp() {
       </aside>
 
       <div className="main-col">
+        <QuickSliceDock activeRoute={route} data={data} reorganiseMode={reorganiseMode} onToggleReorganise={() => setReorganiseMode((v) => !v)} onJump={jumpQuick} />
         <header className="topbar">
           <div className="topbar-left">
             <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
@@ -456,9 +461,9 @@ function WorkspaceApp() {
                   <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
                 )}
                 {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
-                {route === 'marketing' && <MarketingView data={data} onRefresh={refresh} onNotify={notify} />}
+                {route === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
                 {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-                {route === 'trust' && <TrustView data={data} activeRole={session.role} onRefresh={refresh} onNotify={notify} />}
+                {route === 'trust' && <TrustView data={data} activeRole={session.role} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
               </Suspense>
             </ViewErrorBoundary>
           )}
