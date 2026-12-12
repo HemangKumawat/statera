@@ -3,6 +3,7 @@
 mod demo_ops;
 mod demo_phase17;
 mod demo_phase18;
+mod demo_phase19;
 
 use std::path::Path;
 
@@ -481,6 +482,8 @@ impl StateraDb {
              WHERE idempotency_key = 'capi:1:meta_capi:evt-becker-inv-1' AND status = 'pending'",
             [],
         );
+
+        let _ = demo_phase19::seed_phase19_staff_and_diagnostics(self, 1);
 
         let rep = self.verify_all()?;
         Ok(format!(

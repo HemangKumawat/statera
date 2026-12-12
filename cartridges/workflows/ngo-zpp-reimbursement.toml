@@ -1,0 +1,30 @@
+# Statera Omarchy Custom Workflow Recipe (NGO OS)
+slug = "ngo-zpp-reimbursement"
+name = "NGO ZPP § 20 SGB V -> Krankenkasse Reimbursement Packet & Attendance Gate"
+version = "1.0.0"
+author = "Statera NGO OS"
+category = "ngo"
+trigger = "ngo.zpp.packet_issued"
+required_module = "ngo-courses-zpp"
+enabled = true
+description = "Tags participant and queues ZPP § 20 SGB V Krankenkasse reimbursement certificate delivery once >= 80% attendance and verbatim paid fee pass the fail-closed gate."
+
+[[conditions]]
+field = "attendance_ok"
+op = "eq"
+value = "true"
+
+[[actions]]
+kind = "tag_contact"
+target = "ZPP-Krankenkasse-Ready"
+template = "{{participant_name}}"
+
+[[actions]]
+kind = "create_task"
+target = "course-admin"
+template = "Deliver signed § 20 SGB V ZPP packet for {{participant_name}} ({{course_title}}, {{attended_units}}/{{total_units}} units) and archive copy in GoBD vault"
+
+[[actions]]
+kind = "append_chatter"
+target = "zpp-course"
+template = "ZPP reimbursement packet issued for {{participant_name}} ({{zpp_course_id}})"

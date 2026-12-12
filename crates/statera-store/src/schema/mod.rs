@@ -11,6 +11,7 @@ mod tables_commerce;
 mod tables_core;
 mod tables_crm_ops;
 mod tables_delivery;
+mod tables_ngo;
 mod tables_omarchy_workflows;
 mod tables_phase1;
 mod tables_phase2;
@@ -19,6 +20,7 @@ mod tables_phase4;
 mod tables_phase5;
 mod tables_phase17;
 mod tables_phase18;
+mod tables_phase19_staff_diag;
 mod tables_reputation;
 mod tables_support;
 
@@ -55,6 +57,8 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_reputation::REPUTATION_AND_PRESENCE_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase17::PHASE17_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase18::PHASE18_SCHEMA_SQL)?;
+    conn.execute_batch(tables_ngo::NGO_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase19_staff_diag::PHASE19_STAFF_DIAG_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -71,5 +75,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 13, "sentiment_radar_and_web_presence_reach")?;
     migrations::record_migration(conn, 14, "postiz_social_autopilot_and_venue_edge_ops")?;
     migrations::record_migration(conn, 15, "science_lab_os_cctv_alert_toggles_and_wifi_tuning")?;
+    migrations::record_migration(conn, 16, "deep_ngo_operating_system_and_krishi_moats")?;
+    migrations::record_migration(conn, 17, "granular_staff_leases_and_breakglass_diagnostics")?;
     Ok(())
 }

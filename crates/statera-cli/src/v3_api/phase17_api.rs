@@ -2,8 +2,14 @@
 //! - Opt-in `postiz-social-autopilot` (`/api/v3/social-autopilot/*`)
 //! - Opt-in `venue-edge-ops` (`/api/v3/edge/*`)
 
+#[path = "ngo_api.rs"]
+pub mod ngo_api;
+#[path = "ngo_ops_api.rs"]
+pub mod ngo_ops_api;
 #[path = "phase18_api.rs"]
 pub mod phase18_api;
+#[path = "staff_diag_api.rs"]
+pub mod staff_diag_api;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -40,6 +46,8 @@ pub fn phase17_routes() -> Router<AppState> {
         .route("/api/v3/edge/wifi/nodes", post(api_edge_upsert_wifi))
         .route("/api/v3/edge/wifi/evidence/{node_id}", get(api_edge_wifi_evidence))
         .merge(phase18_api::phase18_routes())
+        .merge(ngo_api::ngo_routes())
+        .merge(staff_diag_api::phase19_staff_diag_routes())
 }
 
 fn require_mod(st: &AppState, cid: u64, mod_id: &str) -> Result<(), axum::response::Response> {

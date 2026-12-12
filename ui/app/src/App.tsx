@@ -33,6 +33,7 @@ import {
   InboxView,
   InventoryView,
   MarketingView,
+  NgoView,
   OverviewView,
   PipelineView,
   PosView,
@@ -462,6 +463,7 @@ function WorkspaceApp() {
                 )}
                 {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
                 {route === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
+                {route === 'ngo' && <NgoView onNotify={notify} />}
                 {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {route === 'trust' && <TrustView data={data} activeRole={session.role} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
               </Suspense>

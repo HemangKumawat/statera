@@ -1,0 +1,25 @@
+# Statera Omarchy Custom Workflow Recipe (NGO OS)
+slug = "ngo-ad-grants-pacing"
+name = "NGO Google Ad Grants -> Under-Pacing & Learning Guard Nudge"
+version = "1.0.0"
+author = "Statera NGO OS"
+category = "ngo"
+trigger = "ngo.ad_grants.pacing_checked"
+required_module = "ngo-ads-studio"
+enabled = true
+description = "Alerts the NGO growth steward whenever a post-learning Google Ad Grants ($10k/$40k) campaign falls behind monthly utilization pacing."
+
+[[conditions]]
+field = "pacing_status"
+op = "eq"
+value = "under_pacing"
+
+[[actions]]
+kind = "notify_staff"
+target = "growth-steward"
+template = "Google Ad Grants under-pacing on {{campaign_name}} ({{utilization_pct}}% utilized) — expand mission keywords or refresh ad copy (content-hash approval required)"
+
+[[actions]]
+kind = "create_task"
+target = "ads-ops"
+template = "Review Google Ad Grants campaign {{campaign_name}}: verify CTR >= 5%, conversion tracking, and submit updated copy to content-hash media approval queue"

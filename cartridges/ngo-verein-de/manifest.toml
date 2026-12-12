@@ -1,9 +1,12 @@
 id = "ngo-verein-de"
 name = "German NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)"
-version = "0.4.0"
+version = "0.5.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 profile = "ngo-verein-de"
+source_suite = "Statera NGO OS"
+summary = "Complete single-binary NGO OS: SKR42 4-sphere funds & § 10b receipts, public grants, § 20 SGB V ZPP courses & USC check-ins, chapters & outreach CRM, bilingual event broadcast & group relay, Ad Grants/media gates, FTS5 quote/AEO/media watch & lineage-pinned board reports."
+provides_model = "x_ngo.donation"
 chart_of_accounts = ["SKR42", "SKR03"]
 vat_regimes = ["kleinunternehmer_19_ustg", "zweckbetrieb_7_pct", "ist_cash_basis"]
 banking_rails = ["aqbanking_bridge", "fints_3_hbci", "ebics_3_0", "camt_053"]
@@ -12,11 +15,20 @@ enabled_modules = [
   "inbox-crm",
   "support-desk",
   "growth-automation",
+  "reputation-reach",
+  "postiz-social-autopilot",
   "banquet-events",
   "projects-field",
   "team-hr-de",
   "omarchy-workflows",
-  "compliance-estate"
+  "voice-blackbox",
+  "compliance-estate",
+  "ngo-funds-grants",
+  "ngo-courses-zpp",
+  "ngo-outreach-chapters",
+  "ngo-social-syndicator",
+  "ngo-ads-studio",
+  "ngo-watch-knowledge"
 ]
-custom_objects = ["x_ngo.donation", "x_ngo.member", "x_ngo.grant"]
+custom_objects = ["x_ngo.donation", "x_ngo.member", "x_ngo.grant", "x_ngo.stipend", "x_ngo.course", "x_ngo.zpp_packet", "x_ngo.partner_checkin", "x_ngo.chapter", "x_ngo.outreach_org", "x_ngo.social_channel", "x_ngo.promo_drop", "x_ngo.target_group", "x_ngo.ad_grant", "x_ngo.media_approval", "x_ngo.verified_quote", "x_ngo.aeo_article", "x_ngo.watch_item", "x_ngo.legal_review", "x_ngo.field_device"]
 capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

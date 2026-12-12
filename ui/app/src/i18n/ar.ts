@@ -15,6 +15,7 @@ export const AR_MESSAGES: Record<MessageKey, string> = {
   'nav.contacts': 'جهات الاتصال',
   'nav.sign': 'التوقيع الإلكتروني',
   'nav.marketing': 'التسويق والتدفقات',
+  'nav.ngo': 'نظام تشغيل المنظمات غير الربحية',
   'nav.team': 'الفريق والورديات',
   'nav.trust': 'الثقة والإثباتات',
   'topbar.search': 'بحث',

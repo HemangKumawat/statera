@@ -1,0 +1,25 @@
+# Statera Omarchy Custom Workflow Recipe (NGO OS)
+slug = "ngo-media-watch-digest"
+name = "NGO Media & Sentiment Watch -> Anti-Spam Comms Digest & Legal Triage"
+version = "1.0.0"
+author = "Statera NGO OS"
+category = "ngo"
+trigger = "ngo.watch.item_recorded"
+required_module = "ngo-watch-knowledge"
+enabled = true
+description = "Routes admitted press and sentiment alerts (after <= 1 daily brief and >= 6h urgent cooldown guard) to the comms lead and 3-lens legal review queue."
+
+[[conditions]]
+field = "alert_outcome"
+op = "eq"
+value = "send"
+
+[[actions]]
+kind = "notify_staff"
+target = "comms-lead"
+template = "Media Watch ({{alert_kind}}) from {{source_name}}: {{headline}} [sentiment={{sentiment}}]"
+
+[[actions]]
+kind = "create_task"
+target = "legal-comms"
+template = "Triage media item '{{headline}}' ({{source_name}}): verify all FTS5 quotes before drafting any public response"

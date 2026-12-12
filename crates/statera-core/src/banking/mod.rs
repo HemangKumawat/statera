@@ -46,6 +46,10 @@ pub enum Role {
     OrderTaker,
     KitchenKds,
     HostDesk,
+    Cleaner,
+    Technician,
+    LabTechnician,
+    TempWorker,
     TaxAdvisor,
     Betriebspruefer,
     AiAgent,
@@ -60,6 +64,17 @@ impl Role {
             "order_taker" | "ordertaker" | "runner" | "bestellservice" => Some(Self::OrderTaker),
             "kitchen_kds" | "kitchen" | "kds" | "kueche" | "bar_kds" => Some(Self::KitchenKds),
             "host_desk" | "host" | "empfang" | "reception" | "zenchef" => Some(Self::HostDesk),
+            "cleaner" | "sweeper" | "housekeeping" | "reinigung" | "reinigungskraft" => {
+                Some(Self::Cleaner)
+            }
+            "technician" | "tech" | "hausmeister" | "electrician" | "it_tech"
+            | "service_engineer" => Some(Self::Technician),
+            "lab_technician" | "lab_tech" | "bta" | "cta" | "safety_officer" => {
+                Some(Self::LabTechnician)
+            }
+            "temp_worker" | "temp" | "seasonal" | "zeitarbeit" | "contractor" | "helper" => {
+                Some(Self::TempWorker)
+            }
             "tax_advisor" | "accountant_readonly" | "accountant" | "steuerberater" => {
                 Some(Self::TaxAdvisor)
             }
@@ -77,17 +92,28 @@ impl Role {
             Self::OrderTaker => "order_taker",
             Self::KitchenKds => "kitchen_kds",
             Self::HostDesk => "host_desk",
+            Self::Cleaner => "cleaner",
+            Self::Technician => "technician",
+            Self::LabTechnician => "lab_technician",
+            Self::TempWorker => "temp_worker",
             Self::TaxAdvisor => "tax_advisor",
             Self::Betriebspruefer => "betriebspruefer",
             Self::AiAgent => "ai_agent",
         }
     }
 
-    /// True for floor/service staff roles confined to the POS / Order-Taking / KDS / Host workspace.
+    /// True for floor/service/facility/temp staff roles that a Manager is permitted to invite.
     pub const fn is_hospitality_floor_role(self) -> bool {
         matches!(
             self,
-            Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk
+            Self::WaiterPos
+                | Self::OrderTaker
+                | Self::KitchenKds
+                | Self::HostDesk
+                | Self::Cleaner
+                | Self::Technician
+                | Self::LabTechnician
+                | Self::TempWorker
         )
     }
 }
@@ -102,6 +128,10 @@ pub enum Action {
     ViewKds,
     ManageMenu86,
     BookTable,
+    FacilityTask,
+    ManageMaintenance,
+    OperateLabSafety,
+    RunDiagnostics,
     EditCrm,
     ExportPii,
     MutateLedger,
@@ -120,6 +150,10 @@ impl Action {
             "view_kds" => Some(Self::ViewKds),
             "manage_menu_86" => Some(Self::ManageMenu86),
             "book_table" => Some(Self::BookTable),
+            "facility_task" => Some(Self::FacilityTask),
+            "manage_maintenance" => Some(Self::ManageMaintenance),
+            "operate_lab_safety" => Some(Self::OperateLabSafety),
+            "run_diagnostics" => Some(Self::RunDiagnostics),
             "edit_crm" => Some(Self::EditCrm),
             "export_pii" => Some(Self::ExportPii),
             "mutate_ledger" => Some(Self::MutateLedger),
@@ -139,6 +173,10 @@ impl Action {
             Self::ViewKds => "view_kds",
             Self::ManageMenu86 => "manage_menu_86",
             Self::BookTable => "book_table",
+            Self::FacilityTask => "facility_task",
+            Self::ManageMaintenance => "manage_maintenance",
+            Self::OperateLabSafety => "operate_lab_safety",
+            Self::RunDiagnostics => "run_diagnostics",
             Self::EditCrm => "edit_crm",
             Self::ExportPii => "export_pii",
             Self::MutateLedger => "mutate_ledger",
@@ -224,6 +262,22 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
         || (matches!(role, Role::KitchenKds)
             && !matches!(act, Action::ViewKds | Action::ManageMenu86))
         || (matches!(role, Role::HostDesk) && !matches!(act, Action::BookTable))
+        || (matches!(role, Role::Cleaner) && !matches!(act, Action::FacilityTask))
+        || (matches!(role, Role::Technician)
+            && !matches!(
+                act,
+                Action::FacilityTask | Action::ManageMaintenance | Action::RunDiagnostics
+            ))
+        || (matches!(role, Role::LabTechnician)
+            && !matches!(
+                act,
+                Action::FacilityTask
+                    | Action::ManageMaintenance
+                    | Action::OperateLabSafety
+                    | Action::RunDiagnostics
+            ))
+        || (matches!(role, Role::TempWorker)
+            && !matches!(act, Action::FacilityTask | Action::RunDiagnostics))
         || (matches!(role, Role::TaxAdvisor | Role::Betriebspruefer)
             && !matches!(act, Action::ReadLedger))
         || (matches!(role, Role::AiAgent)
@@ -250,6 +304,19 @@ pub const fn eval_role_policy(role: Role, act: Action, passkey_verified: bool) -
         | (Role::OrderTaker, Action::TakeOrder | Action::BookTable | Action::ViewKds)
         | (Role::KitchenKds, Action::ViewKds | Action::ManageMenu86)
         | (Role::HostDesk, Action::BookTable)
+        | (Role::Cleaner, Action::FacilityTask)
+        | (
+            Role::Technician,
+            Action::FacilityTask | Action::ManageMaintenance | Action::RunDiagnostics,
+        )
+        | (
+            Role::LabTechnician,
+            Action::FacilityTask
+                | Action::ManageMaintenance
+                | Action::OperateLabSafety
+                | Action::RunDiagnostics,
+        )
+        | (Role::TempWorker, Action::FacilityTask | Action::RunDiagnostics)
         | (Role::TaxAdvisor | Role::Betriebspruefer, Action::ReadLedger)
         | (Role::AiAgent, Action::ReadLedger | Action::BookTable) => true,
         _ => false,
