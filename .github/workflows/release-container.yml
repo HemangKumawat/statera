@@ -102,8 +102,13 @@ jobs:
         run: |
           VER="${{ needs.build.outputs.version }}"
           DIGESTS=$(ls /tmp/digests | sed "s|^|${{ env.IMAGE }}@sha256:|" | tr '\n' ' ')
-          echo "Merging digests into ${{ env.IMAGE }}:${VER} -> ${DIGESTS}"
-          docker buildx imagetools create -t "${{ env.IMAGE }}:${VER}" ${DIGESTS}
+          EXTRA_TAGS=""
+          case "${VER}" in
+            *-*) ;;
+            *) EXTRA_TAGS="-t ${{ env.IMAGE }}:latest" ;;
+          esac
+          echo "Merging digests into ${{ env.IMAGE }}:${VER} ${EXTRA_TAGS} -> ${DIGESTS}"
+          docker buildx imagetools create -t "${{ env.IMAGE }}:${VER}" ${EXTRA_TAGS} ${DIGESTS}
           FINAL_DIGEST=$(docker buildx imagetools inspect "${{ env.IMAGE }}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "FINAL_IMAGE=${{ env.IMAGE }}:${VER}@${FINAL_DIGEST}"

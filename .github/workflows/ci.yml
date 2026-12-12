@@ -28,6 +28,16 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Dockerfile copies all compile-time embedded directories
+        run: |
+          dirs=$(grep -rhoE 'include_(str|bytes)!\("(\.\./)+[A-Za-z0-9_.-]+/' crates/*/src | sed -E 's|.*(\.\./)+([A-Za-z0-9_.-]+)/|\2|' | sort -u)
+          for d in $dirs; do
+            if ! grep -Eq "^COPY[[:space:]]+${d}[[:space:]]+\./${d}" Dockerfile; then
+              echo "ERROR: crates/*/src embeds '${d}/' via include_str!/include_bytes!, but Dockerfile does not COPY ${d} ./${d}"
+              exit 1
+            fi
+          done
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
