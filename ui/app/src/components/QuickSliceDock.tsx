@@ -147,16 +147,14 @@ export function QuickSliceDock({
   // Pull cross-device synced most-used weights once on mount
   useEffect(() => {
     let active = true;
-    getJson<{ surface?: { layout_json?: string } }>('/api/v3/ui/surfaces/__quick_dock__')
+    getJson<{ surface?: { surface?: Partial<UsageState> } }>('/api/v3/ui/surfaces/__quick_dock__')
       .then((res) => {
-        if (!active || !res.surface?.layout_json) return;
-        const remote = JSON.parse(res.surface.layout_json) as Partial<UsageState>;
-        if (remote && typeof remote.counts === 'object') {
-          setUsage((prev) => ({
-            counts: { ...prev.counts, ...remote.counts },
-            pinned: Array.isArray(remote.pinned) ? remote.pinned : prev.pinned,
-          }));
-        }
+        const remote = res.surface?.surface;
+        if (!active || !remote || typeof remote.counts !== 'object') return;
+        setUsage((prev) => ({
+          counts: { ...prev.counts, ...remote.counts },
+          pinned: Array.isArray(remote.pinned) ? remote.pinned : prev.pinned,
+        }));
       })
       .catch(() => {});
     return () => { active = false; };
@@ -171,7 +169,8 @@ export function QuickSliceDock({
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       putJson('/api/v3/ui/surfaces/__quick_dock__', {
-        layout_json: JSON.stringify(next),
+        scope: 'user',
+        surface: next,
       }).catch(() => {});
     }, 600);
   }, []);

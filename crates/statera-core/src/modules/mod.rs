@@ -143,7 +143,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         category: "Marketing & Agency",
         summary: "Clean-room Rust multi-channel scheduler (IG/FB/GBP/X/TikTok/YT) + optional Postiz REST bridge, SHA3-256 fingerprint approval lock, 48h staleness alert, 9-field complaint register & direct sentiment/reach sync.",
         routes: &["marketing"],
-        depends_on: &["reputation-reach"],
+        depends_on: &["core-ledger"],
         default_enabled: true,
     },
     ModuleSpec {
@@ -351,13 +351,12 @@ mod tests {
         let all: Vec<String> = MODULE_CATALOG.iter().map(|m| m.id.to_owned()).collect();
         assert!(validate_disable_module("core-ledger", &all).is_err());
         assert!(validate_disable_module("inbox-crm", &all).is_err());
-        assert!(validate_disable_module("reputation-reach", &all).is_err());
+        assert!(validate_disable_module("reputation-reach", &all).is_ok());
         assert!(validate_disable_module("postiz-social-autopilot", &all).is_ok());
         assert!(validate_disable_module("venue-edge-ops", &all).is_ok());
         assert!(validate_disable_module("agency-multitenant", &all).is_ok());
 
         let deps = required_dependencies("postiz-social-autopilot").expect("deps");
-        assert!(deps.contains(&"reputation-reach"));
         assert!(deps.contains(&"core-ledger"));
         assert!(find_profile("seva-hub-aol-de").is_some());
     }

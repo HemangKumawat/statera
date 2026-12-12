@@ -233,16 +233,25 @@
 @media (max-width: 640px) {
   .quick-slice-bar {
     padding: 4px 10px;
-    gap: 5px;
+    gap: 6px;
     max-width: 100vw;
+    overflow: visible;
+  }
+  .quick-slice-items {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .quick-slice-bar::-webkit-scrollbar {
+  .quick-slice-items::-webkit-scrollbar {
     display: none;
   }
-  .quick-slice-items {
-    flex-wrap: nowrap;
+  .quick-slice-actions {
+    flex-shrink: 0;
+  }
+  .quick-slice-actions .quick-slice-pill span {
+    display: none;
   }
   .quick-slice-tag {
     display: none;

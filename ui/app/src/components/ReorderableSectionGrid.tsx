@@ -37,12 +37,13 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
 
   useEffect(() => {
     let alive = true;
-    getJson<{ surface?: { layout_json?: string } }>(`/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`)
+    getJson<{ surface?: { surface?: { order?: string[] } } }>(
+      `/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`
+    )
       .then((res) => {
-        if (!alive || !res.surface?.layout_json) return;
-        const parsed = JSON.parse(res.surface.layout_json) as { order?: string[] };
-        if (Array.isArray(parsed.order) && parsed.order.length > 0) {
-          setOrder(parsed.order);
+        const ord = res.surface?.surface?.order;
+        if (alive && Array.isArray(ord) && ord.length > 0) {
+          setOrder(ord);
         }
       })
       .catch(() => {});
@@ -59,7 +60,8 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
       if (saveRef.current) window.clearTimeout(saveRef.current);
       saveRef.current = window.setTimeout(() => {
         putJson(`/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`, {
-          layout_json: JSON.stringify({ order: next }),
+          scope: 'user',
+          surface: { order: next },
         }).catch(() => {});
       }, 400);
     },
