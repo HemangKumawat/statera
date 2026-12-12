@@ -7,7 +7,9 @@
 
 use serde_json::{Value, json};
 use statera_core::agent_gate::AgentCapability;
+use statera_core::banking::Role;
 use statera_core::science_autosort::WIFI_TUNING_PRESETS;
+use statera_core::staff_diagnostics::DiagnosticScope;
 use statera_store::db::StateraDb;
 use statera_store::edge_tuning_store::{
     ApplyWifiPresetInput, CreateLegalHoldInput, UpsertCameraAlertRuleInput,
@@ -15,6 +17,10 @@ use statera_store::edge_tuning_store::{
 use statera_store::science_lab_store::{
     AutoSortDatasetInput, CreateSciBookingInput, RegisterSciHookInput, UpsertChemicalInput,
     UpsertExperimentInput,
+};
+use statera_store::staff_diag_store::{
+    CreateDiagnosticGrantInput, CreateFacilityTaskInput, CreateStaffLeaseInput,
+    ReportExternalOutageInput,
 };
 
 fn ok_text(v: &impl serde::Serialize) -> Value {
@@ -64,6 +70,24 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "statera_staff_diagnostics",
+            "description": "Manage real-world granular staff roles (Sweeper/Cleaner, Facility/IT Technician, Lab Tech, Temp/Contractor auto-expiring leases), opt-in break-glass scoped diagnostic grants (zero video frames, zero secrets, zero PII), external outage tracking & facility turnaround tasks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "action": {
+                        "type": "string",
+                        "enum": ["overview", "create_lease", "revoke_lease", "grant_diag", "revoke_diag", "run_probe", "report_outage", "create_task"],
+                        "default": "overview"
+                    },
+                    "id": { "type": "integer" },
+                    "scope": { "type": "string" },
+                    "payload": { "type": "object" }
+                }
+            }
+        }),
     ]
 }
 
@@ -73,7 +97,7 @@ pub(crate) fn handle_phase18_tool_call(
     name: &str,
     args: &Value,
 ) -> Option<Value> {
-    if name != "statera_science_lab" && name != "statera_edge_tuning" {
+    if name != "statera_science_lab" && name != "statera_edge_tuning" && name != "statera_staff_diagnostics" {
         return None;
     }
     let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
@@ -115,6 +139,45 @@ pub(crate) fn handle_phase18_tool_call(
                 Err(e) => err_text(format!("invalid hook payload: {e}")),
             },
             other => err_text(format!("unknown statera_science_lab action: {other}")),
+        });
+    }
+
+    if name == "statera_staff_diagnostics" {
+        return Some(match action {
+            "overview" => db.staff_diagnostics_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
+            "create_lease" => match serde_json::from_value::<CreateStaffLeaseInput>(payload) {
+                Ok(inp) => db.create_staff_access_lease(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "lease_id": id }))),
+                Err(e) => err_text(format!("invalid lease payload: {e}")),
+            },
+            "revoke_lease" => {
+                let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
+                db.revoke_staff_access_lease(cid, id, &cap.agent_id).map_or_else(|e| err_text(e.to_string()), |em| ok_text(&json!({ "revoked_email": em })))
+            }
+            "grant_diag" => match serde_json::from_value::<CreateDiagnosticGrantInput>(payload) {
+                Ok(inp) => db.grant_diagnostic_access(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sha)| ok_text(&json!({ "grant_id": id, "grant_sha3_256": sha }))),
+                Err(e) => err_text(format!("invalid grant payload: {e}")),
+            },
+            "revoke_diag" => {
+                let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
+                db.revoke_diagnostic_grant(cid, id, &cap.agent_id).map_or_else(|e| err_text(e.to_string()), |()| ok_text(&json!({ "revoked_grant_id": id })))
+            }
+            "run_probe" => {
+                let sc_s = args.get("scope").and_then(Value::as_str).unwrap_or("diag_external_bridges");
+                let Some(sc) = DiagnosticScope::parse(sc_s) else {
+                    return Some(err_text(format!("unknown diagnostic scope: {sc_s}")));
+                };
+                db.run_scoped_diagnostic_probe(cid, &cap.agent_id, Role::Owner, sc)
+                    .map_or_else(|e| err_text(e.to_string()), |p| ok_text(&p))
+            }
+            "report_outage" => match serde_json::from_value::<ReportExternalOutageInput>(payload) {
+                Ok(inp) => db.report_external_outage(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "outage_id": id }))),
+                Err(e) => err_text(format!("invalid outage payload: {e}")),
+            },
+            "create_task" => match serde_json::from_value::<CreateFacilityTaskInput>(payload) {
+                Ok(inp) => db.create_facility_task(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "task_id": id }))),
+                Err(e) => err_text(format!("invalid task payload: {e}")),
+            },
+            other => err_text(format!("unknown statera_staff_diagnostics action: {other}")),
         });
     }
 

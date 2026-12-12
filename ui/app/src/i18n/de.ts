@@ -14,6 +14,7 @@ export const DE_MESSAGES: Record<MessageKey, string> = {
   'nav.contacts': 'Kontakte & Segmente',
   'nav.sign': 'E-Signatur Verträge',
   'nav.marketing': 'Marketing & Workflows',
+  'nav.ngo': 'NGO & Moats Hub',
   'nav.team': 'Team & Dienstplan',
   'nav.trust': 'Beweise, Recht & API',
   'topbar.search': 'Suchen',

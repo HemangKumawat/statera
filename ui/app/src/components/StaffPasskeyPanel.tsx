@@ -35,11 +35,15 @@ interface InviteResult {
 }
 
 const ROLE_OPTIONS = [
+  { value: 'cleaner', label: 'Sweeper / Cleaner (Housekeeping)', desc: 'Cleaning & room-turnaround checklists + hazard reporting ONLY. Zero POS prices, ledger, CRM, PII, CCTV, or ELN.' },
+  { value: 'technician', label: 'Facility / IT / HVAC Technician', desc: 'Maintenance tickets, equipment status & opt-in break-glass outage diagnostics ONLY. Zero accounting, payroll, or guest PII.' },
+  { value: 'lab_technician', label: 'Lab Technician / Safety Officer', desc: 'GefStoffV chemical register, Cryo freezers, equipment calibration & opt-in lab diagnostics. Zero books or payroll.' },
+  { value: 'temp_worker', label: 'Temporary / Seasonal / Zeitarbeit Worker', desc: 'Auto-expiring time-bounded access lease for facility/setup tasks (fail-closed auto-revoke on expiry). Zero books/PII.' },
   { value: 'order_taker', label: 'Order Taker (Mobile / Runner)', desc: 'Seat guests, enter per-person dishes & fire KDS. Cannot checkout, void, or see books/CRM.' },
   { value: 'waiter_pos', label: 'Waiter POS (Service & Cashier)', desc: 'Full tables, orders, split-bill Card/Cash checkout, vouchers, Storno voids & KDS. No books/CRM.' },
   { value: 'kitchen_kds', label: 'Kitchen / Bar KDS', desc: 'Kitchen Display tickets & Auto-86 sold-out dish lock only.' },
   { value: 'host_desk', label: 'Host Desk (Zenchef Reservations)', desc: 'Reservations, waitlist auto-fill, floor check-in & guestbook only.' },
-  { value: 'manager', label: 'Venue Manager', desc: 'Operations, CRM, Zenchef shifts, POS & floor staff invites.' },
+  { value: 'manager', label: 'Venue Manager', desc: 'Operations, CRM, Zenchef shifts, POS, break-glass diagnostics & floor/facility invites.' },
   { value: 'tax_advisor', label: 'Steuerberater (Read-Only GoBD)', desc: 'Read-only ledger, trial balance & DATEV exports.' },
   { value: 'owner', label: 'Owner (Full Access)', desc: 'Full executive control, legal entities, passkey policy & SEPA.' },
 ];

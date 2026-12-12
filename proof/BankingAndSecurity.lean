@@ -35,6 +35,10 @@ inductive Role where
   | orderTaker
   | kitchenKds
   | hostDesk
+  | cleaner
+  | technician
+  | labTechnician
+  | tempWorker
   | taxAdvisor
   | betriebspruefer
   | aiAgent
@@ -48,6 +52,10 @@ inductive Action where
   | viewKds
   | manageMenu86
   | bookTable
+  | facilityTask
+  | manageMaintenance
+  | operateLabSafety
+  | runDiagnostics
   | editCrm
   | exportPii
   | mutateLedger
@@ -95,6 +103,10 @@ def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : Polic
     (role == .orderTaker && (act != .takeOrder && act != .bookTable && act != .viewKds)) ||
     (role == .kitchenKds && (act != .viewKds && act != .manageMenu86)) ||
     (role == .hostDesk && (act != .bookTable)) ||
+    (role == .cleaner && (act != .facilityTask)) ||
+    (role == .technician && (act != .facilityTask && act != .manageMaintenance && act != .runDiagnostics)) ||
+    (role == .labTechnician && (act != .facilityTask && act != .manageMaintenance && act != .operateLabSafety && act != .runDiagnostics)) ||
+    (role == .tempWorker && (act != .facilityTask && act != .runDiagnostics)) ||
     (role == .taxAdvisor && act != .readLedger) ||
     (role == .betriebspruefer && act != .readLedger) ||
     (role == .aiAgent && (act == .editCrm || act == .rotateKeys || act == .changeLockDate || act == .approveSepaBatch))
@@ -119,6 +131,20 @@ def evalRolePolicy (role : Role) (act : Action) (passkeyVerified : Bool) : Polic
     | .kitchenKds, _ => false
     | .hostDesk, .bookTable => true
     | .hostDesk, _ => false
+    | .cleaner, .facilityTask => true
+    | .cleaner, _ => false
+    | .technician, .facilityTask => true
+    | .technician, .manageMaintenance => true
+    | .technician, .runDiagnostics => true
+    | .technician, _ => false
+    | .labTechnician, .facilityTask => true
+    | .labTechnician, .manageMaintenance => true
+    | .labTechnician, .operateLabSafety => true
+    | .labTechnician, .runDiagnostics => true
+    | .labTechnician, _ => false
+    | .tempWorker, .facilityTask => true
+    | .tempWorker, .runDiagnostics => true
+    | .tempWorker, _ => false
     | .taxAdvisor, .readLedger => true
     | .taxAdvisor, _ => false
     | .betriebspruefer, .readLedger => true
@@ -224,6 +250,18 @@ theorem passkey_replay_always_rejected (stored next : Nat) (hLe : next ≤ store
   simp [checkPasskeySignCount]
   omega
 
+theorem policy_cleaner_never_accesses_ledger_or_pii (pv : Bool) :
+    evalRolePolicy .cleaner .readLedger pv = .deny ∧
+    evalRolePolicy .cleaner .exportPii pv = .deny ∧
+    evalRolePolicy .cleaner .mutateLedger pv = .deny := by
+  cases pv <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem policy_technician_never_mutates_ledger_or_sepa (pv : Bool) :
+    evalRolePolicy .technician .mutateLedger pv = .deny ∧
+    evalRolePolicy .technician .approveSepaBatch pv = .deny ∧
+    evalRolePolicy .technician .exportPii pv = .deny := by
+  cases pv <;> exact ⟨rfl, rfl, rfl⟩
+
 #print axioms bank_import_idempotent
 #print axioms sepa_batch_requires_dual_control
 #print axioms sepa_batch_rejects_zero_or_locked
@@ -239,5 +277,7 @@ theorem passkey_replay_always_rejected (stored next : Nat) (hLe : next ≤ store
 #print axioms policy_passkey_required_for_admin_ops
 #print axioms passkey_sign_count_strictly_monotonic
 #print axioms passkey_replay_always_rejected
+#print axioms policy_cleaner_never_accesses_ledger_or_pii
+#print axioms policy_technician_never_mutates_ledger_or_sepa
 
 end Statera.BankingAndSecurity

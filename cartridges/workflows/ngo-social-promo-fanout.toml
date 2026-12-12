@@ -1,0 +1,30 @@
+# Statera Omarchy Custom Workflow Recipe (NGO OS)
+slug = "ngo-social-promo-fanout"
+name = "NGO Bilingual Event Promo -> Multi-Channel Owner Pings & Stale Banner Check"
+version = "1.0.0"
+author = "Statera NGO OS"
+category = "ngo"
+trigger = "ngo.social.drop_fanout"
+required_module = "ngo-social-syndicator"
+enabled = true
+description = "One-upload bilingual DE/EN event broadcast: pings manual and non-API channel owners with ready-to-post kits, enforces local group cooldowns, and checks for expired cover banners needing swap."
+
+[[conditions]]
+field = "bilingual_ready"
+op = "eq"
+value = "true"
+
+[[actions]]
+kind = "notify_staff"
+target = "social-channel-owners"
+template = "Bilingual event drop '{{event_title}}' ready ({{event_date}}): auto-API channels queued; manual/group owners ({{manual_owner_count}}) post ready-kit + link {{registration_url}}"
+
+[[actions]]
+kind = "create_task"
+target = "social-lead"
+template = "Audit social cover banner freshness after '{{event_title}}' and swap any expired FB/IG/LinkedIn banners ({{stale_banner_count}} currently flagged stale)"
+
+[[actions]]
+kind = "append_chatter"
+target = "social-syndicator"
+template = "Event promo fanout dispatched for '{{event_title}}' across {{channel_count}} channel(s)"

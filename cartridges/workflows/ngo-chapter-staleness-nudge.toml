@@ -1,0 +1,25 @@
+# Statera Omarchy Custom Workflow Recipe (NGO OS)
+slug = "ngo-chapter-staleness-nudge"
+name = "NGO Chapter Staleness -> Local Coordinator Check-In & Outreach Nudge"
+version = "1.0.0"
+author = "Statera NGO OS"
+category = "ngo"
+trigger = "ngo.chapter.stale_detected"
+required_module = "ngo-outreach-chapters"
+enabled = true
+description = "Nudges a city or campus chapter coordinator when a chapter goes quiet past its check-in cadence and queues an outreach refresh."
+
+[[conditions]]
+field = "stale_days"
+op = "gte"
+value = "14"
+
+[[actions]]
+kind = "notify_staff"
+target = "chapter-coordinator"
+template = "Chapter {{chapter_name}} ({{city}}) has had no logged activity for {{stale_days}} days — schedule a coordinator check-in"
+
+[[actions]]
+kind = "create_task"
+target = "outreach"
+template = "Follow up with {{lead_name}} for chapter {{chapter_name}} ({{city}}) and refresh local course and venue outreach"

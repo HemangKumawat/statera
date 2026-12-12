@@ -8,6 +8,7 @@ import {
   FileSignature,
   FileText,
   Headphones,
+  HeartHandshake,
   Inbox,
   LayoutDashboard,
   Megaphone,
@@ -34,6 +35,7 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   contacts: { title: 'Contacts & Smart Lists', subtitle: '360° directory · edit · merge · GHL/CSV import & loyalty' },
   sign: { title: 'E-Sign Contracts', subtitle: 'Handwritten canvas pad · countersign · ML-DSA-65 PDF certificate' },
   marketing: { title: 'Marketing, Flows & Forms', subtitle: 'Multi-step workflows · DSGVO campaigns · hosted forms · ROAS' },
+  ngo: { title: 'NGO & Cross-Industry Moats Hub', subtitle: 'SKR42 funds & § 10b · ZPP § 20 SGB V · Event Broadcast & Group Relay · Ads Pacing & Hash Gate · FTS5 Quotes · Watchdog' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster · open shift claims · clock · attendance payroll CSV' },
   trust: { title: 'Trust, Proofs & API', subtitle: 'Kernel-checked Lean 4 proofs · Passkey-Only WebAuthn · ML-DSA-65 + ML-KEM-1024' },
 };
@@ -69,6 +71,7 @@ export function buildNavGroups(
         label: 'Owner Essentials',
         items: keep([
           { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
+          { route: 'ngo', label: lbl('ngo', 'NGO & Moats Hub'), Icon: HeartHandshake },
           { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
           { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
           { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
@@ -85,6 +88,7 @@ export function buildNavGroups(
       label: 'Daily Operations',
       items: keep([
         { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
+        { route: 'ngo', label: lbl('ngo', 'NGO & Moats Hub'), Icon: HeartHandshake },
         { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
         { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
         { route: 'pipeline', label: lbl('pipeline', 'Pipeline Deals'), Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
@@ -130,6 +134,7 @@ export const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) =
 export const ContactsView = lazy(() => import('./views/ContactsView').then((m) => ({ default: m.ContactsView })));
 export const SignView = lazy(() => import('./views/SignView').then((m) => ({ default: m.SignView })));
 export const MarketingView = lazy(() => import('./views/MarketingView').then((m) => ({ default: m.MarketingView })));
+export const NgoView = lazy(() => import('./views/NgoView').then((m) => ({ default: m.NgoView })));
 export const TeamView = lazy(() => import('./views/TeamView').then((m) => ({ default: m.TeamView })));
 export const TrustView = lazy(() => import('./views/TrustView').then((m) => ({ default: m.TrustView })));
 export const PublicSignView = lazy(() => import('./views/PublicSignView').then((m) => ({ default: m.PublicSignView })));

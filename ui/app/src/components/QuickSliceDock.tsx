@@ -65,11 +65,12 @@ const ALL_CATEGORIES: DockCategory[] = [
     label: 'Labs, Edge & Modules',
     actions: [
       { label: 'Science Lab OS (ELN · FAIR)', route: 'trust', tab: 'science', hint: 'Auto-sort .czi/.lif, LIMS & hooks' },
+      { label: 'Temp Access & Outage Diagnostics', route: 'trust', tab: 'diagnostics', hint: 'Sweeper→Tech leases & break-glass' },
       { label: 'Local CCTV & Wi-Fi Tuning', route: 'trust', tab: 'edge', hint: 'Frigate alerts, RF/eduroam presets' },
       { label: 'Modules & 50 Signed Packs', route: 'trust', tab: 'modules', hint: 'Toggle Ring-1/Ring-2 packs' },
       { label: 'Omarchy Workflows (*.toml)', route: 'trust', tab: 'workflows', hint: 'Custom user recipes' },
       { label: 'AI, Services & Agent Notes', route: 'trust', tab: 'services', hint: 'BYO CLI & agent notes' },
-      { label: 'Security & 311 Lean Proofs', route: 'trust', tab: 'security', hint: 'ML-DSA-65 & Cedar RBAC' },
+      { label: 'Security & 345 Lean Proofs', route: 'trust', tab: 'security', hint: 'ML-DSA-65 & Cedar RBAC' },
     ],
   },
   {

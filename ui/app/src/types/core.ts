@@ -12,6 +12,7 @@ export type AppRoute =
   | 'contacts'
   | 'sign'
   | 'marketing'
+  | 'ngo'
   | 'team'
   | 'trust';
 
@@ -24,6 +25,10 @@ export type RoleKey =
   | 'order_taker'
   | 'kitchen_kds'
   | 'host_desk'
+  | 'cleaner'
+  | 'technician'
+  | 'lab_technician'
+  | 'temp_worker'
   | 'tax_advisor'
   | 'betriebspruefer'
   | 'ai_agent';

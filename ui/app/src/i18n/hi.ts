@@ -15,6 +15,7 @@ export const HI_MESSAGES: Record<MessageKey, string> = {
   'nav.contacts': 'संपर्क सूची',
   'nav.sign': 'ई-हस्ताक्षर अनुबंध',
   'nav.marketing': 'मार्केटिंग और वर्कफ़्लो',
+  'nav.ngo': 'एनजीओ ऑपरेटिंग सिस्टम',
   'nav.team': 'टीम और शिफ्ट',
   'nav.trust': 'सुरक्षा और प्रमाण',
   'topbar.search': 'खोजें',

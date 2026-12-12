@@ -12,6 +12,7 @@ export const EN_MESSAGES = {
   'nav.contacts': 'Contacts & Smart Lists',
   'nav.sign': 'E-Sign Contracts',
   'nav.marketing': 'Marketing, Flows & Forms',
+  'nav.ngo': 'NGO & Moats Hub',
   'nav.team': 'Team & Shifts',
   'nav.trust': 'Trust, Proofs & API',
   'topbar.search': 'Search',

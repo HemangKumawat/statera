@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::banking::Role;
+use statera_core::staff_diagnostics::LeaseDecision;
 use statera_pqc::{
     hash_password_argon2, random_token_hex, sha3_256_hex, verify_password_argon2,
 };
@@ -269,6 +270,12 @@ impl StateraDb {
         active_company_id: CompanyId,
         allowed_companies: &[CompanyId],
     ) -> Result<(String, AuthenticatedSession), StoreError> {
+        let lease_dec = self.check_staff_lease_active(user_email, role)?;
+        if lease_dec != LeaseDecision::Allow {
+            return Err(StoreError::Forbidden(format!(
+                "Staff access lease inactive for '{user_email}' ({lease_dec:?})"
+            )));
+        }
         let raw_token = random_token_hex(32)?;
         let hash = sha3_256_hex(raw_token.as_bytes());
         let now = Utc::now();
@@ -354,6 +361,9 @@ impl StateraDb {
         let Some(role) = Role::parse(&role_s) else {
             return Ok(None);
         };
+        if self.check_staff_lease_active(&email, role)? != LeaseDecision::Allow {
+            return Ok(None);
+        }
         let Ok(allowed_companies) = serde_json::from_str::<Vec<u64>>(&comps_j) else {
             return Ok(None);
         };
