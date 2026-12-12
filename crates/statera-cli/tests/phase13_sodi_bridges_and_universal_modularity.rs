@@ -220,4 +220,43 @@ async fn phase13_sodi_adoption_concerns_and_universal_modularity() {
         let parsed = parse_omarchy_workflow_toml(&raw).expect("parse recipe");
         assert!(!parsed.actions.is_empty(), "{recipe} must define real actions");
     }
+
+    // 5. 1-Click Steuerberater Sign-Off Pack (.zip) + SKR03/SKR04 switcher + TaxAdvisor access
+    let mut db_tax = StateraDb::open(&ws.db_path).expect("tax user");
+    db_tax.upsert_auth_user("stb@kanzlei.de", "Steuerberater", Role::TaxAdvisor, None, &[1]).expect("stb");
+    drop(db_tax);
+    let stb_ck = passkey_login_cookie(&app, &ws.db_path, "stb@kanzlei.de", Some(1)).await;
+    let stb_hdr = [("cookie", stb_ck.as_str())];
+    assert_eq!(
+        send_req(&app, Method::POST, "/api/v3/accounts/chart-preset", &owner_hdr, Some(json!({ "preset": "de_skr04" }))).await.0,
+        StatusCode::OK,
+        "Owner must switch entity chart to SKR04"
+    );
+    let (pack_st, pack_bytes, _) = common::send_raw_req_with_cookies(
+        &app, Method::GET, "/api/v3/tax/steuerberater-pack.zip", &stb_hdr, Vec::new(),
+    ).await;
+    assert_eq!(pack_st, StatusCode::OK, "TaxAdvisor must download signed Steuerberater Sign-Off Pack");
+    assert!(pack_bytes.starts_with(b"PK\x03\x04"), "Steuerberater pack must be valid ZIP archive");
+    let mut zip_r = zip::ZipArchive::new(std::io::Cursor::new(pack_bytes)).expect("open pack zip");
+    for expected in [
+        "01_STEUERBERATER_PRUEFPROTOKOLL.pdf",
+        "02_DATEV_EXTF_Buchungsstapel.csv",
+        "03_SuSa_Summen_und_Saldenliste.csv",
+        "04_ELSTER_UStVA.xml",
+        "05_GoBD_Z3_IDEA.zip",
+        "06_VERIFY_MANIFEST.json",
+    ] {
+        assert!(zip_r.by_name(expected).is_ok(), "Steuerberater pack missing {expected}");
+    }
+
+    // 6. Community Cartridge Registry API & SSRF-hardened PQC install-url gate
+    let (reg_st, reg_b, _) = send_req(&app, Method::GET, "/api/v3/modules/registry?q=ngo", &owner_hdr, None).await;
+    assert_eq!(reg_st, StatusCode::OK, "{reg_b}");
+    let reg_j: Value = serde_json::from_str(&reg_b).expect("reg json");
+    assert!(reg_j["entries"].as_array().expect("entries").iter().any(|e| e["slug"] == "ngo-verein-de"));
+    assert_eq!(
+        send_req(&app, Method::POST, "/api/v3/modules/cartridges/install-url", &owner_hdr, Some(json!({ "url": "http://127.0.0.1:8080/evil.toml" }))).await.0,
+        StatusCode::BAD_REQUEST,
+        "install-url must reject private/loopback SSRF URLs"
+    );
 }

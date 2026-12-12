@@ -64,6 +64,7 @@ export interface CompanyInfo {
   id: number;
   name: string;
   country: string;
+  preset?: string;
   iban: string;
   bic: string;
 }

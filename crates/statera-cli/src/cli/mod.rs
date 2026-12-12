@@ -396,8 +396,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             all_entities: _,
             expected,
         } => workflow_cli::run_diff_odoo_cli(&cli.db, &expected)?,
-        Commands::Cartridges { action } => workflow_cli::run_cartridges_cli(action)?,
-        Commands::Module { action } => workflow_cli::run_module_cli(&cli.db, action)?,
+        Commands::Cartridges { action } => workflow_cli::run_cartridges_cli(action).await?,
+        Commands::Module { action } => workflow_cli::run_module_cli(&cli.db, action).await?,
         Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action).await?,
         Commands::Doctor { company } => {
             let db = StateraDb::open(&cli.db)?;

@@ -1,0 +1,115 @@
+# Statera Community Cartridge Registry (Git-Auditable, Zero-Server, PQC TLS 1.3)
+#
+# Official raw URL:
+#   https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/registry.toml
+#
+# Install any cartridge from CLI or Web UI (Trust -> Modules & Cartridges):
+#   statera cartridges registry --query ngo
+#   statera module install-url https://github.com/HemangKumawat/statera/blob/main/cartridges/ngo-verein-de/manifest.toml
+#
+# Community submissions: open a PR adding one [[cartridge]] block pointing to your public
+# HTTPS GitHub repo's Ring-2 manifest.toml (strictly namespaced x_* custom models; zero Ring-0 mutation).
+
+[[cartridge]]
+slug = "hospitality-de"
+name = "German Multi-Venue Hospitality & Banquet"
+category = "Hospitality"
+profile = "hospitality-de"
+provides_model = "x_hospitality.venue_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/hospitality-de/manifest.toml"
+summary = "Multi-venue restaurant POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, Starlight banquet Gantt & GoBD books."
+
+[[cartridge]]
+slug = "ngo-verein-de"
+name = "German NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)"
+category = "NGO & Nonprofit"
+profile = "ngo-verein-de"
+provides_model = "x_ngo.donation"
+required_module = "core-ledger"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/ngo-verein-de/manifest.toml"
+summary = "DATEV SKR42 4-sphere nonprofit books, § 10b EStG donations, member SEPA pain.008 dues, course/retreat rooms & volunteer shifts."
+
+[[cartridge]]
+slug = "university-lab-de"
+name = "University Chair, Research Lab & Institute (Drittmittel)"
+category = "University & Research"
+profile = "university-lab-de"
+provides_model = "x_uni.grant"
+required_module = "core-ledger"
+chart = "UNI_DRITTMITTEL"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/university-lab-de/manifest.toml"
+summary = "DFG/BMBF/EU Drittmittel cost centers, conflict-free microscope/lab/lecture-room booking, chemical stock, theses & HiWi WissZeitVG radar."
+
+[[cartridge]]
+slug = "agency-crm"
+name = "Marketing Agency & GoHighLevel Replacement"
+category = "Agency & CRM"
+profile = "agency-crm"
+provides_model = "x_agency.client_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/agency-crm/manifest.toml"
+summary = "Calm Mail, multi-tenant sub-accounts, UWG Sec. 7 DOI, CAPI/True Cash ROAS, AI support widget & Omarchy TOML workflows."
+
+[[cartridge]]
+slug = "retail-pos"
+name = "Retail Shop & Offline Edge POS (KassenSichV)"
+category = "Retail"
+profile = "retail-pos"
+provides_model = "x_retail.pos_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/retail-pos/manifest.toml"
+summary = "Offline Edge POS with BSI TSE, barcode FIFO/AVCO stock, staff shifts & DATEV SKR03 accounting."
+
+[[cartridge]]
+slug = "services-trades"
+name = "Services, Trades & Field Operations"
+category = "Trades & Field"
+profile = "services-trades"
+provides_model = "x_trades.work_order"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/services-trades/manifest.toml"
+summary = "DIN 5008 quotes, E-Sign contracts, field worksheets, fleet & equipment repairs, recurring billing & GoBD vault."
+
+[[cartridge]]
+slug = "manufacturing-mrp"
+name = "Manufacturing, Multi-Level BoM & Work Orders"
+category = "Manufacturing"
+profile = "manufacturing-mrp"
+provides_model = "x_mrp.work_order"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/manufacturing-mrp/manifest.toml"
+summary = "Lean-proved FIFO/AVCO valuation == GL 3980, multi-level BoM, quality logs & German SKR04 accounting."
+
+[[cartridge]]
+slug = "property-estate"
+name = "Property, Leases & Holding GmbH (HGB § 290/311)"
+category = "Real Estate & Holding"
+profile = "property-estate"
+provides_model = "x_estate.lease_unit"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/property-estate/manifest.toml"
+summary = "Multi-entity HGB consolidation, Compliance Radar L1-L14, lease & bank-guarantee register, E-Sign & GoBD vault."

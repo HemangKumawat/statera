@@ -60,6 +60,9 @@ pub async fn api_v2_bootstrap(
         let company_country = comp
             .as_ref()
             .map_or_else(|| "DE".to_owned(), |c| c.country.clone());
+        let company_preset = comp
+            .as_ref()
+            .map_or_else(|| "de_skr03".to_owned(), |c| c.preset.clone());
 
         let verification = db.verify_all().ok();
         let venues = db.list_venue_spaces(cid).unwrap_or_default();
@@ -219,6 +222,7 @@ pub async fn api_v2_bootstrap(
                 "id": cid,
                 "name": company_name,
                 "country": company_country,
+                "preset": company_preset,
                 "iban": company_iban,
                 "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_else(|_| "BELADEBEXXX".to_owned()),
             }),

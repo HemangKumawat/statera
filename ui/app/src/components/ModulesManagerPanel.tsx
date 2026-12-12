@@ -1,7 +1,20 @@
-import { useState } from 'react';
-import { Boxes, CheckCircle2, Layers, Lock, Plus, Power, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Boxes, CheckCircle2, Globe, Layers, Lock, Plus, Power, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import type { BootstrapPayload, CompanyModuleState } from '../types';
 import { postJson } from '../api';
+
+interface RegistryEntry {
+  slug: string;
+  name: string;
+  category: string;
+  profile: string;
+  provides_model: string;
+  required_module: string;
+  chart: string;
+  verified_official: boolean;
+  manifest_url: string;
+  summary: string;
+}
 
 interface Props {
   data: BootstrapPayload;
@@ -16,6 +29,36 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
   const [customSlug, setCustomSlug] = useState('');
   const [customName, setCustomName] = useState('');
   const [customModel, setCustomModel] = useState('');
+  const [regQuery, setRegQuery] = useState('');
+  const [regEntries, setRegEntries] = useState<RegistryEntry[]>([]);
+  const [remoteUrl, setRemoteUrl] = useState('');
+
+  useEffect(() => {
+    void fetch(`/api/v3/modules/registry?q=${encodeURIComponent(regQuery)}`)
+      .then((r) => (r.ok ? r.json() : { entries: [] }))
+      .then((res: { entries?: RegistryEntry[] }) => setRegEntries(res.entries ?? []))
+      .catch(() => {});
+  }, [regQuery]);
+
+  const handleInstallUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = remoteUrl.trim();
+    if (!url) return;
+    setBusyId('url-install');
+    try {
+      const res = await postJson<{ cartridge?: { slug: string }; ml_dsa_65_verified?: boolean }>(
+        '/api/v3/modules/cartridges/install-url',
+        { url, apply_profile: false }
+      );
+      onNotify(`Installed "${res.cartridge?.slug ?? 'cartridge'}" over PQC TLS 1.3 (ML-DSA-65: ${res.ml_dsa_65_verified ? 'verified' : 'community'})`);
+      setRemoteUrl('');
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const toggleModule = async (mod: CompanyModuleState) => {
     if (mod.locked) return;
@@ -287,6 +330,60 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
             <Plus size={13} /> Install Custom Pack
           </button>
         </form>
+      </div>
+
+      {/* Section 4: Community Cartridge Registry & GitHub URL Installer (PQC TLS 1.3) */}
+      <div className="card card-pad">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Globe size={16} style={{ color: 'var(--brand)' }} />
+            <h3 className="card-title">Community Cartridge Registry &amp; GitHub URL Installer (PQC TLS 1.3)</h3>
+          </div>
+          <div style={{ position: 'relative', minWidth: 220 }}>
+            <Search size={13} style={{ position: 'absolute', left: 9, top: 9, color: 'var(--ink-muted)' }} />
+            <input
+              className="input"
+              style={{ paddingLeft: 28, minHeight: 30, fontSize: 12 }}
+              placeholder="Search registry (ngo, uni, skr42…)"
+              value={regQuery}
+              onChange={(e) => setRegQuery(e.target.value)}
+            />
+          </div>
+        </div>
+        <form onSubmit={(e) => void handleInstallUrl(e)} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <input
+            className="input mono"
+            style={{ flex: 1, fontSize: 12 }}
+            placeholder="https://github.com/<org>/<repo>/blob/main/cartridges/<slug>/manifest.toml"
+            value={remoteUrl}
+            onChange={(e) => setRemoteUrl(e.target.value)}
+          />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busyId !== null || !remoteUrl.trim()}>
+            <Globe size={13} /> Install from GitHub URL
+          </button>
+        </form>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 8 }}>
+          {regEntries.map((r) => (
+            <div key={r.slug} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 6 }}>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <strong style={{ fontSize: 12.5 }}>{r.name}</strong>
+                  {r.verified_official && <span className="badge badge-ok" style={{ fontSize: 10 }}><ShieldCheck size={10} /> Signed</span>}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 3 }}>{r.summary}</div>
+                <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 4 }}>{r.category} · {r.chart} · {r.provides_model}</div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button type="button" className="btn btn-sm" disabled={busyId !== null} onClick={() => void applyProfile(r.profile, r.name)}>
+                  Activate
+                </button>
+                <button type="button" className="btn btn-sm btn-primary" disabled={busyId !== null} onClick={() => void installCartridge(r.slug, r.name, r.provides_model)}>
+                  <Plus size={11} /> Install
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

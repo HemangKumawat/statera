@@ -373,14 +373,10 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/modules/profile/{slug}",
             post(modules_api::api_v3_apply_profile),
         )
-        .route(
-            "/api/v3/modules/cartridges/install",
-            post(modules_api::api_v3_install_cartridge),
-        )
-        .route(
-            "/api/v3/modules/cartridges/{slug}/remove",
-            post(modules_api::api_v3_remove_cartridge),
-        )
+        .route("/api/v3/modules/cartridges/install", post(modules_api::api_v3_install_cartridge))
+        .route("/api/v3/modules/cartridges/install-url", post(modules_api::api_v3_install_cartridge_url))
+        .route("/api/v3/modules/registry", get(modules_api::api_v3_cartridge_registry))
+        .route("/api/v3/modules/cartridges/{slug}/remove", post(modules_api::api_v3_remove_cartridge))
         .route("/api/v3/banks/drivers", get(bank_drivers_api::api_v3_list_bank_drivers))
         .route("/api/v3/banks/detect-iban", get(bank_drivers_api::api_v3_detect_iban))
         .route(

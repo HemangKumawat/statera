@@ -273,6 +273,8 @@ pub enum ModuleAction {
     Profile { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
     /// Install a Ring-2 cartridge (built-in slug or custom extension)
     Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
+    /// Fetch, Ring-2 validate, verify `ML-DSA-65` signature & install a cartridge `manifest.toml` from a GitHub URL over PQC TLS 1.3
+    InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
     /// Cleanly remove an installed Ring-2 cartridge (preserves `GoBD` history)
     Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }
@@ -296,6 +298,13 @@ pub enum CartridgesAction {
         dir: PathBuf,
         #[arg(long, default_value = "custom")]
         kind: String,
+    },
+    /// Browse or search the Community Cartridge Registry (bundled offline or live GitHub URL over PQC TLS 1.3)
+    Registry {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long)]
+        url: Option<String>,
     },
 }
 

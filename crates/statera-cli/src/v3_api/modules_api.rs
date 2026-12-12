@@ -6,16 +6,19 @@
 //! - `GET /api/v3/ops/live-pulse` (Live Labor Cost %, Missing-Receipt `GoBD` Watchdog, Storno/86/Hold)
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
+use statera_core::cartridge_registry::{
+    BUNDLED_REGISTRY_TOML, DEFAULT_REGISTRY_URL, parse_registry_toml, search_registry,
+};
 use statera_core::modules::VERTICAL_PROFILES;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
 pub async fn api_v3_list_modules(
     State(st): State<AppState>,
@@ -151,6 +154,75 @@ pub async fn api_v3_remove_cartridge(
         Ok(overview) => {
             st.emit_for(cid, "security", &format!("Removed Ring-2 cartridge '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RegistryQuery {
+    #[serde(default)]
+    pub q: String,
+}
+
+/// Browse/search the Community Cartridge Registry (`GET /api/v3/modules/registry?q=...`).
+pub async fn api_v3_cartridge_registry(
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<RegistryQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+    let entries = search_registry(&all, &q.q);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "registry_url": DEFAULT_REGISTRY_URL,
+            "count": entries.len(),
+            "entries": entries,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallCartridgeUrlBody {
+    pub url: String,
+    #[serde(default)]
+    pub apply_profile: bool,
+}
+
+/// Download, Ring-2 validate, verify `ML-DSA-65` signature, and install a community cartridge
+/// `manifest.toml` over PQC TLS 1.3 (`POST /api/v3/modules/cartridges/install-url`).
+pub async fn api_v3_install_cartridge_url(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<InstallCartridgeUrlBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let (resolved, raw, parsed, sig_ok) = match crate::cli::workflow_cli::fetch_cartridge_manifest_from_url(&b.url).await {
+        Ok(tuple) => tuple,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let cart = db.install_cartridge(cid, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
+        if b.apply_profile && let Some(ref prof) = parsed.profile {
+            let _ = db.apply_vertical_profile(cid, prof);
+        }
+        let overview = db.list_company_modules(cid)?;
+        Ok((cart, overview))
+    }) {
+        Ok((cartridge, overview)) => {
+            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}' from URL (sig={sig_ok})", cartridge.slug));
+            (StatusCode::OK, Json(json!({
+                "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok,
+                "cartridge": cartridge, "overview": overview,
+            }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

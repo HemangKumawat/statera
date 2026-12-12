@@ -29,19 +29,20 @@ pub fn signed_export_response(
     st: &AppState,
     content_type: &'static str,
     disposition: &str,
-    body: String,
+    body: impl Into<Vec<u8>>,
 ) -> Response {
-    let sha3 = sha3_256_hex(body.as_bytes());
+    let bytes: Vec<u8> = body.into();
+    let sha3 = sha3_256_hex(&bytes);
     let (sig, key_fp) = st
         .pool
         .write(|db| {
             let kp = db.active_audit_keypair().ok();
-            let s = kp.as_ref().and_then(|k| sign_detached_in(SigDomain::Export, k, body.as_bytes()).ok());
+            let s = kp.as_ref().and_then(|k| sign_detached_in(SigDomain::Export, k, &bytes).ok());
             let fp = kp.as_ref().map(|k| sha3_256_hex(k.public_key_hex.as_bytes()));
             Ok((s, fp))
         })
         .unwrap_or((None, None));
-    let mut resp = Response::new(axum::body::Body::from(body));
+    let mut resp = Response::new(axum::body::Body::from(bytes));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -149,6 +150,7 @@ pub fn tax_routes() -> Router<AppState> {
         .route("/api/v3/tax/verfahrensdokumentation.html", get(api_v3_tax_verfahrensdoku_html))
         .route("/api/v3/tax/verfahrensdokumentation.md", get(api_v3_tax_verfahrensdoku_md))
         .route("/api/v3/tax/export/gdpdu-index.xml", get(api_v3_tax_export_gdpdu_index_xml))
+        .route("/api/v3/tax/steuerberater-pack.zip", get(tax_api::api_v3_tax_steuerberater_pack_zip))
 }
 pub async fn api_v3_tax_export_gdpdu_index_xml(
     State(st): State<AppState>,

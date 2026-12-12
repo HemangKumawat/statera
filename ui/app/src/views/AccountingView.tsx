@@ -168,7 +168,33 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {Boolean(data.capabilities?.mutate_ledger) && (
+            <select
+              className="select"
+              style={{ width: 148, minHeight: 30, fontSize: 12 }}
+              aria-label="Chart of Accounts Preset"
+              value={data.company.preset ?? 'de_skr03'}
+              onChange={async (e) => {
+                const preset = e.target.value;
+                try {
+                  await postJson('/api/v3/accounts/chart-preset', { preset });
+                  onNotify(`Chart of Accounts updated to ${preset.replace('de_', '').toUpperCase()}`);
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+            >
+              <option value="de_skr03">Chart: SKR03</option>
+              <option value="de_skr04">Chart: SKR04</option>
+              <option value="de_skr42">Chart: SKR42 (NGO)</option>
+              <option value="de_uni_drittmittel">Chart: Drittmittel (Uni)</option>
+            </select>
+          )}
+          <a className="btn btn-sm" href="/api/v3/tax/steuerberater-pack.zip">
+            <Download size={13} /> Steuerberater Pack
+          </a>
           <a className="btn btn-sm" href="/api/v1/export/datev.csv">
             <Download size={13} /> DATEV EXTF
           </a>

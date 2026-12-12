@@ -7,6 +7,10 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use serde_json::json;
+use statera_core::cartridge_registry::{
+    BUNDLED_REGISTRY_TOML, ParsedCartridgeManifest, parse_and_validate_cartridge_manifest,
+    parse_registry_toml, search_registry,
+};
 use statera_core::delivery::validate_custom_delivery_endpoint;
 use statera_core::omarchy_workflows::{
     OmarchyWorkflowSpec, WorkflowActionSpec, WorkflowCondition, parse_omarchy_workflow_toml,
@@ -115,6 +119,50 @@ pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, S
     let text = String::from_utf8(bytes.to_vec()).map_err(|e| format!("invalid UTF-8: {e}"))?;
     let _ = parse_omarchy_workflow_toml(&text)?;
     Ok((resolved, text))
+}
+
+/// Fetch a UTF-8 TOML file (`<= 64 KiB`) from a validated public HTTPS URL over PQC TLS 1.3 (`X25519MLKEM768`).
+pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String), String> {
+    let resolved = normalize_workflow_source_url(raw_url)?;
+    let (client, pinned_url) = crate::egress::pqc_client_for_url(
+        &resolved,
+        crate::egress::EgressPolicy::PublicHttps,
+        Duration::from_secs(8),
+    )
+    .await?;
+    let resp = client
+        .get(pinned_url)
+        .header("User-Agent", "Statera-Cartridge-Registry/0.4")
+        .send()
+        .await
+        .map_err(|e| format!("download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Remote host returned HTTP {} for {resolved}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("read failed: {e}"))?;
+    if bytes.len() > MAX_REMOTE_WORKFLOW_BYTES {
+        return Err(format!("Remote manifest exceeds {MAX_REMOTE_WORKFLOW_BYTES} bytes"));
+    }
+    let text = String::from_utf8(bytes.to_vec()).map_err(|e| format!("invalid UTF-8: {e}"))?;
+    Ok((resolved, text))
+}
+
+/// Download & Ring-2 validate a remote cartridge `manifest.toml` over PQC TLS 1.3 and check optional
+/// sibling `signature.hex` against Statera's compile-time pinned `ML-DSA-65` release key.
+pub async fn fetch_cartridge_manifest_from_url(
+    raw_url: &str,
+) -> Result<(String, String, ParsedCartridgeManifest, bool), String> {
+    let (resolved, text) = fetch_public_toml_from_url(raw_url).await?;
+    let parsed = parse_and_validate_cartridge_manifest(&text)?;
+    let sig_verified = if let Some(sig_url) = resolved.strip_suffix("manifest.toml").map(|p| format!("{p}signature.hex")) {
+        match fetch_public_toml_from_url(&sig_url).await {
+            Ok((_, sig_hex)) => statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false),
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+    Ok((resolved, text, parsed, sig_verified))
 }
 
 pub async fn run_workflow_cli(
@@ -255,7 +303,7 @@ pub fn run_diff_odoo_cli(db_path: &Path, expected: &Path) -> Result<(), Box<dyn 
     Ok(())
 }
 
-pub fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         CartridgesAction::Verify { dir } => {
             let rep = statera_store::cutover::verify_signed_cartridges_dir(&dir)?;
@@ -291,19 +339,41 @@ pub fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn std::e
             fs::write(&mpath, manifest)?;
             println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "slug": clean, "kind": kind, "manifest": mpath }))?);
         }
+        CartridgesAction::Registry { query, url } => {
+            let (src, raw) = match url {
+                Some(u) => fetch_public_toml_from_url(&u).await?,
+                None => ("bundled:cartridges/registry.toml".to_owned(), BUNDLED_REGISTRY_TOML.to_owned()),
+            };
+            let entries = search_registry(&parse_registry_toml(&raw), &query);
+            println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "source": src, "count": entries.len(), "cartridges": entries }))?);
+        }
     }
     Ok(())
 }
 
-pub fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), Box<dyn std::error::Error>> {
-    let mut db = StateraDb::open(db_path)?;
+pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), Box<dyn std::error::Error>> {
     let out = match action {
-        ModuleAction::List { company } => serde_json::to_value(db.list_company_modules(company)?)?,
-        ModuleAction::Enable { id, company } => serde_json::to_value(db.set_company_module(company, &id, true, false)?)?,
-        ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
-        ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
-        ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
-        ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
+        ModuleAction::InstallUrl { url, company, apply_profile } => {
+            let (resolved, raw, parsed, sig_ok) = fetch_cartridge_manifest_from_url(&url).await?;
+            let mut db = StateraDb::open(db_path)?;
+            let row = db.install_cartridge(company, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
+            if apply_profile && let Some(ref prof) = parsed.profile {
+                let _ = db.apply_vertical_profile(company, prof);
+            }
+            json!({ "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok, "cartridge": row })
+        }
+        other => {
+            let mut db = StateraDb::open(db_path)?;
+            match other {
+                ModuleAction::List { company } => serde_json::to_value(db.list_company_modules(company)?)?,
+                ModuleAction::Enable { id, company } => serde_json::to_value(db.set_company_module(company, &id, true, false)?)?,
+                ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
+                ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
+                ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
+                ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
+                ModuleAction::InstallUrl { .. } => unreachable!(),
+            }
+        }
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())

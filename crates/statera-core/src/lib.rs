@@ -8,6 +8,7 @@ pub mod attribution;
 pub mod bank_drivers;
 pub mod banking;
 pub mod calm_mail;
+pub mod cartridge_registry;
 pub mod commerce;
 pub mod connectors;
 pub mod delivery;
