@@ -370,6 +370,14 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
                 ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
                 ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
                 ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
+                ModuleAction::Upload { path, company, apply_profile } => {
+                    let raw = fs::read_to_string(&path)?;
+                    let parsed = parse_and_validate_cartridge_manifest(&raw)?;
+                    let sig_ok = path.parent().map(|d| d.join("signature.hex")).filter(|p| p.is_file()).and_then(|p| fs::read_to_string(p).ok()).is_some_and(|s| statera_pqc::verify_pinned_release(raw.as_bytes(), s.trim()).unwrap_or(false));
+                    let row = db.install_cartridge(company, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
+                    if apply_profile && let Some(ref prof) = parsed.profile { let _ = db.apply_vertical_profile(company, prof); }
+                    json!({ "ok": true, "path": path, "ml_dsa_65_verified": sig_ok, "fields": parsed.fields, "cartridge": row })
+                }
                 ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
                 ModuleAction::InstallUrl { .. } => unreachable!(),
             }

@@ -14,6 +14,7 @@ pub const BUNDLED_REGISTRY_TOML: &str = include_str!("../../../cartridges/regist
 pub struct RegistryEntry {
     pub slug: String,
     pub name: String,
+    pub source_suite: String,
     pub category: String,
     pub profile: String,
     pub provides_model: String,
@@ -23,6 +24,7 @@ pub struct RegistryEntry {
     pub verified_official: bool,
     pub manifest_url: String,
     pub summary: String,
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,10 +33,44 @@ pub struct ParsedCartridgeManifest {
     pub name: String,
     pub version: String,
     pub ring: u8,
+    pub source_suite: String,
+    pub summary: String,
     pub profile: Option<String>,
     pub provides_model: String,
     pub chart_of_accounts: Vec<String>,
     pub custom_objects: Vec<String>,
+    pub fields: Vec<String>,
+}
+
+pub fn default_cartridge_fields() -> Vec<String> {
+    vec!["title".to_owned(), "status".to_owned(), "notes".to_owned()]
+}
+
+fn validate_fields(fields: &[String]) -> Result<Vec<String>, String> {
+    if fields.is_empty() {
+        return Ok(default_cartridge_fields());
+    }
+    if fields.len() > 24 {
+        return Err("Cartridge manifest 'fields' cannot exceed 24 columns".to_owned());
+    }
+    let mut out = Vec::with_capacity(fields.len());
+    for raw in fields {
+        let clean = raw.trim().to_ascii_lowercase();
+        if clean.is_empty()
+            || clean.len() > 48
+            || !clean
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(format!(
+                "Cartridge field '{raw}' must be 1..=48 ASCII [a-z0-9_] chars"
+            ));
+        }
+        if !out.contains(&clean) {
+            out.push(clean);
+        }
+    }
+    Ok(out)
 }
 
 fn unquote(raw: &str) -> String {
@@ -69,6 +105,7 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
             cur = Some(RegistryEntry {
                 slug: String::new(),
                 name: String::new(),
+                source_suite: "Statera Vertical".to_owned(),
                 category: "Community".to_owned(),
                 profile: String::new(),
                 provides_model: String::new(),
@@ -78,6 +115,7 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
                 verified_official: false,
                 manifest_url: String::new(),
                 summary: String::new(),
+                fields: Vec::new(),
             });
             continue;
         }
@@ -87,6 +125,7 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
             match k.trim() {
                 "slug" | "id" => item.slug = unquote(v),
                 "name" => item.name = unquote(v),
+                "source_suite" => item.source_suite = unquote(v),
                 "category" => item.category = unquote(v),
                 "profile" => item.profile = unquote(v),
                 "provides_model" => item.provides_model = unquote(v),
@@ -96,6 +135,7 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
                 "verified_official" => item.verified_official = v.trim() == "true",
                 "manifest_url" => item.manifest_url = unquote(v),
                 "summary" => item.summary = unquote(v),
+                "fields" => item.fields = parse_string_list(v),
                 _ => {}
             }
         }
@@ -105,10 +145,22 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
     {
         out.push(item);
     }
+    for item in &mut out {
+        if item.fields.is_empty() {
+            item.fields = default_cartridge_fields();
+        }
+    }
     out
 }
 
-/// Filter registry entries by case-insensitive keyword across slug, name, category, chart & summary.
+/// Lookup an entry by slug (case-insensitive).
+#[must_use]
+pub fn find_registry_entry(entries: &[RegistryEntry], slug: &str) -> Option<RegistryEntry> {
+    let want = slug.trim().to_ascii_lowercase();
+    entries.iter().find(|e| e.slug == want).cloned()
+}
+
+/// Filter registry entries by case-insensitive keyword across slug, name, suite, category, model, chart & summary.
 #[must_use]
 pub fn search_registry(entries: &[RegistryEntry], query: &str) -> Vec<RegistryEntry> {
     let q = query.trim().to_ascii_lowercase();
@@ -120,7 +172,9 @@ pub fn search_registry(entries: &[RegistryEntry], query: &str) -> Vec<RegistryEn
         .filter(|e| {
             e.slug.to_ascii_lowercase().contains(&q)
                 || e.name.to_ascii_lowercase().contains(&q)
+                || e.source_suite.to_ascii_lowercase().contains(&q)
                 || e.category.to_ascii_lowercase().contains(&q)
+                || e.provides_model.to_ascii_lowercase().contains(&q)
                 || e.chart.to_ascii_lowercase().contains(&q)
                 || e.summary.to_ascii_lowercase().contains(&q)
         })
@@ -128,17 +182,52 @@ pub fn search_registry(entries: &[RegistryEntry], query: &str) -> Vec<RegistryEn
         .collect()
 }
 
+/// Render a clean, self-contained, re-uploadable Ring-2 `manifest.toml` for a registry entry or custom pack.
+#[must_use]
+pub fn render_cartridge_manifest_toml(
+    slug: &str,
+    name: &str,
+    source_suite: &str,
+    summary: &str,
+    provides_model: &str,
+    fields: &[String],
+) -> String {
+    let safe_fields: Vec<String> = if fields.is_empty() {
+        default_cartridge_fields()
+    } else {
+        fields.to_vec()
+    };
+    let fields_toml = safe_fields
+        .iter()
+        .map(|f| format!("\"{}\"", f.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "id = \"{}\"\nname = \"{}\"\nversion = \"0.4.0\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nsource_suite = \"{}\"\nsummary = \"{}\"\nprovides_model = \"{}\"\ncustom_objects = [\"{}\"]\nfields = [{}]\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n",
+        slug.replace('"', ""),
+        name.replace('"', ""),
+        source_suite.replace('"', ""),
+        summary.replace('"', "'"),
+        provides_model.replace('"', ""),
+        provides_model.replace('"', ""),
+        fields_toml,
+    )
+}
+
 /// Parse and enforce strict Ring-2 confinement on a declarative cartridge `manifest.toml`.
-/// Rejects `ring != 2`, invalid slugs, or any non-namespaced model (`!starts_with("x_")`).
+/// Rejects `ring != 2`, invalid slugs, invalid fields, or any non-namespaced model (`!starts_with("x_")`).
 pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridgeManifest, String> {
     let mut slug = String::new();
     let mut name = String::new();
     let mut version = "0.4.0".to_owned();
     let mut ring: u8 = 2;
+    let mut source_suite = "Community".to_owned();
+    let mut summary = String::new();
     let mut profile: Option<String> = None;
     let mut provides_model = String::new();
     let mut chart_of_accounts = Vec::new();
     let mut custom_objects = Vec::new();
+    let mut raw_fields = Vec::new();
 
     for line in raw.lines() {
         let t = line.trim();
@@ -150,6 +239,8 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
                 "id" | "slug" => slug = unquote(v).to_ascii_lowercase(),
                 "name" => name = unquote(v),
                 "version" => version = unquote(v),
+                "source_suite" => source_suite = unquote(v),
+                "summary" => summary = unquote(v),
                 "ring" => {
                     ring = v
                         .trim()
@@ -165,6 +256,7 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
                 "provides_model" => provides_model = unquote(v),
                 "chart_of_accounts" => chart_of_accounts = parse_string_list(v),
                 "custom_objects" => custom_objects = parse_string_list(v),
+                "fields" => raw_fields = parse_string_list(v),
                 _ => {}
             }
         }
@@ -193,15 +285,19 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
     if !provides_model.starts_with("x_") {
         return Err(format!("Ring-2 provides_model '{provides_model}' must start with 'x_'"));
     }
+    let fields = validate_fields(&raw_fields)?;
     Ok(ParsedCartridgeManifest {
         slug,
         name,
         version,
         ring,
+        source_suite,
+        summary,
         profile,
         provides_model,
         chart_of_accounts,
         custom_objects,
+        fields,
     })
 }
 
@@ -210,12 +306,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_registry_contains_hospitality_ngo_and_university() {
+    fn bundled_registry_contains_verticals_and_extra_feature_packs() {
         let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
-        assert!(all.len() >= 8);
+        assert!(all.len() >= 28, "expected 8 verticals + 20 extra packs, got {}", all.len());
         assert!(search_registry(&all, "ngo").iter().any(|e| e.slug == "ngo-verein-de"));
         assert!(search_registry(&all, "university").iter().any(|e| e.slug == "university-lab-de"));
-        assert!(search_registry(&all, "skr42").iter().any(|e| e.chart == "SKR42"));
+        assert!(search_registry(&all, "odoo").iter().any(|e| e.slug == "extra-odoo-plm"));
+        assert!(search_registry(&all, "starlight").iter().any(|e| e.slug == "extra-starlight-hotel-pms"));
+        assert!(search_registry(&all, "gohighlevel").iter().any(|e| e.slug == "extra-ghl-courses-portal"));
+        assert!(search_registry(&all, "zenchef").iter().any(|e| e.slug == "extra-zenchef-vouchers-loyalty"));
+        let pms = find_registry_entry(&all, "extra-starlight-hotel-pms").expect("pms");
+        assert!(pms.fields.iter().any(|f| f == "room_no"));
+        let toml = render_cartridge_manifest_toml(&pms.slug, &pms.name, &pms.source_suite, &pms.summary, &pms.provides_model, &pms.fields);
+        let parsed = parse_and_validate_cartridge_manifest(&toml).expect("round-trip manifest");
+        assert_eq!(parsed.slug, "extra-starlight-hotel-pms");
+        assert_eq!(parsed.fields, pms.fields);
     }
 
     #[test]

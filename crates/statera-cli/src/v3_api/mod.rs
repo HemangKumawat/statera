@@ -10,6 +10,7 @@ pub mod bank_drivers_api;
 pub mod banquet_docs;
 pub mod calm_mail_api;
 pub mod campaigns_inv;
+pub mod cartridge_pack_api;
 pub mod connectors_api;
 pub mod crm;
 pub mod delivery_api;
@@ -486,4 +487,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         )
         .merge(tax_audit_api::tax_routes())
         .merge(calm_mail_api::calm_mail_routes())
+        .merge(cartridge_pack_api::cartridge_pack_routes())
 }

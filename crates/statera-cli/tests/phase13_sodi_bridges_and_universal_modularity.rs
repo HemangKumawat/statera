@@ -249,14 +249,46 @@ async fn phase13_sodi_adoption_concerns_and_universal_modularity() {
         assert!(zip_r.by_name(expected).is_ok(), "Steuerberater pack missing {expected}");
     }
 
-    // 6. Community Cartridge Registry API & SSRF-hardened PQC install-url gate
-    let (reg_st, reg_b, _) = send_req(&app, Method::GET, "/api/v3/modules/registry?q=ngo", &owner_hdr, None).await;
+    // 6. Community Cartridge Registry API, Uploadable Extra Feature Packs & Live Cartridge Workspace
+    let (reg_all_st, reg_all_b, _) = send_req(&app, Method::GET, "/api/v3/modules/registry", &owner_hdr, None).await;
+    assert_eq!(reg_all_st, StatusCode::OK, "{reg_all_b}");
+    let reg_all_j: Value = serde_json::from_str(&reg_all_b).expect("reg all");
+    assert!(reg_all_j["count"].as_u64().unwrap_or(0) >= 28, "must list 8 verticals + 20 extra packs");
+    let (reg_st, reg_b, _) = send_req(&app, Method::GET, "/api/v3/modules/registry?q=starlight", &owner_hdr, None).await;
     assert_eq!(reg_st, StatusCode::OK, "{reg_b}");
     let reg_j: Value = serde_json::from_str(&reg_b).expect("reg json");
-    assert!(reg_j["entries"].as_array().expect("entries").iter().any(|e| e["slug"] == "ngo-verein-de"));
+    assert!(reg_j["entries"].as_array().expect("entries").iter().any(|e| e["slug"] == "extra-starlight-hotel-pms"));
     assert_eq!(
         send_req(&app, Method::POST, "/api/v3/modules/cartridges/install-url", &owner_hdr, Some(json!({ "url": "http://127.0.0.1:8080/evil.toml" }))).await.0,
         StatusCode::BAD_REQUEST,
         "install-url must reject private/loopback SSRF URLs"
+    );
+
+    // 7. Download portable .toml, upload custom Ring-2 .toml pack, reject ring=0 tamper, and CRUD live records!
+    let (dl_st, dl_toml, _) = send_req(&app, Method::GET, "/api/v3/modules/cartridges/extra-odoo-plm/manifest.toml", &owner_hdr, None).await;
+    assert_eq!(dl_st, StatusCode::OK);
+    assert!(dl_toml.contains("id = \"extra-odoo-plm\"") && dl_toml.contains("eco_ref"));
+    assert_eq!(
+        send_req(&app, Method::POST, "/api/v3/modules/cartridges/upload", &owner_hdr, Some(json!({ "manifest_toml": "id = \"evil\"\nring = 0\n" }))).await.0,
+        StatusCode::BAD_REQUEST,
+        "upload must reject ring != 2 manifests"
+    );
+    let custom_toml = "id = \"extra-starlight-hotel-pms\"\nname = \"StarLight Hotel PMS\"\nring = 2\nprovides_model = \"x_hotel.room_folio\"\nfields = [\"room_no\", \"guest_name\", \"housekeeping_state\", \"folio_total_eur\", \"status\"]\n";
+    let (up_st, up_b, _) = send_req(&app, Method::POST, "/api/v3/modules/cartridges/upload", &owner_hdr, Some(json!({ "manifest_toml": custom_toml }))).await;
+    assert_eq!(up_st, StatusCode::OK, "{up_b}");
+    let (rec_post_st, rec_post_b, _) = send_req(
+        &app, Method::POST, "/api/v3/modules/cartridges/extra-starlight-hotel-pms/records", &owner_hdr,
+        Some(json!({ "room_no": "204", "guest_name": "Familie Weber", "housekeeping_state": "Clean", "folio_total_eur": "289.00", "status": "checked_in" })),
+    ).await;
+    assert_eq!(rec_post_st, StatusCode::CREATED, "{rec_post_b}");
+    let rec_id = serde_json::from_str::<Value>(&rec_post_b).expect("rec json")["id"].as_u64().expect("id");
+    let (rec_get_st, rec_get_b, _) = send_req(&app, Method::GET, "/api/v3/modules/cartridges/extra-starlight-hotel-pms/records", &owner_hdr, None).await;
+    assert_eq!(rec_get_st, StatusCode::OK, "{rec_get_b}");
+    let rec_get_j: Value = serde_json::from_str(&rec_get_b).expect("list json");
+    assert_eq!(rec_get_j["records"].as_array().expect("records").len(), 1);
+    assert_eq!(rec_get_j["records"][0]["guest_name"].as_str(), Some("Familie Weber"));
+    assert_eq!(
+        send_req(&app, Method::DELETE, &format!("/api/v3/modules/cartridges/extra-starlight-hotel-pms/records/{rec_id}"), &owner_hdr, None).await.0,
+        StatusCode::OK
     );
 }

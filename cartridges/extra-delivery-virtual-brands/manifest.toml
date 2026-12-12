@@ -1,0 +1,13 @@
+id = "extra-delivery-virtual-brands"
+name = "Delivery Dark-Kitchen Multi-Brand Virtual Menus"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Zenchef & Delivery"
+profile = "ghost-kitchen-de"
+summary = "Optional Ring-2 virtual delivery storefronts sharing one physical kitchen, margin/commission rules & hours."
+provides_model = "x_delivery.brand"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_delivery.brand"]
+fields = ["brand_name", "kitchen_venue", "platforms", "commission_pct", "markup_pct", "active_hours", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -1,0 +1,13 @@
+id = "extra-ghl-courses-portal"
+name = "GoHighLevel Courses, Memberships & Certificates"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "GoHighLevel"
+profile = "agency-crm"
+summary = "Optional Ring-2 course cohorts, member access & completion certificates (pairs natively with Writebook)."
+provides_model = "x_lms.course"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_lms.course"]
+fields = ["course_title", "cohort", "instructor", "enrolled_count", "certificate_rule", "writebook_url", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

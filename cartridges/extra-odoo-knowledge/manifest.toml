@@ -1,0 +1,13 @@
+id = "extra-odoo-knowledge"
+name = "Odoo Internal Knowledge Base & SOP Wiki"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "community-custom"
+summary = "Optional Ring-2 internal handbooks, kitchen/shift SOPs & onboarding playbooks (or link Ring-3 Writebook)."
+provides_model = "x_wiki.article"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_wiki.article"]
+fields = ["title", "space", "owner", "last_reviewed", "tags", "body_markdown", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

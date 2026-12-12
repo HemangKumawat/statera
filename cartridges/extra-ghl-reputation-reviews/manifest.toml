@@ -1,0 +1,13 @@
+id = "extra-ghl-reputation-reviews"
+name = "GoHighLevel Reputation, Reviews & Reply Queue"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "GoHighLevel"
+profile = "agency-crm"
+summary = "Optional Ring-2 Google/TripAdvisor/Trustpilot review log, escalation alerts & owner-approved reply queue."
+provides_model = "x_rep.review"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_rep.review"]
+fields = ["platform", "author", "rating_1_5", "review_excerpt", "reply_draft", "venue", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

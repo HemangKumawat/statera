@@ -1,0 +1,13 @@
+id = "extra-odoo-subscriptions"
+name = "Odoo Recurring Subscriptions & Proration Ledger"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "services-trades"
+summary = "Optional Ring-2 recurring SaaS/retainer/catering subscription plans, MRR & renewal dates."
+provides_model = "x_sub.contract"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_sub.contract"]
+fields = ["customer", "plan_name", "billing_cycle", "mrr_eur", "next_invoice_date", "auto_renew", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

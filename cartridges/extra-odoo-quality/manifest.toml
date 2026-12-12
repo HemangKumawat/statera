@@ -1,0 +1,13 @@
+id = "extra-odoo-quality"
+name = "Odoo Quality Control, Checkpoints & CAPA"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "manufacturing-mrp"
+summary = "Optional Ring-2 QA inspections, tolerance checks, failure quarantine locations & corrective action logs."
+provides_model = "x_quality.check"
+chart_of_accounts = ["SKR04"]
+custom_objects = ["x_quality.check"]
+fields = ["lot_ref", "control_point", "measured_value", "result", "failure_location", "corrective_action", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

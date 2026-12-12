@@ -1,0 +1,13 @@
+id = "extra-starlight-catering-menu"
+name = "StarLight Wedding & Banquet Menu Configurator"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "StarLight"
+profile = "hospitality-de"
+summary = "Optional Ring-2 multi-course buffet/plated menu specs, allergen matrices & beverage flat-rates per event."
+provides_model = "x_banquet.menu_plan"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_banquet.menu_plan"]
+fields = ["event_ref", "guest_count", "course_plan", "allergens_summary", "beverage_pkg", "price_per_head_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

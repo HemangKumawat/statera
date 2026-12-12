@@ -5,9 +5,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::Utc;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
+use statera_core::cartridge_registry::{
+    BUNDLED_REGISTRY_TOML, default_cartridge_fields, find_registry_entry,
+    parse_and_validate_cartridge_manifest, parse_registry_toml,
+};
 use statera_core::modules::{
     BUILTIN_CARTRIDGES, MODULE_CATALOG, ModuleRing, VERTICAL_PROFILES, find_builtin_cartridge,
     find_module, find_profile, required_dependencies, route_labels_for_profile,
@@ -291,14 +295,19 @@ impl StateraDb {
                 installed_at: entry.as_ref().map_or_else(String::new, |e| e.5.clone()),
             });
         }
+        let bundled = parse_registry_toml(BUNDLED_REGISTRY_TOML);
         for (slug, (name, version, provides_model, manifest_sha3_hex, _, installed_at)) in installed_map {
+            let reg = find_registry_entry(&bundled, &slug);
             out.push(InstalledCartridgeRow {
                 slug,
                 name,
                 version,
-                summary: "Installed custom Ring-2 extension cartridge".to_owned(),
+                summary: reg.as_ref().map_or_else(
+                    || "Installed custom Ring-2 extension cartridge".to_owned(),
+                    |r| format!("[{}] {}", r.source_suite, r.summary),
+                ),
                 provides_model,
-                required_module: "core-ledger".to_owned(),
+                required_module: reg.map_or_else(|| "core-ledger".to_owned(), |r| r.required_module),
                 installed: true,
                 manifest_sha3_hex,
                 installed_at,
@@ -317,82 +326,59 @@ impl StateraDb {
         manifest_text: Option<&str>,
     ) -> Result<InstalledCartridgeRow, StoreError> {
         let clean_slug = slug.trim().to_ascii_lowercase();
-        if clean_slug.is_empty()
-            || !clean_slug
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(StoreError::Integrity(
-                "Cartridge slug must contain only [a-z0-9-_]".to_owned(),
-            ));
+        if clean_slug.is_empty() || !clean_slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(StoreError::Integrity("Cartridge slug must contain only [a-z0-9-_]".to_owned()));
         }
-        let (name, version, summary, provides_model, required_module) =
-            if let Some(b) = find_builtin_cartridge(&clean_slug) {
-                (
-                    b.name.to_owned(),
-                    b.version.to_owned(),
-                    b.summary.to_owned(),
-                    b.provides_model.to_owned(),
-                    b.required_module.to_owned(),
-                )
-            } else {
-                let model = custom_model
-                    .filter(|s| !s.trim().is_empty())
-                    .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
-                if !model.starts_with("x_") {
-                    return Err(StoreError::Forbidden(
-                        "Ring-2 cartridges may only register namespaced x_* custom models".to_owned(),
-                    ));
-                }
-                (
-                    custom_name.unwrap_or(&clean_slug).trim().to_owned(),
-                    "0.4.0".to_owned(),
-                    "Installed custom Ring-2 extension cartridge".to_owned(),
-                    model,
-                    "core-ledger".to_owned(),
-                )
-            };
+        let parsed_manifest = manifest_text.and_then(|raw| parse_and_validate_cartridge_manifest(raw).ok());
+        let reg_entry = find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &clean_slug);
+        let (name, version, summary, provides_model, required_module) = if let Some(b) = find_builtin_cartridge(&clean_slug) {
+            (b.name.to_owned(), b.version.to_owned(), b.summary.to_owned(), b.provides_model.to_owned(), b.required_module.to_owned())
+        } else if let Some(ref r) = reg_entry {
+            (
+                custom_name.filter(|s| !s.trim().is_empty()).map_or_else(|| r.name.clone(), |s| s.trim().to_owned()),
+                parsed_manifest.as_ref().map_or_else(|| "0.4.0".to_owned(), |m| m.version.clone()),
+                format!("[{}] {}", r.source_suite, r.summary),
+                custom_model.filter(|s| !s.trim().is_empty()).map_or_else(|| r.provides_model.clone(), str::to_owned),
+                r.required_module.clone(),
+            )
+        } else {
+            let model = custom_model
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
+            if !model.starts_with("x_") {
+                return Err(StoreError::Forbidden("Ring-2 cartridges may only register namespaced x_* custom models".to_owned()));
+            }
+            (
+                custom_name.unwrap_or(&clean_slug).trim().to_owned(),
+                parsed_manifest.as_ref().map_or_else(|| "0.4.0".to_owned(), |m| m.version.clone()),
+                parsed_manifest.as_ref().filter(|m| !m.summary.is_empty()).map_or_else(|| "Installed custom Ring-2 extension cartridge".to_owned(), |m| m.summary.clone()),
+                model,
+                "core-ledger".to_owned(),
+            )
+        };
+        let fields = parsed_manifest
+            .as_ref()
+            .map(|m| m.fields.clone())
+            .or_else(|| reg_entry.as_ref().map(|r| r.fields.clone()))
+            .unwrap_or_else(default_cartridge_fields);
         if !self.is_module_enabled(company_id, &required_module)? {
-            return Err(StoreError::Conflict(format!(
-                "Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first"
-            )));
+            return Err(StoreError::Conflict(format!("Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first")));
         }
         let now = Utc::now().to_rfc3339();
-        let sha = sha3_256_hex(
-            manifest_text
-                .unwrap_or(&format!("{clean_slug}|{version}|{provides_model}"))
-                .as_bytes(),
-        );
+        let sha = sha3_256_hex(manifest_text.unwrap_or(&format!("{clean_slug}|{version}|{provides_model}")).as_bytes());
         self.conn_ref().execute(
-            "INSERT INTO installed_cartridges
-             (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
+            "INSERT INTO installed_cartridges (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
              ON CONFLICT(company_id, slug) DO UPDATE SET
                name = excluded.name, version = excluded.version, provides_model = excluded.provides_model,
                manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
             params![to_i64(company_id)?, clean_slug, name, version, provides_model, sha, now],
         )?;
-        // Register the namespaced custom object cleanly so `/json/2/` can immediately store records for it
-        let ns_prefix = provides_model
-            .split('.')
-            .next()
-            .unwrap_or("x_ext")
-            .to_owned();
-        let _ = self.conn_ref().execute(
-            "INSERT OR IGNORE INTO custom_objects (company_id, namespace_prefix, model_name, label, fields_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, '[\"title\",\"status\",\"notes\"]', ?5)",
-            params![to_i64(company_id)?, ns_prefix, provides_model, name, now],
-        );
+        let ns_prefix = provides_model.split('.').next().unwrap_or("x_ext").to_owned();
+        let _ = self.upsert_custom_object(company_id, &ns_prefix, &provides_model, &name, &fields);
         Ok(InstalledCartridgeRow {
-            slug: clean_slug,
-            name,
-            version,
-            summary,
-            provides_model,
-            required_module,
-            installed: true,
-            manifest_sha3_hex: sha,
-            installed_at: now,
+            slug: clean_slug, name, version, summary, provides_model, required_module,
+            installed: true, manifest_sha3_hex: sha, installed_at: now,
         })
     }
 
@@ -406,6 +392,38 @@ impl StateraDb {
             return Err(StoreError::NotFound(format!("installed cartridge '{slug}'")));
         }
         Ok(())
+    }
+
+    /// Resolve an installed cartridge's live `x_*` schema (`(name, model, fields)`) for the dynamic workspace.
+    pub fn cartridge_workspace_schema(
+        &self,
+        company_id: CompanyId,
+        slug: &str,
+    ) -> Result<(String, String, Vec<String>), StoreError> {
+        let clean = slug.trim().to_ascii_lowercase();
+        let row: Option<(String, String)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT name, provides_model FROM installed_cartridges
+                 WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'",
+                params![to_i64(company_id)?, clean],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (name, model) = row.ok_or_else(|| StoreError::NotFound(format!("installed cartridge '{clean}'")))?;
+        let fields_json: Option<String> = self
+            .conn_ref()
+            .query_row(
+                "SELECT fields_json FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
+                params![to_i64(company_id)?, model],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let fields = fields_json
+            .and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(default_cartridge_fields);
+        Ok((name, model, fields))
     }
 }
 

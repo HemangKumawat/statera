@@ -275,6 +275,8 @@ pub enum ModuleAction {
     Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
     /// Fetch, Ring-2 validate, verify `ML-DSA-65` signature & install a cartridge `manifest.toml` from a GitHub URL over PQC TLS 1.3
     InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
+    /// Upload & install a local Ring-2 cartridge `.toml` file (validates `ring = 2`, `x_*` model & optional sibling `signature.hex`)
+    Upload { path: PathBuf, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
     /// Cleanly remove an installed Ring-2 cartridge (preserves `GoBD` history)
     Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }
