@@ -16,6 +16,7 @@ import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import { fmtDateTime, fmtEur, fmtEurCompact, postJson } from '../api';
 import { AdaptiveBentoGrid, type BentoTileSpec } from '../components/AdaptiveBentoGrid';
 import { ComplianceFlowStrip } from '../components/ComplianceFlowStrip';
+import { ReachOverviewTile } from '../components/ReachOverviewTile';
 import { OVERVIEW_DEFAULT_LAYOUTS } from '../layout/overviewLayouts';
 import type { ViewportProfile } from '../layout/useViewportProfile';
 
@@ -89,8 +90,22 @@ export function OverviewView({
     }
   };
 
+  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
+
   const tiles = useMemo<BentoTileSpec[]>(
     () => [
+      ...(reputationReachEnabled
+        ? [
+            {
+              id: 'reach',
+              title: 'Web Reach & Sentiment Radar',
+              badge: 'All Places',
+              render: () => (
+                <ReachOverviewTile venue={selectedVenue} onOpenMarketing={() => onNavigate('marketing')} />
+              ),
+            } satisfies BentoTileSpec,
+          ]
+        : []),
       {
         id: 'revenue',
         title: 'Posted Cash Revenue & True ROAS',
@@ -350,7 +365,7 @@ export function OverviewView({
         ),
       },
     ],
-    [bookings, briefBusy, data, maxStageVal, onNavigate, openDeals.length, postedRevenue, roasRatio, stageStats, totalSpend, venueStats]
+    [bookings, briefBusy, data, maxStageVal, onNavigate, openDeals.length, postedRevenue, reputationReachEnabled, roasRatio, selectedVenue, stageStats, totalSpend, venueStats]
   );
 
   return (

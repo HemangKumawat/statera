@@ -39,6 +39,7 @@ pub fn blackbox_and_surface_routes() -> Router<AppState> {
             post(api_blackbox_attach_post_logs),
         )
         .merge(pwa_and_surface_routes())
+        .merge(crate::v3_api::reputation_api::reputation_routes())
 }
 
 fn check_blackbox_enabled(st: &AppState, cid: u64) -> Result<bool, axum::response::Response> {
