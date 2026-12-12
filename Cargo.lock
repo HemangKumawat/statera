@@ -1693,7 +1693,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "statera-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "statera-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "statera-pqc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -1744,11 +1744,12 @@ dependencies = [
  "statera-core",
  "thiserror",
  "webpki-roots 0.26.11",
+ "zeroize",
 ]
 
 [[package]]
 name = "statera-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

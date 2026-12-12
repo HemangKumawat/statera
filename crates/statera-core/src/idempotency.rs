@@ -31,10 +31,13 @@ pub enum ApplyOutcome {
     RejectedUnbalanced,
 }
 
-/// Mirrors `Statera.Idempotency.bucketVat`: exact half-up document-level VAT rounding.
+/// Calls the Lanyon-synthesized verified kernel (`specifications/en16931_vat.toml` ->
+/// `proof/generated/En16931Vat.lean` + `verified_kernels::en16931_vat::bucket_vat`).
 pub fn bucket_vat(net: MinorUnits, rate_bps: u64) -> MinorUnits {
-    let prod = u128::from(net) * u128::from(rate_bps) + 5_000;
-    u64::try_from(prod / 10_000).unwrap_or(u64::MAX)
+    crate::verified_kernels::en16931_vat::bucket_vat(
+        &crate::verified_kernels::en16931_vat::Parameters { rate_bps },
+        &crate::verified_kernels::en16931_vat::State { net_minor: net },
+    )
 }
 
 /// Mirrors `Statera.Idempotency.summarizeDeInvoice` — single source of truth shared by

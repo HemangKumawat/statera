@@ -1,13 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowRightLeft,
-  Banknote,
-  CalendarCheck2,
-  CreditCard,
-  Flame,
-  Minus,
-  Plus,
-  Users,
+  ArrowRightLeft, Banknote, CalendarCheck2, CreditCard, Flame, Minus, Plus, Users,
 } from 'lucide-react';
 import type { PosCheckItem, PosTable } from '../../types';
 import { fmtEur, postJson } from '../../api';
@@ -25,6 +18,9 @@ interface Props {
   activeTable: PosTable | undefined;
   floorTables: PosTable[];
   selectedItemIdx: number[];
+  canTakeOrder?: boolean;
+  canCheckout?: boolean;
+  canVoid?: boolean;
   onToggleSplitItem: (idx: number) => void;
   onSelectSplitIndices: (indices: number[]) => void;
   onClearSplit: () => void;
@@ -39,6 +35,9 @@ export function PosCheckPane({
   activeTable,
   floorTables,
   selectedItemIdx,
+  canTakeOrder = true,
+  canCheckout = true,
+  canVoid = true,
   onToggleSplitItem,
   onSelectSplitIndices,
   onClearSplit,
@@ -276,13 +275,17 @@ export function PosCheckPane({
               <span>Guests at table</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button type="button" className="btn btn-sm btn-icon" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
-                <Minus size={12} />
-              </button>
+              {canTakeOrder && (
+                <button type="button" className="btn btn-sm btn-icon" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
+                  <Minus size={12} />
+                </button>
+              )}
               <strong className="num" style={{ minWidth: 22, textAlign: 'center' }}>{activeTable.guest_count}</strong>
-              <button type="button" className="btn btn-sm btn-icon" onClick={() => adjustGuests(1)}>
-                <Plus size={12} />
-              </button>
+              {canTakeOrder && (
+                <button type="button" className="btn btn-sm btn-icon" onClick={() => adjustGuests(1)}>
+                  <Plus size={12} />
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -333,25 +336,31 @@ export function PosCheckPane({
               </div>
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, -1)}>
-                <Minus size={12} />
-              </button>
-              <span className="num" style={{ minWidth: 16, textAlign: 'center', fontWeight: 700 }}>{line.qty}</span>
-              <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, 1)}>
-                <Plus size={12} />
-              </button>
+              {canTakeOrder && (
+                <>
+                  <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, -1)}>
+                    <Minus size={12} />
+                  </button>
+                  <span className="num" style={{ minWidth: 16, textAlign: 'center', fontWeight: 700 }}>{line.qty}</span>
+                  <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, 1)}>
+                    <Plus size={12} />
+                  </button>
+                </>
+              )}
               <strong className="num" style={{ minWidth: 56, textAlign: 'right', fontSize: 12.5 }}>
                 {fmtEur(line.unit_minor * line.qty)}
               </strong>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ padding: '2px 6px', fontSize: 10.5, color: 'var(--danger)' }}
-                title="GoBD Audited Storno Void"
-                onClick={() => setVoidIdx(voidIdx === idx ? null : idx)}
-              >
-                Storno
-              </button>
+              {canVoid && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ padding: '2px 6px', fontSize: 10.5, color: 'var(--danger)' }}
+                  title="GoBD Audited Storno Void"
+                  onClick={() => setVoidIdx(voidIdx === idx ? null : idx)}
+                >
+                  Storno
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -376,7 +385,7 @@ export function PosCheckPane({
           </div>
         )}
 
-        {activeTable && activeTable.items.length > 0 && (
+        {canTakeOrder && activeTable && activeTable.items.length > 0 && (
           <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 6 }}>
               <select className="select" style={{ width: 120 }} value={kdsCourse} onChange={(e) => setKdsCourse(e.target.value)}>
@@ -423,72 +432,64 @@ export function PosCheckPane({
           </div>
         )}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12.5, fontWeight: 600 }}>Tip</span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {[0, 5, 10, 15].map((p) => (
-                <button key={p} className={`btn btn-sm ${tipPct === p ? 'btn-primary' : ''}`} onClick={() => setTipPct(p)}>
-                  {p}%
-                </button>
-              ))}
+        {canCheckout ? (
+          <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Tip</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {[0, 5, 10, 15].map((p) => (
+                    <button key={p} className={`btn btn-sm ${tipPct === p ? 'btn-primary' : ''}`} onClick={() => setTipPct(p)}>{p}%</button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Equal split</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {[1, 2, 3, 4].map((w) => (
+                    <button key={w} className={`btn btn-sm ${splitWays === w ? 'btn-primary' : ''}`} onClick={() => setSplitWays(w)}>÷{w}</button>
+                  ))}
+                </div>
+              </div>
+              <input className="input mono" placeholder="Gift Voucher Code (e.g. GIFT-2026-100)" value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
             </div>
-          </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12.5, fontWeight: 600 }}>Equal split</span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {[1, 2, 3, 4].map((w) => (
-                <button key={w} className={`btn btn-sm ${splitWays === w ? 'btn-primary' : ''}`} onClick={() => setSplitWays(w)}>
-                  ÷{w}
-                </button>
-              ))}
+            <div style={{ padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                <span>{isPartialSplit ? `Selected (${selectedItemIdx.length} items)` : 'Subtotal'} + Tip ({tipPct}%)</span>
+                <span className="num">{fmtEur(subtotal)} + {fmtEur(tipMinor)}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 800, marginTop: 4 }}>
+                <span>{isPartialSplit ? 'Partial Pay' : 'Total'}</span>
+                <span className="num">{fmtEur(grandTotal)}</span>
+              </div>
+              {splitWays > 1 && (
+                <div style={{ fontSize: 12, color: 'var(--brand)', fontWeight: 600, marginTop: 2 }}>
+                  Per guest (÷{splitWays}): {fmtEur(Math.ceil(grandTotal / splitWays))}
+                </div>
+              )}
             </div>
-          </div>
 
-          <input
-            className="input mono"
-            placeholder="Gift Voucher Code (e.g. GIFT-2026-100)"
-            value={voucherCode}
-            onChange={(e) => setVoucherCode(e.target.value)}
-          />
-        </div>
-
-        <div style={{ padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-            <span>{isPartialSplit ? `Selected (${selectedItemIdx.length} items)` : 'Subtotal'} + Tip ({tipPct}%)</span>
-            <span className="num">{fmtEur(subtotal)} + {fmtEur(tipMinor)}</span>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 800, marginTop: 4 }}>
-            <span>{isPartialSplit ? 'Partial Pay' : 'Total'}</span>
-            <span className="num">{fmtEur(grandTotal)}</span>
-          </div>
-          {splitWays > 1 && (
-            <div style={{ fontSize: 12, color: 'var(--brand)', fontWeight: 600, marginTop: 2 }}>
-              Per guest (÷{splitWays}): {fmtEur(Math.ceil(grandTotal / splitWays))}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button className="btn btn-primary btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('card')}>
+                <CreditCard size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Card' : 'Pay Card'}
+              </button>
+              <button className="btn btn-ok btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('cash')}>
+                <Banknote size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Cash' : 'Pay Cash'}
+              </button>
             </div>
-          )}
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <button
-            className="btn btn-primary btn-lg"
-            disabled={paying || !activeTable || subtotal === 0}
-            onClick={() => void checkout('card')}
-          >
-            <CreditCard size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Card' : 'Pay Card'}
-          </button>
-          <button
-            className="btn btn-ok btn-lg"
-            disabled={paying || !activeTable || subtotal === 0}
-            onClick={() => void checkout('cash')}
-          >
-            <Banknote size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Cash' : 'Pay Cash'}
-          </button>
-        </div>
-        {!isPartialSplit && subtotal > 0 && (
-          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
-            Full payment automatically marks {activeTable?.label} empty &amp; open on /book.
+            {!isPartialSplit && subtotal > 0 && (
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
+                Full payment automatically marks {activeTable?.label} empty &amp; open on /book.
+              </div>
+            )}
+          </>
+        ) : (
+          <div style={{ padding: 12, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px dashed var(--border-strong)', fontSize: 12, color: 'var(--ink-muted)', textAlign: 'center' }}>
+            <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: 4 }}>
+              Table Total: {fmtEur(subtotal)}
+            </strong>
+            Checkout, Cash Drawer &amp; Storno Voids are restricted to Waiter POS / Manager passkeys (Cedar Lean-4 RBAC).
           </div>
         )}
       </div>

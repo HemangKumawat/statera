@@ -199,7 +199,9 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                 </div>
                 <div style={{ textAlign: 'right' }}>
                   <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>{previewOrder.reference}</div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Rechnungsdatum: 09.12.2026</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    Rechnungsdatum: {new Date().toLocaleDateString('de-DE')}
+                  </div>
                 </div>
               </div>
 

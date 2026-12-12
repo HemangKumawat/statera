@@ -235,6 +235,8 @@ pub struct UpdateBookingFields {
     pub event_start: String,
     pub event_end: String,
     pub state: String,
+    #[serde(default)]
+    pub option_expires_at: String,
     pub notes: String,
 }
 
@@ -399,6 +401,7 @@ mod tests {
                     event_start: String::new(),
                     event_end: String::new(),
                     state: "bestaetigt".to_owned(),
+                    option_expires_at: String::new(),
                     notes: String::new(),
                 },
             )

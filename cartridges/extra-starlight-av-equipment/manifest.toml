@@ -1,0 +1,13 @@
+id = "extra-starlight-av-equipment"
+name = "StarLight Banquet AV, Stage & Furniture Rental"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "StarLight"
+profile = "hospitality-de"
+summary = "Optional Ring-2 projectors, PA stages, microphones, dancefloors & chair allocations per banquet hall."
+provides_model = "x_banquet.av_item"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_banquet.av_item"]
+fields = ["event_ref", "hall_name", "equipment", "quantity", "setup_time", "teardown_time", "rental_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

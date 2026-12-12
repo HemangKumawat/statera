@@ -12,6 +12,20 @@ use statera_core::ghl_parity::{
     evaluate_hard_delete,
 };
 
+use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::calm_mail::{HeuristicSignals, SenderRule, route_incoming};
+use statera_core::delivery::{
+    CommissionTaxRegime, DeliveryStatus, WebhookOutcome, can_auto_accept_delivery,
+    can_transition_delivery, check_payout_reconcile, compute_delivery_settlement,
+    evaluate_delivery_webhook,
+};
+use statera_core::omarchy_workflows::{
+    can_access_module_endpoint, evaluate_omarchy_workflow,
+};
+use statera_core::passkey_hospitality::{
+    LoginMethod, admit_service_slot, check_webauthn_login_sign_count, decide_waitlist_promotion,
+    effective_passkey_only, eval_login_policy, eval_passkey_invite,
+};
 use statera_core::wasm_ext::{WasmHostCap, WasmPluginManifest, evaluate_wasm_plugin};
 
 pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
@@ -208,6 +222,204 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
                 caps: vec![WasmHostCap::WriteCustomField], drops_non_empty_column: false,
                 signed_ml_dsa_65: true, fuel_limit: 10_000,
             }).as_str().to_owned(),
+        ),
+        (
+            "login_policy|1|1|1|1|0".to_owned(),
+            eval_login_policy(true, true, true, true, LoginMethod::Password).as_str().to_owned(),
+        ),
+        (
+            "login_policy|1|1|1|1|1".to_owned(),
+            eval_login_policy(true, true, true, true, LoginMethod::Passkey).as_str().to_owned(),
+        ),
+        (
+            "passkey_invite|1|1|100|200".to_owned(),
+            eval_passkey_invite(true, true, 100, 200).as_str().to_owned(),
+        ),
+        (
+            "passkey_invite|0|1|200|200".to_owned(),
+            eval_passkey_invite(false, true, 200, 200).as_str().to_owned(),
+        ),
+        (
+            "webauthn_login_sc|0|0|1".to_owned(),
+            if check_webauthn_login_sign_count(0, 0, true) { "ok" } else { "replay_rejected" }.to_owned(),
+        ),
+        (
+            "webauthn_login_sc|5|4|1".to_owned(),
+            if check_webauthn_login_sign_count(5, 4, true) { "ok" } else { "replay_rejected" }.to_owned(),
+        ),
+        (
+            "role_policy|order_taker|take_order|0".to_owned(),
+            match eval_role_policy(Role::OrderTaker, Action::TakeOrder, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|order_taker|ring_pos|1".to_owned(),
+            match eval_role_policy(Role::OrderTaker, Action::RingPos, true) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|kitchen_kds|manage_menu_86|0".to_owned(),
+            match eval_role_policy(Role::KitchenKds, Action::ManageMenu86, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "role_policy|host_desk|book_table|0".to_owned(),
+            match eval_role_policy(Role::HostDesk, Action::BookTable, false) {
+                PolicyDecision::Allow => "allow".to_owned(),
+                PolicyDecision::Deny => "deny".to_owned(),
+            },
+        ),
+        (
+            "service_slot|6|1|12|20|24|1|1".to_owned(),
+            admit_service_slot(6, 1, 12, 20, 24, true, true).as_str().to_owned(),
+        ),
+        (
+            "waitlist_promote|6|4|1".to_owned(),
+            decide_waitlist_promotion(6, 4, true).as_str().to_owned(),
+        ),
+        (
+            "delivery_webhook|1|0|0".to_owned(),
+            match evaluate_delivery_webhook(true, false, false) {
+                WebhookOutcome::Accepted => "accepted",
+                WebhookOutcome::RejectedBadSignature => "rejected_bad_signature",
+                WebhookOutcome::RejectedChannelDisabled => "rejected_channel_disabled",
+                WebhookOutcome::DuplicateNoop => "duplicate_noop",
+            }
+            .to_owned(),
+        ),
+        (
+            "delivery_webhook|1|1|1".to_owned(),
+            match evaluate_delivery_webhook(true, true, true) {
+                WebhookOutcome::Accepted => "accepted",
+                WebhookOutcome::RejectedBadSignature => "rejected_bad_signature",
+                WebhookOutcome::RejectedChannelDisabled => "rejected_channel_disabled",
+                WebhookOutcome::DuplicateNoop => "duplicate_noop",
+            }
+            .to_owned(),
+        ),
+        (
+            "delivery_settle|3500|1400|0|de_vat_19".to_owned(),
+            {
+                let s = compute_delivery_settlement(3500, 1400, 0, CommissionTaxRegime::DeVat19);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_settle|4000|3000|0|eu_reverse_charge_13b".to_owned(),
+            {
+                let s = compute_delivery_settlement(4000, 3000, 0, CommissionTaxRegime::EuReverseCharge13b);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_settle|3500|3000|0|direct_zero".to_owned(),
+            {
+                let s = compute_delivery_settlement(3500, 3000, 0, CommissionTaxRegime::DirectZero);
+                format!(
+                    "{},{},{},{},{}",
+                    s.booked_gross_revenue,
+                    s.commission_minor,
+                    s.commission_vat_minor,
+                    s.net_payout_minor,
+                    u8::from(s.reverse_charge_13b)
+                )
+            },
+        ),
+        (
+            "delivery_pause|1|1|1000|2000".to_owned(),
+            if can_auto_accept_delivery(true, true, 1000, 2000) { "auto_accept" } else { "manual_only" }.to_owned(),
+        ),
+        (
+            "delivery_transition|delivered|accepted".to_owned(),
+            if can_transition_delivery(DeliveryStatus::Delivered, DeliveryStatus::Accepted) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "delivery_transition|incoming|accepted".to_owned(),
+            if can_transition_delivery(DeliveryStatus::Incoming, DeliveryStatus::Accepted) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "delivery_reconcile|2800|100|2700".to_owned(),
+            if check_payout_reconcile(2800, 100, 2700) { "balanced" } else { "mismatch" }.to_owned(),
+        ),
+        (
+            "delivery_reconcile|2800|100|2699".to_owned(),
+            if check_payout_reconcile(2800, 100, 2699) { "balanced" } else { "mismatch" }.to_owned(),
+        ),
+        (
+            "omarchy_wf|1|0|1|1|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, false, true, true, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|0|1|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, false, true, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|0|0|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, false, false, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|1|2|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, true, 2, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|0|2|2|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, false, 2, 2, 2).as_str().to_owned(),
+        ),
+        (
+            "omarchy_wf|1|1|1|1|0|20|0|2".to_owned(),
+            evaluate_omarchy_workflow(true, true, true, true, false, 20, 0, 2).as_str().to_owned(),
+        ),
+        (
+            "module_gate|0|0".to_owned(),
+            if can_access_module_endpoint(false, false) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "module_gate|1|0".to_owned(),
+            if can_access_module_endpoint(true, false) { "allow" } else { "deny" }.to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|1|0|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals { looks_like_cold_pitch: true, looks_like_invoice_or_receipt: false, looks_like_newsletter: false }).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|0|1|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals { looks_like_cold_pitch: false, looks_like_invoice_or_receipt: true, looks_like_newsletter: false }).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|human_blocked_spam|0|0|0".to_owned(),
+            route_incoming(SenderRule::HumanBlockedSpam, HeuristicSignals::default()).as_str().to_owned(),
+        ),
+        (
+            "calm_mail_route|unscreened|0|0|0".to_owned(),
+            route_incoming(SenderRule::Unscreened, HeuristicSignals::default()).as_str().to_owned(),
+        ),
+        (
+            "effective_passkey|0|1|0".to_owned(),
+            if effective_passkey_only(false, true, 0) { "sealed" } else { "open_kitchen" }.to_owned(),
+        ),
+        (
+            "effective_passkey|0|1|1".to_owned(),
+            if effective_passkey_only(false, true, 1) { "sealed" } else { "open_kitchen" }.to_owned(),
         ),
     ]
 }

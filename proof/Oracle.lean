@@ -6,9 +6,11 @@ import AvcoFifoGlEquality
 import BankingAndSecurity
 import BegIvDsgvoShredding
 import BridgeSafety
+import CalmMail
 import CashBasisVatConservation
 import Commerce
 import ConsolidationControlGate
+import DeliveryAggregators
 import ExtensionSafety
 import FintsEbicsIdempotency
 import FxRevaluationBalance
@@ -20,11 +22,14 @@ import Inventory
 import Ledger
 import MinijobCrossEntityAlert
 import MultiTenantSnapshotIsolation
+import OmarchyWorkflows
+import PasskeyAndHospitality
 import PonsStaticSafety
 import PosTse
 import ReconcileAndLocks
 import SecurityPqc
 import SubscriptionsAndRental
+import SupportDeskSafety
 import TaxAuditCompliance
 import TransportsAndPayments
 import ValuationAndMrp
@@ -33,7 +38,7 @@ import WasmCapabilityConfinement
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
 
-Directly imports all 31 kernel-checked proof modules (zero hand-copied mirror
+Directly imports all 36 kernel-checked proof modules (zero hand-copied mirror
 predicates; any drift between proved theorems and the differential oracle is a
 compile-time error). Runs via `LEAN_PATH=proof/.build lean --run proof/Oracle.lean`.
 -/
@@ -308,13 +313,20 @@ def checkRolePolicy (roleStr actStr : String) (pv : Bool) : String :=
     | "owner" => some .owner
     | "manager" => some .manager
     | "waiter_pos" => some .waiterPos
+    | "order_taker" => some .orderTaker
+    | "kitchen_kds" => some .kitchenKds
+    | "host_desk" => some .hostDesk
     | "tax_advisor" => some .taxAdvisor
     | "betriebspruefer" => some .betriebspruefer
     | "ai_agent" => some .aiAgent
     | _ => none
   let act : Option Statera.BankingAndSecurity.Action := match actStr with
     | "read_ledger" => some .readLedger
+    | "take_order" => some .takeOrder
     | "ring_pos" => some .ringPos
+    | "void_pos_item" => some .voidPosItem
+    | "view_kds" => some .viewKds
+    | "manage_menu_86" => some .manageMenu86
     | "book_table" => some .bookTable
     | "edit_crm" => some .editCrm
     | "export_pii" => some .exportPii
@@ -526,6 +538,132 @@ def checkWasmCap (ns capStr : String) (dropCol signed : Bool) (fuel : Nat) : Str
   | .denyForbiddenCapability => "deny_forbidden_capability"
   | .denyDestructiveColumnDrop => "deny_destructive_column_drop"
 
+def checkSupportOtp (actStr : String) (rc rs oc os : Nat) (ver : Bool) (att mx now exp : Nat) : String :=
+  let act : Statera.SupportDeskSafety.SensitiveAction := match actStr with
+    | "modify_booking" => .modifyBooking
+    | "lookup_order" => .lookupOrder
+    | "lookup_invoice" => .lookupInvoice
+    | "access_private_ticket" => .accessPrivateTicket
+    | _ => .publicFaq
+  let ctx : Statera.SupportDeskSafety.OtpContext := {
+    reqCompanyId := rc, reqSessionId := rs, otpCompanyId := oc, otpSessionId := os,
+    verified := ver, attempts := att, maxAttempts := mx, nowSecs := now, expiresSecs := exp
+  }
+  match Statera.SupportDeskSafety.evaluateOtpGate act ctx with
+  | .allow => "allow"
+  | .denyNeedsOtp => "deny_needs_otp"
+  | .denyExpired => "deny_expired"
+  | .denyAttemptsExhausted => "deny_attempts_exhausted"
+  | .denyBindingMismatch => "deny_binding_mismatch"
+
+def checkSupportReply (aiEn esc closed : Bool) : String :=
+  if Statera.SupportDeskSafety.canAiAutoReply aiEn esc closed then "allow" else "skip"
+
+def checkLoginPolicy (po active enrolled valid isPasskey : Bool) : String :=
+  let m : Statera.PasskeyAndHospitality.LoginMethod := if isPasskey then .passkey else .password
+  match Statera.PasskeyAndHospitality.evalLoginPolicy po active enrolled valid m with
+  | .allow => "allow"
+  | .denyPasskeyOnly => "deny_passkey_only"
+  | .denyInactive => "deny_inactive"
+  | .denyNoPasskey => "deny_no_passkey"
+  | .denyInvalidAssertion => "deny_invalid_assertion"
+
+def checkPasskeyInvite (consumed active : Bool) (nowSecs expSecs : Nat) : String :=
+  match Statera.PasskeyAndHospitality.evalPasskeyInvite consumed active nowSecs expSecs with
+  | .allowEnroll => "allow_enroll"
+  | .denyConsumed => "deny_consumed"
+  | .denyExpired => "deny_expired"
+  | .denyInactive => "deny_inactive"
+
+def checkWebauthnLoginSc (stored next : Nat) (sync : Bool) : String :=
+  if Statera.PasskeyAndHospitality.checkWebauthnLoginSignCount stored next sync then "ok" else "replay_rejected"
+
+def checkServiceSlot (party minP maxP booked maxCov : Nat) (fits noOv : Bool) : String :=
+  match Statera.PasskeyAndHospitality.admitServiceSlot party minP maxP booked maxCov fits noOv with
+  | .admitted => "admitted"
+  | .rejectedPartySize => "rejected_party_size"
+  | .rejectedPacingFull => "rejected_pacing_full"
+  | .rejectedNoTable => "rejected_no_table"
+  | .rejectedOverlap => "rejected_overlap"
+
+def checkWaitlistPromote (party seats : Nat) (waiting : Bool) : String :=
+  match Statera.PasskeyAndHospitality.decideWaitlistPromotion party seats waiting with
+  | .promote => "promote"
+  | .denyNotWaiting => "deny_not_waiting"
+  | .denyZeroParty => "deny_zero_party"
+  | .denyExceedsSeats => "deny_exceeds_seats"
+
+def checkDeliveryWebhook (en sig seen : Bool) : String :=
+  match Statera.DeliveryAggregators.evaluateDeliveryWebhook en sig seen with
+  | .accepted => "accepted"
+  | .rejectedBadSignature => "rejected_bad_signature"
+  | .rejectedChannelDisabled => "rejected_channel_disabled"
+  | .duplicateNoop => "duplicate_noop"
+
+def checkDeliverySettle (gross bps ref : Nat) (regStr : String) : String :=
+  let reg : Statera.DeliveryAggregators.CommissionTaxRegime := match regStr with
+    | "de_vat_19" => .deVat19
+    | "eu_reverse_charge_13b" => .euReverseCharge13b
+    | _ => .directZero
+  let s := Statera.DeliveryAggregators.computeDeliverySettlement gross bps ref reg
+  let rc := if s.reverseCharge13b then "1" else "0"
+  s!"{s.bookedGrossRevenue},{s.commissionMinor},{s.commissionVatMinor},{s.netPayoutMinor},{rc}"
+
+def checkDeliveryPause (en aa : Bool) (now paused : Nat) : String :=
+  if Statera.DeliveryAggregators.canAutoAcceptDelivery en aa now paused then "auto_accept" else "manual_only"
+
+def parseDelivStatus (s : String) : Statera.DeliveryAggregators.DeliveryStatus :=
+  match s with
+  | "incoming" => .incoming
+  | "accepted" => .accepted
+  | "preparing" => .preparing
+  | "ready_for_pickup" => .readyForPickup
+  | "picked_up" => .pickedUp
+  | "delivered" => .delivered
+  | "rejected" => .rejected
+  | _ => .cancelled
+
+def checkDeliveryTransition (fromS toS : String) : String :=
+  if Statera.DeliveryAggregators.canTransitionDelivery (parseDelivStatus fromS) (parseDelivStatus toS)
+  then "allow" else "deny"
+
+def checkDeliveryReconcile (exp adj bank : Nat) : String :=
+  if Statera.DeliveryAggregators.checkPayoutReconcile exp adj bank then "balanced" else "mismatch"
+
+def checkOmarchyWorkflow (wfEn modEn safe urlOk dry : Bool) (cnt d mx : Nat) : String :=
+  match Statera.OmarchyWorkflows.evaluateOmarchyWorkflow wfEn modEn safe urlOk dry cnt d mx with
+  | .execute => "execute"
+  | .dryRunOnly => "dry_run_only"
+  | .deniedModuleDisabled => "denied_module_disabled"
+  | .deniedWorkflowDisabled => "denied_workflow_disabled"
+  | .deniedUnsafeAction => "denied_unsafe_action"
+  | .deniedWebhookUnsafeUrl => "denied_webhook_unsafe_url"
+  | .deniedDepthExceeded => "denied_depth_exceeded"
+  | .deniedActionLimit => "denied_action_limit"
+
+def checkModuleGate (ring0 modEn : Bool) : String :=
+  if Statera.OmarchyWorkflows.canAccessModuleEndpoint ring0 modEn then "allow" else "deny"
+
+def parseSenderRule (s : String) : Statera.CalmMail.SenderRule :=
+  match s with
+  | "allow_imbox" => .allowImbox
+  | "allow_feed" => .allowFeed
+  | "allow_paper_trail" => .allowPaperTrail
+  | "human_blocked_spam" => .humanBlockedSpam
+  | _ => .unscreened
+
+def checkCalmMailRoute (rule : String) (cold inv news : Bool) : String :=
+  match Statera.CalmMail.routeIncoming (parseSenderRule rule) cold inv news with
+  | .screener => "screener"
+  | .imbox => "imbox"
+  | .theFeed => "the_feed"
+  | .paperTrail => "paper_trail"
+  | .probableSpam => "probable_spam"
+  | .spam => "spam"
+
+def checkEffectivePasskey (deProd polPo : Bool) (masters : Nat) : String :=
+  if Statera.PasskeyAndHospitality.effectivePasskeyOnly deProd polPo masters then "sealed" else "open_kitchen"
+
 def evalLine (line : String) : String :=
   let parts := line.trimAscii.toString.splitOn "|"
   match parts with
@@ -604,6 +742,42 @@ def evalLine (line : String) : String :=
       checkBankFeed (parseBool bk) (parseBool sn) (amt.toNat?.getD 0)
   | ["wasm_cap", ns, cap, drp, sig, fl] =>
       checkWasmCap ns cap (parseBool drp) (parseBool sig) (fl.toNat?.getD 0)
+  | ["support_otp", act, rc, rs, oc, os, ver, att, mx, now, exp] =>
+      checkSupportOtp act (rc.toNat?.getD 0) (rs.toNat?.getD 0) (oc.toNat?.getD 0)
+        (os.toNat?.getD 0) (parseBool ver) (att.toNat?.getD 0) (mx.toNat?.getD 0)
+        (now.toNat?.getD 0) (exp.toNat?.getD 0)
+  | ["support_reply", ai, esc, cl] =>
+      checkSupportReply (parseBool ai) (parseBool esc) (parseBool cl)
+  | ["login_policy", po, act, enr, val, pk] =>
+      checkLoginPolicy (parseBool po) (parseBool act) (parseBool enr) (parseBool val) (parseBool pk)
+  | ["passkey_invite", cs, act, now, exp] =>
+      checkPasskeyInvite (parseBool cs) (parseBool act) (now.toNat?.getD 0) (exp.toNat?.getD 0)
+  | ["webauthn_login_sc", st, nx, sy] =>
+      checkWebauthnLoginSc (st.toNat?.getD 0) (nx.toNat?.getD 0) (parseBool sy)
+  | ["service_slot", p, mn, mx, bk, mc, ft, no] =>
+      checkServiceSlot (p.toNat?.getD 0) (mn.toNat?.getD 0) (mx.toNat?.getD 0)
+        (bk.toNat?.getD 0) (mc.toNat?.getD 0) (parseBool ft) (parseBool no)
+  | ["waitlist_promote", p, s, w] =>
+      checkWaitlistPromote (p.toNat?.getD 0) (s.toNat?.getD 0) (parseBool w)
+  | ["delivery_webhook", en, sig, sn] =>
+      checkDeliveryWebhook (parseBool en) (parseBool sig) (parseBool sn)
+  | ["delivery_settle", g, bps, r, reg] =>
+      checkDeliverySettle (g.toNat?.getD 0) (bps.toNat?.getD 0) (r.toNat?.getD 0) reg
+  | ["delivery_pause", en, aa, now, p] =>
+      checkDeliveryPause (parseBool en) (parseBool aa) (now.toNat?.getD 0) (p.toNat?.getD 0)
+  | ["delivery_transition", fs, ts] =>
+      checkDeliveryTransition fs ts
+  | ["delivery_reconcile", e, a, b] =>
+      checkDeliveryReconcile (e.toNat?.getD 0) (a.toNat?.getD 0) (b.toNat?.getD 0)
+  | ["omarchy_wf", we, me, sf, uo, dr, c, d, m] =>
+      checkOmarchyWorkflow (parseBool we) (parseBool me) (parseBool sf) (parseBool uo) (parseBool dr)
+        (c.toNat?.getD 0) (d.toNat?.getD 0) (m.toNat?.getD 0)
+  | ["module_gate", r0, me] =>
+      checkModuleGate (parseBool r0) (parseBool me)
+  | ["calm_mail_route", r, c, i, n] =>
+      checkCalmMailRoute r (parseBool c) (parseBool i) (parseBool n)
+  | ["effective_passkey", dp, pp, m] =>
+      checkEffectivePasskey (parseBool dp) (parseBool pp) (m.toNat?.getD 0)
   | _ => "invalid_query"
 
 end Statera.Oracle

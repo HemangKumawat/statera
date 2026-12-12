@@ -4,14 +4,19 @@
 //! and retiring all 8 legacy shadow table pairs losslessly).
 
 mod migrations;
+mod tables_auth_zenchef;
+mod tables_calm_mail;
 mod tables_commerce;
 mod tables_core;
 mod tables_crm_ops;
+mod tables_delivery;
+mod tables_omarchy_workflows;
 mod tables_phase1;
 mod tables_phase2;
 mod tables_phase3;
 mod tables_phase4;
 mod tables_phase5;
+mod tables_support;
 
 use std::path::Path;
 
@@ -37,6 +42,11 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase3::PHASE3_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase4::PHASE4_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase5::PHASE5_SCHEMA_SQL)?;
+    conn.execute_batch(tables_support::SUPPORT_DESK_SCHEMA_SQL)?;
+    conn.execute_batch(tables_auth_zenchef::AUTH_ZENCHEF_SCHEMA_SQL)?;
+    conn.execute_batch(tables_delivery::DELIVERY_SCHEMA_SQL)?;
+    conn.execute_batch(tables_omarchy_workflows::OMARCHY_WORKFLOWS_SCHEMA_SQL)?;
+    conn.execute_batch(tables_calm_mail::CALM_MAIL_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -44,5 +54,10 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 4, "phase3_odoo_enterprise_parity")?;
     migrations::record_migration(conn, 5, "phase4_ghl_growth_and_agency_parity")?;
     migrations::record_migration(conn, 6, "phase5_extensibility_wasm_pons_cartridges")?;
+    migrations::record_migration(conn, 7, "support_desk_widget_kb_otp_portal")?;
+    migrations::record_migration(conn, 8, "passkey_only_staff_tiers_and_zenchef")?;
+    migrations::record_migration(conn, 9, "delivery_aggregators_lieferando_wolt_ubereats")?;
+    migrations::record_migration(conn, 10, "omarchy_custom_workflows_and_modular_split")?;
+    migrations::record_migration(conn, 11, "calm_mail_hey_non_destructive_sync")?;
     Ok(())
 }

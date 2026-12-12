@@ -39,7 +39,7 @@ pub async fn api_v2_inbox_reply(
             db.add_chatter(cid, "contact", b.contact_id, "note", &author, b.body.trim(), "")
         }) {
             Ok(c) => {
-                st.emit("inbox", &format!("Internal note on contact #{}", b.contact_id));
+                st.emit_for(cid, "inbox", &format!("Internal note on contact #{}", b.contact_id));
                 (
                     StatusCode::OK,
                     Json(json!({ "ok": true, "internal_note": true, "chatter": c })),
@@ -54,20 +54,24 @@ pub async fn api_v2_inbox_reply(
     match st.pool.write(|db| {
         let r = db.send_inbox_reply(cid, b.contact_id, ch, mtype, b.body.trim())?;
         if r.sent {
-            let _ = db.queue_transport_outbox(
-                cid,
-                ch.as_str(),
-                &format!("contact#{}", b.contact_id),
-                mtype,
-                b.body.trim(),
-                "safe_outbox",
-                "queued",
+            let dest = db.get_crm_contact(b.contact_id).ok().map_or_else(
+                || format!("contact#{}", b.contact_id),
+                |c| if matches!(ch, SixChannel::Whatsapp | SixChannel::Sms) && !c.phone_e164.is_empty() { c.phone_e164 } else if !c.email_lower.is_empty() { c.email_lower } else { format!("contact#{}", b.contact_id) },
             );
+            let payload = json!({ "body": b.body.trim(), "channel": ch.as_str(), "type": mtype });
+            let idem = format!("inbox-reply:{}:{}:{}", b.contact_id, ch.as_str(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+            db.enqueue_outbox_job(&statera_store::transports::NewOutboxJob {
+                company_id: cid, channel: ch.as_str(), contact_id: Some(b.contact_id),
+                thread_key: &format!("contact:{}:{}", b.contact_id, ch.as_str()),
+                destination: &dest, subject: mtype, payload_json: &payload.to_string(),
+                idempotency_key: &idem, max_attempts: 4,
+            })?;
         }
         Ok(r)
     }) {
         Ok(r) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "inbox",
                 &format!("Reply on {} for contact #{}", ch.as_str(), b.contact_id),
             );
@@ -118,7 +122,7 @@ pub struct ContactCreateBody {
     pub source_utm: String,
     #[serde(default)]
     pub global_dnd: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub promo_consent: bool,
     #[serde(default = "default_score")]
     pub lead_score: u64,
@@ -134,9 +138,6 @@ pub struct ContactCreateBody {
     pub notes: String,
 }
 
-fn default_true() -> bool {
-    true
-}
 fn default_score() -> u64 {
     60
 }
@@ -206,7 +207,7 @@ pub async fn api_v2_create_contact(
     });
     match res {
         Ok(row) => {
-            st.emit("contacts", &format!("Created contact {}", row.name));
+            st.emit_for(cid, "contacts", &format!("Created contact {}", row.name));
             (StatusCode::OK, Json(json!({ "ok": true, "contact": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -242,15 +243,14 @@ pub async fn api_v2_update_contact_meta(
     }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
+        if db.get_crm_contact(id)?.company_id != cid {
+            return Err(statera_store::db::StoreError::NotFound(format!("contact #{id}")));
+        }
         if let Some(tags) = b.tags {
             let _ = db.update_contact_tags(cid, id, &tags);
         }
         if let Some(dnd) = b.global_dnd {
-            let st_dnd = if dnd {
-                DndStatus::Permanent
-            } else {
-                DndStatus::Inactive
-            };
+            let st_dnd = if dnd { DndStatus::Permanent } else { DndStatus::Inactive };
             let _ = db.set_contact_dnd(id, dnd, st_dnd, st_dnd, st_dnd);
         }
         let existing = db
@@ -342,7 +342,7 @@ pub async fn api_v2_create_opp(
     });
     match res {
         Ok(o) => {
-            st.emit("pipeline", &format!("Created deal {}", o.title));
+            st.emit_for(cid, "pipeline", &format!("Created deal {}", o.title));
             (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -376,7 +376,7 @@ pub async fn api_v2_move_opp_stage(
     });
     match res {
         Ok(o) => {
-            st.emit("pipeline", &format!("Moved deal #{id} -> {}", o.stage_name));
+            st.emit_for(cid, "pipeline", &format!("Moved deal #{id} -> {}", o.stage_name));
             (StatusCode::OK, Json(json!({ "ok": true, "opportunity": o }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -408,7 +408,8 @@ pub async fn api_v2_convert_opp(
     });
     match res {
         Ok(ord) => {
-            st.emit(
+            st.emit_for(
+                cid,
                 "pipeline",
                 &format!("Converted deal #{id} -> order {}", ord.reference),
             );
@@ -423,14 +424,24 @@ pub async fn api_v2_list_chatter(
     AuthCtx(session): AuthCtx,
     AxumPath((record_type, record_id)): AxumPath<(String, u64)>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "operational chatter") {
+        return resp;
+    }
+    let allow_booking_floor = record_type == "booking"
+        && matches!(session.role, statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds);
+    if !allow_booking_floor && let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
     let cid = session.active_company_id;
-    match st
-        .pool
-        .read(|db| db.list_chatter(cid, &record_type, record_id))
+    if record_type == "booking"
+        && !session.allowed_venues.is_empty()
+        && let Ok(bks) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(bk) = bks.into_iter().find(|x| x.id == record_id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &bk.venue_name)
     {
+        return resp;
+    }
+    match st.pool.read(|db| db.list_chatter(cid, &record_type, record_id)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "items": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -440,8 +451,6 @@ pub async fn api_v2_list_chatter(
 pub struct ChatterAddBody {
     #[serde(default = "default_note")]
     pub kind: String,
-    #[serde(default)]
-    pub author: String,
     pub body: String,
     #[serde(default)]
     pub due_date: String,
@@ -461,21 +470,9 @@ pub async fn api_v2_add_chatter(
         return resp;
     }
     let cid = session.active_company_id;
-    let author = if b.author.trim().is_empty() {
-        session.user_email
-    } else {
-        b.author.trim().to_owned()
-    };
+    let author = session.user_email;
     match st.pool.write(|db| {
-        db.add_chatter(
-            cid,
-            &record_type,
-            record_id,
-            &b.kind,
-            &author,
-            b.body.trim(),
-            b.due_date.trim(),
-        )
+        db.add_chatter(cid, &record_type, record_id, &b.kind, &author, b.body.trim(), b.due_date.trim())
     }) {
         Ok(row) => (StatusCode::OK, Json(json!({ "ok": true, "item": row }))).into_response(),
         Err(e) => store_err_response(&e),

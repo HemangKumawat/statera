@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::verified_kernels::{arbzg_minijob, hgb_consolidation};
 use crate::{CompanyId, MinorUnits};
 
 // ── 1. HGB § 290 / § 311 Consolidation Control Gate ─────────────────────────
@@ -36,11 +37,13 @@ pub const fn classify_hgb_relation(
     voting_share_bps: u64,
     has_control_agreement: bool,
 ) -> EntityRelation {
+    let p = hgb_consolidation::Parameters { majority_bps: 5_000, associate_min_bps: 2_000 };
+    let u = hgb_consolidation::State { is_parent, voting_share_bps, has_control_agreement, counterparty_controlled: false, amount_minor: 0 };
     if is_parent {
         EntityRelation::Parent
-    } else if voting_share_bps > 5_000 || has_control_agreement {
+    } else if hgb_consolidation::is_controlled_subsidiary(&p, &u) {
         EntityRelation::ControlledSubsidiary
-    } else if voting_share_bps >= 2_000 {
+    } else if hgb_consolidation::is_associate(&p, &u) {
         EntityRelation::AssociateEquityOnly
     } else {
         EntityRelation::Unrelated
@@ -56,9 +59,17 @@ pub const fn evaluate_intercompany_elimination(
     buyer_rel: EntityRelation,
     amount_minor: MinorUnits,
 ) -> EliminationDecision {
+    let p = hgb_consolidation::Parameters { majority_bps: 5_000, associate_min_bps: 2_000 };
+    let u = hgb_consolidation::State {
+        is_parent: matches!(seller_rel, EntityRelation::Parent),
+        voting_share_bps: if matches!(seller_rel, EntityRelation::ControlledSubsidiary) { 10_000 } else { 0 },
+        has_control_agreement: false,
+        counterparty_controlled: is_consolidated_line_by_line(buyer_rel),
+        amount_minor,
+    };
     if amount_minor == 0 {
         EliminationDecision::RejectedZeroAmount
-    } else if is_consolidated_line_by_line(seller_rel) && is_consolidated_line_by_line(buyer_rel) {
+    } else if hgb_consolidation::can_eliminate_intercompany(&p, &u) {
         EliminationDecision::EliminateFull(amount_minor)
     } else {
         EliminationDecision::ExcludedNotControlled
@@ -243,13 +254,9 @@ impl ArbzgVerdict {
 }
 
 pub const fn required_break_mins(net_work_mins: u64) -> u64 {
-    if net_work_mins > 540 {
-        45
-    } else if net_work_mins > 360 {
-        30
-    } else {
-        0
-    }
+    let p = arbzg_minijob::Parameters { minijob_cap_minor: 55_600, hospitality_rest_exception: false };
+    let u = arbzg_minijob::State { net_work_mins, break_mins: 0, rest_mins: 0, days_lag: 0, total_monthly_minor: 0 };
+    arbzg_minijob::required_break_mins(&p, &u)
 }
 
 pub const fn evaluate_shift_compliance(
@@ -259,7 +266,9 @@ pub const fn evaluate_shift_compliance(
     hospitality_rest_exception: bool,
     days_lag_to_record: u64,
 ) -> ArbzgVerdict {
-    let min_rest = if hospitality_rest_exception { 600 } else { 660 };
+    let p = arbzg_minijob::Parameters { minijob_cap_minor: 55_600, hospitality_rest_exception };
+    let u = arbzg_minijob::State { net_work_mins, break_mins, rest_mins: rest_since_prior_end_mins, days_lag: days_lag_to_record, total_monthly_minor: 0 };
+    let min_rest = arbzg_minijob::min_rest_mins(&p, &u);
     if net_work_mins > 600 {
         ArbzgVerdict::ViolationDailyMax10h
     } else if break_mins < required_break_mins(net_work_mins) {
@@ -269,6 +278,7 @@ pub const fn evaluate_shift_compliance(
     } else if days_lag_to_record > 7 {
         ArbzgVerdict::ViolationMilog7DayLate
     } else {
+        debug_assert!(arbzg_minijob::shift_compliant(&p, &u));
         ArbzgVerdict::Compliant
     }
 }
@@ -295,7 +305,9 @@ pub fn evaluate_minijob_cap(
     wages: &[EntityWage],
 ) -> MinijobVerdict {
     let total: MinorUnits = wages.iter().fold(0_u64, |a, w| a.saturating_add(w.gross_minor));
-    if total > cap_minor {
+    let p = arbzg_minijob::Parameters { minijob_cap_minor: cap_minor, hospitality_rest_exception: false };
+    let u = arbzg_minijob::State { net_work_mins: 0, break_mins: 0, rest_mins: 0, days_lag: 0, total_monthly_minor: total };
+    if arbzg_minijob::minijob_breached(&p, &u) {
         MinijobVerdict::BreachCrossEntityCap(total - cap_minor)
     } else if total.saturating_add(warn_margin_minor) >= cap_minor {
         MinijobVerdict::NearCapWarning(cap_minor - total)

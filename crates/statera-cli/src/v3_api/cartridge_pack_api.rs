@@ -1,0 +1,262 @@
+//! Uploadable Ring-2 Extra Feature Pack API & Live Cartridge Workspace:
+//! - `POST /api/v3/modules/cartridges/upload` — upload a local `.toml` cartridge manifest (+ optional `ML-DSA-65` sig)
+//! - `GET  /api/v3/modules/cartridges/{slug}/manifest.toml` — export any extra/installed cartridge as a portable `.toml`
+//! - `GET  /api/v3/modules/cartridges/{slug}/records` — load an installed cartridge's schema + live records
+//! - `POST /api/v3/modules/cartridges/{slug}/records` — create a record inside an installed cartridge workspace
+//! - `DELETE /api/v3/modules/cartridges/{slug}/records/{id}` — delete a record from an installed cartridge workspace
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, post};
+use axum::Router;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use statera_core::banking::Action;
+use statera_core::cartridge_registry::{
+    BUNDLED_REGISTRY_TOML, find_registry_entry, parse_and_validate_cartridge_manifest,
+    parse_registry_toml, render_cartridge_manifest_toml,
+};
+use statera_pqc::verify_pinned_release;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+
+pub fn cartridge_pack_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v3/modules/cartridges/upload", post(api_v3_upload_cartridge_toml))
+        .route(
+            "/api/v3/modules/cartridges/{slug}/manifest.toml",
+            get(api_v3_download_cartridge_toml),
+        )
+        .route(
+            "/api/v3/modules/cartridges/{slug}/records",
+            get(api_v3_list_cartridge_records).post(api_v3_create_cartridge_record),
+        )
+        .route(
+            "/api/v3/modules/cartridges/{slug}/records/{id}",
+            delete(api_v3_delete_cartridge_record),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadCartridgeBody {
+    pub manifest_toml: String,
+    #[serde(default)]
+    pub signature_hex: Option<String>,
+    #[serde(default)]
+    pub apply_profile: bool,
+}
+
+/// Upload and install a local `.toml` Ring-2 cartridge pack (validates `ring == 2`, `x_*` models,
+/// safe `[a-z0-9_]` fields, and optional `ML-DSA-65` signature against Statera's release pubkey).
+pub async fn api_v3_upload_cartridge_toml(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<UploadCartridgeBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    if b.manifest_toml.trim().is_empty() || b.manifest_toml.len() > MAX_MANIFEST_BYTES {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Cartridge manifest.toml must be non-empty and <= 64 KiB",
+        );
+    }
+    let parsed = match parse_and_validate_cartridge_manifest(&b.manifest_toml) {
+        Ok(p) => p,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+    let sig_ok = match b.signature_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sig) => {
+            if !verify_pinned_release(b.manifest_toml.as_bytes(), sig).unwrap_or(false) {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "Supplied ML-DSA-65 signature.hex did not verify against release pubkey",
+                );
+            }
+            true
+        }
+        None => false,
+    };
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let cart = db.install_cartridge(
+            cid,
+            &parsed.slug,
+            Some(&parsed.name),
+            Some(&parsed.provides_model),
+            Some(&b.manifest_toml),
+        )?;
+        if b.apply_profile && let Some(ref prof) = parsed.profile {
+            let _ = db.apply_vertical_profile(cid, prof);
+        }
+        let overview = db.list_company_modules(cid)?;
+        Ok((cart, overview))
+    }) {
+        Ok((cartridge, overview)) => {
+            st.emit_for(
+                cid,
+                "security",
+                &format!("Uploaded Ring-2 cartridge '{}' (sig={sig_ok})", cartridge.slug),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "ml_dsa_65_verified": sig_ok,
+                    "fields": parsed.fields,
+                    "cartridge": cartridge,
+                    "overview": overview,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// Download any registry or installed cartridge as a portable, re-uploadable Ring-2 `.toml` file.
+pub async fn api_v3_download_cartridge_toml(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let clean = slug.trim().to_ascii_lowercase();
+    let bundled = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+    let toml_body = if let Some(entry) = find_registry_entry(&bundled, &clean) {
+        render_cartridge_manifest_toml(
+            &entry.slug,
+            &entry.name,
+            &entry.source_suite,
+            &entry.summary,
+            &entry.provides_model,
+            &entry.fields,
+        )
+    } else {
+        let cid = session.active_company_id;
+        match st.pool.read(|db| db.cartridge_workspace_schema(cid, &clean)) {
+            Ok((name, model, fields)) => render_cartridge_manifest_toml(
+                &clean,
+                &name,
+                "Custom Upload",
+                "Portable Ring-2 Statera cartridge manifest",
+                &model,
+                &fields,
+            ),
+            Err(e) => return store_err_response(&e),
+        }
+    };
+    let disp = format!("attachment; filename=\"{clean}.toml\"");
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        toml_body,
+    )
+        .into_response()
+}
+
+/// Fetch schema (`fields`, `provides_model`, `name`) and all persisted live records for an installed cartridge.
+pub async fn api_v3_list_cartridge_records(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| {
+        let (name, model, fields) = db.cartridge_workspace_schema(cid, &slug)?;
+        let records = db.list_custom_records(cid, &model)?;
+        Ok((name, model, fields, records))
+    }) {
+        Ok((name, model, fields, records)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "slug": slug.trim().to_ascii_lowercase(),
+                "name": name,
+                "provides_model": model,
+                "fields": fields,
+                "records": records,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// Insert a live record into an installed Ring-2 cartridge's `x_*` custom object table.
+pub async fn api_v3_create_cartridge_record(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(slug): AxumPath<String>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    if !payload.is_object() {
+        return json_err(StatusCode::BAD_REQUEST, "Cartridge record body must be a JSON object");
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let (name, model, fields) = db.cartridge_workspace_schema(cid, &slug)?;
+        let id = db.create_custom_record(cid, &model, &payload)?;
+        let records = db.list_custom_records(cid, &model)?;
+        Ok((name, model, fields, id, records))
+    }) {
+        Ok((name, model, fields, id, records)) => {
+            st.emit_for(cid, "security", &format!("Created record #{id} in Ring-2 cartridge '{slug}' ({model})"));
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "ok": true,
+                    "id": id,
+                    "name": name,
+                    "provides_model": model,
+                    "fields": fields,
+                    "records": records,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// Delete a record from an installed Ring-2 cartridge workspace.
+pub async fn api_v3_delete_cartridge_record(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath((slug, id)): AxumPath<(String, u64)>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        let (_, model, _) = db.cartridge_workspace_schema(cid, &slug)?;
+        let deleted = db.delete_custom_record(cid, &model, id)?;
+        let records = db.list_custom_records(cid, &model)?;
+        Ok((deleted, records))
+    }) {
+        Ok((deleted, records)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "deleted": deleted, "records": records })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}

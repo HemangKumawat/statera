@@ -61,18 +61,35 @@ pub fn is_mutation_of_locked(a: &AgentAction) -> bool {
         && matches!(a.target_status, RecordStatus::Posted | RecordStatus::Finalized)
 }
 
-/// Mirrors `Statera.AgentGate.evaluateAgentAction` 1-to-1.
+/// Mirrors `Statera.AgentGate.evaluateAgentAction` & delegates spend/commit invariants to
+/// Lanyon-synthesized `verified_kernels::agent_spend_gate`.
 pub fn evaluate_agent_action(cap: &AgentCapability, a: &AgentAction) -> Decision {
+    let company_allowed = cap.allowed_companies.contains(&a.company_id);
+    let model_allowed = cap.allowed_models.iter().any(|m| m == &a.model);
+    let locked_mut = is_mutation_of_locked(a);
+    let p = crate::verified_kernels::agent_spend_gate::Parameters {
+        max_auto_commit_minor: cap.max_auto_commit_minor,
+        allow_live_commit: cap.allow_live_commit,
+    };
+    let u = crate::verified_kernels::agent_spend_gate::State {
+        revoked: cap.revoked,
+        company_allowed,
+        model_allowed,
+        mutates_locked_record: locked_mut,
+        simulate_only: a.simulate_only,
+        amount_minor: a.amount_minor,
+        human_cosigned: a.human_cosigned,
+    };
     if cap.revoked {
         return Decision::DenyRevoked;
     }
-    if !cap.allowed_companies.contains(&a.company_id) {
+    if !company_allowed {
         return Decision::DenyCompany;
     }
-    if !cap.allowed_models.iter().any(|m| m == &a.model) {
+    if !model_allowed {
         return Decision::DenyModel;
     }
-    if is_mutation_of_locked(a) {
+    if locked_mut {
         return Decision::DenyPostedImmutable;
     }
     if a.simulate_only {
@@ -81,9 +98,10 @@ pub fn evaluate_agent_action(cap: &AgentCapability, a: &AgentAction) -> Decision
     if !cap.allow_live_commit {
         return Decision::DenyCommitDisabled;
     }
-    if a.amount_minor > cap.max_auto_commit_minor && !a.human_cosigned {
+    if crate::verified_kernels::agent_spend_gate::needs_human_cosign(&p, &u) {
         return Decision::DenyNeedsHumanCosign;
     }
+    debug_assert!(crate::verified_kernels::agent_spend_gate::can_commit_live(&p, &u));
     Decision::AllowCommit
 }
 

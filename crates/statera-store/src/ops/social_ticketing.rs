@@ -274,6 +274,17 @@ impl StateraDb {
         spec: &NewPublicEvent,
     ) -> Result<EventRow, StoreError> {
         let slug = spec.slug.trim().to_ascii_lowercase();
+        if slug.is_empty()
+            || slug.len() > 80
+            || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(StoreError::Integrity("Event slug must match [a-z0-9_-] (1..=80 chars)".to_owned()));
+        }
+        if let Some(existing) = self.get_event_by_slug(&slug)?
+            && existing.company_id != company_id
+        {
+            return Err(StoreError::Conflict(format!("Event slug '{slug}' is already owned by another entity")));
+        }
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO events

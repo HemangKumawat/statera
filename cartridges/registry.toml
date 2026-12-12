@@ -1,0 +1,417 @@
+# Statera Community Cartridge Registry (Git-Auditable, Zero-Server, PQC TLS 1.3)
+#
+# Official raw URL:
+#   https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/registry.toml
+#
+# Install any cartridge from CLI or Web UI (Trust -> Modules & Cartridges):
+#   statera cartridges registry --query ngo
+#   statera module install-url https://github.com/HemangKumawat/statera/blob/main/cartridges/ngo-verein-de/manifest.toml
+#
+# Community submissions: open a PR adding one [[cartridge]] block pointing to your public
+# HTTPS GitHub repo's Ring-2 manifest.toml (strictly namespaced x_* custom models; zero Ring-0 mutation).
+
+[[cartridge]]
+slug = "hospitality-de"
+name = "German Multi-Venue Hospitality & Banquet"
+category = "Hospitality"
+profile = "hospitality-de"
+provides_model = "x_hospitality.venue_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/hospitality-de/manifest.toml"
+summary = "Multi-venue restaurant POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, Starlight banquet Gantt & GoBD books."
+
+[[cartridge]]
+slug = "ngo-verein-de"
+name = "German NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)"
+category = "NGO & Nonprofit"
+profile = "ngo-verein-de"
+provides_model = "x_ngo.donation"
+required_module = "core-ledger"
+chart = "SKR42"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/ngo-verein-de/manifest.toml"
+summary = "DATEV SKR42 4-sphere nonprofit books, § 10b EStG donations, member SEPA pain.008 dues, course/retreat rooms & volunteer shifts."
+
+[[cartridge]]
+slug = "university-lab-de"
+name = "University Chair, Research Lab & Institute (Drittmittel)"
+category = "University & Research"
+profile = "university-lab-de"
+provides_model = "x_uni.grant"
+required_module = "core-ledger"
+chart = "UNI_DRITTMITTEL"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/university-lab-de/manifest.toml"
+summary = "DFG/BMBF/EU Drittmittel cost centers, conflict-free microscope/lab/lecture-room booking, chemical stock, theses & HiWi WissZeitVG radar."
+
+[[cartridge]]
+slug = "agency-crm"
+name = "Marketing Agency & GoHighLevel Replacement"
+category = "Agency & CRM"
+profile = "agency-crm"
+provides_model = "x_agency.client_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/agency-crm/manifest.toml"
+summary = "Calm Mail, multi-tenant sub-accounts, UWG Sec. 7 DOI, CAPI/True Cash ROAS, AI support widget & Omarchy TOML workflows."
+
+[[cartridge]]
+slug = "retail-pos"
+name = "Retail Shop & Offline Edge POS (KassenSichV)"
+category = "Retail"
+profile = "retail-pos"
+provides_model = "x_retail.pos_pack"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/retail-pos/manifest.toml"
+summary = "Offline Edge POS with BSI TSE, barcode FIFO/AVCO stock, staff shifts & DATEV SKR03 accounting."
+
+[[cartridge]]
+slug = "services-trades"
+name = "Services, Trades & Field Operations"
+category = "Trades & Field"
+profile = "services-trades"
+provides_model = "x_trades.work_order"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/services-trades/manifest.toml"
+summary = "DIN 5008 quotes, E-Sign contracts, field worksheets, fleet & equipment repairs, recurring billing & GoBD vault."
+
+[[cartridge]]
+slug = "manufacturing-mrp"
+name = "Manufacturing, Multi-Level BoM & Work Orders"
+category = "Manufacturing"
+profile = "manufacturing-mrp"
+provides_model = "x_mrp.work_order"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/manufacturing-mrp/manifest.toml"
+summary = "Lean-proved FIFO/AVCO valuation == GL 3980, multi-level BoM, quality logs & German SKR04 accounting."
+
+[[cartridge]]
+slug = "property-estate"
+name = "Property, Leases & Holding GmbH (HGB § 290/311)"
+category = "Real Estate & Holding"
+profile = "property-estate"
+provides_model = "x_estate.lease_unit"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/property-estate/manifest.toml"
+summary = "Multi-entity HGB consolidation, Compliance Radar L1-L14, lease & bank-guarantee register, E-Sign & GoBD vault."
+
+# --- Uploadable Extra Feature Packs (Odoo Enterprise · StarLight · GoHighLevel · Zenchef & Delivery) ---
+
+[[cartridge]]
+slug = "extra-odoo-plm"
+name = "Odoo PLM & Engineering Change Orders (ECO)"
+source_suite = "Odoo Enterprise"
+category = "Manufacturing & PLM"
+profile = "manufacturing-mrp"
+provides_model = "x_plm.eco"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-plm/manifest.toml"
+fields = ["eco_ref", "product_bom", "revision", "change_type", "cost_delta_eur", "approver", "status"]
+summary = "Optional Ring-2 ECO revision control, BoM delta comparison, cost impact review & sign-off (zero core bloat)."
+
+[[cartridge]]
+slug = "extra-odoo-quality"
+name = "Odoo Quality Control, Checkpoints & CAPA"
+source_suite = "Odoo Enterprise"
+category = "Quality & Compliance"
+profile = "manufacturing-mrp"
+provides_model = "x_quality.check"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-quality/manifest.toml"
+fields = ["lot_ref", "control_point", "measured_value", "result", "failure_location", "corrective_action", "status"]
+summary = "Optional Ring-2 QA inspections, tolerance checks, failure quarantine locations & corrective action logs."
+
+[[cartridge]]
+slug = "extra-odoo-rental"
+name = "Odoo Equipment & Asset Rental Contracts"
+source_suite = "Odoo Enterprise"
+category = "Rental & Leasing"
+profile = "services-trades"
+provides_model = "x_rental.booking"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-rental/manifest.toml"
+fields = ["asset_name", "customer", "pickup_date", "return_date", "deposit_eur", "daily_rate_eur", "status"]
+summary = "Optional Ring-2 time-ranged rental bookings, security deposits, pickup/return handovers & late-fee tracking."
+
+[[cartridge]]
+slug = "extra-odoo-esg"
+name = "Odoo ESG & Scope 1-3 Carbon Ledger"
+source_suite = "Odoo Enterprise"
+category = "ESG & Sustainability"
+profile = "community-custom"
+provides_model = "x_esg.emission"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-esg/manifest.toml"
+fields = ["period", "scope", "activity", "quantity", "emission_factor", "co2e_kg", "source_doc", "status"]
+summary = "Optional Ring-2 CSRD/ESG Scope 1-3 greenhouse gas activity register with emission factors & audit doc refs."
+
+[[cartridge]]
+slug = "extra-odoo-appraisals"
+name = "Odoo HR Appraisals, 360 Reviews & Goals"
+source_suite = "Odoo Enterprise"
+category = "HR & People"
+profile = "community-custom"
+provides_model = "x_hr.appraisal"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-appraisals/manifest.toml"
+fields = ["employee", "reviewer", "review_date", "goal_summary", "score_1_5", "next_milestone", "status"]
+summary = "Optional Ring-2 periodic performance reviews, OKR goal check-ins & milestone tracking."
+
+[[cartridge]]
+slug = "extra-odoo-recruitment"
+name = "Odoo Recruitment Pipeline & DSGVO Purge Tracker"
+source_suite = "Odoo Enterprise"
+category = "HR & People"
+profile = "community-custom"
+provides_model = "x_hr.applicant"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-recruitment/manifest.toml"
+fields = ["candidate_name", "role", "source", "stage", "salary_expectation_eur", "dsgvo_purge_date", "status"]
+summary = "Optional Ring-2 applicant tracking with interview stages & German 6-month DSGVO auto-purge deadlines."
+
+[[cartridge]]
+slug = "extra-odoo-intrastat"
+name = "Odoo EU Intrastat & Customs Dispatch Register"
+source_suite = "Odoo Enterprise"
+category = "EU Trade & Customs"
+profile = "manufacturing-mrp"
+provides_model = "x_eu.intrastat"
+required_module = "core-ledger"
+chart = "SKR04"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-intrastat/manifest.toml"
+fields = ["period", "direction", "cn8_commodity_code", "partner_country", "net_mass_kg", "invoice_eur", "status"]
+summary = "Optional Ring-2 intra-EU arrival/dispatch CN8 commodity weights & statistical values for Destatis filing."
+
+[[cartridge]]
+slug = "extra-odoo-subscriptions"
+name = "Odoo Recurring Subscriptions & Proration Ledger"
+source_suite = "Odoo Enterprise"
+category = "Billing & Subscriptions"
+profile = "services-trades"
+provides_model = "x_sub.contract"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-subscriptions/manifest.toml"
+fields = ["customer", "plan_name", "billing_cycle", "mrr_eur", "next_invoice_date", "auto_renew", "status"]
+summary = "Optional Ring-2 recurring SaaS/retainer/catering subscription plans, MRR & renewal dates."
+
+[[cartridge]]
+slug = "extra-odoo-approvals"
+name = "Odoo Multi-Tier Purchase & Expense Approvals"
+source_suite = "Odoo Enterprise"
+category = "Governance & Approvals"
+profile = "community-custom"
+provides_model = "x_approval.request"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-approvals/manifest.toml"
+fields = ["category", "requester", "amount_eur", "approver_1", "approver_2", "decision_note", "status"]
+summary = "Optional Ring-2 four-eyes approval requests for capex, travel & supplier contracts alongside AgentGate."
+
+[[cartridge]]
+slug = "extra-odoo-knowledge"
+name = "Odoo Internal Knowledge Base & SOP Wiki"
+source_suite = "Odoo Enterprise"
+category = "Knowledge & SOPs"
+profile = "community-custom"
+provides_model = "x_wiki.article"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-knowledge/manifest.toml"
+fields = ["title", "space", "owner", "last_reviewed", "tags", "body_markdown", "status"]
+summary = "Optional Ring-2 internal handbooks, kitchen/shift SOPs & onboarding playbooks (or link Ring-3 Writebook)."
+
+[[cartridge]]
+slug = "extra-starlight-hotel-pms"
+name = "StarLight Hotel PMS, Room Folios & Housekeeping"
+source_suite = "StarLight"
+category = "Hotel & Lodging"
+profile = "hospitality-de"
+provides_model = "x_hotel.room_folio"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-hotel-pms/manifest.toml"
+fields = ["room_no", "guest_name", "check_in", "check_out", "housekeeping_state", "minibar_eur", "folio_total_eur", "status"]
+summary = "Optional Ring-2 overnight room folios, check-in/out, housekeeping board & minibar charges for banquet hotels."
+
+[[cartridge]]
+slug = "extra-starlight-av-equipment"
+name = "StarLight Banquet AV, Stage & Furniture Rental"
+source_suite = "StarLight"
+category = "Banquet & Events"
+profile = "hospitality-de"
+provides_model = "x_banquet.av_item"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-av-equipment/manifest.toml"
+fields = ["event_ref", "hall_name", "equipment", "quantity", "setup_time", "teardown_time", "rental_eur", "status"]
+summary = "Optional Ring-2 projectors, PA stages, microphones, dancefloors & chair allocations per banquet hall."
+
+[[cartridge]]
+slug = "extra-starlight-catering-menu"
+name = "StarLight Wedding & Banquet Menu Configurator"
+source_suite = "StarLight"
+category = "Banquet & Events"
+profile = "hospitality-de"
+provides_model = "x_banquet.menu_plan"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-catering-menu/manifest.toml"
+fields = ["event_ref", "guest_count", "course_plan", "allergens_summary", "beverage_pkg", "price_per_head_eur", "status"]
+summary = "Optional Ring-2 multi-course buffet/plated menu specs, allergen matrices & beverage flat-rates per event."
+
+[[cartridge]]
+slug = "extra-starlight-spa-wellness"
+name = "StarLight Spa, Sauna & Treatment Scheduler"
+source_suite = "StarLight"
+category = "Hotel & Wellness"
+profile = "hospitality-de"
+provides_model = "x_spa.appointment"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-spa-wellness/manifest.toml"
+fields = ["guest_name", "treatment", "therapist", "room", "start_time", "duration_min", "price_eur", "status"]
+summary = "Optional Ring-2 therapist & treatment room bookings for resort/hotel spas without cluttering restaurant POS."
+
+[[cartridge]]
+slug = "extra-ghl-courses-portal"
+name = "GoHighLevel Courses, Memberships & Certificates"
+source_suite = "GoHighLevel"
+category = "Courses & Memberships"
+profile = "agency-crm"
+provides_model = "x_lms.course"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-courses-portal/manifest.toml"
+fields = ["course_title", "cohort", "instructor", "enrolled_count", "certificate_rule", "writebook_url", "status"]
+summary = "Optional Ring-2 course cohorts, member access & completion certificates (pairs natively with Writebook)."
+
+[[cartridge]]
+slug = "extra-ghl-affiliate-referrals"
+name = "GoHighLevel Affiliate & Referral Payout Ledger"
+source_suite = "GoHighLevel"
+category = "Growth & Affiliates"
+profile = "agency-crm"
+provides_model = "x_aff.referral"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-affiliate-referrals/manifest.toml"
+fields = ["affiliate_name", "campaign", "referred_contact", "deal_value_eur", "commission_pct", "payout_eur", "status"]
+summary = "Optional Ring-2 referral attribution, commission tiers & SEPA payout tracking tied to posted revenue."
+
+[[cartridge]]
+slug = "extra-ghl-social-planner"
+name = "GoHighLevel Multi-Network Social Post Planner"
+source_suite = "GoHighLevel"
+category = "Marketing & Social"
+profile = "agency-crm"
+provides_model = "x_social.post"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-social-planner/manifest.toml"
+fields = ["channel", "scheduled_at", "campaign", "copy_text", "media_ref", "first_comment", "status"]
+summary = "Optional Ring-2 editorial calendar for Instagram, Facebook, LinkedIn & Google Business posts with approval state."
+
+[[cartridge]]
+slug = "extra-ghl-reputation-reviews"
+name = "GoHighLevel Reputation, Reviews & Reply Queue"
+source_suite = "GoHighLevel"
+category = "Marketing & Reputation"
+profile = "agency-crm"
+provides_model = "x_rep.review"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-reputation-reviews/manifest.toml"
+fields = ["platform", "author", "rating_1_5", "review_excerpt", "reply_draft", "venue", "status"]
+summary = "Optional Ring-2 Google/TripAdvisor/Trustpilot review log, escalation alerts & owner-approved reply queue."
+
+[[cartridge]]
+slug = "extra-zenchef-vouchers-loyalty"
+name = "Zenchef Gift Vouchers (SKR03 1718) & VIP Loyalty"
+source_suite = "Zenchef & Delivery"
+category = "Hospitality & Loyalty"
+profile = "hospitality-de"
+provides_model = "x_loyalty.voucher"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-zenchef-vouchers-loyalty/manifest.toml"
+fields = ["voucher_code", "holder_name", "issued_eur", "remaining_eur", "expires_on", "vip_tier", "status"]
+summary = "Optional Ring-2 Mehrzweckgutschein liability tracker (SKR03 1718), partial redemptions & VIP guest perks."
+
+[[cartridge]]
+slug = "extra-delivery-virtual-brands"
+name = "Delivery Dark-Kitchen Multi-Brand Virtual Menus"
+source_suite = "Zenchef & Delivery"
+category = "Delivery & Ghost Kitchen"
+profile = "ghost-kitchen-de"
+provides_model = "x_delivery.brand"
+required_module = "core-ledger"
+chart = "SKR03"
+license = "MIT OR Apache-2.0"
+verified_official = true
+manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-delivery-virtual-brands/manifest.toml"
+fields = ["brand_name", "kitchen_venue", "platforms", "commission_pct", "markup_pct", "active_hours", "status"]
+summary = "Optional Ring-2 virtual delivery storefronts sharing one physical kitchen, margin/commission rules & hours."

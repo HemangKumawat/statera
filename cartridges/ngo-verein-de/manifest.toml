@@ -1,0 +1,22 @@
+id = "ngo-verein-de"
+name = "German NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+profile = "ngo-verein-de"
+chart_of_accounts = ["SKR42", "SKR03"]
+vat_regimes = ["kleinunternehmer_19_ustg", "zweckbetrieb_7_pct", "ist_cash_basis"]
+banking_rails = ["aqbanking_bridge", "fints_3_hbci", "ebics_3_0", "camt_053"]
+enabled_modules = [
+  "core-ledger",
+  "inbox-crm",
+  "support-desk",
+  "growth-automation",
+  "banquet-events",
+  "projects-field",
+  "team-hr-de",
+  "omarchy-workflows",
+  "compliance-estate"
+]
+custom_objects = ["x_ngo.donation", "x_ngo.member", "x_ngo.grant"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

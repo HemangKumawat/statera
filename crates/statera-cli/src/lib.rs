@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod ops_api;
 pub mod s7_web;
 pub mod s8_web;
+pub mod support_api;
 pub mod transports;
 pub mod tse_live;
 pub mod v2_api;

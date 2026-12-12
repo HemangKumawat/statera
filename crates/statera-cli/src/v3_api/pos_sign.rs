@@ -12,7 +12,7 @@ use statera_core::pos::{PaymentMethod, TseStamp};
 use statera_store::slice10::render_simple_pdf;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct FireKdsBody {
@@ -34,10 +34,17 @@ pub async fn api_v3_fire_kds(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<FireKdsBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
+    }
     match st.pool.write(|db| {
         db.fire_or_hold_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim(), b.hold)
     }) {
@@ -65,10 +72,17 @@ pub async fn api_v3_kds_status(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<KdsStatusBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ViewKds, false) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(kds) = st.pool.read(|db| db.list_kitchen_tickets(cid))
+        && let Some(tk) = kds.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &tk.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.advance_kitchen_ticket(cid, id, b.status.trim()))
@@ -92,10 +106,21 @@ pub async fn api_v3_transfer_table(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TransferTableBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+    {
+        for tid in [id, b.to_table_id] {
+            if let Some(t) = tbls.iter().find(|x| x.id == tid)
+                && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+            {
+                return resp;
+            }
+        }
+    }
     match st
         .pool
         .write(|db| db.transfer_pos_table(cid, id, b.to_table_id))
@@ -135,6 +160,13 @@ pub async fn api_v3_checkout_table_items(
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
+    }
     let method = if b.method.eq_ignore_ascii_case("cash") {
         PaymentMethod::Cash
     } else {
@@ -222,8 +254,8 @@ pub async fn api_v3_upsert_sign_template(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SignTemplateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may edit legal E-Sign templates");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
@@ -279,27 +311,10 @@ pub async fn api_v3_countersign(
     }
 }
 
-pub async fn api_v3_sign_certificate_pdf(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    let cid = session.active_company_id;
-    let res = st.pool.read(|db| {
-        let reqs = db.list_sign_requests(cid)?;
-        let extras = db.list_sign_extras()?;
-        Ok((reqs, extras))
-    });
-    let Ok((sign_requests, extras)) = res else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
-    };
-    let Some(req) = sign_requests.into_iter().find(|r| r.id == id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let extra = extras.get(&id);
+fn render_sign_cert_pdf_response(
+    req: &statera_store::slice9::SignRequestRow,
+    extra: Option<&statera_store::slice10::SignExtraRow>,
+) -> axum::response::Response {
     let has_canvas = extra.is_some_and(|e| !e.signature_image_b64.is_empty());
     let cs_name = extra.map_or("Pending", |e| {
         if e.countersigner_name.is_empty() {
@@ -343,12 +358,52 @@ pub async fn api_v3_sign_certificate_pdf(
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/pdf"),
-            (
-                header::CONTENT_DISPOSITION,
-                "inline; filename=\"esign-certificate.pdf\"",
-            ),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"esign-certificate.pdf\""),
         ],
         pdf,
     )
         .into_response()
+}
+
+pub async fn api_v3_sign_certificate_pdf(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let res = st.pool.read(|db| Ok((db.list_sign_requests(cid)?, db.list_sign_extras()?)));
+    let Ok((sign_requests, extras)) = res else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let Some(req) = sign_requests.into_iter().find(|r| r.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    render_sign_cert_pdf_response(&req, extras.get(&id))
+}
+
+/// Token-scoped public certificate download for unauthenticated guests on `/sign/{token}`.
+pub async fn api_v3_public_sign_certificate_pdf(
+    State(st): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> impl IntoResponse {
+    let res = st.pool.read(|db| {
+        let Some((req, _tmpl)) = db.get_sign_request_by_token(&token)? else {
+            return Ok(None);
+        };
+        let extras = db.list_sign_extras()?;
+        Ok(Some((req, extras)))
+    });
+    match res {
+        Ok(Some((req, extras))) => {
+            if req.status != "signed" {
+                return json_err(StatusCode::CONFLICT, "certificate is available once signed");
+            }
+            render_sign_cert_pdf_response(&req, extras.get(&req.id))
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => store_err_response(&e),
+    }
 }

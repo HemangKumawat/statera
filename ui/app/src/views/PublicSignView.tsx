@@ -167,7 +167,7 @@ export function PublicSignView({ token }: Props) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 }}>
                   <ShieldCheck size={18} /> Signed &amp; Archived in GoBD Vault (<span className="mono">05_Vertraege_Miete</span>)
                 </div>
-                <a className="btn btn-sm btn-primary" href={`/api/v2/sign/requests/${req.id}/certificate.pdf`} target="_blank" rel="noreferrer">
+                <a className="btn btn-sm btn-primary" href={`/api/v2/public/sign/${encodeURIComponent(token)}/certificate.pdf`} target="_blank" rel="noreferrer">
                   <FileDown size={13} /> Download Sealed Certificate PDF
                 </a>
               </div>

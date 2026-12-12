@@ -4,6 +4,7 @@
 mod ops;
 
 pub use ops::*;
+pub use super::workflow_cli::WorkflowAction;
 
 use std::path::PathBuf;
 
@@ -219,6 +220,13 @@ pub enum Commands {
     Door,
     /// Seed a zero-PII multi-entity demo workspace
     SeedDemo,
+    /// One-command Open-Kitchen hospitality demo (seeds German restaurant & launches UI; auto-seals on first Master/Chef passkey)
+    Demo {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
     /// Lossless scoped migration commands (`statera migrate odoo --scope core-books`)
     Migrate {
         #[command(subcommand)]
@@ -241,10 +249,27 @@ pub enum Commands {
         #[command(subcommand)]
         action: ModuleAction,
     },
+    /// Manage Omarchy-style custom workflows (`list`, `init`, `load-dir`, `export`, `install <url>`, `remove`)
+    Workflow {
+        #[command(subcommand)]
+        action: WorkflowAction,
+    },
     /// Ground-truth self-diagnosis for owners and AI agents (ledger, modules, banks, CLIs, open notes)
     Doctor {
         #[arg(long, default_value_t = 1)]
         company: u64,
+    },
+    /// Self-describing CLI command table (`--group <g> --json`, Omarchy `bin/omarchy` style)
+    Commands {
+        #[arg(long, default_value = "")]
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// DHH × Omarchy AI-Native agent tools (`skills-link`, `mcp-config`, `manifest`, `make`, `notes`, `look`)
+    Agent {
+        #[command(subcommand)]
+        action: crate::cli::agent_cli::AgentAction,
     },
 }
 
@@ -260,6 +285,10 @@ pub enum ModuleAction {
     Profile { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
     /// Install a Ring-2 cartridge (built-in slug or custom extension)
     Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
+    /// Fetch, Ring-2 validate, verify `ML-DSA-65` signature & install a cartridge `manifest.toml` from a GitHub URL over PQC TLS 1.3
+    InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
+    /// Upload & install a local Ring-2 cartridge `.toml` file (validates `ring = 2`, `x_*` model & optional sibling `signature.hex`)
+    Upload { path: PathBuf, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
     /// Cleanly remove an installed Ring-2 cartridge (preserves `GoBD` history)
     Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }
@@ -275,6 +304,21 @@ pub enum CartridgesAction {
     SignPublic {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
+    },
+    /// Scaffold a fresh Omarchy-style vertical cartridge pack (NGO, University, Clinic, Club, etc.)
+    Init {
+        slug: String,
+        #[arg(long, default_value = "cartridges")]
+        dir: PathBuf,
+        #[arg(long, default_value = "custom")]
+        kind: String,
+    },
+    /// Browse or search the Community Cartridge Registry (bundled offline or live GitHub URL over PQC TLS 1.3)
+    Registry {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long)]
+        url: Option<String>,
     },
 }
 

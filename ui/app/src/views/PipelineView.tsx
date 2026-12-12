@@ -16,16 +16,19 @@ import { fmtEur, fmtEurCompact, parseEurToMinor, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
 import { NewDealModal, PIPELINE_STAGES } from './pipeline/DealModal';
 
+import type { BanquetDraftPrefill } from './BanquetView';
+
 interface Props {
   data: BootstrapPayload;
   focusId?: number | null;
   onClearFocus?: () => void;
+  onScheduleHall?: (draft: BanquetDraftPrefill) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   onNavigate: (route: AppRoute) => void;
 }
 
-export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify, onNavigate }: Props) {
+export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRefresh, onNotify, onNavigate }: Props) {
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [dragId, setDragId] = useState<number | null>(null);
   const [dropStage, setDropStage] = useState<string | null>(null);
@@ -115,12 +118,17 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
       onNotify('No E-Sign template configured', true);
       return;
     }
+    const signerEmail = c?.email_lower?.trim();
+    if (!signerEmail) {
+      onNotify(`Add an email address to contact '${c?.name ?? 'Guest'}' before sending an E-Sign contract`, true);
+      return;
+    }
     try {
       await postJson('/api/v2/sign/requests', {
         template_id: tmpl.id,
         title: `Vertrag · ${opp.title}`,
         signer_name: c?.name ?? 'Guest',
-        signer_email: c?.email_lower || 'guest@example.de',
+        signer_email: signerEmail,
         opportunity_id: opp.id,
       });
       onNotify(`E-Sign contract link created for ${c?.name ?? opp.title}`);
@@ -414,8 +422,19 @@ export function PipelineView({ data, focusId, onClearFocus, onRefresh, onNotify,
               <button
                 className="btn btn-sm"
                 onClick={() => {
+                  const c = contactById(selectedDeal.contact_id);
+                  const draft = {
+                    title: selectedDeal.title,
+                    contactName: c?.name ?? 'Guest',
+                    contactId: c?.id,
+                    opportunityId: selectedDeal.id,
+                  };
                   setSelectedDeal(null);
-                  onNavigate('banquet');
+                  if (onScheduleHall) {
+                    onScheduleHall(draft);
+                  } else {
+                    onNavigate('banquet');
+                  }
                 }}
               >
                 <CalendarPlus size={14} /> Schedule Hall <ArrowRight size={12} />

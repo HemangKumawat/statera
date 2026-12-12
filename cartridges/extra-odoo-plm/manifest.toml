@@ -1,0 +1,13 @@
+id = "extra-odoo-plm"
+name = "Odoo PLM & Engineering Change Orders (ECO)"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "manufacturing-mrp"
+summary = "Optional Ring-2 ECO revision control, BoM delta comparison, cost impact review & sign-off (zero core bloat)."
+provides_model = "x_plm.eco"
+chart_of_accounts = ["SKR04"]
+custom_objects = ["x_plm.eco"]
+fields = ["eco_ref", "product_bom", "revision", "change_type", "cost_delta_eur", "approver", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

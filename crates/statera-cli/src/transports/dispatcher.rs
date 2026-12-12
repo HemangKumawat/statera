@@ -196,9 +196,14 @@ async fn send_live_channel(
             } else {
                 cfg.endpoint.as_str()
             };
+            let egress_policy = if job.thread_key.starts_with("omarchy:") {
+                crate::egress::EgressPolicy::PublicHttps
+            } else {
+                crate::egress::EgressPolicy::ConnectorOrLocal
+            };
             let (pinned_client, parsed_url) = crate::egress::pqc_client_for_url(
                 target,
-                crate::egress::EgressPolicy::ConnectorOrLocal,
+                egress_policy,
                 Duration::from_secs(20),
             )
             .await?;

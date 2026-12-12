@@ -1,0 +1,13 @@
+id = "extra-odoo-esg"
+name = "Odoo ESG & Scope 1-3 Carbon Ledger"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "community-custom"
+summary = "Optional Ring-2 CSRD/ESG Scope 1-3 greenhouse gas activity register with emission factors & audit doc refs."
+provides_model = "x_esg.emission"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_esg.emission"]
+fields = ["period", "scope", "activity", "quantity", "emission_factor", "co2e_kg", "source_doc", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

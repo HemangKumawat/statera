@@ -9,11 +9,13 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::edge_hr::StaffClockInput;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{
+    AuthCtx, deny_betriebspruefer, enforce_cedar, json_err, store_err_response,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct EdgePosSyncBody {
@@ -42,12 +44,19 @@ pub async fn api_v3_staff_clock(
     AuthCtx(session): AuthCtx,
     Json(mut b): Json<StaffClockInput>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only Owner or Manager may record staff timeclock entries",
+        );
     }
-    if b.company_id == 0 {
-        b.company_id = session.active_company_id;
+    if b.company_id != 0 && b.company_id != session.active_company_id {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Cannot record staff timeclock for another company",
+        );
     }
+    b.company_id = session.active_company_id;
     match st.pool.write(|db| db.record_staff_shift(&b)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "shift": res }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -59,8 +68,14 @@ pub async fn api_v3_export_lodas(
     AuthCtx(session): AuthCtx,
     AxumPath(month_key): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = deny_betriebspruefer(&session, "HR payroll LODAS export") {
         return resp;
+    }
+    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "HR payroll LODAS export requires Owner, Manager, or TaxAdvisor",
+        );
     }
     match st.pool.read(|db| db.export_datev_lodas(session.active_company_id, &month_key)) {
         Ok(txt) => (

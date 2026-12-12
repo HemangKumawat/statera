@@ -71,6 +71,21 @@ impl StateraDb {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("menu item {item_id}")));
         }
+        // Automatically cascade Auto-86 to Lieferando, Wolt, Uber Eats, Glovo, Bolt Food & Deliveroo!
+        let _ = self.fanout_menu_item_86_to_delivery(company_id, item_id, effective_sold_out)?;
+        let item_name: String = self
+            .conn_ref()
+            .query_row(
+                "SELECT name FROM hospitality_menu_items WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(item_id)?],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| format!("item-{item_id}"));
+        let _ = self.fire_omarchy_workflows_for_event(
+            company_id,
+            "menu.item.86d",
+            &serde_json::json!({ "item_id": item_id, "item_name": item_name, "sold_out": effective_sold_out }),
+        );
         Ok(())
     }
 

@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::bridges::{
     BlueposZReport, LegacyPmsBooking, LightspeedDailySummary, PortalPayoutSpec,
 };
@@ -21,7 +21,9 @@ use statera_store::compliance::{NewContractEntry, NewPropertyLease};
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{
+    AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response,
+};
 
 pub async fn api_v3_compliance_radar(
     State(st): State<AppState>,
@@ -159,8 +161,16 @@ pub async fn api_v3_bridge_pms(
     AuthCtx(session): AuthCtx,
     Json(b): Json<PmsImportBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only Owner or Manager may bulk-import legacy PMS archives",
+        );
+    }
+    for bk in &b.bookings {
+        if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+            return resp;
+        }
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_legacy_pms_archive(cid, &b.bookings)) {

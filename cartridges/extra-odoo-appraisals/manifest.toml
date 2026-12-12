@@ -1,0 +1,13 @@
+id = "extra-odoo-appraisals"
+name = "Odoo HR Appraisals, 360 Reviews & Goals"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "community-custom"
+summary = "Optional Ring-2 periodic performance reviews, OKR goal check-ins & milestone tracking."
+provides_model = "x_hr.appraisal"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_hr.appraisal"]
+fields = ["employee", "reviewer", "review_date", "goal_summary", "score_1_5", "next_milestone", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

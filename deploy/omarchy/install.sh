@@ -21,20 +21,33 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet st
 fi
 
 if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
-  echo "==> Building embedded React UI..."
-  (cd "${REPO_ROOT}/ui/app" && npm ci --no-audit --no-fund && npm run build)
-  echo "==> Building single stripped Statera Rust binary..."
-  (cd "${REPO_ROOT}" && cargo build --release --locked --bin statera --features wasm,postgres)
-  install -m 0755 "${REPO_ROOT}/target/release/statera" "${BIN_DIR}/statera"
-  strip "${BIN_DIR}/statera" 2>/dev/null || true
+  if [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && [ -x "${REPO_ROOT}/dist/statera" ]; then
+    echo "==> Installing prebuilt static Statera binary from dist/statera..."
+    install -m 0755 "${REPO_ROOT}/dist/statera" "${BIN_DIR}/statera"
+  elif [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1 && [ -n "${STATERA_RELEASE_URL:-}" ]; then
+    echo "==> Downloading prebuilt static Statera release binary..."
+    curl -fsSL "${STATERA_RELEASE_URL}" -o "${BIN_DIR}/statera.tmp"
+    install -m 0755 "${BIN_DIR}/statera.tmp" "${BIN_DIR}/statera"
+    rm -f "${BIN_DIR}/statera.tmp"
+  else
+    echo "==> Building embedded React UI (source build)..."
+    (cd "${REPO_ROOT}/ui/app" && npm ci --no-audit --no-fund && npm run build)
+    echo "==> Building single stripped Statera Rust binary (source build)..."
+    (cd "${REPO_ROOT}" && cargo build --release --locked --bin statera --features wasm,postgres)
+    install -m 0755 "${REPO_ROOT}/target/release/statera" "${BIN_DIR}/statera"
+    strip "${BIN_DIR}/statera" 2>/dev/null || true
+  fi
 fi
 
 if [ ! -f "${DB_PATH}" ]; then
-  echo "==> Initializing Statera database at ${DB_PATH}..."
-  if [ "${STATERA_DEMO:-0}" = "1" ]; then
+  echo "==> Initializing Statera hospitality-de workspace at ${DB_PATH}..."
+  if [ "${STATERA_DEMO:-1}" = "1" ]; then
     "${BIN_DIR}/statera" --db "${DB_PATH}" seed-demo
+    echo "==> Open-Kitchen Mode active (zero passkey wall). Auto-seals to Passkey-Only on first Master/Chef passkey enrollment."
   else
-    "${BIN_DIR}/statera" --db "${DB_PATH}" init --name "${STATERA_COMPANY:-My Company GmbH}" --country DE --preset hospitality
+    "${BIN_DIR}/statera" --db "${DB_PATH}" init --name "${STATERA_COMPANY:-My Restaurant GmbH}" --country DE --preset hospitality
+    echo "==> Open-Kitchen Mode active until Master/Chef registers this one-time passkey invite (auto-seals on completion):"
+    "${BIN_DIR}/statera" --db "${DB_PATH}" auth invite --email "${STATERA_OWNER_EMAIL:-owner@statera.local}" --name "Master Chef" --role owner
   fi
 fi
 
@@ -51,7 +64,7 @@ After=network-online.target
 [Service]
 Type=simple
 UMask=0077
-ExecStart=${BIN_DIR}/statera serve --db ${DB_PATH} --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
+ExecStart=${BIN_DIR}/statera --db ${DB_PATH} serve --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
 Restart=on-failure
 RestartSec=3
 

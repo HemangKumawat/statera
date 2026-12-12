@@ -1,0 +1,13 @@
+id = "extra-odoo-rental"
+name = "Odoo Equipment & Asset Rental Contracts"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "services-trades"
+summary = "Optional Ring-2 time-ranged rental bookings, security deposits, pickup/return handovers & late-fee tracking."
+provides_model = "x_rental.booking"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_rental.booking"]
+fields = ["asset_name", "customer", "pickup_date", "return_date", "deposit_eur", "daily_rate_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

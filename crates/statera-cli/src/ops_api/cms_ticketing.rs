@@ -122,7 +122,7 @@ pub async fn public_signage_html(
 ) -> impl IntoResponse {
     let data = st.pool.read(|db| {
         let sc = db.get_public_signage_screen(&venue, &screen)?;
-        let sold_out_names: Vec<String> = sc.as_ref().map_or_default(|s| {
+        let sold_out_names: Vec<String> = sc.as_ref().map_or_else(Vec::new, |s| {
             db.list_menu_items(s.company_id)
                 .unwrap_or_default()
                 .into_iter()
@@ -320,7 +320,7 @@ pub async fn public_event_page(
         Ok(Some(ev)) => {
             let title = html_esc(&ev.title);
             let desc = html_esc(&ev.description);
-            let slug_esc = html_esc(&slug);
+            let slug_js = serde_json::to_string(&ev.slug).unwrap_or_else(|_| "\"\"".to_owned());
             let eur = ev.price_minor / 100;
             let cents = ev.price_minor % 100;
             let html = format!(
@@ -355,12 +355,12 @@ pub async fn public_event_page(
                  <div id=\"ticket-out\" role=\"status\"></div>\
                  <script>document.getElementById('f').addEventListener('submit',async function(ev){{\
                  ev.preventDefault();const out=document.getElementById('ticket-out');\
-                 const r=await fetch('/api/v3/public/events/{slug_esc}/checkout',{{method:'POST',\
+                 const r=await fetch('/api/v3/public/events/'+encodeURIComponent({slug_js})+'/checkout',{{method:'POST',\
                  headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{\
                  buyer_name:document.getElementById('n').value,buyer_email:document.getElementById('e').value,\
                  qty:Number(document.getElementById('q').value)||1,payment_method:'sepa_instant',payment_ref:'DEMO'}})\
                  }});const d=await r.json();out.style.display='block';\
-                 if(d.ok){{out.innerHTML='<strong>Ticket bestätigt: '+d.ticket.ticket_code+'</strong><br><img alt=\"Ticket QR\" width=\"180\" height=\"180\" src=\"'+d.qr_url+'\">';}}\
+                 if(d.ok){{out.textContent='';const st=document.createElement('strong');st.textContent='Ticket bestätigt: '+String(d.ticket&&d.ticket.ticket_code||'');out.appendChild(st);out.appendChild(document.createElement('br'));const img=document.createElement('img');img.alt='Ticket QR';img.width=180;img.height=180;const q=String(d.qr_url||'');if(q.startsWith('/')||q.startsWith('https://'))img.src=q;out.appendChild(img);}}\
                  else{{out.textContent='Fehler: '+(d.error||r.status);}}}});</script>\
                  </main></body></html>"
             );

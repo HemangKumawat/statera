@@ -8,11 +8,25 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, PolicyDecision, eval_role_policy};
+use statera_core::idempotency::InvoiceLine;
+use statera_store::german::{DeInvoiceExtended, DeInvoiceSpec, QuoteDisplayMode, render_din5008_zugferd_pdfa3};
+use statera_store::slice9::banquet_rooms_conflict;
 use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
 
+fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> Result<(), axum::response::Response> {
+    deny_betriebspruefer(session, "banquet BEO and calendar feeds")?;
+    if eval_role_policy(session.role, Action::ReadLedger, false) == PolicyDecision::Allow
+        || eval_role_policy(session.role, Action::BookTable, false) == PolicyDecision::Allow
+        || eval_role_policy(session.role, Action::ViewKds, false) == PolicyDecision::Allow
+    {
+        return Ok(());
+    }
+    enforce_cedar(session, Action::BookTable, false)
+}
+
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_betriebspruefer, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v3_edit_banquet(
     State(st): State<AppState>,
@@ -23,7 +37,17 @@ pub async fn api_v3_edit_banquet(
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
+        return resp;
+    }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(orig) = list.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &orig.venue_name)
+    {
+        return resp;
+    }
     match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
         Ok(booking) => {
             st.emit_for(cid, "banquet", &format!("Updated booking #{id} ({})", booking.title));
@@ -38,7 +62,7 @@ pub async fn api_v3_banquet_beo_pdf(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_banquet_read(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -53,6 +77,9 @@ pub async fn api_v3_banquet_beo_pdf(
     let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+        return resp;
+    }
     let tasks: Vec<_> = all_tasks
         .into_iter()
         .filter(|t| t.linked_booking_id == Some(id))
@@ -65,6 +92,11 @@ pub async fn api_v3_banquet_beo_pdf(
             bk.contact_name, bk.event_type, bk.guests
         ),
         format!("Status: {}", bk.state.to_ascii_uppercase()),
+        if bk.option_expires_at.trim().is_empty() {
+            "Optionsfrist: keine hinterlegt".to_owned()
+        } else {
+            format!("Option gueltig bis: {}", bk.option_expires_at.trim())
+        },
         "------------------------------------------------------------------------".to_owned(),
         format!("Raumbelegung (Aufbau bis Abbau): {}  ->  {}", bk.occ_from, bk.occ_until),
         format!("Event-Zeit (Gaeste):             {}  ->  {}", bk.event_start, bk.event_end),
@@ -105,15 +137,110 @@ pub async fn api_v3_banquet_beo_pdf(
         .into_response()
 }
 
-pub async fn api_v3_banquet_ics_all(
+#[derive(Debug, Deserialize)]
+pub struct BanquetQuoteQuery {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub food_per_guest_minor: Option<u64>,
+    #[serde(default)]
+    pub hall_minor: Option<u64>,
+}
+
+/// Branded DIN 5008 + `ZUGFeRD` 2.3 + EPC069-12 `GiroCode` QR Banquet Quote PDF
+/// (`Itemized` | `Grouped` | `LumpSum`, 7% food / 19% hall & drinks split VAT).
+pub async fn api_v3_banquet_quote_pdf(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Query(q): Query<BanquetQuoteQuery>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
+    if let Err(resp) = deny_betriebspruefer(&session, "banquet commercial quotes") {
+        return resp;
+    }
     let cid = session.active_company_id;
-    match st.pool.read(|db| db.render_banquet_ics(cid, None)) {
+    let res = st.pool.read(|db| {
+        let bookings = db.list_banquet_bookings(cid)?;
+        let comp = db.get_company(cid).ok();
+        Ok((bookings, comp))
+    });
+    let Ok((bookings, comp)) = res else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    };
+    let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+        return resp;
+    }
+    let food_unit = q.food_per_guest_minor.unwrap_or(4_500);
+    let guests = bk.guests.max(1);
+    let food_net = food_unit.saturating_mul(guests);
+    let hall_net = q.hall_minor.unwrap_or(180_000);
+    let (seller_name, seller_vat, seller_iban, seller_city) = comp.map_or_else(
+        || ("Statera Gastro GmbH".to_owned(), "DE000000000".to_owned(), "DE89370400440532013000".to_owned(), "Berlin".to_owned()),
+        |c| (c.name, c.vat_id, c.iban, c.city),
+    );
+    let spec = DeInvoiceSpec {
+        invoice_number: format!("ANG-BQ-{}-{id}", Utc::now().format("%Y%m")),
+        issue_date: Utc::now().format("%Y-%m-%d").to_string(),
+        seller_name,
+        seller_vat_id: seller_vat,
+        buyer_name: if bk.contact_name.trim().is_empty() { bk.title.clone() } else { bk.contact_name.clone() },
+        buyer_vat_id: String::new(),
+        buyer_reference: format!("{} / {}", bk.venue_name, bk.room_name),
+        lines: vec![
+            InvoiceLine { description: format!("Speisen & Menue ({guests} Gaeste, {})", bk.title), net_minor: food_net, rate_bps: 700 },
+            InvoiceLine { description: format!("Saalmiete {} ({}) & Getraenkepauschale", bk.room_name, bk.occ_from), net_minor: hall_net, rate_bps: 1900 },
+        ],
+    };
+    let mut ext = DeInvoiceExtended::from_base(spec);
+    if !seller_iban.trim().is_empty() {
+        ext.seller_iban = seller_iban;
+    }
+    if !seller_city.trim().is_empty() {
+        ext.seller_city = seller_city;
+    }
+    if bk.option_expires_at.trim().is_empty() {
+        "Unverbindliches Angebot | 14 Tage gueltig | 30% Anzahlung bei Buchung."
+            .clone_into(&mut ext.payment_terms_note);
+    } else {
+        bk.option_expires_at.trim().clone_into(&mut ext.due_date);
+        ext.payment_terms_note = format!(
+            "Unverbindliches Angebot | Option gueltig bis {} | 30% Anzahlung bei Buchung.",
+            bk.option_expires_at.trim()
+        );
+    }
+    let mode = match q.mode.as_deref().unwrap_or("itemized").trim().to_ascii_lowercase().as_str() {
+        "grouped" => QuoteDisplayMode::Grouped,
+        "lump_sum" | "lumpsum" | "pauschal" => QuoteDisplayMode::LumpSum,
+        _ => QuoteDisplayMode::Itemized,
+    };
+    let pdf = render_din5008_zugferd_pdfa3(&ext, mode);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf"),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-quote-din5008.pdf\""),
+        ],
+        pdf,
+    )
+        .into_response()
+}
+
+pub async fn api_v3_banquet_ics_all(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_banquet_read(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let allowed_venues = session.allowed_venues;
+    match st.pool.read(|db| db.render_banquet_ics_for_venues(cid, None, &allowed_venues)) {
         Ok(ics) => (
             StatusCode::OK,
             [
@@ -132,10 +259,17 @@ pub async fn api_v3_banquet_ics_one(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_banquet_read(&session) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
+        && let Some(bk) = list.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &bk.venue_name)
+    {
+        return resp;
+    }
     match st.pool.read(|db| db.render_banquet_ics(cid, Some(id))) {
         Ok(ics) => (
             StatusCode::OK,
@@ -166,7 +300,7 @@ pub async fn api_v3_public_slots(
 ) -> impl IntoResponse {
     let cid = q.company_id.unwrap_or(1);
     let date = if q.date.trim().is_empty() {
-        Utc::now().format("%Y-%m-%d").to_string()
+        statera_store::slice9::berlin_today_and_hhmm().0
     } else {
         q.date.trim().to_owned()
     };
@@ -197,7 +331,7 @@ pub async fn api_v3_public_slots(
             let busy = bookings.iter().any(|b| {
                 (b.state == "option" || b.state == "bestaetigt")
                     && b.venue_name.eq_ignore_ascii_case(&v.venue_name)
-                    && b.room_name.eq_ignore_ascii_case(&v.room_name)
+                    && banquet_rooms_conflict(&b.room_name, &v.room_name)
                     && b.occ_from < cand_until
                     && cand_from < b.occ_until
             });
@@ -297,7 +431,7 @@ pub async fn api_v3_gobd_bundle(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;

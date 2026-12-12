@@ -1,11 +1,13 @@
-//! Live stdio Model Context Protocol (MCP 2024-11-05) server for Statera.
+//! Live stdio AND remote HTTP JSON-RPC 2.0 Model Context Protocol (MCP 2024-11-05) server.
 //!
 //! Every write call is gated by `statera_core::agent_gate::evaluate_agent_action`
-//! (`proof/AgentGate.lean`), server-minted step-up co-sign tokens (`D7`), and transactional
-//! idempotency (`proof/Idempotency.lean`).
+//! (`proof/AgentGate.lean` + `specifications/agent_spend_gate.toml`), server-minted step-up
+//! co-sign tokens (`D7`), and transactional idempotency (`proof/Idempotency.lean`).
 
+pub mod ops_tools;
 mod tools;
 
+pub use ops_tools::build_live_agent_manifest;
 pub use tools::mcp_post_move_payload_hash;
 
 use std::io::{self, BufRead, Write};
@@ -43,6 +45,41 @@ pub fn dispatch_mcp_tool_call(
     tools::handle_tool_call(db, cap, name, args)
 }
 
+/// Process a full JSON-RPC 2.0 MCP request (shared identically by stdio `statera mcp` & `POST /api/v3/mcp`).
+pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value) -> Value {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {}, "resources": {} },
+            "serverInfo": { "name": "statera-mcp", "version": env!("CARGO_PKG_VERSION") }
+        }),
+        "tools/list" => {
+            let mut list = tools::tool_definitions().as_array().cloned().unwrap_or_default();
+            list.extend(ops_tools::extra_tool_definitions());
+            json!({ "tools": list })
+        }
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            tools::handle_tool_call(db, cap, name, &args)
+        }
+        "resources/list" => ops_tools::mcp_resources_list(),
+        "resources/read" => {
+            let uri = req
+                .get("params")
+                .and_then(|p| p.get("uri"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            ops_tools::mcp_resources_read(db, cap, uri)
+        }
+        _ => json!({ "error": format!("unsupported method: {method}") }),
+    };
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
 /// Run the stdio JSON-RPC 2.0 MCP server until EOF.
 pub fn run_mcp_stdio(
     db_path: &Path,
@@ -73,34 +110,10 @@ pub fn run_mcp_stdio(
                 continue;
             }
         };
-        let id = req.get("id").cloned();
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        if id.is_none() {
+        if req.get("id").is_none() {
             continue;
         }
-        let resp_result = match method {
-            "initialize" => json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "statera-mcp", "version": env!("CARGO_PKG_VERSION") }
-            }),
-            "tools/list" => json!({ "tools": tools::tool_definitions() }),
-            "tools/call" => {
-                let params = req.get("params").cloned().unwrap_or(Value::Null);
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                tools::handle_tool_call(&mut db, &cap, name, &args)
-            }
-            _ => json!({ "error": format!("unsupported method: {method}") }),
-        };
-        let resp = json!({
-            "jsonrpc": "2.0",
-            "id": id.unwrap_or(Value::Null),
-            "result": resp_result
-        });
+        let resp = handle_mcp_jsonrpc(&mut db, &cap, &req);
         writeln!(stdout, "{resp}")?;
         stdout.flush()?;
     }

@@ -48,6 +48,21 @@ pub enum PosAction {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthAction {
+    /// Mint a single-use QR passkey enrollment invite link (zero-password staff/owner onboarding)
+    Invite {
+        #[arg(long)]
+        email: String,
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long, default_value = "owner")]
+        role: String,
+        #[arg(long, default_value_t = 1)]
+        company: u64,
+        #[arg(long, default_value_t = 48)]
+        ttl_hours: i64,
+        #[arg(long, default_value = "")]
+        venue: String,
+    },
     RegisterPasskey {
         #[arg(long)]
         credential_id: String,

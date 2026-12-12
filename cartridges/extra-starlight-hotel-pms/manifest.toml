@@ -1,0 +1,13 @@
+id = "extra-starlight-hotel-pms"
+name = "StarLight Hotel PMS, Room Folios & Housekeeping"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "StarLight"
+profile = "hospitality-de"
+summary = "Optional Ring-2 overnight room folios, check-in/out, housekeeping board & minibar charges for banquet hotels."
+provides_model = "x_hotel.room_folio"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_hotel.room_folio"]
+fields = ["room_no", "guest_name", "check_in", "check_out", "housekeeping_state", "minibar_eur", "folio_total_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

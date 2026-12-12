@@ -7,6 +7,7 @@ import {
   CreditCard,
   FileSignature,
   FileText,
+  Headphones,
   Inbox,
   LayoutDashboard,
   Megaphone,
@@ -29,7 +30,8 @@ interface Props {
 
 const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof Inbox }[] = [
   { route: 'overview', label: 'Overview', hint: 'Executive command center & daily KPIs', Icon: LayoutDashboard },
-  { route: 'inbox', label: 'Inbox & Conversations', hint: '3-pane WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
+  { route: 'inbox', label: 'Inbox & Conversations', hint: 'Calm Mail Screener, WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
+  { route: 'support', label: 'AI Support Desk', hint: '1-line /w.js widget, SQLite FTS5 KB, 6-digit OTP & Host-locked portal', Icon: Headphones },
   { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & inline deal editor', Icon: Briefcase },
   { route: 'banquet', label: 'Banquet & Calendar', hint: 'Room Gantt, BEO PDF, .ics calendar feed & overlap guard', Icon: CalendarDays },
   { route: 'documents', label: 'Documents Vault', hint: 'GoBD 9-folder auto-sort, re-file & Steuerberater bundle', Icon: FileText },
@@ -39,9 +41,9 @@ const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof In
   { route: 'projects', label: 'Projects & Checklists', hint: 'Event BEO checklists & staff requests Kanban', Icon: CheckSquare },
   { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, edit, merge, GHL/CSV import', Icon: Users },
   { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & sealed PDF', Icon: FileSignature },
-  { route: 'marketing', label: 'Marketing, Flows & Forms', hint: 'Multi-step workflows, broadcast campaigns, hosted forms & ROAS', Icon: Megaphone },
+  { route: 'marketing', label: 'Marketing, Flows & Forms', hint: 'Omarchy TOML workflows, DSGVO campaigns, hosted forms & ROAS', Icon: Megaphone },
   { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift roster, open shift claims, attendance & payroll CSV', Icon: Clock },
-  { route: 'trust', label: 'Trust, Proofs & API', hint: '150 Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities', Icon: ShieldCheck },
+  { route: 'trust', label: 'Trust, Proofs & API', hint: 'Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities', Icon: ShieldCheck },
 ];
 
 export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord }: Props) {
@@ -53,9 +55,15 @@ export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord
 
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const apps = APP_ITEMS.filter(
-      (a) => !s || a.label.toLowerCase().includes(s) || a.hint.toLowerCase().includes(s)
-    );
+    const allowed = data.modules?.allowed_routes;
+    const apps = APP_ITEMS
+      .filter((a) => !allowed || allowed.includes(a.route))
+      .map((a) =>
+        a.route === 'trust'
+          ? { ...a, hint: `${data.lean_theorems} Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities` }
+          : a
+      )
+      .filter((a) => !s || a.label.toLowerCase().includes(s) || a.hint.toLowerCase().includes(s));
     const deals = s
       ? data.opportunities
           .filter((o) => o.title.toLowerCase().includes(s) || o.stage_name.toLowerCase().includes(s))
@@ -111,6 +119,9 @@ export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord
                   onClose();
                 } else if (matches.contacts[0]) {
                   onSelectRecord('contacts', matches.contacts[0].id);
+                  onClose();
+                } else if (matches.bookings[0]) {
+                  onSelectRecord('banquet', matches.bookings[0].id);
                   onClose();
                 } else if (matches.docs[0]) {
                   onSelectRecord('documents', matches.docs[0].id);

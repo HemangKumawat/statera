@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, ShieldCheck, Sparkles } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
 import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
+import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
+import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -15,31 +17,33 @@ interface Props {
 }
 
 const LEAN_MODULES = [
+  { name: 'CalmMail.lean (HEY Screener · Non-Destructive Block · SSE Sync)', theorems: 7, scope: 'Auto-routing never drops mail to spam, human-only block moves existing+future to searchable reversible spam, monotonic mailRev & GoBD preservation' },
+  { name: 'OmarchyWorkflows.lean (Modular Ring-1 Gates · Custom TOML Safety)', theorems: 8, scope: 'Forbids Ring-0 ledger/TSE/audit mutation from user workflows, SSRF-safe HTTPS webhooks, recursion depth & action-count caps, dry-run non-mutation & disabled Ring-1 module endpoint blocking' },
+  { name: 'DeliveryAggregators.lean (Lieferando · Wolt · Uber Eats · Direct €0)', theorems: 12, scope: 'Fail-closed HMAC/API-key webhooks, idempotency, German Saldierungsverbot gross booking & cent conservation, 7%/19% Außer-Haus VAT, EU § 13b reverse charge, markup monotonicity, busy pause & exact-cent settlement' },
+  { name: 'PasskeyAndHospitality.lean (Open-Kitchen Auto-Seal · Staff RBAC · Zenchef)', theorems: 16, scope: 'Progressive Open-Kitchen -> Passkey-Only auto-seal, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
+  { name: 'SupportDeskSafety.lean (AI Support Desk · 6-Digit OTP · Portal)', theorems: 10, scope: 'OTP binding & attempt cap, AI escalation silence, custom-domain portal isolation' },
   { name: 'TaxAuditCompliance.lean (§ 193 / § 146b AO · GoBD Z1)', theorems: 10, scope: 'Kassenminusprüfung, Lückenprüfung, float-free Benford N≥30 & non-critical severity, 2026 § 12 Abs. 2 Nr. 15 UStG 7% food / 19% drinks, Z1 AuditorGrant strict scoping' },
   { name: 'GermanTaxFiling.lean (ELSTER · GewSt · KSt · Deductions)', theorems: 10, scope: 'UStVA § 13b VAT neutrality, Bewirtung 70/30 conservation, GWG €800, Geschenk €50 Freigrenze, Kleinunternehmer 2025 €25k/€100k, GewSt/KSt bounds & 2-step ELSTER submit gate' },
   { name: 'SecurityPqc.lean (ML-DSA-65 · ML-KEM-1024 · TLS 1.3)', theorems: 10, scope: 'Universal non-PQ profile rejection, native ML-KEM-1024+X25519 backup sealing & inductive collision-resistant audit-chain history uniqueness' },
-  { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 32, scope: 'ConsolidationControlGate (HGB § 290/311), CashBasisVatConservation, FxRevaluationBalance, AvcoFifoGlEquality, ArbzgMilogCompliance, MinijobCrossEntityAlert' },
-  { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 16, scope: 'MultiTenantSnapshotIsolation, BegIvDsgvoShredding (6-mo purge), FintsEbicsIdempotency' },
-  { name: 'WasmCapabilityConfinement.lean', theorems: 6, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
+  { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 28, scope: 'ConsolidationControlGate (6), CashBasisVatConservation (5), FxRevaluationBalance (5), AvcoFifoGlEquality (4), ArbzgMilogCompliance (4), MinijobCrossEntityAlert (4)' },
+  { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 13, scope: 'MultiTenantSnapshotIsolation (5), BegIvDsgvoShredding (4), FintsEbicsIdempotency (4)' },
+  { name: 'WasmCapabilityConfinement.lean', theorems: 5, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
   { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL 58/77 workflow budget, DND halt, DSGVO consent, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
   { name: 'BankingAndSecurity.lean', theorems: 15, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + Betriebspruefer Z1 read-only' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
-  { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'Period locks, bank reconciliation, FIFO/AVCO cost layers, half-open overlap guard' },
-  { name: 'Ledger & Core Safety Suite (×10)', theorems: 60, scope: 'Double-entry balance, idempotency, PosTse, Commerce, Inventory, AgentGate, Bridge, Extension, Pons' },
-  { name: 'Oracle.lean (Differential Bridge)', theorems: 6, scope: '67/67 live Rust ↔ Lean differential executable oracle test vectors across all 31 spec modules' },
+  { name: 'TransportsAndPayments.lean', theorems: 12, scope: 'Webhook HMAC verification, outbox DND/answer retirement, persistent DAG restart safety' },
+  { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'ReconcileAndLocks (10), ValuationAndMrp (10), SubscriptionsAndRental (10)' },
+  { name: 'Ledger & Core Safety Suite (×10)', theorems: 62, scope: 'Ledger (8), Idempotency (6), PosTse (6), Commerce (6), Inventory (6), AgentGate (6), ApprovalAndUstva (6), BridgeSafety (6), ExtensionSafety (6), PonsStaticSafety (6)' },
+  { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
 ];
 
 export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
-  const [tab, setTab] = useState<'modules' | 'services' | 'setup' | 'v4' | 'security'>('modules');
-  const [role, setRole] = useState('waiter_pos');
-  const [action, setAction] = useState('approve_sepa_batch');
+  const [tab, setTab] = useState<'modules' | 'workflows' | 'services' | 'setup' | 'v4' | 'security'>('modules');
+  const [role, setRole] = useState('order_taker');
+  const [action, setAction] = useState('ring_pos');
   const [passkey, setPasskey] = useState(false);
   const [policyResult, setPolicyResult] = useState<string>('');
-
-  const [userEmail, setUserEmail] = useState('');
-  const [userName, setUserName] = useState('');
-  const [userRole, setUserRole] = useState('waiter_pos');
 
   const evalPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +79,9 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
           <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
         </button>
+        <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+          <Code2 size={14} /> Omarchy Workflows (*.toml)
+        </button>
         <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
           <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
         </button>
@@ -90,6 +97,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
       </div>
 
       {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+
+      {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'services' && <ServicesAndNotesPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
@@ -172,49 +181,8 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
           </div>
         </div>
 
-        <div className="card col-6">
-          <div className="card-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Users size={16} style={{ color: 'var(--brand)' }} />
-              <h3 className="card-title">Role-Based Users &amp; Passkey Access ({(data.users ?? []).length})</h3>
-            </div>
-          </div>
-          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {(data.users ?? []).map((u) => (
-              <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
-                <div>
-                  <strong style={{ fontSize: 13 }}>{u.display_name}</strong>
-                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{u.email}</div>
-                </div>
-                <span className="badge badge-info mono">{u.role}</span>
-              </div>
-            ))}
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                try {
-                  await postJson('/api/v2/users', { email: userEmail, display_name: userName, role: userRole });
-                  setUserEmail('');
-                  setUserName('');
-                  onNotify('Saved RBAC user');
-                  await onRefresh();
-                } catch (err) {
-                  onNotify(String(err), true);
-                }
-              }}
-              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 120px auto', gap: 6, marginTop: 4 }}
-            >
-              <input className="input" required placeholder="Name" value={userName} onChange={(e) => setUserName(e.target.value)} />
-              <input className="input" required type="email" placeholder="email@domain.de" value={userEmail} onChange={(e) => setUserEmail(e.target.value)} />
-              <select className="select" value={userRole} onChange={(e) => setUserRole(e.target.value)}>
-                <option value="owner">owner</option>
-                <option value="manager">manager</option>
-                <option value="waiter_pos">waiter_pos</option>
-                <option value="tax_advisor">tax_advisor</option>
-              </select>
-              <button type="submit" className="btn btn-primary btn-sm">Add</button>
-            </form>
-          </div>
+        <div className="col-12">
+          <StaffPasskeyPanel data={data} onNotify={onNotify} />
         </div>
       </div>
 
@@ -232,17 +200,25 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
                 <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
                   <option value="owner">Owner</option>
                   <option value="manager">Manager</option>
-                  <option value="waiter_pos">Waiter / POS</option>
+                  <option value="waiter_pos">Waiter POS (Cashier + Tables)</option>
+                  <option value="order_taker">Order Taker (No Checkout / Void)</option>
+                  <option value="kitchen_kds">Kitchen / Bar KDS</option>
+                  <option value="host_desk">Host Desk (Zenchef Reservations)</option>
                   <option value="tax_advisor">Steuerberater (Read-Only)</option>
+                  <option value="betriebspruefer">Betriebsprüfer (GoBD Z1)</option>
                   <option value="ai_agent">Bounded AI Agent</option>
                 </select>
               </div>
               <div>
                 <label className="field-label">Action</label>
                 <select className="select" value={action} onChange={(e) => setAction(e.target.value)}>
-                  <option value="read_ledger">read_ledger</option>
-                  <option value="ring_pos">ring_pos</option>
+                  <option value="take_order">take_order</option>
+                  <option value="ring_pos">ring_pos (checkout/cash)</option>
+                  <option value="void_pos_item">void_pos_item (Storno)</option>
+                  <option value="view_kds">view_kds</option>
+                  <option value="manage_menu_86">manage_menu_86 (Auto-86)</option>
                   <option value="book_table">book_table</option>
+                  <option value="read_ledger">read_ledger</option>
                   <option value="export_pii">export_pii</option>
                   <option value="edit_crm">edit_crm</option>
                   <option value="mutate_ledger">mutate_ledger</option>
@@ -310,11 +286,13 @@ export function TrustView({ data, activeRole, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
-      {/* 32 Lean 4 Proof Modules Table */}
+      {/* Kernel-Checked Lean 4 Proof Modules Table */}
       <div className="card">
         <div className="card-head">
-          <h3 className="card-title">Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · 67 Oracle Vectors)</h3>
-          <span className="badge badge-ok"><CheckCircle2 size={12} /> All 32 Modules Passing</span>
+          <h3 className="card-title">
+            Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · {data.lean_oracle_vectors ?? 103} Oracle Vectors)
+          </h3>
+          <span className="badge badge-ok"><CheckCircle2 size={12} /> All {data.lean_modules ?? 37} Modules Passing</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">

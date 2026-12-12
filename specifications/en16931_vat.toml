@@ -1,0 +1,81 @@
+name = "en16931_vat"
+pascal_name = "En16931Vat"
+doc = "EN 16931 Document-Level Half-Up VAT Conservation (shared by XRechnung, Ledger & UStVA)."
+parameter_assumptions = ["(<= rate_bps 10000)"]
+state_assumptions = []
+
+[[parameters]]
+name = "rate_bps"
+type = "nat"
+
+[[state]]
+name = "net_minor"
+type = "nat"
+
+[[functions]]
+name = "bucket_vat"
+lean_name = "bucketVat"
+returns = "nat"
+expr = "(div (+ (* net_minor rate_bps) 5000) 10000)"
+
+[[functions]]
+name = "gross_with_vat"
+lean_name = "grossWithVat"
+returns = "nat"
+expr = "(+ net_minor (div (+ (* net_minor rate_bps) 5000) 10000))"
+
+[[theorems]]
+name = "zero_rate_zero_vat"
+binders = "(u : State)"
+statement = "bucketVat { rate_bps := 0 } u = 0"
+proof = "simp [bucketVat]"
+
+[[theorems]]
+name = "zero_net_zero_vat"
+binders = "(p : Parameters)"
+statement = "bucketVat p { net_minor := 0 } = 0"
+proof = "simp [bucketVat]"
+
+[[theorems]]
+name = "gross_ge_net"
+binders = "(p : Parameters) (u : State)"
+statement = "grossWithVat p u >= u.net_minor"
+proof = """
+simp [grossWithVat]
+"""
+
+[[theorems]]
+name = "vat_19_exact_100_eur"
+binders = ""
+statement = "bucketVat { rate_bps := 1900 } { net_minor := 10000 } = 1900"
+proof = "decide"
+
+[[theorems]]
+name = "vat_7_exact_10_eur"
+binders = ""
+statement = "bucketVat { rate_bps := 700 } { net_minor := 1000 } = 70"
+proof = "decide"
+
+[[witnesses]]
+fn = "bucket_vat"
+params = { rate_bps = 1900 }
+state = { net_minor = 10000 }
+expect = 1900
+
+[[witnesses]]
+fn = "bucket_vat"
+params = { rate_bps = 700 }
+state = { net_minor = 1000 }
+expect = 70
+
+[[witnesses]]
+fn = "bucket_vat"
+params = { rate_bps = 0 }
+state = { net_minor = 5000 }
+expect = 0
+
+[[witnesses]]
+fn = "gross_with_vat"
+params = { rate_bps = 1900 }
+state = { net_minor = 10000 }
+expect = 11900

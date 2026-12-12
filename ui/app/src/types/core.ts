@@ -1,6 +1,7 @@
 export type AppRoute =
   | 'overview'
   | 'inbox'
+  | 'support'
   | 'pipeline'
   | 'banquet'
   | 'documents'
@@ -16,7 +17,38 @@ export type AppRoute =
 
 export type ThemeMode = 'chalk' | 'obsidian';
 export type UxMode = 'simple' | 'pro';
-export type RoleKey = 'owner' | 'manager' | 'waiter_pos' | 'tax_advisor' | 'ai_agent';
+export type RoleKey =
+  | 'owner'
+  | 'manager'
+  | 'waiter_pos'
+  | 'order_taker'
+  | 'kitchen_kds'
+  | 'host_desk'
+  | 'tax_advisor'
+  | 'betriebspruefer'
+  | 'ai_agent';
+
+export interface RoleCapabilities {
+  read_ledger: boolean;
+  take_order: boolean;
+  ring_pos: boolean;
+  void_pos_item: boolean;
+  view_kds: boolean;
+  manage_menu_86: boolean;
+  book_table: boolean;
+  edit_crm: boolean;
+  export_pii: boolean;
+  mutate_ledger: boolean;
+  manage_staff_passkeys: boolean;
+}
+
+export interface AuthPolicySummary {
+  company_id: number;
+  passkey_only: boolean;
+  allow_synced_passkeys: boolean;
+  rp_name: string;
+  updated_at: string;
+}
 
 export interface AuthSession {
   user_id: number;
@@ -24,6 +56,7 @@ export interface AuthSession {
   role: RoleKey;
   active_company_id: number;
   allowed_companies: number[];
+  allowed_venues?: string[];
   expires_at: string;
 }
 
@@ -31,6 +64,7 @@ export interface CompanyInfo {
   id: number;
   name: string;
   country: string;
+  preset?: string;
   iban: string;
   bic: string;
 }
@@ -151,6 +185,7 @@ export interface BanquetBooking {
   event_start: string;
   event_end: string;
   state: 'anfrage' | 'option' | 'bestaetigt' | 'storniert';
+  option_expires_at?: string;
   notes: string;
   created_at: string;
 }

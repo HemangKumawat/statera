@@ -6,13 +6,19 @@ Claude, Gemini, Cursor, Codex, Grok, or local models: read this before modifying
 ```bash
 statera --db <path> doctor        # Ground truth: ledger verify, active modules, banks, CLIs, ops pulse, OPEN AGENT NOTES
 statera --db <path> verify        # ML-DSA-65 audit chain + double-entry balance + external 0600 key check
-statera --db <path> module list   # Ring-0/1 active modules & Ring-2 installed cartridges
+statera commands --json           # Self-describing CLI catalog (every command, args, examples, safety class)
+statera --db <path> agent manifest # Live company-scoped HTTP routes, /json/2/ models & installed x_* cartridge schemas
 ```
-Check `open_agent_notes` in `statera doctor` first — that is the live queue of fixes, ideas, and gripes left by the business owner or previous agents. When you resolve one, mark it resolved with your commit hash (`POST /api/v3/agent/notes/{id}/resolve`).
+Check `open_agent_notes` in `statera doctor` first — that is the live queue of fixes, ideas, and gripes left by the business owner or previous agents. When you resolve one, mark it resolved via `statera agent notes --resolve <id>` or `POST /api/v3/agent/notes/{id}/resolve`.
+
+## 1.5 Three Documentation Trees (Omarchy Split by Audience)
+- **`AGENTS.md` + `.statera/notes/`** — for agents developing Statera's Rust/UI/Lean source code.
+- **`skills/statera/` + `skills/statera-make-*/`** — for a business owner's OWN AI agent operating a live Statera instance (linked automatically into Claude, Codex, Antigravity, Cursor, OpenCode & Pi via `statera agent skills-link`, and embedded in the binary + MCP resource `statera://skills/statera`).
+- **`specifications/`** — Lanyon-style single-source specs compiled deterministically by `python3 scripts/lanyon_synth.py` into both `proof/generated/*.lean` and `crates/statera-core/src/verified_kernels/*.rs` (`--check` enforced in `proof/check.sh` & CI).
 
 ## 2. Three-Ring Modularity (Where New Code Belongs)
 - **Ring 0 (`core-ledger`, locked Always On):** Auth, Cedar RBAC, SKR03/04 double-entry GL, GoBD Vault, `ML-DSA-65` audit chain. **NEVER** relax a Ring-0 invariant without updating its Lean 4 proof in `proof/` (`0 sorryAx`).
-- **Ring 1 (Toggleable First-Party Modules):** `inbox-crm`, `growth-automation`, `hospitality-pos`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile`.
+- **Ring 1 (Toggleable First-Party Modules):** `inbox-crm`, `support-desk`, `growth-automation`, `hospitality-pos`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile`.
 - **Ring 2 (Installable / Removable Mini-Modules & Cartridges):**
   - Business extensions: `cartridges/<slug>/manifest.toml` (`x_*` namespaced models, fuel-metered WASM)
   - German bank drivers: `cartridges/banks/<slug>/bank.toml` (HTTPS-only, IBAN/BLZ auto-detect, GitHub auto-download + `ML-DSA-65`)

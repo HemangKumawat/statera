@@ -149,7 +149,7 @@ async fn probe_local_ollama(
     match client.get(parsed).send().await {
         Ok(r) if r.status().is_success() => {
             let v: Value = r.json().await.unwrap_or_default();
-            let names: Vec<String> = v["models"].as_array().map_or_default(|arr| {
+            let names: Vec<String> = v["models"].as_array().map_or_else(Vec::new, |arr| {
                 arr.iter()
                     .filter_map(|m| m["name"].as_str().map(str::to_owned))
                     .take(5)

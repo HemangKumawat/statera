@@ -36,7 +36,7 @@ export function ContactModals({
   const [venue, setVenue] = useState(venueOptions[0]);
   const [seg, setSeg] = useState('Hochzeit');
   const [sourceUtm, setSourceUtm] = useState('meta-ads');
-  const [consent, setConsent] = useState(true);
+  const [consent, setConsent] = useState(false);
 
   const [survivorId, setSurvivorId] = useState<number>(data.contacts[0]?.id ?? 1);
   const [loserId, setLoserId] = useState<number>(data.contacts[1]?.id ?? 2);

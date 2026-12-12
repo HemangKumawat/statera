@@ -15,7 +15,7 @@ use statera_store::slice9::PosCheckItem;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct TableCheckBody {
@@ -36,16 +36,23 @@ pub async fn api_v2_save_table_check(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TableCheckBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::TakeOrder, false) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.save_pos_table_check(cid, id, b.guest_count, &b.note, &b.items))
     {
         Ok(()) => {
-            st.emit("pos", &format!("Updated table #{id} ({} guests)", b.guest_count));
+            st.emit_for(cid, "pos", &format!("Updated table #{id} ({} guests)", b.guest_count));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -78,6 +85,13 @@ pub async fn api_v2_checkout_table(
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
+        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
+        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
+    }
     let method = if b.method.eq_ignore_ascii_case("cash") {
         PaymentMethod::Cash
     } else {
@@ -95,7 +109,7 @@ pub async fn api_v2_checkout_table(
         )
     }) {
         Ok(receipt) => {
-            st.emit("pos", &format!("Checked out table #{id}"));
+            st.emit_for(cid, "pos", &format!("Checked out table #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "receipt": receipt }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -133,8 +147,14 @@ pub async fn api_v2_pos_close(
     if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
         return resp;
     }
+    let cid = session.active_company_id;
     let period = current_period_id();
-    match st.pool.write(|db| db.close_pos_session(id, period)) {
+    match st.pool.write(|db| {
+        if !db.list_pos_sessions(cid)?.iter().any(|s| s.id == id) {
+            return Err(statera_store::db::StoreError::NotFound(format!("POS session #{id}")));
+        }
+        db.close_pos_session(id, period)
+    }) {
         Ok(r) => (StatusCode::OK, Json(json!({ "ok": true, "result": r }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -228,7 +248,7 @@ pub async fn api_v2_create_sign_request(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SignCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -294,7 +314,8 @@ pub async fn api_v2_public_sign_complete(
         Ok(req)
     }) {
         Ok(req) => {
-            st.emit(
+            st.emit_for(
+                req.company_id,
                 "sign",
                 &format!("Contract #{} signed by {}", req.id, req.signer_name),
             );

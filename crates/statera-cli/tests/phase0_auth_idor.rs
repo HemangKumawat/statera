@@ -24,7 +24,7 @@ use statera_cli::mcp::{dispatch_mcp_tool_call, mcp_post_move_payload_hash};
 use statera_cli::v2_api::commerce_bank::sepa_batch_payload_hash;
 use statera_cli::web::{AppState, build_router};
 
-use common::{TempWorkspace, login_cookie, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_req};
 
 fn sign_ed25519_assertion(
     kp: &Ed25519KeyPair,
@@ -138,7 +138,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
     assert_eq!(st_leg, StatusCode::NOT_FOUND);
 
     // 2. Waiter session + spoofed X-Statera-Role/Passkey headers => 403 on EditCrm & SEPA
-    let waiter_ck = login_cookie(&app, "waiter@demo.local", "WaiterPass!2026", Some(1)).await;
+    let waiter_ck = passkey_login_cookie(&app, &ws.db_path, "waiter@demo.local", Some(1)).await;
     let spoof_hdrs = [
         ("cookie", waiter_ck.as_str()),
         ("x-statera-role", "owner"),
@@ -171,7 +171,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
     assert_eq!(st_sepa_w, StatusCode::FORBIDDEN);
 
     // 3. Owner session: deleted /ui/* still 404 even authenticated; client passkey_cosigned: true is ignored => 403
-    let owner_ck = login_cookie(&app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let owner_ck = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
     let owner_hdr = [("cookie", owner_ck.as_str())];
     let (st_ui_auth, _, _) = send_req(&app, Method::GET, "/ui/orders/1/girocode.svg", &owner_hdr, None).await;
     assert_eq!(st_ui_auth, StatusCode::NOT_FOUND);
@@ -398,7 +398,7 @@ async fn gate2_multi_entity_hgb_consolidation_and_shared_room_conflict() {
         .expect("app state");
     let app = build_router(state);
 
-    let ck_a = login_cookie(&app, "ceo@group.local", "GroupPass!2026", Some(1)).await;
+    let ck_a = passkey_login_cookie(&app, &ws.db_path, "ceo@group.local", Some(1)).await;
     let (st_tb, tb_body, _) = send_req(&app, Method::GET, "/api/v3/consolidated/trial-balance", &[("cookie", ck_a.as_str())], None).await;
     assert_eq!(st_tb, StatusCode::OK, "{tb_body}");
     let tb: Value = serde_json::from_str(&tb_body).expect("tb json");
@@ -429,7 +429,7 @@ async fn gate2_multi_entity_hgb_consolidation_and_shared_room_conflict() {
     .await;
     assert_eq!(st_b1, StatusCode::OK, "{b1_body}");
 
-    let ck_b = login_cookie(&app, "ceo@group.local", "GroupPass!2026", Some(banquet_co)).await;
+    let ck_b = passkey_login_cookie(&app, &ws.db_path, "ceo@group.local", Some(banquet_co)).await;
     let (st_b2, b2_body, _) = send_req(
         &app,
         Method::POST,

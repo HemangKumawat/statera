@@ -1,0 +1,13 @@
+id = "extra-odoo-approvals"
+name = "Odoo Multi-Tier Purchase & Expense Approvals"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "community-custom"
+summary = "Optional Ring-2 four-eyes approval requests for capex, travel & supplier contracts alongside AgentGate."
+provides_model = "x_approval.request"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_approval.request"]
+fields = ["category", "requester", "amount_eur", "approver_1", "approver_2", "decision_note", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

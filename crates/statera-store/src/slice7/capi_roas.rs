@@ -121,6 +121,22 @@ impl StateraDb {
         signer.append_tx(&tx, "crm.capi.outbox", audit.as_bytes())?;
         tx.commit()?;
 
+        if decision == CapiDecision::Admitted {
+            let dest = req.destination.as_str();
+            let idem = format!("capi:{}:{dest}:{}", req.company_id, req.event_id.trim());
+            self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+                company_id: req.company_id,
+                channel: dest,
+                contact_id: Some(req.contact_id),
+                thread_key: &format!("capi:{dest}:{}", req.event_id.trim()),
+                destination: dest,
+                subject: req.event_name.trim(),
+                payload_json: &payload_json,
+                idempotency_key: &idem,
+                max_attempts: 4,
+            })?;
+        }
+
         Ok(CapiOutboxRow {
             id,
             company_id: req.company_id,

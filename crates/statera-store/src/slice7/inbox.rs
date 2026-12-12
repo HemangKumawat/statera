@@ -21,7 +21,7 @@ impl StateraDb {
         body: &str,
         external_ref: &str,
     ) -> Result<InboxMessageRow, StoreError> {
-        let _ = self.get_crm_contact(contact_id)?;
+        let contact = self.get_crm_contact(contact_id)?;
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
         let tx = self
@@ -42,6 +42,15 @@ impl StateraDb {
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
+        let (calm_bucket, _) = crate::calm_mail_store::classify_inbound_tx(
+            &tx,
+            company_id,
+            contact_id,
+            id,
+            &contact.email_lower,
+            body.trim(),
+            &now,
+        )?;
         let audit = format!(
             "crm.inbox.inbound|id={id}|contact={contact_id}|ch={}|type={}",
             channel.as_str(),
@@ -59,6 +68,10 @@ impl StateraDb {
             params![to_i64(company_id)?, to_i64(contact_id)?, now],
         )?;
         tx.commit()?;
+        if calm_bucket == statera_core::calm_mail::MailBucket::PaperTrail {
+            let sender_key = statera_core::calm_mail::normalize_sender_key(&contact.email_lower, contact_id);
+            let _ = self.archive_paper_trail_to_gobd_vault(company_id, &sender_key);
+        }
         Ok(InboxMessageRow {
             id,
             company_id,
@@ -81,6 +94,7 @@ impl StateraDb {
         message_type: &str,
         body: &str,
     ) -> Result<InboxReplyResult, StoreError> {
+        let contact = self.get_crm_contact(contact_id)?;
         let (global_dnd, ch_dnd) = self.get_six_channel_dnd(contact_id, channel)?;
         if !can_send_inbox_reply(global_dnd, ch_dnd) {
             return Ok(InboxReplyResult {
@@ -108,6 +122,14 @@ impl StateraDb {
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
+        let _ = crate::calm_mail_store::record_outbound_tx(
+            &tx,
+            company_id,
+            contact_id,
+            id,
+            &contact.email_lower,
+            &now,
+        )?;
         let audit = format!(
             "crm.inbox.outbound|id={id}|contact={contact_id}|ch={}",
             channel.as_str()

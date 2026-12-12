@@ -234,6 +234,12 @@ impl StateraDb {
             "Sichern Sie sich jetzt die letzten freien Termine im Kaminzimmer oder Seesaal.",
             Some(false),
         );
+        // Mark synthetic demo-seeded campaign outbox jobs as historical (`demo-seed`) so connecting live SMTP never emails demo addresses.
+        let _ = self.conn_ref().execute(
+            "UPDATE outbox_jobs SET status = 'sent', external_id = 'demo-seed', sent_at = created_at
+             WHERE company_id = 1 AND thread_key LIKE 'campaign:%' AND status = 'pending'",
+            [],
+        );
         let _ = self.upsert_custom_form(
             1,
             "banquet-enquiry",
@@ -264,19 +270,72 @@ impl StateraDb {
             }
         }
 
-        // Seed Argon2id Demo Users (password configurable via STATERA_DEMO_PASSWORD, fallback "statera-demo-2026")
-        let demo_pw = std::env::var("STATERA_DEMO_PASSWORD")
-            .ok()
-            .filter(|s| s.len() >= 8)
-            .unwrap_or_else(|| "statera-demo-2026".to_owned());
-        for (email, dn, role, comps) in [
-            ("owner@statera.demo", "Inhaber / Owner (Passkey)", Role::Owner, all_cids.as_slice()),
-            ("manager@statera.demo", "Laura Bergmann · Bankettleitung", Role::Manager, &[1_u64, 2_u64][..]),
-            ("pos@statera.demo", "Jonas Richter · Service / POS", Role::WaiterPos, &[1_u64][..]),
-            ("steuerberater@statera.demo", "Steuerberater (Read-Only GoBD)", Role::TaxAdvisor, all_cids.as_slice()),
+        // Seed Passkey-Only Staff & Owner Accounts across every hospitality tier
+        // (zero passwords stored; enrolled with WebAuthn passkeys in production & sandbox preview)
+        let _ = self.set_auth_policy(1, true, true, "Seeblick Gastro Group", "seed");
+        for (email, dn, role, comps, venues) in [
+            ("owner@statera.demo", "Inhaber / Owner (Passkey)", Role::Owner, all_cids.as_slice(), &[][..]),
+            ("manager@statera.demo", "Laura Bergmann · Bankettleitung", Role::Manager, &[1_u64, 2_u64][..], &[][..]),
+            ("waiter@statera.demo", "Jonas Richter · Waiter POS (Cashier + Tables)", Role::WaiterPos, &[1_u64][..], &["Seeblick Pavillon", "Kaminhaus Bistro"][..]),
+            ("pos@statera.demo", "Mina Demir · Service & POS", Role::WaiterPos, &[1_u64][..], &[][..]),
+            ("ordertaker@statera.demo", "Leon Wagner · Order Taker (No Checkout/Void)", Role::OrderTaker, &[1_u64][..], &["Seeblick Pavillon"][..]),
+            ("kitchen@statera.demo", "Daniel Schuster · Kitchen KDS & Auto-86", Role::KitchenKds, &[1_u64][..], &[][..]),
+            ("host@statera.demo", "Sofia Lindner · Host Desk (Reservations & Floor)", Role::HostDesk, &[1_u64][..], &[][..]),
+            ("steuerberater@statera.demo", "Steuerberater (Read-Only GoBD)", Role::TaxAdvisor, all_cids.as_slice(), &[][..]),
         ] {
-            let _ = self.upsert_auth_user(email, dn, role, Some(&demo_pw), comps);
+            let venue_vec: Vec<String> = venues.iter().map(|s| (*s).to_owned()).collect();
+            let _ = self.create_passkey_invite(1, email, dn, role, comps, &venue_vec, "seed", 168);
         }
+
+        // Seed Zenchef-Replacement Service Shifts, Pacing Rules, Waitlist & Verified Reviews
+        for venue in ["Seeblick Pavillon", "Kaminhaus Bistro", "Ecklokal Nord"] {
+            let _ = self.upsert_dining_service_shift(
+                1, venue, "Mittag / Lunch", "Mon-Sun", "12:00", "14:00", 30, 90, 24, 1, 12, 0,
+            );
+            let _ = self.upsert_dining_service_shift(
+                1, venue, "Abend / Dinner", "Mon-Sun", "18:00", "21:00", 30, 120, 28, 1, 14, 2500,
+            );
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let _ = self.add_waitlist_entry(
+            1,
+            "Seeblick Pavillon",
+            &today,
+            "19:00",
+            "Miriam & Paul König (Waitlist Demo)",
+            "koenig@demo.local",
+            "+49 170 5550912",
+            4,
+            "Gerne Seeterrasse · 1× Vegetarisch",
+        );
+        let _ = self.submit_dining_review(
+            1,
+            "Seeblick Pavillon",
+            None,
+            "Dr. Katrin Richter",
+            "k.richter@example.de",
+            5,
+            5,
+            5,
+            5,
+            "Hervorragender Service am See, perfekte Tischzuweisung und blitzschnelle Abrechnung.",
+        );
+        let _ = self.submit_dining_review(
+            1,
+            "Kaminhaus Bistro",
+            None,
+            "Thomas Hoffmann",
+            "t.hoffmann@example.de",
+            5,
+            5,
+            5,
+            4,
+            "Bestes Wiener Schnitzel der Stadt — wir kommen jederzeit wieder!",
+        );
+
+        let _ = self.seed_support_desk_demo(1);
+        let _ = self.seed_omarchy_workflows_demo(1);
+        let _ = self.seed_delivery_aggregators_demo(1);
         Ok(())
     }
 }

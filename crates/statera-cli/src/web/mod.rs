@@ -3,6 +3,8 @@
 
 pub mod auth;
 pub mod live;
+pub mod passkey_routes;
+pub mod staff_passkey_api;
 pub mod tls;
 
 use std::net::SocketAddr;
@@ -145,7 +147,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
-        "lean_theorems": 233,
+        "lean_theorems": statera_core::LEAN_THEOREMS,
         "verification": rep,
     }))
     .into_response()
@@ -345,37 +347,53 @@ async fn odoo_json1_stock_quant(
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::growth_v4_api::attach_growth_v4_public_routes(
-        crate::ops_api::attach_ops_public_routes(
-        crate::transports::attach_transport_public_routes(
-            crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
-                Router::new()
-            .route("/", get(crate::v2_api::serve_spa_index))
-            .route("/up", get(health_up))
-            .route("/web/version", get(crate::json2::web_version))
-            .route(
-                "/xmlrpc",
-                post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc),
-            )
-            .route(
-                "/jsonrpc",
-                post(crate::json2::deprecated_legacy_rpc).get(crate::json2::deprecated_legacy_rpc),
-            )
-            .route("/json/2/{model}/{method}", post(crate::json2::json2_dispatch))
-            .route("/t.js", get(crate::s7_web::tracking_js))
-            .route("/t/collect", post(crate::s7_web::tracking_collect))
-            .route("/r/{slug}", get(crate::s7_web::trigger_link_redirect))
-            .route("/webhooks/meta/lead", post(crate::s7_web::webhook_meta_lead))
-            .route("/webhooks/gbp/review", post(crate::s7_web::webhook_gbp_review))
-            .route("/threads/hooks/{source}", post(thread_webhook_ingest))
-            .route("/api/v3/auth/login", post(api_auth_login))
-            .route("/api/v3/auth/logout", post(api_auth_logout))
-            .route("/api/v3/auth/me", get(api_auth_me)),
-        ))),
-    ),
-    );
+    let public = crate::v3_api::delivery_api::attach_delivery_public_routes(
+        crate::web::passkey_routes::attach_passkey_public_routes(
+        crate::v3_api::zenchef_api::attach_zenchef_public_routes(
+            crate::support_api::attach_support_public_routes(
+                crate::growth_v4_api::attach_growth_v4_public_routes(
+                    crate::ops_api::attach_ops_public_routes(
+                        crate::transports::attach_transport_public_routes(
+                            crate::v3_api::attach_v3_public_routes(crate::v2_api::attach_v2_public_routes(
+                                Router::new()
+                                    .route("/", get(crate::v2_api::serve_spa_index))
+                                    .route("/up", get(health_up))
+                                    .route("/llms.txt", get(crate::v3_api::agent_native_api::api_llms_txt))
+                                    .route("/web/version", get(crate::json2::web_version))
+                                    .route(
+                                        "/xmlrpc",
+                                        post(crate::json2::deprecated_legacy_rpc)
+                                            .get(crate::json2::deprecated_legacy_rpc),
+                                    )
+                                    .route(
+                                        "/jsonrpc",
+                                        post(crate::json2::deprecated_legacy_rpc)
+                                            .get(crate::json2::deprecated_legacy_rpc),
+                                    )
+                                    .route("/json/2/{model}/{method}", post(crate::json2::json2_dispatch))
+                                    .route("/t.js", get(crate::s7_web::tracking_js))
+                                    .route("/t/collect", post(crate::s7_web::tracking_collect))
+                                    .route("/r/{slug}", get(crate::s7_web::trigger_link_redirect))
+                                    .route("/webhooks/meta/lead", post(crate::s7_web::webhook_meta_lead))
+                                    .route("/webhooks/gbp/review", post(crate::s7_web::webhook_gbp_review))
+                                    .route("/threads/hooks/{source}", post(thread_webhook_ingest))
+                                    .route("/api/v3/auth/login", post(api_auth_login))
+                                    .route("/api/v3/auth/logout", post(api_auth_logout))
+                                    .route("/api/v3/auth/me", get(api_auth_me)),
+                            )),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ));
 
-    let protected = crate::growth_v4_api::attach_growth_v4_protected_routes(
+    let protected = crate::v3_api::omarchy_workflows_api::attach_omarchy_workflow_routes(
+        crate::v3_api::delivery_api::attach_delivery_protected_routes(
+        crate::web::passkey_routes::attach_passkey_protected_routes(
+        crate::v3_api::zenchef_api::attach_zenchef_protected_routes(
+        crate::support_api::attach_support_protected_routes(
+        crate::growth_v4_api::attach_growth_v4_protected_routes(
         crate::enterprise_api::attach_enterprise_protected_routes(
         crate::compliance_api::attach_compliance_protected_routes(
         crate::ops_api::attach_ops_protected_routes(
@@ -427,10 +445,8 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
-    ),
-    ),
-    )
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+    ))))))));
+    let protected = protected.route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public
         .merge(protected)

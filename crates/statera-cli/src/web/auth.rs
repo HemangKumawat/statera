@@ -14,9 +14,13 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::CompanyId;
 use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+use statera_core::passkey_hospitality::{
+    LoginMethod, LoginOutcome, effective_passkey_only, eval_login_policy,
+};
 use statera_pqc::verify_password_argon2;
 use statera_store::auth::{AuthenticatedSession, WebAuthnStepupProof};
 use statera_store::db::StoreError;
+use statera_store::slice9::FiscalMode;
 use tokio::sync::Semaphore;
 
 use super::AppState;
@@ -51,9 +55,7 @@ where
     }
 }
 
-pub fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
-}
+pub fn json_err(status: StatusCode, msg: impl Into<String>) -> Response { (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response() }
 
 pub fn store_err_response(err: &StoreError) -> Response {
     match err {
@@ -62,6 +64,33 @@ pub fn store_err_response(err: &StoreError) -> Response {
         StoreError::NotFound(m) => json_err(StatusCode::NOT_FOUND, m.clone()),
         _ => json_err(StatusCode::BAD_REQUEST, err.to_string()),
     }
+}
+
+/// Central venue-scoping guard: rejects empty or unauthorized venues whenever `session.allowed_venues` is restricted.
+pub fn enforce_venue_access(session: &AuthenticatedSession, venue: &str) -> Result<(), Response> {
+    if session.allowed_venues.is_empty() { return Ok(()); }
+    let clean = venue.trim();
+    if !clean.is_empty() && session.allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(clean)) {
+        return Ok(());
+    }
+    Err(json_err(StatusCode::FORBIDDEN, format!("Staff account is not permitted to access venue '{clean}'")))
+}
+
+/// Central `GoBD` Z1 auditor isolation guard: external `Betriebspruefer` may read fiscal/ledger records only.
+pub fn deny_betriebspruefer(session: &AuthenticatedSession, scope: &str) -> Result<(), Response> {
+    if session.role == Role::Betriebspruefer {
+        return Err(json_err(StatusCode::FORBIDDEN, format!("GoBD Z1 Betriebspruefer scope excludes {scope}")));
+    }
+    Ok(())
+}
+
+/// Statutory German fiscal export gate (DATEV, `GoBD` Z3, ELSTER, `DSFinV-K`): permits Owner, Manager, `TaxAdvisor` & `Betriebspruefer` (denies `AiAgent` & floor roles).
+pub fn enforce_fiscal_export(session: &AuthenticatedSession) -> Result<(), Response> {
+    enforce_cedar(session, Action::ReadLedger, false)?;
+    if matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer) {
+        return Ok(());
+    }
+    Err(json_err(StatusCode::FORBIDDEN, "Statutory fiscal exports require Owner, Manager, TaxAdvisor, or Betriebspruefer role"))
 }
 
 pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
@@ -106,6 +135,7 @@ pub fn resolve_session_from_headers(
                     role,
                     active_company_id: cid,
                     allowed_companies: vec![cid],
+                    allowed_venues: Vec::new(),
                     expires_at: String::new(),
                 }));
             }
@@ -156,7 +186,7 @@ pub fn enforce_cedar(
     }
 }
 
-fn format_session_cookie(raw_token: &str, max_age_secs: i64, secure: bool) -> String {
+pub(crate) fn format_session_cookie(raw_token: &str, max_age_secs: i64, secure: bool) -> String {
     let sec = if secure { "; Secure" } else { "" };
     format!(
         "{SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{sec}"
@@ -219,6 +249,36 @@ pub async fn api_auth_login(
     State(st): State<AppState>,
     Json(b): Json<LoginBody>,
 ) -> impl IntoResponse {
+    // Progressive Passkey Auto-Seal (Lean-4-proved `Statera.PasskeyAndHospitality.effectivePasskeyOnly`):
+    // Open-Kitchen Mode while `master_passkeys == 0` outside `de_prod`; auto-seals unconditionally
+    // to passkey-only the exact instant the first Master/Owner/Chef passkey is registered.
+    let (stored_passkey_only, master_passkeys) = st
+        .pool
+        .read(|db| {
+            Ok((
+                db.get_auth_policy(1)?.passkey_only,
+                db.count_master_passkeys(1)?,
+            ))
+        })
+        .unwrap_or((true, 1));
+    let policy_passkey_only = effective_passkey_only(
+        st.fiscal_mode == FiscalMode::DeProd,
+        stored_passkey_only,
+        master_passkeys,
+    );
+    if eval_login_policy(policy_passkey_only, true, false, false, LoginMethod::Password)
+        == LoginOutcome::DenyPasskeyOnly
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "code": "passkey_only_policy",
+                "error": "Passkey-only authentication is enforced for every account. Use Sign in with Passkey or redeem an owner QR invite.",
+            })),
+        )
+            .into_response();
+    }
     let email_norm = b.email.trim().to_ascii_lowercase();
     let cand = match st.pool.read(|db| db.load_login_candidate(&email_norm)) {
         Ok(c) => c,
@@ -432,11 +492,7 @@ pub async fn api_auth_totp_stepup(
     match st.pool.write(|db| {
         db.verify_totp_and_mint_stepup(&session.user_email, &b.code, &b.action, &b.payload_hash)
     }) {
-        Ok(stepup_token) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "stepup_token": stepup_token })),
-        )
-            .into_response(),
+        Ok(stepup_token) => (StatusCode::OK, Json(json!({ "ok": true, "stepup_token": stepup_token }))).into_response(),
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::UNAUTHORIZED, m),
         Err(e) => store_err_response(&e),
     }

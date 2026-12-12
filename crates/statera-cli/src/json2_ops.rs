@@ -115,7 +115,7 @@ pub fn execute_read_group(records: Vec<Value>, body: &Value) -> Vec<Value> {
     let sum_fields: Vec<&str> = body
         .get("fields")
         .and_then(Value::as_array)
-        .map_or_default(|a| a.iter().filter_map(Value::as_str).collect());
+        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect());
 
     let mut groups: BTreeMap<String, (u64, BTreeMap<String, i64>)> = BTreeMap::new();
     for rec in filtered {
@@ -172,6 +172,56 @@ pub fn load_model_records(
             .collect(),
         "pos.session" => db
             .list_pos_sessions(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "pos.table" => db
+            .list_pos_tables(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "pos.menu_item" => db
+            .list_menu_items(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "zenchef.reservation" => db
+            .list_zenchef_reservations(company_id, None, None)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "delivery.order" => db
+            .list_delivery_orders(company_id, None, 200)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "banquet.booking" => db
+            .list_banquet_bookings(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "team.shift" => db
+            .list_staff_shifts(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "bank.transaction" => db
+            .list_bank_transactions(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "doc.file" => db
+            .list_doc_vault(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "omarchy.workflow" => db
+            .list_omarchy_workflows(company_id)?
+            .into_iter()
+            .map(|r| json!(r))
+            .collect(),
+        "agent.note" => db
+            .list_agent_notes(company_id)?
             .into_iter()
             .map(|r| json!(r))
             .collect(),
@@ -254,7 +304,7 @@ pub fn execute_json2_mutation(
             let ids: Vec<u64> = body
                 .get("ids")
                 .and_then(Value::as_array)
-                .map_or_default(|a| a.iter().filter_map(Value::as_u64).collect());
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
             let mut updated = 0_u64;
             for id in ids {
                 if db.update_custom_record(company_id, m, id, vals)? {
@@ -267,7 +317,7 @@ pub fn execute_json2_mutation(
             let ids: Vec<u64> = body
                 .get("ids")
                 .and_then(Value::as_array)
-                .map_or_default(|a| a.iter().filter_map(Value::as_u64).collect());
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
             let mut deleted = 0_u64;
             for id in ids {
                 if db.delete_custom_record(company_id, m, id)? {

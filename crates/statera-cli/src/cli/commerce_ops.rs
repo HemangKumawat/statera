@@ -173,6 +173,41 @@ pub fn handle_pos(db_path: &Path, action: PosAction) -> Result<(), Box<dyn std::
 pub fn handle_auth(db_path: &Path, action: AuthAction) -> Result<(), Box<dyn std::error::Error>> {
     let mut db = StateraDb::open(db_path)?;
     match action {
+        AuthAction::Invite {
+            email,
+            name,
+            role,
+            company,
+            ttl_hours,
+            venue,
+        } => {
+            let parsed_role = statera_core::banking::Role::parse(&role)
+                .ok_or_else(|| format!("unknown role '{role}'"))?;
+            let venues: Vec<String> = venue
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let (raw_token, inv) = db.create_passkey_invite(
+                company,
+                &email,
+                &name,
+                parsed_role,
+                &[company],
+                &venues,
+                "cli",
+                ttl_hours,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "enroll_path": format!("/enroll/{raw_token}"),
+                    "enroll_token": raw_token,
+                    "invite": inv,
+                }))?
+            );
+        }
         AuthAction::RegisterPasskey {
             credential_id,
             email,

@@ -11,6 +11,7 @@ mod crypto_ops;
 pub mod seal;
 pub mod secret_io;
 pub mod tls;
+mod webauthn_reg;
 
 pub use age_interop::{
     LivePqcProbe, decrypt_backup_pq, encrypt_backup_pq, evaluate_live_pqc_profile,
@@ -22,6 +23,10 @@ pub use crypto_ops::{
     hash_password_argon2, load_audit_keypair_file, probe_age_pq_available, random_token_b64url,
     random_token_hex, save_audit_keypair_0600, verify_password_argon2, verify_totp_sha1,
     verify_totp_sha1_step, verify_webauthn_assertion,
+};
+pub use webauthn_reg::{
+    WebAuthnLoginAssertionInput, WebAuthnRegistrationInput, parse_webauthn_public_key,
+    verify_webauthn_login_assertion, verify_webauthn_registration_spki,
 };
 pub use seal::{
     PqSealKeypair, PqSealPublicKey, generate_pq_seal_keypair, load_or_create_pq_seal_keypair_0600,
@@ -346,7 +351,11 @@ pub fn compute_hmac_sha256_hex(secret: &[u8], body: &[u8]) -> String {
 }
 
 /// Constant-time HMAC-SHA256 verification using `aws-lc-rs::hmac::verify`.
+/// Rejects empty secrets unconditionally so unconfigured webhooks fail closed.
 pub fn verify_hmac_sha256_hex(secret: &[u8], body: &[u8], signature_hex: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     let clean = signature_hex
         .trim()
         .strip_prefix("sha256=")
@@ -388,5 +397,11 @@ mod tests {
         assert!(!is_valid_age1pq1_recipient(
             "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
         ));
+    }
+
+    #[test]
+    fn empty_hmac_secret_is_always_rejected() {
+        let sig = compute_hmac_sha256_hex(b"", b"payload");
+        assert!(!verify_hmac_sha256_hex(b"", b"payload", &sig));
     }
 }

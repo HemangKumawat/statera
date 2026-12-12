@@ -1,6 +1,7 @@
 export const EN_MESSAGES = {
   'nav.overview': 'Overview',
   'nav.inbox': 'Inbox & Conversations',
+  'nav.support': 'AI Support Desk & Portal',
   'nav.pipeline': 'CRM Pipeline',
   'nav.banquet': 'Banquet & Calendar',
   'nav.documents': 'Documents Vault',

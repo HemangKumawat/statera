@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Boxes, CheckCircle2, Layers, Lock, Plus, Power, Sparkles, Trash2 } from 'lucide-react';
+import { Boxes, CheckCircle2, FolderOpen, Layers, Lock, Plus, Power, Sparkles, Trash2 } from 'lucide-react';
 import type { BootstrapPayload, CompanyModuleState } from '../types';
 import { postJson } from '../api';
+import { CartridgeStudioDrawer } from './CartridgeStudioDrawer';
 
 interface Props {
   data: BootstrapPayload;
@@ -16,6 +17,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
   const [customSlug, setCustomSlug] = useState('');
   const [customName, setCustomName] = useState('');
   const [customModel, setCustomModel] = useState('');
+  const [openWorkspaceSlug, setOpenWorkspaceSlug] = useState<string | null>(null);
 
   const toggleModule = async (mod: CompanyModuleState) => {
     if (mod.locked) return;
@@ -98,7 +100,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Sparkles size={16} style={{ color: 'var(--brand)' }} />
-            <h3 className="card-title">1-Click Business Profiles (DHH Majestic Monolith + Omarchy Modularity)</h3>
+            <h3 className="card-title">1-Click Organization Profiles (Restaurants, NGOs, Universities, Agencies &amp; More)</h3>
           </div>
           <span className="badge badge-info">
             {enabledCount}/{totalCount} modules active · {installedCarts} cartridges installed
@@ -110,10 +112,12 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
           {profiles.map((p) => {
             const isExactMatch =
-              overview !== undefined &&
-              overview !== null &&
-              p.enabled_modules.length === overview.enabled_ids.length &&
-              p.enabled_modules.every((m) => overview.enabled_ids.includes(m));
+              overview?.active_profile
+                ? overview.active_profile === p.slug
+                : overview !== undefined &&
+                  overview !== null &&
+                  p.enabled_modules.length === overview.enabled_ids.length &&
+                  p.enabled_modules.every((m) => overview.enabled_ids.includes(m));
             return (
               <div
                 key={p.slug}
@@ -139,7 +143,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    {p.enabled_modules.length} modules
+                    {p.enabled_modules.length} modules{p.default_chart_preset ? ` · ${p.default_chart_preset.replace('de_', '').toUpperCase()}` : ''}
                   </span>
                   <button
                     type="button"
@@ -249,16 +253,28 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
                   model: {c.provides_model} · req: {c.required_module}
                 </div>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                 {c.installed ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busyId !== null}
-                    onClick={() => void removeCartridge(c.slug)}
-                  >
-                    <Trash2 size={12} /> Remove
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => setOpenWorkspaceSlug(c.slug)}
+                    >
+                      <FolderOpen size={12} /> Open
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyId !== null}
+                      onClick={() => {
+                        if (openWorkspaceSlug === c.slug) setOpenWorkspaceSlug(null);
+                        void removeCartridge(c.slug);
+                      }}
+                    >
+                      <Trash2 size={12} /> Remove
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -286,6 +302,19 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
           </button>
         </form>
       </div>
+
+      {/* Section 4: Uploadable Extra Feature Packs, Community Registry & Live Workspace */}
+      <CartridgeStudioDrawer
+        installedSlugs={new Set((overview?.cartridges ?? []).filter((c) => c.installed).map((c) => c.slug))}
+        openSlug={openWorkspaceSlug}
+        onSelectWorkspace={setOpenWorkspaceSlug}
+        busyId={busyId}
+        onBusyChange={setBusyId}
+        onInstallCartridge={installCartridge}
+        onActivateProfile={applyProfile}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

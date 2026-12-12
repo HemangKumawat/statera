@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
+use chrono::{Datelike as _, Timelike as _, Utc};
 use rusqlite::{TransactionBehavior, params};
 use statera_core::pos::{PaymentMethod, PosReceiptInput, SessionState, TseProviderKind, TseStamp};
 use statera_core::{CompanyId, MinorUnits};
@@ -79,7 +79,7 @@ impl StateraDb {
                 r.get::<_, String>(12)?,
             ))
         })?;
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let (today, _) = berlin_today_and_hhmm();
         let active_res = self.list_pos_table_reservations(company_id, None).unwrap_or_default();
         let mut out = Vec::new();
         for item in rows {
@@ -336,21 +336,48 @@ impl StateraDb {
             }
         }
 
-        // Once a table has paid in full, mark it immediately empty (`free`, 0 covers)
-        // and complete ONLY seated or already-started today reservations (never tonight's 19:00 booking
-        // when lunch walk-ins pay at 13:30!).
+        // Once a table has paid in full, mark it immediately empty (`free`, 0 covers),
+        // complete ONLY seated or already-started today reservations (both `status` and `dining_stage`),
+        // and release any secondary tables in `combined_table_ids_json`.
         self.save_pos_table_check(company_id, table_id, 0, "", &[])?;
-        let berlin_now = Utc::now() + chrono::Duration::hours(1);
-        let today = berlin_now.format("%Y-%m-%d").to_string();
-        let now_hhmm = berlin_now.format("%H:%M").to_string();
+        let (today, now_hhmm) = berlin_today_and_hhmm();
+        let combined_jsons: Vec<String> = {
+            let mut stmt = self.conn_ref().prepare(
+                "SELECT COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+                 WHERE company_id = ?1 AND table_id = ?2
+                   AND (status = 'seated'
+                        OR (status = 'booked' AND res_date = ?3 AND start_time <= ?4))",
+            )?;
+            stmt.query_map(params![to_i64(company_id)?, to_i64(table_id)?, today, now_hhmm], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         self.conn_ref().execute(
             "UPDATE pos_table_reservations
-             SET status = 'completed'
+             SET status = 'completed', dining_stage = 'completed'
              WHERE company_id = ?1 AND table_id = ?2
                AND (status = 'seated'
                     OR (status = 'booked' AND res_date = ?3 AND start_time <= ?4))",
             params![to_i64(company_id)?, to_i64(table_id)?, today, now_hhmm],
         )?;
+        for cj in combined_jsons {
+            if let Ok(ids) = serde_json::from_str::<Vec<u64>>(&cj) {
+                for sec_tid in ids {
+                    if sec_tid != table_id {
+                        let _ = self.save_pos_table_check(company_id, sec_tid, 0, "", &[]);
+                    }
+                }
+            }
+        }
+        // Automatically promote next fitting same-venue waitlist guest for today onto the cleared table.
+        let venue_for_wl: String = self
+            .conn_ref()
+            .query_row(
+                "SELECT venue_name FROM pos_tables WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(table_id)?],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let _ = self.auto_promote_next_waitlist_for_table(company_id, table_id, &today, &venue_for_wl);
         Ok(crate::slice34::PosReceiptRow {
             id: now_ms,
             session_id: open_session_id,
@@ -369,4 +396,28 @@ impl StateraDb {
             created_at: Utc::now().to_rfc3339(),
         })
     }
+}
+
+/// Exact EU Central European Time (`CET` UTC+1 / `CEST` UTC+2) local date & `HH:MM` without extra timezone crates.
+pub fn berlin_today_and_hhmm() -> (String, String) {
+    let utc = Utc::now();
+    let last_sunday = |year: i32, month: u32| -> u32 {
+        let d = chrono::NaiveDate::from_ymd_opt(year, month, 31).unwrap_or_else(|| utc.date_naive());
+        31_u32.saturating_sub(d.weekday().num_days_from_sunday())
+    };
+    let (y, m, day, hour) = (utc.year(), utc.month(), utc.day(), utc.hour());
+    let in_cest = match m {
+        4..=9 => true,
+        3 => {
+            let ls = last_sunday(y, 3);
+            day > ls || (day == ls && hour >= 1)
+        }
+        10 => {
+            let ls = last_sunday(y, 10);
+            day < ls || (day == ls && hour < 1)
+        }
+        _ => false,
+    };
+    let berlin = utc + chrono::Duration::hours(if in_cest { 2 } else { 1 });
+    (berlin.format("%Y-%m-%d").to_string(), berlin.format("%H:%M").to_string())
 }

@@ -29,7 +29,7 @@ use zip::ZipArchive;
 
 use statera_cli::web::{AppState, build_router};
 
-use common::{TempWorkspace, login_cookie, send_raw_req_with_cookies, send_req};
+use common::{TempWorkspace, passkey_login_cookie, send_raw_req_with_cookies, send_req};
 
 const SAMPLE_CAMT053_NAMESPACED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <camt:Document xmlns:camt="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
@@ -195,7 +195,7 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
     // Strict German DeProd mode!
     let state = AppState::open(ws.db_path.clone(), secret.to_owned(), FiscalMode::DeProd, false).expect("state");
     let app = build_router(state.clone());
-    let cookie = login_cookie(&app, "owner@demo.local", "OwnerPass!2026", Some(1)).await;
+    let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
 
     // 1. Multi-TSE: Fiskaly Cloud v2 + Swissbit USB Local pass in DeProd; dev_sandbox REFUSED (403)!
     let mut reg_ids = Vec::new();

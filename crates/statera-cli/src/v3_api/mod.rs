@@ -3,15 +3,21 @@
 //! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
 //! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
 
+pub mod agent_native_api;
 pub mod ai_probe;
 pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
+pub mod calm_mail_api;
 pub mod campaigns_inv;
+pub mod cartridge_pack_api;
 pub mod connectors_api;
 pub mod crm;
+pub mod delivery_api;
+pub mod delivery_ops_api;
 pub mod modules_api;
+pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
 pub mod orders_bills;
 pub mod pos_booking;
@@ -19,6 +25,8 @@ pub mod pos_sign;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;
+pub mod zenchef_api;
+pub mod zenchef_host_api;
 
 use std::convert::Infallible;
 
@@ -51,8 +59,11 @@ async fn api_v3_events(
 ) -> impl IntoResponse {
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
+        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
+        && enforce_cedar(&session, Action::ViewKds, false).is_err()
+        && enforce_cedar(&session, Action::BookTable, false).is_err()
     {
-        return json_err(StatusCode::FORBIDDEN, "Live event stream requires ledger or POS access");
+        return json_err(StatusCode::FORBIDDEN, "Live event stream requires workspace access");
     }
     let (seq, events) = st.events_since_for(
         q.since,
@@ -74,8 +85,11 @@ async fn api_v3_stream(
 ) -> axum::response::Response {
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
+        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
+        && enforce_cedar(&session, Action::ViewKds, false).is_err()
+        && enforce_cedar(&session, Action::BookTable, false).is_err()
     {
-        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires ledger or POS access");
+        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires workspace access");
     }
     let cid = session.active_company_id;
     let allow_global = session.role == Role::Owner;
@@ -137,6 +151,25 @@ async fn api_v3_workspace(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
+    }
+    // GoBD Z1 Betriebsprüfer isolation: external tax auditors are restricted strictly to fiscal records.
+    if session.role == statera_core::banking::Role::Betriebspruefer
+        && matches!(
+            section.as_str(),
+            "contacts"
+                | "opportunities"
+                | "banquet_bookings"
+                | "inbox"
+                | "pos_tables"
+                | "employees"
+                | "shifts"
+                | "tasks"
+        )
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "GoBD Z1 Betriebspruefer scope excludes non-fiscal CRM/inbox/HR records",
+        );
     }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| match section.as_str() {
@@ -203,12 +236,8 @@ pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
             get(banquet_docs::api_v3_public_slots),
         )
         .route(
-            "/api/v2/public/tables",
-            get(pos_booking::api_v3_public_tables),
-        )
-        .route(
-            "/api/v2/public/table-book",
-            post(pos_booking::api_v3_public_table_book),
+            "/api/v2/public/sign/{token}/certificate.pdf",
+            get(pos_sign::api_v3_public_sign_certificate_pdf),
         )
         .route(
             "/api/v2/public/forms/{slug}",
@@ -284,6 +313,10 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             get(banquet_docs::api_v3_banquet_beo_pdf),
         )
         .route(
+            "/api/v2/banquet/bookings/{id}/quote.pdf",
+            get(banquet_docs::api_v3_banquet_quote_pdf),
+        )
+        .route(
             "/api/v2/banquet/calendar.ics",
             get(banquet_docs::api_v3_banquet_ics_all),
         )
@@ -342,14 +375,10 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v3/modules/profile/{slug}",
             post(modules_api::api_v3_apply_profile),
         )
-        .route(
-            "/api/v3/modules/cartridges/install",
-            post(modules_api::api_v3_install_cartridge),
-        )
-        .route(
-            "/api/v3/modules/cartridges/{slug}/remove",
-            post(modules_api::api_v3_remove_cartridge),
-        )
+        .route("/api/v3/modules/cartridges/install", post(modules_api::api_v3_install_cartridge))
+        .route("/api/v3/modules/cartridges/install-url", post(modules_api::api_v3_install_cartridge_url))
+        .route("/api/v3/modules/registry", get(modules_api::api_v3_cartridge_registry))
+        .route("/api/v3/modules/cartridges/{slug}/remove", post(modules_api::api_v3_remove_cartridge))
         .route("/api/v3/banks/drivers", get(bank_drivers_api::api_v3_list_bank_drivers))
         .route("/api/v3/banks/detect-iban", get(bank_drivers_api::api_v3_detect_iban))
         .route(
@@ -435,52 +464,19 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v2/team/shifts/{id}/delete",
             post(team_admin::api_v3_delete_shift),
         )
-        .route(
-            "/api/v2/team/shifts/{id}/claim",
-            post(team_admin::api_v3_claim_shift),
-        )
-        .route(
-            "/api/v2/team/payroll.csv",
-            get(team_admin::api_v3_payroll_csv),
-        )
+        .route("/api/v2/team/shifts/{id}/claim", post(team_admin::api_v3_claim_shift))
+        .route("/api/v2/team/payroll.csv", get(team_admin::api_v3_payroll_csv))
         .route("/api/v2/users", post(team_admin::api_v3_upsert_user))
         .route("/api/v2/companies", post(team_admin::api_v3_upsert_company))
-        .route(
-            "/api/v2/inbox/receive-test",
-            post(team_admin::api_v3_receive_test_msg),
-        )
-        .route(
-            "/api/v3/connectors/services/{slug}/test",
-            post(connectors_api::api_v3_test_service),
-        )
-        .route(
-            "/api/v3/pos/receipts",
-            get(ops_daily_api::api_v3_list_pos_receipts),
-        )
-        .route(
-            "/api/v3/pos/receipts/{id}/print.html",
-            get(ops_daily_api::api_v3_print_pos_receipt),
-        )
-        .route(
-            "/api/v3/pos/sessions/z-close",
-            post(ops_daily_api::api_v3_pos_z_close),
-        )
-        .route(
-            "/api/v3/pos/sessions/{id}/z-report.html",
-            get(ops_daily_api::api_v3_print_z_report),
-        )
-        .route(
-            "/api/v3/backup/download",
-            get(backup_onboarding_api::api_v3_backup_download),
-        )
-        .route(
-            "/api/v3/backup/pq-key",
-            get(backup_onboarding_api::api_v3_backup_pq_key_download),
-        )
-        .route(
-            "/api/v3/onboarding/apply",
-            post(backup_onboarding_api::api_v3_onboarding_apply),
-        )
+        .route("/api/v2/inbox/receive-test", post(team_admin::api_v3_receive_test_msg))
+        .route("/api/v3/connectors/services/{slug}/test", post(connectors_api::api_v3_test_service))
+        .route("/api/v3/pos/receipts", get(ops_daily_api::api_v3_list_pos_receipts))
+        .route("/api/v3/pos/receipts/{id}/print.html", get(ops_daily_api::api_v3_print_pos_receipt))
+        .route("/api/v3/pos/sessions/z-close", post(ops_daily_api::api_v3_pos_z_close))
+        .route("/api/v3/pos/sessions/{id}/z-report.html", get(ops_daily_api::api_v3_print_z_report))
+        .route("/api/v3/backup/download", get(backup_onboarding_api::api_v3_backup_download))
+        .route("/api/v3/backup/pq-key", get(backup_onboarding_api::api_v3_backup_pq_key_download))
+        .route("/api/v3/onboarding/apply", post(backup_onboarding_api::api_v3_onboarding_apply))
         .route(
             "/api/v3/ontology/rules",
             get(connectors_api::api_v3_list_learned_rules)
@@ -491,4 +487,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             post(connectors_api::api_v3_quarantine_learned_rule),
         )
         .merge(tax_audit_api::tax_routes())
+        .merge(calm_mail_api::calm_mail_routes())
+        .merge(cartridge_pack_api::cartridge_pack_routes())
+        .merge(agent_native_api::agent_native_routes())
 }

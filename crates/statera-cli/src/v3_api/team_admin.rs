@@ -149,10 +149,17 @@ pub async fn api_v3_delete_shift(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may delete HR shifts");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(shifts) = st.pool.read(|db| db.list_staff_shifts(cid))
+        && let Some(sh) = shifts.into_iter().find(|s| s.id == id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name)
+    {
+        return resp;
+    }
     match st.pool.write(|db| db.delete_staff_shift(cid, id)) {
         Ok(()) => {
             st.emit_for(cid, "team", &format!("Deleted shift #{id}"));
@@ -173,10 +180,17 @@ pub async fn api_v3_claim_shift(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ClaimShiftBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may assign or claim HR shifts");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(shifts) = st.pool.read(|db| db.list_staff_shifts(cid))
+        && let Some(sh) = shifts.into_iter().find(|s| s.id == id)
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name)
+    {
+        return resp;
+    }
     match st
         .pool
         .write(|db| db.claim_open_shift(cid, id, b.employee_id))
@@ -189,13 +203,14 @@ pub async fn api_v3_claim_shift(
     }
 }
 
-fn csv_text_cell(raw: &str) -> String {
-    let guard = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+pub(crate) fn csv_text_cell(raw: &str) -> String {
+    let clean = raw.replace(['\r', '\n'], " ");
+    let guard = if clean.starts_with(['=', '+', '-', '@', '\t']) {
         "'"
     } else {
         ""
     };
-    format!("\"{guard}{}\"", raw.replace('"', "\"\""))
+    format!("\"{guard}{}\"", clean.replace('"', "\"\""))
 }
 
 /// Real attendance-computed payroll CSV (`GET /api/v2/team/payroll.csv`, `D20`).
@@ -305,7 +320,11 @@ pub async fn api_v3_upsert_user(
         )
     }) {
         Ok(u) => {
-            st.emit("security", &format!("Upserted user {} ({})", u.email, u.role.as_str()));
+            st.emit_for(
+                session.active_company_id,
+                "security",
+                &format!("Upserted user {} ({})", u.email, u.role.as_str()),
+            );
             (StatusCode::OK, Json(json!({ "ok": true, "user": u }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -366,7 +385,8 @@ pub async fn api_v3_upsert_company(
         )
     }) {
         Ok(comp) => {
-            st.emit(
+            st.emit_for(
+                comp.id,
                 "security",
                 &format!(
                     "Updated legal entity {} ({})",
@@ -413,10 +433,9 @@ pub async fn api_v3_receive_test_msg(
         )
     }) {
         Ok(msg) => {
-            st.emit_for(cid, 
-                "inbox",
-                &format!("New inbound {} message #{}", ch.as_str(), msg.id),
-            );
+            let summary = format!("New inbound {} message #{}", ch.as_str(), msg.id);
+            st.emit_for(cid, "inbox", &summary);
+            st.emit_for(cid, "calm_mail", &summary);
             (StatusCode::OK, Json(json!({ "ok": true, "message": msg }))).into_response()
         }
         Err(e) => store_err_response(&e),

@@ -1,0 +1,13 @@
+id = "extra-starlight-spa-wellness"
+name = "StarLight Spa, Sauna & Treatment Scheduler"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "StarLight"
+profile = "hospitality-de"
+summary = "Optional Ring-2 therapist & treatment room bookings for resort/hotel spas without cluttering restaurant POS."
+provides_model = "x_spa.appointment"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_spa.appointment"]
+fields = ["guest_name", "treatment", "therapist", "room", "start_time", "duration_min", "price_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

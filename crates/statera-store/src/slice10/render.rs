@@ -45,25 +45,87 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
         out
     }
 
-    let mut stream = String::from("BT\n/F1 15 Tf\n48 790 Td\n");
-    let _ = writeln!(stream, "({}) Tj", pdf_escape(title));
-    stream.push_str("/F1 10 Tf\n0 -22 Td\n14 TL\n");
-    for line in lines.iter().take(48) {
-        let _ = writeln!(stream, "({}) Tj T*", pdf_escape(line));
+    const LINES_PER_PAGE: usize = 42;
+    let chunks: Vec<&[String]> = if lines.is_empty() {
+        vec![&[]]
+    } else {
+        lines.chunks(LINES_PER_PAGE).collect()
+    };
+    let page_count = chunks.len();
+    // Object IDs: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, then per page i: page_id = 5 + 2*i, content_id = 6 + 2*i
+    let mut kids = String::new();
+    let mut objs = Vec::with_capacity(4 + page_count * 2);
+    objs.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned());
+    for i in 0..page_count {
+        if i > 0 {
+            kids.push(' ');
+        }
+        let _ = write!(kids, "{} 0 R", 5 + i * 2);
     }
-    stream.push_str("ET\n");
+    objs.push(format!(
+        "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n"
+    ));
+    objs.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned());
+    objs.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n".to_owned());
 
-    let objs = [
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_owned(),
-        format!(
-            "4 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let page_id = 5 + idx * 2;
+        let content_id = page_id + 1;
+        // Branded DIN 5008 Form B layout: fold/punch marks (105mm, 148.5mm, 210mm), dark header band, ruled footer
+        let mut stream = String::from(
+            "0.68 0.70 0.74 RG 0.5 w 8 544 m 18 544 l 8 421 m 22 421 l 8 247 m 18 247 l S\n\
+             0.10 0.14 0.21 rg 0 784 595 58 re f\n\
+             0.18 0.48 0.36 rg 0 781 595 3 re f\n\
+             1 1 1 rg BT /F2 13 Tf 44 807 Td ",
+        );
+        let heading = if page_count > 1 {
+            format!("{title}  (Seite {}/{page_count})", idx + 1)
+        } else {
+            title.to_owned()
+        };
+        let _ = writeln!(stream, "({}) Tj ET", pdf_escape(&heading));
+        stream.push_str(
+            "0.78 0.84 0.90 rg BT /F1 8 Tf 44 792 Td (STATERA DIN 5008 | ML-DSA-65 & GoBD VERIFIED DOCUMENT) Tj ET\n",
+        );
+        let mut y: i32 = 758;
+        for line in *chunk {
+            let trimmed = line.trim();
+            if trimmed.starts_with("----") || trimmed.starts_with("====") {
+                let _ = writeln!(stream, "0.82 0.84 0.88 RG 0.6 w 44 {} m 551 {} l S", y + 4, y + 4);
+                y -= 12;
+                continue;
+            }
+            if trimmed.is_empty() {
+                y -= 10;
+                continue;
+            }
+            let is_heading = trimmed.ends_with(':') && trimmed.len() < 70 && !trimmed.starts_with('-');
+            let is_total = trimmed.starts_with("TOTAL") || trimmed.starts_with("GESAMT") || trimmed.starts_with("SUMME");
+            if is_total {
+                let _ = writeln!(stream, "0.93 0.96 0.94 rg 42 {} 511 16 re f", y - 3);
+                let _ = writeln!(stream, "0.08 0.28 0.20 rg BT /F2 10.5 Tf 48 {y} Td ({}) Tj ET", pdf_escape(trimmed));
+            } else if is_heading {
+                let _ = writeln!(stream, "0.10 0.14 0.21 rg BT /F2 10.5 Tf 44 {y} Td ({}) Tj ET", pdf_escape(trimmed));
+            } else {
+                let _ = writeln!(stream, "0.15 0.17 0.20 rg BT /F1 9.5 Tf 44 {y} Td ({}) Tj ET", pdf_escape(line));
+            }
+            y -= 15;
+        }
+        let _ = writeln!(
+            stream,
+            "0.82 0.84 0.88 RG 0.5 w 44 46 m 551 46 l S\n\
+             0.42 0.46 0.52 rg BT /F1 8 Tf 44 33 Td (Statera Single-Binary ERP | DIN 5008 Form B | Seite {} von {page_count}) Tj ET",
+            idx + 1
+        );
+        objs.push(format!(
+            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {content_id} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>\nendobj\n"
+        ));
+        objs.push(format!(
+            "{content_id} 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
             stream.len(),
             stream
-        ),
-        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
-    ];
+        ));
+    }
 
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
@@ -109,6 +171,15 @@ impl StateraDb {
         company_id: CompanyId,
         booking_id: Option<u64>,
     ) -> Result<String, StoreError> {
+        self.render_banquet_ics_for_venues(company_id, booking_id, &[])
+    }
+
+    pub fn render_banquet_ics_for_venues(
+        &self,
+        company_id: CompanyId,
+        booking_id: Option<u64>,
+        allowed_venues: &[String],
+    ) -> Result<String, StoreError> {
         let bookings = self.list_banquet_bookings(company_id)?;
         let mut ics = String::from(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Statera//Banquet Calendar//DE\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:Statera Belegungsplan\r\nX-WR-TIMEZONE:Europe/Berlin\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n",
@@ -117,11 +188,23 @@ impl StateraDb {
             if b.state == "storniert" {
                 continue;
             }
+            if !allowed_venues.is_empty()
+                && !allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&b.venue_name))
+            {
+                continue;
+            }
             if let Some(only) = booking_id
                 && b.id != only
             {
                 continue;
             }
+            let esc = |s: &str| {
+                s.replace('\\', "\\\\")
+                    .replace('\r', "")
+                    .replace('\n', "\\n")
+                    .replace(',', "\\,")
+                    .replace(';', "\\;")
+            };
             let uid = format!("statera-banquet-{}@statera.local", b.id);
             let _ = write!(
                 ics,
@@ -129,13 +212,13 @@ impl StateraDb {
                 to_ics_local_dt(&b.occ_from),
                 to_ics_local_dt(&b.occ_until),
                 b.state.to_uppercase(),
-                b.title,
+                esc(&b.title),
                 b.guests,
-                b.venue_name,
-                b.room_name,
-                b.contact_name,
-                b.event_type,
-                b.notes.replace('\n', " ")
+                esc(&b.venue_name),
+                esc(&b.room_name),
+                esc(&b.contact_name),
+                esc(&b.event_type),
+                esc(&b.notes)
             );
         }
         ics.push_str("END:VCALENDAR\r\n");

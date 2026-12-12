@@ -1,7 +1,7 @@
 //! Vendor bills (SKR03 3400/1576/1571/1600) and inline record edits (`D2`, `D6`).
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{TransactionBehavior, params};
 use statera_core::CompanyId;
 use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
@@ -261,10 +261,24 @@ impl StateraDb {
         booking_id: u64,
         upd: &UpdateBookingFields,
     ) -> Result<crate::slice9::BanquetBookingRow, StoreError> {
+        let norm_state = match upd.state.trim().to_ascii_lowercase().as_str() {
+            "anfrage" | "enquiry" | "inquiry" => "anfrage",
+            "option" => "option",
+            "bestaetigt" | "bestätigt" | "confirmed" => "bestaetigt",
+            "storniert" | "cancelled" | "canceled" => "storniert",
+            other => {
+                return Err(StoreError::Integrity(format!("unknown banquet state '{other}'")));
+            }
+        };
         if upd.occ_until <= upd.occ_from {
             return Err(StoreError::Integrity("End time must be after start time".to_owned()));
         }
-        let blocking = matches!(upd.state.as_str(), "option" | "bestaetigt");
+        let evt_start = if upd.event_start.trim().is_empty() { upd.occ_from.as_str() } else { upd.event_start.as_str() };
+        let evt_end = if upd.event_end.trim().is_empty() { upd.occ_until.as_str() } else { upd.event_end.as_str() };
+        if evt_end <= evt_start || evt_start < upd.occ_from.as_str() || evt_end > upd.occ_until.as_str() {
+            return Err(StoreError::Integrity("Guest event window must satisfy occ_from <= event_start < event_end <= occ_until".to_owned()));
+        }
+        let blocking = matches!(norm_state, "option" | "bestaetigt");
         let space_key = format!(
             "{}::{}",
             upd.venue_name.trim().to_ascii_lowercase(),
@@ -274,38 +288,27 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if blocking {
-            let conflict: Option<(i64, String, String, String)> = tx
-                .query_row(
-                    "SELECT company_id, title, occ_from, occ_until FROM banquet_bookings
-                     WHERE id != ?1
-                       AND (shared_space_key = ?2
-                            OR (LOWER(TRIM(venue_name)) = LOWER(TRIM(?3)) AND LOWER(TRIM(room_name)) = LOWER(TRIM(?4))))
-                       AND state IN ('option', 'bestaetigt') AND occ_from < ?6 AND occ_until > ?5 LIMIT 1",
-                    params![
-                        to_i64(booking_id)?,
-                        space_key,
-                        upd.venue_name,
-                        upd.room_name,
-                        upd.occ_from,
-                        upd.occ_until
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()?;
-            if let Some((owner_co, ct, cf, cu)) = conflict {
-                return Err(StoreError::Conflict(format!(
-                    "Shared room conflict in {} / {} (company #{owner_co}): overlaps '{ct}' ({cf} - {cu})",
-                    upd.venue_name, upd.room_name
-                )));
-            }
+        if blocking
+            && let Some((owner_co, ct, cf, cu, _)) = crate::slice9::chatter_banquet::find_banquet_room_conflict(
+                &tx,
+                Some(to_i64(booking_id)?),
+                &upd.venue_name,
+                &upd.room_name,
+                &upd.occ_from,
+                &upd.occ_until,
+            )?
+        {
+            return Err(StoreError::Conflict(format!(
+                "Shared room conflict in {} / {} (company #{owner_co}): overlaps '{ct}' ({cf} - {cu})",
+                upd.venue_name, upd.room_name
+            )));
         }
         let n = tx.execute(
             "UPDATE banquet_bookings
              SET shared_space_key=?1, venue_name=?2, room_name=?3, title=?4, contact_name=?5,
                  event_type=?6, guests=?7, occ_from=?8, occ_until=?9, event_start=?10,
-                 event_end=?11, state=?12, notes=?13
-             WHERE company_id=?14 AND id=?15",
+                 event_end=?11, state=?12, option_expires_at=?13, notes=?14
+             WHERE company_id=?15 AND id=?16",
             params![
                 space_key,
                 upd.venue_name,
@@ -316,9 +319,10 @@ impl StateraDb {
                 to_i64(upd.guests)?,
                 upd.occ_from,
                 upd.occ_until,
-                upd.event_start,
-                upd.event_end,
-                upd.state,
+                evt_start,
+                evt_end,
+                norm_state,
+                upd.option_expires_at.trim(),
                 upd.notes,
                 to_i64(company_id)?,
                 to_i64(booking_id)?

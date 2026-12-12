@@ -1,0 +1,103 @@
+name = "hgb_consolidation"
+pascal_name = "HgbConsolidation"
+doc = "German HGB Sec. 290 / Sec. 311 Multi-Entity Consolidation Control Gate (excludes minority associates)."
+parameter_assumptions = ["(= majority_bps 5000)", "(= associate_min_bps 2000)"]
+state_assumptions = ["(<= voting_share_bps 10000)"]
+
+[[parameters]]
+name = "majority_bps"
+type = "nat"
+
+[[parameters]]
+name = "associate_min_bps"
+type = "nat"
+
+[[state]]
+name = "is_parent"
+type = "bool"
+
+[[state]]
+name = "voting_share_bps"
+type = "nat"
+
+[[state]]
+name = "has_control_agreement"
+type = "bool"
+
+[[state]]
+name = "counterparty_controlled"
+type = "bool"
+
+[[state]]
+name = "amount_minor"
+type = "nat"
+
+[[functions]]
+name = "is_controlled_subsidiary"
+lean_name = "isControlledSubsidiary"
+returns = "bool"
+expr = "(and (not is_parent) (or (> voting_share_bps majority_bps) has_control_agreement))"
+
+[[functions]]
+name = "is_associate"
+lean_name = "isAssociate"
+returns = "bool"
+expr = "(and (not is_parent) (<= voting_share_bps majority_bps) (not has_control_agreement) (>= voting_share_bps associate_min_bps))"
+
+[[functions]]
+name = "is_line_by_line_consolidated"
+lean_name = "isLineByLineConsolidated"
+returns = "bool"
+expr = "(or is_parent (or (> voting_share_bps majority_bps) has_control_agreement))"
+
+[[functions]]
+name = "can_eliminate_intercompany"
+lean_name = "canEliminateIntercompany"
+returns = "bool"
+expr = "(and (> amount_minor 0) (and (or is_parent (or (> voting_share_bps majority_bps) has_control_agreement)) counterparty_controlled))"
+
+[[theorems]]
+name = "minority_29pct_never_consolidated"
+binders = "(cp : Bool) (amt : Nat)"
+statement = "isLineByLineConsolidated { majority_bps := 5000, associate_min_bps := 2000 } { is_parent := false, voting_share_bps := 2900, has_control_agreement := false, counterparty_controlled := cp, amount_minor := amt } = false"
+proof = "simp [isLineByLineConsolidated]"
+
+[[theorems]]
+name = "minority_29pct_is_associate"
+binders = "(cp : Bool) (amt : Nat)"
+statement = "isAssociate { majority_bps := 5000, associate_min_bps := 2000 } { is_parent := false, voting_share_bps := 2900, has_control_agreement := false, counterparty_controlled := cp, amount_minor := amt } = true"
+proof = "simp [isAssociate]"
+
+[[theorems]]
+name = "zero_amount_never_eliminated"
+binders = "(p : Parameters) (u : State) (hz : u.amount_minor = 0)"
+statement = "canEliminateIntercompany p u = false"
+proof = """
+simp [canEliminateIntercompany, hz]
+"""
+
+[[theorems]]
+name = "uncontrolled_counterparty_never_eliminated"
+binders = "(p : Parameters) (u : State) (hc : u.counterparty_controlled = false)"
+statement = "canEliminateIntercompany p u = false"
+proof = """
+simp [canEliminateIntercompany, hc]
+"""
+
+[[witnesses]]
+fn = "is_line_by_line_consolidated"
+params = { majority_bps = 5000, associate_min_bps = 2000 }
+state = { is_parent = false, voting_share_bps = 2900, has_control_agreement = false, counterparty_controlled = true, amount_minor = 50000 }
+expect = false
+
+[[witnesses]]
+fn = "is_associate"
+params = { majority_bps = 5000, associate_min_bps = 2000 }
+state = { is_parent = false, voting_share_bps = 2900, has_control_agreement = false, counterparty_controlled = true, amount_minor = 50000 }
+expect = true
+
+[[witnesses]]
+fn = "can_eliminate_intercompany"
+params = { majority_bps = 5000, associate_min_bps = 2000 }
+state = { is_parent = false, voting_share_bps = 10000, has_control_agreement = false, counterparty_controlled = true, amount_minor = 50000 }
+expect = true

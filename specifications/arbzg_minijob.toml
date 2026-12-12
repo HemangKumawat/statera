@@ -1,0 +1,112 @@
+name = "arbzg_minijob"
+pascal_name = "ArbzgMinijob"
+doc = "German Sec. 3/4/5 ArbZG Break/Max-Shift, Sec. 17 MiLoG & Sec. 8 SGB IV Cross-Entity Minijob Kernel."
+parameter_assumptions = ["(> minijob_cap_minor 0)"]
+state_assumptions = []
+
+[[parameters]]
+name = "minijob_cap_minor"
+type = "nat"
+
+[[parameters]]
+name = "hospitality_rest_exception"
+type = "bool"
+
+[[state]]
+name = "net_work_mins"
+type = "nat"
+
+[[state]]
+name = "break_mins"
+type = "nat"
+
+[[state]]
+name = "rest_mins"
+type = "nat"
+
+[[state]]
+name = "days_lag"
+type = "nat"
+
+[[state]]
+name = "total_monthly_minor"
+type = "nat"
+
+[[functions]]
+name = "required_break_mins"
+lean_name = "requiredBreakMins"
+returns = "nat"
+expr = "(if (> net_work_mins 540) 45 (if (> net_work_mins 360) 30 0))"
+
+[[functions]]
+name = "min_rest_mins"
+lean_name = "minRestMins"
+returns = "nat"
+expr = "(if hospitality_rest_exception 600 660)"
+
+[[functions]]
+name = "shift_compliant"
+lean_name = "shiftCompliant"
+returns = "bool"
+expr = "(and (<= net_work_mins 600) (and (>= break_mins (if (> net_work_mins 540) 45 (if (> net_work_mins 360) 30 0))) (and (>= rest_mins (if hospitality_rest_exception 600 660)) (<= days_lag 7))))"
+
+[[functions]]
+name = "minijob_breached"
+lean_name = "minijobBreached"
+returns = "bool"
+expr = "(> total_monthly_minor minijob_cap_minor)"
+
+[[theorems]]
+name = "over_9h_requires_45m_break"
+binders = "(p : Parameters) (u : State) (h : u.net_work_mins > 540)"
+statement = "requiredBreakMins p u = 45"
+proof = """
+simp [requiredBreakMins]
+omega
+"""
+
+[[theorems]]
+name = "over_10h_never_compliant"
+binders = "(p : Parameters) (u : State) (h : u.net_work_mins > 600)"
+statement = "shiftCompliant p u = false"
+proof = """
+simp [shiftCompliant]
+omega
+"""
+
+[[theorems]]
+name = "milog_over_7d_never_compliant"
+binders = "(p : Parameters) (u : State) (h : u.days_lag > 7)"
+statement = "shiftCompliant p u = false"
+proof = """
+simp [shiftCompliant]
+intro _ _ _
+omega
+"""
+
+[[theorems]]
+name = "cross_entity_over_cap_always_breaches"
+binders = "(p : Parameters) (u : State) (h : u.total_monthly_minor > p.minijob_cap_minor)"
+statement = "minijobBreached p u = true"
+proof = """
+simp [minijobBreached]
+exact h
+"""
+
+[[witnesses]]
+fn = "required_break_mins"
+params = { minijob_cap_minor = 55600, hospitality_rest_exception = true }
+state = { net_work_mins = 570, break_mins = 45, rest_mins = 600, days_lag = 1, total_monthly_minor = 40000 }
+expect = 45
+
+[[witnesses]]
+fn = "shift_compliant"
+params = { minijob_cap_minor = 55600, hospitality_rest_exception = true }
+state = { net_work_mins = 610, break_mins = 45, rest_mins = 660, days_lag = 1, total_monthly_minor = 40000 }
+expect = false
+
+[[witnesses]]
+fn = "minijob_breached"
+params = { minijob_cap_minor = 55600, hospitality_rest_exception = true }
+state = { net_work_mins = 240, break_mins = 0, rest_mins = 720, days_lag = 1, total_monthly_minor = 58000 }
+expect = true

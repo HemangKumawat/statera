@@ -1,10 +1,12 @@
 //! Slice S9 Persistence: Unified Odoo 19 Enterprise + `GoHighLevel` v2 Operational Engine.
 
-mod chatter_banquet;
+pub(crate) mod chatter_banquet;
+pub use chatter_banquet::banquet_rooms_conflict;
 mod contacts_bank;
 mod esign;
 mod hr_ledger;
-mod pos_floor;
+pub(crate) mod pos_floor;
+pub use pos_floor::berlin_today_and_hhmm;
 mod pos_reservations;
 mod workflows;
 
@@ -70,6 +72,8 @@ pub struct BanquetBookingRow {
     pub event_start: String,
     pub event_end: String,
     pub state: String,
+    #[serde(default)]
+    pub option_expires_at: String,
     pub notes: String,
     pub created_at: String,
 }
@@ -97,6 +101,8 @@ pub struct NewBanquetBooking {
     pub event_end: String,
     #[serde(default = "default_anfrage")]
     pub state: String,
+    #[serde(default)]
+    pub option_expires_at: String,
     #[serde(default)]
     pub notes: String,
 }
@@ -347,11 +353,13 @@ mod tests {
                     event_start: "2026-12-12T15:00".to_owned(),
                     event_end: "2026-12-12T17:30".to_owned(),
                     state: "option".to_owned(),
+                    option_expires_at: "2026-12-10".to_owned(),
                     notes: String::new(),
                 },
             )
             .expect("b1");
         assert_eq!(b1.state, "option");
+        assert_eq!(b1.option_expires_at, "2026-12-10");
         // Adjacent slot succeeds
         db.create_banquet_booking(
             co2.id,
@@ -369,6 +377,7 @@ mod tests {
                 event_start: String::new(),
                 event_end: String::new(),
                 state: "bestaetigt".to_owned(),
+                option_expires_at: String::new(),
                 notes: String::new(),
             },
         )
@@ -378,24 +387,26 @@ mod tests {
             .create_banquet_booking(
                 co2.id,
                 &NewBanquetBooking {
-                    venue_name: "Seeblick Pavillon".to_owned(),
-                    room_name: "Seesaal".to_owned(),
-                    title: "Double Book Attempt".to_owned(),
-                    contact_id: None,
-                    opportunity_id: None,
-                    contact_name: "X".to_owned(),
-                    event_type: "Event".to_owned(),
-                    guests: 40,
-                    occ_from: "2026-12-12T16:00".to_owned(),
-                    occ_until: "2026-12-12T20:00".to_owned(),
-                    event_start: String::new(),
-                    event_end: String::new(),
-                    state: "bestaetigt".to_owned(),
-                    notes: String::new(),
+                    venue_name: "Seeblick Pavillon".to_owned(), room_name: "Seesaal".to_owned(),
+                    title: "Double Book Attempt".to_owned(), contact_id: None, opportunity_id: None,
+                    contact_name: "X".to_owned(), event_type: "Event".to_owned(), guests: 40,
+                    occ_from: "2026-12-12T16:00".to_owned(), occ_until: "2026-12-12T20:00".to_owned(),
+                    event_start: String::new(), event_end: String::new(), state: "bestaetigt".to_owned(),
+                    option_expires_at: String::new(), notes: String::new(),
                 },
             )
             .expect_err("cross-entity overlap must conflict");
         assert!(matches!(cross_err, StoreError::Conflict(_)));
+        // Combinable hall conflict guard: "Seesaal + Galerie" conflicts with "Seesaal"
+        let combo = NewBanquetBooking {
+            venue_name: "Seeblick Pavillon".to_owned(), room_name: "Seesaal + Galerie".to_owned(),
+            title: "Combined Hall Clash".to_owned(), contact_id: None, opportunity_id: None,
+            contact_name: "Y".to_owned(), event_type: "Event".to_owned(), guests: 180,
+            occ_from: "2026-12-12T15:00".to_owned(), occ_until: "2026-12-12T17:00".to_owned(),
+            event_start: String::new(), event_end: String::new(), state: "bestaetigt".to_owned(),
+            option_expires_at: String::new(), notes: String::new(),
+        };
+        assert!(matches!(db.create_banquet_booking(co2.id, &combo), Err(StoreError::Conflict(_))));
 
         // 2. POS DeProd refuses uncertified checkout; DevSandbox stamps certified_bsi = false honestly
         let item = db

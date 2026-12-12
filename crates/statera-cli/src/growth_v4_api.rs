@@ -1,8 +1,9 @@
 //! Phase 4 `GoHighLevel` Complete Growth & Agency Parity HTTP API (`#1–#36`).
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
@@ -15,7 +16,7 @@ use statera_store::growth_v4::agency_ai::SignedAgencySnapshot;
 use statera_store::growth_v4::comms_cal::{LIVECHAT_WIDGET_JS, SipCallWebhookInput};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
 pub async fn public_livechat_widget_js() -> impl IntoResponse {
     (
@@ -51,8 +52,23 @@ pub async fn api_v3_public_chat_message(
 pub async fn webhook_sip_provider(
     State(st): State<AppState>,
     AxumPath(provider): AxumPath<String>,
-    Json(mut b): Json<SipCallWebhookInput>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> impl IntoResponse {
+    let sig = headers
+        .get("x-statera-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !statera_pqc::verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &body, sig) {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Invalid or missing x-statera-signature HMAC",
+        );
+    }
+    let mut b: SipCallWebhookInput = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("Invalid SIP webhook JSON: {e}")),
+    };
     if b.provider.is_empty() {
         b.provider = provider;
     }

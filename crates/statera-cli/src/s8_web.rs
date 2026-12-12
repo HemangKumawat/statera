@@ -262,7 +262,7 @@ pub async fn api_export_datev_csv(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;

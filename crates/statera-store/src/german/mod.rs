@@ -11,6 +11,7 @@ pub mod datev_gobd_elster;
 pub mod pades;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
+pub mod steuerberater_pack;
 pub mod tax_audit_store;
 pub mod tax_exports;
 pub mod tax_suite;
@@ -141,6 +142,46 @@ pub fn clean_room_de_skr04_accounts() -> Vec<SkrAccount> {
     ]
 }
 
+/// Clean-room German DATEV `SKR42` 4-sphere chart of accounts for NGOs (`e.V.` / `gGmbH` / Foundations).
+pub fn clean_room_de_skr42_ngo_accounts() -> Vec<SkrAccount> {
+    vec![
+        acc(1200, None, "Accounts Receivable", "Forderungen", "asset_receivable"),
+        acc(1600, None, "Cash Box", "Kasse", "asset_cash"),
+        acc(1800, None, "NGO Bank Account", "Bank", "asset_cash"),
+        acc(3300, None, "Accounts Payable", "Verbindlichkeiten", "liability_payable"),
+        acc(4110, Some(4000), "Membership Dues (Ideeller Bereich)", "Mitgliedsbeitraege (Ideell)", "income"),
+        acc(4120, Some(4000), "Tax-Deductible Donations (§ 10b EStG)", "Spenden (Ideeller Bereich)", "income"),
+        acc(4130, Some(4000), "Public & Foundation Grants", "Oeffentliche Zuschuesse & Foerdermittel", "income"),
+        acc(4210, Some(4000), "Asset Management Income", "Ertraege Vermoegensverwaltung", "income"),
+        acc(4410, Some(4000), "Courses, Retreats & Events (Zweckbetrieb)", "Zweckbetrieb Kurs- & Seminargebuehren", "income"),
+        acc(4610, Some(4000), "Commercial Activity 19% VAT", "Wirtschaftlicher Geschaeftsbetrieb 19%", "income"),
+        acc(5110, Some(5000), "Direct Mission Disbursements", "Satzungsmaessige Projektmittel", "expense"),
+        acc(5410, Some(5000), "Course & Retreat Operating Costs", "Aufwendungen Zweckbetrieb", "expense"),
+        acc(6040, Some(6000), "Volunteer Allowance (§ 3 Nr. 26a EStG)", "Ehrenamtspauschale", "expense"),
+        acc(6045, Some(6000), "Instructor Allowance (§ 3 Nr. 26 EStG)", "Uebungsleiterpauschale", "expense"),
+        acc(6310, None, "Venue & Center Rent", "Raum- & Zentrumskosten", "expense"),
+    ]
+}
+
+/// Clean-room German University Chair / Research Institute `Drittmittel` cost-center chart.
+pub fn clean_room_de_uni_drittmittel_accounts() -> Vec<SkrAccount> {
+    vec![
+        acc(1200, None, "Grant Receivables", "Drittmittelforderungen", "asset_receivable"),
+        acc(1800, None, "Chair / Institute Account", "Lehrstuhl- & Drittmittelkonto", "asset_cash"),
+        acc(3300, None, "Supplier Payables", "Verbindlichkeiten Lieferanten", "liability_payable"),
+        acc(4100, Some(4000), "DFG Research Grants", "DFG Drittmittel", "income"),
+        acc(4110, Some(4000), "BMBF / Federal Grants", "BMBF Projektmittel", "income"),
+        acc(4120, Some(4000), "EU Horizon Grants", "EU Horizon Foerdermittel", "income"),
+        acc(4130, Some(4000), "Industry Contract Research 19% VAT", "Industrie-Auftragsforschung 19%", "income"),
+        acc(5200, Some(5000), "Lab Consumables & Chemicals", "Laborverbrauchsmaterial & Chemikalien", "expense"),
+        acc(5300, Some(5000), "Scientific Instruments & Maintenance", "Grossgeraete & Mikroskopie-Wartung", "expense"),
+        acc(6010, Some(6000), "WiMi / PhD Research Staff", "Wissenschaftliche Mitarbeiter (TV-L)", "expense"),
+        acc(6020, Some(6000), "SHK / WHK (HiWi) Assistants", "Studentische Hilfskraefte (HiWi)", "expense"),
+        acc(6300, None, "Conference & Field Travel", "Dienstreisen & Konferenzen", "expense"),
+        acc(6400, None, "Open-Access Publication Fees (APC)", "Publikationskosten (Open Access)", "expense"),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeInvoiceSpec {
     pub invoice_number: String,
@@ -251,13 +292,15 @@ pub struct UstvaReturn {
 }
 
 impl StateraDb {
-    /// Load full `de_skr03` or `de_skr04` chart of accounts for a company and allocate a `Personenkonto`
-    /// (`10000..=69999` for debtors / customers, `70000..=99999` for creditors / suppliers).
+    /// Load `de_skr03`, `de_skr04`, `de_skr42` (NGO), or `de_uni_drittmittel` (University) chart of accounts.
     pub fn seed_chart_preset(&mut self, company_id: CompanyId, preset: &str) -> Result<usize, StoreError> {
-        let accounts = if preset.eq_ignore_ascii_case("de_skr04") {
-            clean_room_de_skr04_accounts()
-        } else {
-            clean_room_de_skr03_accounts()
+        let accounts = match preset.trim().to_ascii_lowercase().as_str() {
+            "de_skr04" | "skr04" => clean_room_de_skr04_accounts(),
+            "de_skr42" | "skr42" | "ngo_skr42" => clean_room_de_skr42_ngo_accounts(),
+            "de_uni_drittmittel" | "uni_drittmittel" | "drittmittel" => {
+                clean_room_de_uni_drittmittel_accounts()
+            }
+            _ => clean_room_de_skr03_accounts(),
         };
         let cid = to_i64(company_id)?;
         let mut count = 0usize;

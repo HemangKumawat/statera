@@ -1,0 +1,13 @@
+id = "extra-zenchef-vouchers-loyalty"
+name = "Zenchef Gift Vouchers (SKR03 1718) & VIP Loyalty"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Zenchef & Delivery"
+profile = "hospitality-de"
+summary = "Optional Ring-2 Mehrzweckgutschein liability tracker (SKR03 1718), partial redemptions & VIP guest perks."
+provides_model = "x_loyalty.voucher"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_loyalty.voucher"]
+fields = ["voucher_code", "holder_name", "issued_eur", "remaining_eur", "expires_on", "vip_tier", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

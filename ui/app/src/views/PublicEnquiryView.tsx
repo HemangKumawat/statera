@@ -11,20 +11,44 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   const [customForm, setCustomForm] = useState<CustomForm | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
+  const [venueRooms, setVenueRooms] = useState<Array<{ venue_name: string; room_name: string; capacity_seated: number }>>([]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [venue, setVenue] = useState('Seeblick Pavillon');
-  const [room, setRoom] = useState('Seesaal');
+  const [venue, setVenue] = useState('');
+  const [room, setRoom] = useState('');
   const [eventType, setEventType] = useState('Hochzeit');
   const [guests, setGuests] = useState('100');
-  const [date, setDate] = useState('2027-06-12');
+  const [date, setDate] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date()));
   const [message, setMessage] = useState('');
-  const [consent, setConsent] = useState(true);
+  const [consent, setConsent] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
 
   const isCustomSlug = slug && slug !== 'banquet-enquiry';
+
+  useEffect(() => {
+    if (isCustomSlug) return;
+    void fetch('/api/v2/public/slots')
+      .then((r) => r.json())
+      .then((d: { slots?: Array<{ venue_name: string; room_name: string; capacity_seated: number }> }) => {
+        const seen = new Set<string>();
+        const unique: Array<{ venue_name: string; room_name: string; capacity_seated: number }> = [];
+        for (const s of d.slots ?? []) {
+          const key = `${s.venue_name}::${s.room_name}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            unique.push({ venue_name: s.venue_name, room_name: s.room_name, capacity_seated: s.capacity_seated });
+          }
+        }
+        setVenueRooms(unique);
+        if (unique.length > 0) {
+          setVenue((cur) => cur || unique[0].venue_name);
+          setRoom((cur) => cur || unique[0].room_name);
+        }
+      })
+      .catch(() => setVenueRooms([]));
+  }, [isCustomSlug]);
 
   useEffect(() => {
     if (!isCustomSlug) return;
@@ -189,20 +213,31 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
                   <label className="field-label">Standort</label>
-                  <select className="select" value={venue} onChange={(e) => setVenue(e.target.value)}>
-                    <option value="Seeblick Pavillon">Seeblick Pavillon</option>
-                    <option value="Kaminhaus Bistro">Kaminhaus Bistro</option>
-                    <option value="Ecklokal Nord">Ecklokal Nord</option>
+                  <select
+                    className="select"
+                    value={venue}
+                    onChange={(e) => {
+                      const nextV = e.target.value;
+                      setVenue(nextV);
+                      const firstRoom = venueRooms.find((r) => r.venue_name === nextV)?.room_name ?? '';
+                      setRoom(firstRoom);
+                    }}
+                  >
+                    {Array.from(new Set(venueRooms.map((r) => r.venue_name))).map((vn) => (
+                      <option key={vn} value={vn}>{vn}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Wunschraum</label>
                   <select className="select" value={room} onChange={(e) => setRoom(e.target.value)}>
-                    <option value="Seesaal">Seesaal (bis 280 Pers.)</option>
-                    <option value="Gartensaal">Gartensaal (bis 120 Pers.)</option>
-                    <option value="Konferenzraum">Konferenzraum (bis 60 Pers.)</option>
-                    <option value="Kaminzimmer">Kaminzimmer</option>
-                    <option value="Gastraum">Gastraum</option>
+                    {venueRooms
+                      .filter((r) => !venue || r.venue_name === venue)
+                      .map((r) => (
+                        <option key={`${r.venue_name}-${r.room_name}`} value={r.room_name}>
+                          {r.room_name}{r.capacity_seated > 0 ? ` (bis ${r.capacity_seated} Pers.)` : ''}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>

@@ -74,7 +74,7 @@ pub async fn api_v3_tax_export_euer_xml(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -94,7 +94,7 @@ pub async fn api_v3_tax_export_ebilanz_xbrl(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -364,7 +364,7 @@ pub async fn api_v3_tax_download_filing_xml(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     match st
@@ -375,6 +375,35 @@ pub async fn api_v3_tax_download_filing_xml(
             let disp = format!("attachment; filename=\"statera-{kind}-filing-{id}.xml\"");
             signed_export_response(&st, "application/xml; charset=utf-8", &disp, xml)
         }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+/// 1-click cryptographically signed German Steuerberater Sign-Off Pack (`GET /api/v3/tax/steuerberater-pack.zip`).
+pub async fn api_v3_tax_steuerberater_pack_zip(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Query(q): Query<TaxCockpitQuery>,
+) -> impl IntoResponse {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
+        return resp;
+    }
+    let cid = session.active_company_id;
+    let hebesatz = q.hebesatz.clamp(200, 900);
+    match st.pool.read(|db| {
+        statera_store::german::steuerberater_pack::build_steuerberater_signoff_zip(
+            db,
+            cid,
+            hebesatz,
+            q.dauerfrist,
+        )
+    }) {
+        Ok(zip_bytes) => signed_export_response(
+            &st,
+            "application/zip",
+            "attachment; filename=\"statera-steuerberater-pack.zip\"",
+            zip_bytes,
+        ),
         Err(e) => store_err_response(&e),
     }
 }

@@ -49,7 +49,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
   const [ordVatId, setOrdVatId] = useState('');
   const [draftLines, setDraftLines] = useState<DraftLine[]>([
     { description: 'Saalmiete & Technik', qty: 1, unit_net_eur: '1800.00', vat_rate_bps: 1900, discount_pct: 0 },
-    { description: '3-Gang-Bankettmenü pro Gast', qty: 80, unit_net_eur: '65.00', vat_rate_bps: 1900, discount_pct: 5 },
+    { description: '3-Gang-Bankettmenü pro Gast (§ 12 Abs. 2 Nr. 15 UStG)', qty: 80, unit_net_eur: '65.00', vat_rate_bps: 700, discount_pct: 5 },
     { description: 'Mitternachtssnack Takeaway-Box', qty: 40, unit_net_eur: '12.50', vat_rate_bps: 700, discount_pct: 0 },
   ]);
 
@@ -168,19 +168,49 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {Boolean(data.capabilities?.mutate_ledger) && (
+            <select
+              className="select"
+              style={{ width: 148, minHeight: 30, fontSize: 12 }}
+              aria-label="Chart of Accounts Preset"
+              value={data.company.preset ?? 'de_skr03'}
+              onChange={async (e) => {
+                const preset = e.target.value;
+                try {
+                  await postJson('/api/v3/accounts/chart-preset', { preset });
+                  onNotify(`Chart of Accounts updated to ${preset.replace('de_', '').toUpperCase()}`);
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+            >
+              <option value="de_skr03">Chart: SKR03</option>
+              <option value="de_skr04">Chart: SKR04</option>
+              <option value="de_skr42">Chart: SKR42 (NGO)</option>
+              <option value="de_uni_drittmittel">Chart: Drittmittel (Uni)</option>
+            </select>
+          )}
+          <a className="btn btn-sm" href="/api/v3/tax/steuerberater-pack.zip">
+            <Download size={13} /> Steuerberater Pack
+          </a>
           <a className="btn btn-sm" href="/api/v1/export/datev.csv">
             <Download size={13} /> DATEV EXTF
           </a>
           <a className="btn btn-sm" href="/api/v2/export/gobd-bundle.json">
             <Download size={13} /> GoBD Bundle
           </a>
-          <button className="btn btn-sm" onClick={() => setShowNewBill(true)}>
-            <Plus size={14} /> Vendor Bill
-          </button>
-          <button className="btn btn-sm btn-primary" onClick={() => setShowNewOrder(true)}>
-            <Plus size={14} /> Multi-Line Quote/Invoice
-          </button>
+          {Boolean(data.capabilities?.mutate_ledger) && (
+            <>
+              <button className="btn btn-sm" onClick={() => setShowNewBill(true)}>
+                <Plus size={14} /> Vendor Bill
+              </button>
+              <button className="btn btn-sm btn-primary" onClick={() => setShowNewOrder(true)}>
+                <Plus size={14} /> Multi-Line Quote/Invoice
+              </button>
+            </>
+          )}
         </div>
       </div>
 

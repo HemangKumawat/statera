@@ -1,23 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Briefcase,
-  CalendarDays,
-  CheckSquare,
-  Clock,
-  CreditCard,
-  FileSignature,
-  FileText,
-  Inbox,
-  LayoutDashboard,
-  LogOut,
-  Megaphone,
-  Menu,
-  Package,
-  ShieldCheck,
-  Users,
-  UtensilsCrossed,
-  X,
-} from 'lucide-react';
+import { LogOut, Menu, ShieldCheck, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
 import {
   TAB_ID,
@@ -48,13 +30,18 @@ import {
   PosView,
   ProjectsView,
   PublicBookView,
+  PublicBookingManageView,
   PublicEnquiryView,
+  PublicEnrollView,
+  PublicOrderView,
   PublicSignView,
-  ROUTE_TITLES,
   SignView,
+  SupportView,
   TeamView,
   TrustView,
+  buildNavGroups,
   initialParams,
+  resolveRouteMeta,
 } from './routes';
 
 const ViewSkeleton = () => (
@@ -77,6 +64,17 @@ export function App() {
   if (pathname === '/book' || pathname === '/book/') {
     return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
   }
+  if (pathname === '/order' || pathname === '/order/') {
+    return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
+  }
+  if (pathname.startsWith('/enroll/')) {
+    const token = pathname.slice('/enroll/'.length).replace(/\/+$/, '');
+    return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={token} /></Suspense>;
+  }
+  if (pathname.startsWith('/booking/')) {
+    const token = pathname.slice('/booking/'.length).replace(/\/+$/, '');
+    return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={token} /></Suspense>;
+  }
   return <WorkspaceApp />;
 }
 
@@ -92,6 +90,12 @@ function WorkspaceApp() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [fiscalMode, setFiscalMode] = useState<string>('de_prod');
   const [focusRecord, setFocusRecord] = useState<{ route: AppRoute; id: number } | null>(null);
+  const [banquetDraft, setBanquetDraft] = useState<{
+    title: string;
+    contactName: string;
+    contactId?: number;
+    opportunityId?: number;
+  } | null>(null);
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [error, setError] = useState<string>('');
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -189,6 +193,18 @@ function WorkspaceApp() {
 
   const signedIn = session !== null;
   const activeCompanyId = session?.active_company_id ?? 0;
+  const isFloorRole =
+    session?.role === 'waiter_pos' ||
+    session?.role === 'order_taker' ||
+    session?.role === 'kitchen_kds' ||
+    session?.role === 'host_desk';
+  const floorCanBanquet = session?.role === 'host_desk' || session?.role === 'kitchen_kds';
+
+  useEffect(() => {
+    if (isFloorRole && route !== 'pos' && !(floorCanBanquet && route === 'banquet')) {
+      setRoute('pos');
+    }
+  }, [isFloorRole, floorCanBanquet, route]);
 
   useEffect(() => {
     if (signedIn) void refresh();
@@ -256,60 +272,7 @@ function WorkspaceApp() {
     return Array.from(new Set(data.venues.map((v) => v.venue_name)));
   }, [data]);
 
-  const navGroups = useMemo(() => {
-    const d = data;
-    const allowed = d?.modules?.allowed_routes;
-    const keep = <T extends { route: AppRoute }>(arr: T[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
-    if (uxMode === 'simple') {
-      return [
-        {
-          label: 'Owner Essentials',
-          items: keep([
-            { route: 'overview' as AppRoute, label: 'Overview', Icon: LayoutDashboard },
-            { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
-            { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
-            { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
-            { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
-            { route: 'pos' as AppRoute, label: 'Restaurant POS', Icon: UtensilsCrossed },
-          ]),
-        },
-      ];
-    }
-    return [
-      {
-        label: 'Daily Operations',
-        items: keep([
-          { route: 'overview' as AppRoute, label: 'Overview', Icon: LayoutDashboard },
-          { route: 'inbox' as AppRoute, label: 'Inbox', Icon: Inbox, badge: d?.kpis.inbox_count },
-          { route: 'pipeline' as AppRoute, label: 'Pipeline Deals', Icon: Briefcase, badge: d?.opportunities.filter((o) => o.status === 'open').length },
-          { route: 'banquet' as AppRoute, label: 'Banquet & Calendar', Icon: CalendarDays, badge: d?.kpis.active_bookings_count },
-          { route: 'projects' as AppRoute, label: 'Projects & Tasks', Icon: CheckSquare, badge: d?.kpis.open_tasks_count },
-        ]),
-      },
-      {
-        label: 'Money & Documents',
-        items: keep([
-          { route: 'accounting' as AppRoute, label: 'Accounting & Bank', Icon: CreditCard, badge: d?.kpis.unmatched_bank_count },
-          { route: 'documents' as AppRoute, label: 'Documents Vault', Icon: FileText, badge: d?.documents.length },
-          { route: 'inventory' as AppRoute, label: 'Inventory & POs', Icon: Package, badge: d?.kpis.stock_skus_count },
-          { route: 'sign' as AppRoute, label: 'E-Sign Contracts', Icon: FileSignature, badge: d?.kpis.pending_sign_count },
-        ]),
-      },
-      {
-        label: 'Hospitality & Growth',
-        items: keep([
-          { route: 'pos' as AppRoute, label: 'POS & Kitchen KDS', Icon: UtensilsCrossed, badge: d?.kpis.open_kds_count || d?.pos_tables.filter((t) => t.items.length > 0).length },
-          { route: 'contacts' as AppRoute, label: 'Contacts & Lists', Icon: Users, badge: d?.contacts.length },
-          { route: 'marketing' as AppRoute, label: 'Marketing & Flows', Icon: Megaphone, badge: d?.workflow_rules.filter((w) => w.active).length },
-          { route: 'team' as AppRoute, label: 'Team & Shifts', Icon: Clock, badge: d?.employees.length },
-        ]),
-      },
-      {
-        label: 'Platform',
-        items: [{ route: 'trust' as AppRoute, label: 'Modules, Proofs & API', Icon: ShieldCheck, badge: d?.modules?.enabled_ids.length ?? d?.lean_theorems }],
-      },
-    ].filter((g) => g.items.length > 0);
-  }, [data, uxMode]);
+  const navGroups = useMemo(() => buildNavGroups(data, uxMode), [data, uxMode]);
 
   if (!authChecked) {
     return (
@@ -330,7 +293,7 @@ function WorkspaceApp() {
     );
   }
 
-  const meta = ROUTE_TITLES[route];
+  const meta = resolveRouteMeta(route, data);
 
   return (
     <div className="app-shell">
@@ -410,10 +373,12 @@ function WorkspaceApp() {
               <LogOut size={14} />
             </button>
           </div>
-          <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
-            <ShieldCheck size={15} />
-            <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 233 })}</span>
-          </button>
+          {!isFloorRole && (
+            <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
+              <ShieldCheck size={15} />
+              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 286 })}</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -454,11 +419,32 @@ function WorkspaceApp() {
               <Suspense fallback={<ViewSkeleton />}>
                 {route === 'overview' && <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />}
                 {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {route === 'support' && <SupportView onNotify={notify} />}
                 {route === 'pipeline' && (
-                  <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
+                  <PipelineView
+                    data={data}
+                    focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null}
+                    onClearFocus={clearFocus}
+                    onScheduleHall={(draft) => {
+                      setBanquetDraft(draft);
+                      navigate('banquet');
+                    }}
+                    onRefresh={refresh}
+                    onNotify={notify}
+                    onNavigate={navigate}
+                  />
                 )}
                 {route === 'banquet' && (
-                  <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
+                  <BanquetView
+                    data={data}
+                    selectedVenue={selectedVenue}
+                    focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null}
+                    onClearFocus={clearFocus}
+                    prefillDraft={banquetDraft}
+                    onClearPrefill={() => setBanquetDraft(null)}
+                    onRefresh={refresh}
+                    onNotify={notify}
+                  />
                 )}
                 {route === 'documents' && (
                   <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />

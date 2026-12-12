@@ -1,0 +1,13 @@
+id = "extra-odoo-recruitment"
+name = "Odoo Recruitment Pipeline & DSGVO Purge Tracker"
+version = "0.4.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Odoo Enterprise"
+profile = "community-custom"
+summary = "Optional Ring-2 applicant tracking with interview stages & German 6-month DSGVO auto-purge deadlines."
+provides_model = "x_hr.applicant"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_hr.applicant"]
+fields = ["candidate_name", "role", "source", "stage", "salary_expectation_eur", "dsgvo_purge_date", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]
