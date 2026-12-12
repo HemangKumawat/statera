@@ -222,6 +222,9 @@ pub(crate) fn handle_extra_tool_call(
     name: &str,
     args: &Value,
 ) -> Option<Value> {
+    if let Some(res) = crate::mcp::blackbox_tools::handle_blackbox_tool(db, cap, name, args) {
+        return Some(res);
+    }
     let out = match name {
         "statera_doctor" => match check_company(cap, args) {
             Ok(cid) => db.run_statera_doctor(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),

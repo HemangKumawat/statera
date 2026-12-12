@@ -9,6 +9,7 @@ pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
+pub mod blackbox_api;
 pub mod calm_mail_api;
 pub mod campaigns_inv;
 pub mod cartridge_pack_api;
@@ -22,6 +23,7 @@ pub mod ops_daily_api;
 pub mod orders_bills;
 pub mod pos_booking;
 pub mod pos_sign;
+pub mod pwa_sync_api;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;
@@ -93,8 +95,9 @@ async fn api_v3_stream(
     }
     let cid = session.active_company_id;
     let allow_global = session.role == Role::Owner;
+    let peer_guard = st.blackbox_ring.register_peer(cid, session.user_email, format!("{:?}", session.role), "workspace".to_owned());
     let rx = st.tx_live.subscribe();
-    let stream = stream::unfold(rx, move |mut rx| async move {
+    let stream = stream::unfold((rx, peer_guard), move |(mut rx, guard)| async move {
         loop {
             match rx.recv().await {
                 Ok(ev) => {
@@ -107,7 +110,7 @@ async fn api_v3_stream(
                     }
                     let payload = serde_json::to_string(&ev).unwrap_or_default();
                     let sse_ev = Event::default().event(ev.topic).data(payload);
-                    return Some((Ok::<Event, Infallible>(sse_ev), rx));
+                    return Some((Ok::<Event, Infallible>(sse_ev), (rx, guard)));
                 }
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return None,
@@ -490,4 +493,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(calm_mail_api::calm_mail_routes())
         .merge(cartridge_pack_api::cartridge_pack_routes())
         .merge(agent_native_api::agent_native_routes())
+        .merge(blackbox_api::blackbox_and_surface_routes())
 }

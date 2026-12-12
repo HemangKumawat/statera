@@ -27,7 +27,8 @@ statera commands --json                     # Complete self-describing CLI comma
 Over HTTP / Tailscale (when connecting to a running Statera server):
 - `GET /llms.txt` — compact public discovery pointer
 - `GET /api/v1/agent/manifest.json` — live company-scoped routes, models, installed `x_*` schemas & AgentGate ceilings
-- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (`tools/list`, `tools/call`, `resources/list`, `resources/read`)
+- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (`tools/list`, `tools/call`, `resources/list`, `resources/read`, including `statera_blackbox_reports` for user-captured 60s/±1h voice bug reports and `statera_adaptive_surface` for synced ultrawide/portrait auto-snapping Bento workspaces)
+- `GET /api/v3/sync/status` — live multi-computer LAN/Tailscale URLs, connected peer devices (RAM), and installable PWA status (`/manifest.webmanifest`)
 
 ## Topic Guides (Read Only What Matches the Task)
 

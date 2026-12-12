@@ -1,0 +1,229 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Copy, Download, Laptop, RefreshCw, Wifi, X } from 'lucide-react';
+
+interface ConnectedPeer {
+  peer_id: string;
+  user_email: string;
+  role: string;
+  device_label: string;
+  connected_at: string;
+}
+
+interface SyncStatusResponse {
+  ok: boolean;
+  company_id: number;
+  user_email: string;
+  sync_seq: number;
+  ledger_tip_ok: boolean;
+  ledger_entries: number;
+  connected_peers: ConnectedPeer[];
+  connected_peer_count: number;
+  origin_url: string;
+  lan_urls: string[];
+  pwa_installable: boolean;
+  auto_sync_transport: string;
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+interface Props {
+  open: boolean;
+  connected: boolean;
+  onClose: () => void;
+  onOpen: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }: Props) {
+  const [status, setStatus] = useState<SyncStatusResponse | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string>('');
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v3/sync/status', { credentials: 'same-origin' });
+      if (res.ok) {
+        setStatus((await res.json()) as SyncStatusResponse);
+      }
+    } catch {
+      // Transient offline state handled by connected flag
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStatus();
+    const timer = window.setInterval(() => {
+      void loadStatus();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (open) void loadStatus();
+  }, [open, loadStatus]);
+
+  useEffect(() => {
+    const standalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+    setIsStandalone(Boolean(standalone));
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', onPrompt);
+  }, []);
+
+  const copyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      onNotify(`Copied LAN URL: ${url}`);
+      window.setTimeout(() => setCopiedUrl(''), 2200);
+    } catch {
+      onNotify(url);
+    }
+  };
+
+  const triggerInstall = async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        onNotify('Statera Desktop/Mobile App installed!');
+        setInstallPrompt(null);
+      }
+      return;
+    }
+    onNotify('Use your browser address bar "Install App" / "Add to Home Screen" icon to pin Statera as a standalone app.');
+  };
+
+  const peerCount = Math.max(1, status?.connected_peer_count ?? 1);
+
+  return (
+    <>
+      <button
+        type="button"
+        className="sync-pill"
+        onClick={onOpen}
+        title="Multi-computer LAN sync & standalone desktop/mobile app install"
+        data-testid="live-sync-pill"
+      >
+        <span className={`sync-dot ${connected ? '' : 'reconnecting'}`} />
+        <Wifi size={12} />
+        <span>{connected ? `Synced · ${peerCount}` : 'Reconnecting…'}</span>
+      </button>
+
+      {open && (
+        <div className="modal-backdrop" onClick={onClose}>
+          <div className="modal-card" style={{ padding: 20 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Laptop size={18} style={{ color: 'var(--brand)' }} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 16 }}>Multi-Computer LAN Auto-Sync &amp; Native App</h3>
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    Sign in with Passkey or Password on any computer on your network — books, POS &amp; dragged layouts sync live.
+                  </div>
+                </div>
+              </div>
+              <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close sync dialog">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="card card-pad" style={{ background: 'var(--surface-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>
+                    {connected ? 'Live Real-Time Sync Active' : 'Reconnecting to Server…'}
+                  </div>
+                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    Seq #{status?.sync_seq ?? 0} · {peerCount} device(s) online · ML-DSA-65 chain {status?.ledger_tip_ok ? 'verified' : 'checking'} ({status?.ledger_entries ?? 0})
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn btn-sm" onClick={() => void loadStatus()}>
+                    <RefreshCw size={12} /> Refresh
+                  </button>
+                  {!isStandalone && (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void triggerInstall()}>
+                      <Download size={12} /> Install Desktop App
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+                  Open on another computer, iPad, or waiter phone (same LAN / Tailscale)
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {Array.from(new Set([status?.origin_url, ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
+                    <div
+                      key={url}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '8px 10px',
+                        border: '1px solid var(--border)',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface)',
+                      }}
+                    >
+                      <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{url}</code>
+                      <button type="button" className="btn btn-sm" onClick={() => void copyUrl(url)}>
+                        {copiedUrl === url ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedUrl === url ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+                  Connected Computers &amp; Devices (RAM-only presence · 0 SSD wear)
+                </div>
+                {(status?.connected_peers?.length ?? 0) === 0 ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>This browser/app session is active.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {(status?.connected_peers ?? []).map((p) => (
+                      <div
+                        key={p.peer_id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface-2)',
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <strong>{p.user_email}</strong> <span className="badge">{p.role}</span>
+                        </div>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                          connected {new Date(p.connected_at).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

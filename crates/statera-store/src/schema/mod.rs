@@ -5,6 +5,7 @@
 
 mod migrations;
 mod tables_auth_zenchef;
+mod tables_blackbox;
 mod tables_calm_mail;
 mod tables_commerce;
 mod tables_core;
@@ -47,6 +48,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_delivery::DELIVERY_SCHEMA_SQL)?;
     conn.execute_batch(tables_omarchy_workflows::OMARCHY_WORKFLOWS_SCHEMA_SQL)?;
     conn.execute_batch(tables_calm_mail::CALM_MAIL_SCHEMA_SQL)?;
+    conn.execute_batch(tables_blackbox::BLACKBOX_AND_SURFACES_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -59,5 +61,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 9, "delivery_aggregators_lieferando_wolt_ubereats")?;
     migrations::record_migration(conn, 10, "omarchy_custom_workflows_and_modular_split")?;
     migrations::record_migration(conn, 11, "calm_mail_hey_non_destructive_sync")?;
+    migrations::record_migration(conn, 12, "voice_blackbox_and_adaptive_surfaces")?;
     Ok(())
 }

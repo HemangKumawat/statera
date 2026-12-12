@@ -1,0 +1,366 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ResponsiveGridLayout,
+  useContainerWidth,
+  verticalCompactor,
+  type Layout,
+  type ResponsiveLayouts,
+} from 'react-grid-layout';
+import { GripVertical, Lock, Monitor, RotateCcw, Unlock, Users } from 'lucide-react';
+import {
+  ADAPTIVE_BREAKPOINTS,
+  ADAPTIVE_COLS,
+  type ViewportProfile,
+  type ViewportTier,
+} from '../layout/useViewportProfile';
+
+export interface BentoTileSpec {
+  id: string;
+  title: string;
+  badge?: string;
+  minW?: number;
+  minH?: number;
+  render: () => ReactNode;
+}
+
+export interface AdaptiveSurfaceBlock {
+  id: string;
+  type: 'kpi_hero' | 'metric_tile' | 'bar_breakdown' | 'action_list' | 'markdown_brief';
+  title: string;
+  priority?: number;
+  min_cols?: number;
+  h?: number;
+  props?: Record<string, unknown>;
+}
+
+interface StoredSurfacePayload {
+  schema_version?: string;
+  layouts?: ResponsiveLayouts<ViewportTier>;
+  blocks?: AdaptiveSurfaceBlock[];
+}
+
+interface Props {
+  route: string;
+  companyId: number;
+  userEmail: string;
+  canSaveCompanyLayout: boolean;
+  viewport: ViewportProfile;
+  tiles: BentoTileSpec[];
+  defaultLayouts: ResponsiveLayouts<ViewportTier>;
+  syncTick: number;
+  onNotify?: (msg: string, isError?: boolean) => void;
+}
+
+function renderGeneratedBlock(block: AdaptiveSurfaceBlock): ReactNode {
+  const p = block.props ?? {};
+  if (block.type === 'kpi_hero' || block.type === 'metric_tile') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="adaptive-kpi-value num">{String(p.value ?? '—')}</div>
+        {p.subtitle ? <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{String(p.subtitle)}</div> : null}
+        {p.detail ? <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>{String(p.detail)}</div> : null}
+      </div>
+    );
+  }
+  if (block.type === 'bar_breakdown') {
+    const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {items.map((it, idx) => (
+          <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+              <span>{String(it.label ?? '')}</span>
+              <strong className="num">{String(it.value_text ?? '')}</strong>
+            </div>
+            <div className="meter-track">
+              <div
+                className={`meter-fill ${String(it.tone ?? '')}`}
+                style={{ width: `${Math.min(100, Math.max(2, Number(it.pct ?? 0)))}%` }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (block.type === 'action_list') {
+    const items = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : [];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {items.map((it, idx) => (
+          <div
+            key={idx}
+            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}
+          >
+            <span>{String(it.label ?? '')}</span>
+            {it.badge ? <span className={`badge badge-${String(it.tone ?? 'info')}`}>{String(it.badge)}</span> : null}
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="prose-cap" style={{ fontSize: 13, whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>
+      {String(p.body ?? '')}
+    </div>
+  );
+}
+
+export function AdaptiveBentoGrid({
+  route,
+  companyId,
+  userEmail,
+  canSaveCompanyLayout,
+  viewport,
+  tiles,
+  defaultLayouts,
+  syncTick,
+  onNotify,
+}: Props) {
+  const { width, containerRef, mounted } = useContainerWidth({ initialWidth: 1280 });
+  const [layouts, setLayouts] = useState<ResponsiveLayouts<ViewportTier>>(defaultLayouts);
+  const [generatedBlocks, setGeneratedBlocks] = useState<AdaptiveSurfaceBlock[]>([]);
+  const [locked, setLocked] = useState(false);
+  const [scope, setScope] = useState<'user' | 'company'>('user');
+  const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default'>('default');
+  const saveTimerRef = useRef<number | null>(null);
+  const hydratingRef = useRef(true);
+
+  const localKey = `statera_bento_v1:${companyId}:${userEmail}:${scope}:${route}`;
+
+  const loadRemoteSurface = useCallback(async () => {
+    hydratingRef.current = true;
+    try {
+      const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const body = (await res.json()) as {
+          ok?: boolean;
+          surface?: { surface?: StoredSurfacePayload } | null;
+        };
+        const payload = body.surface?.surface;
+        if (payload?.layouts) {
+          setLayouts({ ...defaultLayouts, ...payload.layouts });
+          setGeneratedBlocks(Array.isArray(payload.blocks) ? payload.blocks : []);
+          setSyncState('synced');
+          window.setTimeout(() => {
+            hydratingRef.current = false;
+          }, 120);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to local cache / built-in adaptive default
+    }
+    try {
+      const cached = localStorage.getItem(localKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as ResponsiveLayouts<ViewportTier>;
+        setLayouts({ ...defaultLayouts, ...parsed });
+        setSyncState('synced');
+      } else {
+        setLayouts(defaultLayouts);
+        setSyncState('default');
+      }
+    } catch {
+      setLayouts(defaultLayouts);
+      setSyncState('default');
+    }
+    setGeneratedBlocks([]);
+    window.setTimeout(() => {
+      hydratingRef.current = false;
+    }, 120);
+  }, [defaultLayouts, localKey, route, scope]);
+
+  useEffect(() => {
+    void loadRemoteSurface();
+  }, [loadRemoteSurface, syncTick]);
+
+  const persistLayouts = useCallback(
+    (nextLayouts: ResponsiveLayouts<ViewportTier>) => {
+      try {
+        localStorage.setItem(localKey, JSON.stringify(nextLayouts));
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      setSyncState('saving');
+      saveTimerRef.current = window.setTimeout(() => {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}`, {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                scope,
+                surface: {
+                  schema_version: 'statera.adaptive.v1',
+                  layouts: nextLayouts,
+                  blocks: generatedBlocks,
+                },
+              }),
+            });
+            setSyncState(res.ok ? 'synced' : 'default');
+          } catch {
+            setSyncState('default');
+          }
+        })();
+      }, 450);
+    },
+    [generatedBlocks, localKey, route, scope]
+  );
+
+  const handleLayoutChange = (_current: Layout, allLayouts: ResponsiveLayouts<string>) => {
+    const typed = allLayouts as ResponsiveLayouts<ViewportTier>;
+    setLayouts(typed);
+    if (!hydratingRef.current) {
+      persistLayouts(typed);
+    }
+  };
+
+  const resetLayout = async () => {
+    hydratingRef.current = true;
+    localStorage.removeItem(localKey);
+    setLayouts(defaultLayouts);
+    setGeneratedBlocks([]);
+    setSyncState('default');
+    try {
+      await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      onNotify?.('Layout snapped back to adaptive default and synced');
+    } catch {
+      onNotify?.('Layout reset locally');
+    } finally {
+      window.setTimeout(() => {
+        hydratingRef.current = false;
+      }, 120);
+    }
+  };
+
+  const allTiles = useMemo<BentoTileSpec[]>(() => {
+    const extras: BentoTileSpec[] = generatedBlocks.map((b) => ({
+      id: `ai-${b.id}`,
+      title: b.title,
+      badge: 'AI Surface',
+      minW: b.min_cols ?? 4,
+      minH: b.h ?? 4,
+      render: () => renderGeneratedBlock(b),
+    }));
+    return [...tiles, ...extras];
+  }, [generatedBlocks, tiles]);
+
+  const mergedLayouts = useMemo<ResponsiveLayouts<ViewportTier>>(() => {
+    const out: ResponsiveLayouts<ViewportTier> = { ...defaultLayouts, ...layouts };
+    const tiers: ViewportTier[] = ['superwide', 'ultrawide', 'wide', 'lg', 'md', 'sm'];
+    for (const tier of tiers) {
+      const cols = ADAPTIVE_COLS[tier];
+      const existing = [...(out[tier] ?? defaultLayouts[tier] ?? [])];
+      for (const tile of allTiles) {
+        if (!existing.some((item) => item.i === tile.id)) {
+          const w = Math.min(cols, Math.max(tile.minW ?? 4, Math.floor(cols / 2)));
+          existing.push({ i: tile.id, x: 0, y: 999, w, h: tile.minH ?? 5, minW: 3, minH: 3 });
+        }
+      }
+      out[tier] = existing;
+    }
+    return out;
+  }, [allTiles, defaultLayouts, layouts]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="bento-toolbar" data-testid="adaptive-bento-toolbar">
+        <div className="bento-toolbar-group">
+          <span className="badge badge-info" title="Live screen geometry & auto-snap column count">
+            <Monitor size={12} />
+            {viewport.width}×{viewport.height} · {viewport.aspectLabel} · {viewport.cols} cols
+          </span>
+          <span style={{ color: 'var(--ink-muted)' }}>
+            Drag any header grip to snap modules around each other · resize bottom-right corner
+          </span>
+        </div>
+        <div className="bento-toolbar-group">
+          {canSaveCompanyLayout && (
+            <div className="seg-toggle" title="Sync layout for yourself across computers or for the whole team">
+              <button
+                type="button"
+                className={`seg-btn ${scope === 'user' ? 'active' : ''}`}
+                onClick={() => setScope('user')}
+              >
+                My Devices
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${scope === 'company' ? 'active' : ''}`}
+                onClick={() => setScope('company')}
+              >
+                <Users size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                Team
+              </button>
+            </div>
+          )}
+          <span className={`badge ${syncState === 'synced' ? 'badge-ok' : syncState === 'saving' ? 'badge-warn' : ''}`}>
+            {syncState === 'synced' ? 'Synced across computers' : syncState === 'saving' ? 'Syncing…' : 'Auto-Snap'}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setLocked((v) => !v)}
+            title={locked ? 'Unlock drag & resize' : 'Lock tile positions'}
+          >
+            {locked ? <Lock size={12} /> : <Unlock size={12} />}
+            {locked ? 'Locked' : 'Free Snap'}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void resetLayout()}>
+            <RotateCcw size={12} />
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <div ref={containerRef} className="bento-grid-wrap">
+        {mounted && (
+          <ResponsiveGridLayout
+            width={width}
+            breakpoints={ADAPTIVE_BREAKPOINTS}
+            cols={ADAPTIVE_COLS}
+            layouts={mergedLayouts}
+            rowHeight={42}
+            margin={[14, 14]}
+            containerPadding={[0, 0]}
+            compactor={verticalCompactor}
+            dragConfig={{
+              enabled: !locked,
+              bounded: false,
+              handle: '.bento-drag-handle',
+              threshold: 4,
+            }}
+            resizeConfig={{
+              enabled: !locked,
+              handles: ['se'],
+            }}
+            onLayoutChange={handleLayoutChange}
+          >
+            {allTiles.map((tile) => (
+              <div key={tile.id} className={`bento-tile ${locked ? '' : 'editable'}`} data-bento-tile={tile.id}>
+                <div className="bento-tile-bar">
+                  <div className="bento-drag-handle" title="Drag to rearrange and auto-snap">
+                    {!locked && <GripVertical size={13} />}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {tile.title}
+                    </span>
+                  </div>
+                  {tile.badge && <span className="badge">{tile.badge}</span>}
+                </div>
+                <div className="bento-tile-body">{tile.render()}</div>
+              </div>
+            ))}
+          </ResponsiveGridLayout>
+        )}
+      </div>
+    </div>
+  );
+}

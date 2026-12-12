@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogOut, Menu, ShieldCheck, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
 import {
@@ -17,6 +17,11 @@ import { InkOverlay } from './components/InkOverlay';
 import { LoginGate } from './components/LoginGate';
 import { TopBarControls } from './components/TopBarControls';
 import { ViewErrorBoundary } from './components/ViewErrorBoundary';
+import { useViewportProfile } from './layout/useViewportProfile';
+
+const FloatingMicBlackbox = lazy(() =>
+  import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox }))
+);
 import {
   AccountingView,
   BanquetView,
@@ -52,29 +57,14 @@ const ViewSkeleton = () => (
 );
 
 export function App() {
-  const pathname = window.location.pathname;
-  if (pathname.startsWith('/sign/')) {
-    const token = pathname.slice('/sign/'.length).replace(/\/+$/, '');
-    return <Suspense fallback={<ViewSkeleton />}><PublicSignView token={token} /></Suspense>;
-  }
-  if (pathname.startsWith('/forms/')) {
-    const slug = pathname.slice('/forms/'.length).replace(/\/+$/, '') || 'banquet-enquiry';
-    return <Suspense fallback={<ViewSkeleton />}><PublicEnquiryView slug={slug} /></Suspense>;
-  }
-  if (pathname === '/book' || pathname === '/book/') {
-    return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
-  }
-  if (pathname === '/order' || pathname === '/order/') {
-    return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
-  }
-  if (pathname.startsWith('/enroll/')) {
-    const token = pathname.slice('/enroll/'.length).replace(/\/+$/, '');
-    return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={token} /></Suspense>;
-  }
-  if (pathname.startsWith('/booking/')) {
-    const token = pathname.slice('/booking/'.length).replace(/\/+$/, '');
-    return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={token} /></Suspense>;
-  }
+  const p = window.location.pathname;
+  const tail = (pre: string) => p.slice(pre.length).replace(/\/+$/, '');
+  if (p.startsWith('/sign/')) return <Suspense fallback={<ViewSkeleton />}><PublicSignView token={tail('/sign/')} /></Suspense>;
+  if (p.startsWith('/forms/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnquiryView slug={tail('/forms/') || 'banquet-enquiry'} /></Suspense>;
+  if (p === '/book' || p === '/book/') return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
+  if (p === '/order' || p === '/order/') return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
+  if (p.startsWith('/enroll/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={tail('/enroll/')} /></Suspense>;
+  if (p.startsWith('/booking/')) return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={tail('/booking/')} /></Suspense>;
   return <WorkspaceApp />;
 }
 
@@ -101,6 +91,10 @@ function WorkspaceApp() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+  const [sseConnected, setSseConnected] = useState(true);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [surfaceSyncTick, setSurfaceSyncTick] = useState(0);
+  const viewport = useViewportProfile();
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -226,9 +220,13 @@ function WorkspaceApp() {
     } catch {
       bc = null;
     }
-    const unsubscribeSse = subscribeLiveStream(() => {
-      if (!document.hidden) void refresh();
-    });
+    const unsubscribeSse = subscribeLiveStream(
+      (topic) => {
+        if (topic === 'ui_surface' || topic === 'reconnect') setSurfaceSyncTick((n) => n + 1);
+        if (!document.hidden || topic === 'reconnect') void refresh();
+      },
+      setSseConnected
+    );
     return () => {
       unsubscribeSse();
       bc?.close();
@@ -376,7 +374,7 @@ function WorkspaceApp() {
           {!isFloorRole && (
             <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
               <ShieldCheck size={15} />
-              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 286 })}</span>
+              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 311 })}</span>
             </button>
           )}
         </div>
@@ -402,6 +400,11 @@ function WorkspaceApp() {
             inkOpen={inkOpen}
             onToggleInk={() => setInkOpen((prev) => !prev)}
             onOpenCommand={() => setCmdOpen(true)}
+            syncConnected={sseConnected}
+            syncOpen={syncOpen}
+            onSyncOpen={() => setSyncOpen(true)}
+            onSyncClose={() => setSyncOpen(false)}
+            onNotify={notify}
           />
         </header>
 
@@ -417,38 +420,12 @@ function WorkspaceApp() {
           ) : (
             <ViewErrorBoundary resetKey={`${session.active_company_id}:${route}`}>
               <Suspense fallback={<ViewSkeleton />}>
-                {route === 'overview' && <OverviewView data={data} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} />}
+                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onNotify={notify} />}
                 {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
                 {route === 'support' && <SupportView onNotify={notify} />}
-                {route === 'pipeline' && (
-                  <PipelineView
-                    data={data}
-                    focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null}
-                    onClearFocus={clearFocus}
-                    onScheduleHall={(draft) => {
-                      setBanquetDraft(draft);
-                      navigate('banquet');
-                    }}
-                    onRefresh={refresh}
-                    onNotify={notify}
-                    onNavigate={navigate}
-                  />
-                )}
-                {route === 'banquet' && (
-                  <BanquetView
-                    data={data}
-                    selectedVenue={selectedVenue}
-                    focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null}
-                    onClearFocus={clearFocus}
-                    prefillDraft={banquetDraft}
-                    onClearPrefill={() => setBanquetDraft(null)}
-                    onRefresh={refresh}
-                    onNotify={notify}
-                  />
-                )}
-                {route === 'documents' && (
-                  <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
-                )}
+                {route === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {route === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}
+                {route === 'documents' && <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />}
                 {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
                 {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
@@ -476,6 +453,11 @@ function WorkspaceApp() {
         onClose={() => setInkOpen(false)}
         onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
       />
+      {Boolean(data?.modules?.enabled_ids?.includes('voice-blackbox')) && (
+        <Suspense fallback={null}>
+          <FloatingMicBlackbox enabled route={route} viewport={viewport} onNotify={notify} />
+        </Suspense>
+      )}
       {toast && (
         <div className={`toast ${toast.isError ? 'error' : ''}`} role="status">
           <span>{toast.msg}</span>

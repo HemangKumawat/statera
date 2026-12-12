@@ -1,6 +1,7 @@
 import { Moon, PenTool, Search, Sun } from 'lucide-react';
 import type { ThemeMode, UxMode } from '../types';
 import { type LocaleCode, SUPPORTED_LOCALES, t } from '../i18n';
+import { LiveSyncControls } from './LiveSyncModal';
 
 interface TopBarControlsProps {
   locale: LocaleCode;
@@ -12,6 +13,11 @@ interface TopBarControlsProps {
   inkOpen: boolean;
   onToggleInk: () => void;
   onOpenCommand: () => void;
+  syncConnected: boolean;
+  syncOpen: boolean;
+  onSyncOpen: () => void;
+  onSyncClose: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
 }
 
 export function TopBarControls({
@@ -24,9 +30,21 @@ export function TopBarControls({
   inkOpen,
   onToggleInk,
   onOpenCommand,
+  syncConnected,
+  syncOpen,
+  onSyncOpen,
+  onSyncClose,
+  onNotify,
 }: TopBarControlsProps) {
   return (
     <div className="topbar-right">
+      <LiveSyncControls
+        open={syncOpen}
+        connected={syncConnected}
+        onOpen={onSyncOpen}
+        onClose={onSyncClose}
+        onNotify={onNotify}
+      />
       <button type="button" className="cmd-trigger" onClick={onOpenCommand}>
         <Search size={14} />
         <span>{t(locale, 'topbar.search')}</span>

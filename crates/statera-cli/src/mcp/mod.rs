@@ -4,6 +4,7 @@
 //! (`proof/AgentGate.lean` + `specifications/agent_spend_gate.toml`), server-minted step-up
 //! co-sign tokens (`D7`), and transactional idempotency (`proof/Idempotency.lean`).
 
+mod blackbox_tools;
 pub mod ops_tools;
 mod tools;
 
@@ -58,6 +59,7 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
         "tools/list" => {
             let mut list = tools::tool_definitions().as_array().cloned().unwrap_or_default();
             list.extend(ops_tools::extra_tool_definitions());
+            list.extend(blackbox_tools::blackbox_tool_definitions());
             json!({ "tools": list })
         }
         "tools/call" => {
