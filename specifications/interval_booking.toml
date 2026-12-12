@@ -1,0 +1,83 @@
+name = "interval_booking"
+pascal_name = "IntervalBooking"
+doc = "Half-Open [start, end) Cross-Entity Physical-Space, Banquet, Hotel & Rental Overlap Kernel."
+parameter_assumptions = []
+state_assumptions = ["(< start_a end_a)", "(< start_b end_b)"]
+
+[[parameters]]
+name = "same_company"
+type = "bool"
+
+[[parameters]]
+name = "same_asset"
+type = "bool"
+
+[[state]]
+name = "start_a"
+type = "nat"
+
+[[state]]
+name = "end_a"
+type = "nat"
+
+[[state]]
+name = "start_b"
+type = "nat"
+
+[[state]]
+name = "end_b"
+type = "nat"
+
+[[functions]]
+name = "interval_valid"
+lean_name = "intervalValid"
+returns = "bool"
+expr = "(< start_a end_a)"
+
+[[functions]]
+name = "intervals_overlap"
+lean_name = "intervalsOverlap"
+returns = "bool"
+expr = "(and same_company (and same_asset (and (< start_a end_b) (> end_a start_b))))"
+
+[[theorems]]
+name = "adjacent_back_to_back_never_overlap"
+binders = "(p : Parameters) (s m e : Nat)"
+statement = "intervalsOverlap p { start_a := s, end_a := m, start_b := m, end_b := e } = false"
+proof = "simp [intervalsOverlap]"
+
+[[theorems]]
+name = "different_asset_never_overlaps"
+binders = "(c : Bool) (u : State)"
+statement = "intervalsOverlap { same_company := c, same_asset := false } u = false"
+proof = "simp [intervalsOverlap]"
+
+[[theorems]]
+name = "overlap_is_symmetric"
+binders = "(p : Parameters) (sa ea sb eb : Nat)"
+statement = "intervalsOverlap p { start_a := sa, end_a := ea, start_b := sb, end_b := eb } = intervalsOverlap p { start_a := sb, end_a := eb, start_b := sa, end_b := ea }"
+proof = """
+cases h1 : p.same_company <;> cases h2 : p.same_asset <;> simp [intervalsOverlap, h1, h2]
+by_cases ha : sa < eb <;> by_cases hb : sb < ea <;> simp [ha, hb]
+"""
+
+[[theorems]]
+name = "valid_interval_overlaps_itself"
+binders = "(s e : Nat) (h : s < e)"
+statement = "intervalsOverlap { same_company := true, same_asset := true } { start_a := s, end_a := e, start_b := s, end_b := e } = true"
+proof = """
+simp [intervalsOverlap]
+exact h
+"""
+
+[[witnesses]]
+fn = "intervals_overlap"
+params = { same_company = true, same_asset = true }
+state = { start_a = 1000, end_a = 2000, start_b = 2000, end_b = 3000 }
+expect = false
+
+[[witnesses]]
+fn = "intervals_overlap"
+params = { same_company = true, same_asset = true }
+state = { start_a = 1000, end_a = 2000, start_b = 1500, end_b = 2500 }
+expect = true

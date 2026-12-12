@@ -1,0 +1,99 @@
+name = "agent_spend_gate"
+pascal_name = "AgentSpendGate"
+doc = "AgentGate Post-Quantum Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel."
+parameter_assumptions = []
+state_assumptions = []
+
+[[parameters]]
+name = "max_auto_commit_minor"
+type = "nat"
+
+[[parameters]]
+name = "allow_live_commit"
+type = "bool"
+
+[[state]]
+name = "revoked"
+type = "bool"
+
+[[state]]
+name = "company_allowed"
+type = "bool"
+
+[[state]]
+name = "model_allowed"
+type = "bool"
+
+[[state]]
+name = "mutates_locked_record"
+type = "bool"
+
+[[state]]
+name = "simulate_only"
+type = "bool"
+
+[[state]]
+name = "amount_minor"
+type = "nat"
+
+[[state]]
+name = "human_cosigned"
+type = "bool"
+
+[[functions]]
+name = "needs_human_cosign"
+lean_name = "needsHumanCosign"
+returns = "bool"
+expr = "(and (> amount_minor max_auto_commit_minor) (not human_cosigned))"
+
+[[functions]]
+name = "can_commit_live"
+lean_name = "canCommitLive"
+returns = "bool"
+expr = "(and (not revoked) company_allowed model_allowed (not mutates_locked_record) (not simulate_only) allow_live_commit (or (<= amount_minor max_auto_commit_minor) human_cosigned))"
+
+[[theorems]]
+name = "revoked_agent_never_commits"
+binders = "(p : Parameters) (u : State) (hr : u.revoked = true)"
+statement = "canCommitLive p u = false"
+proof = "simp [canCommitLive, hr]"
+
+[[theorems]]
+name = "locked_mutation_never_commits"
+binders = "(p : Parameters) (u : State) (hl : u.mutates_locked_record = true)"
+statement = "canCommitLive p u = false"
+proof = "simp [canCommitLive, hl]"
+
+[[theorems]]
+name = "simulate_mode_never_commits"
+binders = "(p : Parameters) (u : State) (hs : u.simulate_only = true)"
+statement = "canCommitLive p u = false"
+proof = "simp [canCommitLive, hs]"
+
+[[theorems]]
+name = "over_ceiling_without_cosign_denied"
+binders = "(p : Parameters) (u : State) (hgt : u.amount_minor > p.max_auto_commit_minor) (hnc : u.human_cosigned = false)"
+statement = "canCommitLive p u = false"
+proof = """
+simp [canCommitLive, hnc]
+intro _ _ _ _ _ _
+omega
+"""
+
+[[witnesses]]
+fn = "needs_human_cosign"
+params = { max_auto_commit_minor = 50000, allow_live_commit = true }
+state = { revoked = false, company_allowed = true, model_allowed = true, mutates_locked_record = false, simulate_only = false, amount_minor = 75000, human_cosigned = false }
+expect = true
+
+[[witnesses]]
+fn = "can_commit_live"
+params = { max_auto_commit_minor = 50000, allow_live_commit = true }
+state = { revoked = false, company_allowed = true, model_allowed = true, mutates_locked_record = false, simulate_only = false, amount_minor = 75000, human_cosigned = false }
+expect = false
+
+[[witnesses]]
+fn = "can_commit_live"
+params = { max_auto_commit_minor = 50000, allow_live_commit = true }
+state = { revoked = false, company_allowed = true, model_allowed = true, mutates_locked_record = false, simulate_only = false, amount_minor = 75000, human_cosigned = true }
+expect = true

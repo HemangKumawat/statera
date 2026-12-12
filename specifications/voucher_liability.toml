@@ -1,0 +1,87 @@
+name = "voucher_liability"
+pascal_name = "VoucherLiability"
+doc = "Hospitality Gift Voucher Deferred-Liability Conservation (SKR03 1718 Mehrzweckgutschein)."
+parameter_assumptions = []
+state_assumptions = []
+
+[[parameters]]
+name = "amount_minor"
+type = "nat"
+
+[[state]]
+name = "balance_minor"
+type = "nat"
+
+[[functions]]
+name = "can_issue"
+lean_name = "canIssue"
+returns = "bool"
+expr = "(> amount_minor 0)"
+
+[[functions]]
+name = "can_redeem"
+lean_name = "canRedeem"
+returns = "bool"
+expr = "(and (> amount_minor 0) (<= amount_minor balance_minor))"
+
+[[functions]]
+name = "redeem_balance"
+lean_name = "redeemBalance"
+returns = "nat"
+expr = "(if (and (> amount_minor 0) (<= amount_minor balance_minor)) (- balance_minor amount_minor) balance_minor)"
+
+[[theorems]]
+name = "zero_issue_rejected"
+binders = "(u : State)"
+statement = "canIssue { amount_minor := 0 } u = false"
+proof = "simp [canIssue]"
+
+[[theorems]]
+name = "over_redeem_rejected"
+binders = "(p : Parameters) (u : State) (h : p.amount_minor > u.balance_minor)"
+statement = "canRedeem p u = false"
+proof = """
+simp [canRedeem]
+omega
+"""
+
+[[theorems]]
+name = "redeem_conserves_liability"
+binders = "(p : Parameters) (u : State) (h : canRedeem p u = true)"
+statement = "redeemBalance p u + p.amount_minor = u.balance_minor"
+proof = """
+simp only [canRedeem, Bool.and_eq_true, decide_eq_true_eq] at h
+simp only [redeemBalance, Bool.and_eq_true, decide_eq_true_eq]
+split
+· omega
+· omega
+"""
+
+[[theorems]]
+name = "rejected_redeem_preserves_balance"
+binders = "(p : Parameters) (u : State) (h : canRedeem p u = false)"
+statement = "redeemBalance p u = u.balance_minor"
+proof = """
+simp [redeemBalance, canRedeem] at h ⊢
+intro h1 h2
+have := h h1
+omega
+"""
+
+[[witnesses]]
+fn = "can_issue"
+params = { amount_minor = 0 }
+state = { balance_minor = 0 }
+expect = false
+
+[[witnesses]]
+fn = "can_redeem"
+params = { amount_minor = 6000 }
+state = { balance_minor = 5000 }
+expect = false
+
+[[witnesses]]
+fn = "redeem_balance"
+params = { amount_minor = 2000 }
+state = { balance_minor = 5000 }
+expect = 3000

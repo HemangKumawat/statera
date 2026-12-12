@@ -98,20 +98,40 @@ pub enum BookOutcome {
     RejectedOverlap,
 }
 
-/// Mirrors `Statera.SubscriptionsAndRental.halfOpenOverlap`.
+/// Calls Lanyon-synthesized `verified_kernels::interval_booking::intervals_overlap`.
 pub fn half_open_overlap(a: Reservation, b: Reservation) -> bool {
-    a.company_id == b.company_id
-        && a.asset_id == b.asset_id
-        && a.start_ms < b.end_ms
-        && a.end_ms > b.start_ms
+    crate::verified_kernels::interval_booking::intervals_overlap(
+        &crate::verified_kernels::interval_booking::Parameters {
+            same_company: a.company_id == b.company_id,
+            same_asset: a.asset_id == b.asset_id,
+        },
+        &crate::verified_kernels::interval_booking::State {
+            start_a: a.start_ms,
+            end_a: a.end_ms,
+            start_b: b.start_ms,
+            end_b: b.end_ms,
+        },
+    )
 }
 
-/// Mirrors `Statera.SubscriptionsAndRental.confirmReservation`.
+/// Calls Lanyon-synthesized `verified_kernels::interval_booking::interval_valid` & `intervals_overlap`.
 pub fn confirm_reservation(
     existing: &[Reservation],
     r: Reservation,
 ) -> (Vec<Reservation>, BookOutcome) {
-    if r.end_ms <= r.start_ms {
+    let valid = crate::verified_kernels::interval_booking::interval_valid(
+        &crate::verified_kernels::interval_booking::Parameters {
+            same_company: true,
+            same_asset: true,
+        },
+        &crate::verified_kernels::interval_booking::State {
+            start_a: r.start_ms,
+            end_a: r.end_ms,
+            start_b: r.start_ms,
+            end_b: r.end_ms,
+        },
+    );
+    if !valid {
         return (existing.to_vec(), BookOutcome::RejectedInvalidRange);
     }
     if existing.iter().any(|&e| half_open_overlap(e, r)) {

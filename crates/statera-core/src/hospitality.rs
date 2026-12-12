@@ -50,20 +50,25 @@ pub const fn hospitality_vat_bps(mode: DiningMode) -> u32 {
     }
 }
 
-/// Mirrors `Statera.HospitalityAndDocs.canIssueVoucher`.
+/// Calls Lanyon-synthesized `verified_kernels::voucher_liability::can_issue`.
 pub const fn can_issue_voucher(amount_minor: MinorUnits) -> bool {
-    amount_minor > 0
+    crate::verified_kernels::voucher_liability::can_issue(
+        &crate::verified_kernels::voucher_liability::Parameters { amount_minor },
+        &crate::verified_kernels::voucher_liability::State { balance_minor: 0 },
+    )
 }
 
-/// Mirrors `Statera.HospitalityAndDocs.redeemVoucher`.
+/// Calls Lanyon-synthesized `verified_kernels::voucher_liability::{can_redeem, redeem_balance}`.
 pub const fn redeem_voucher(balance: MinorUnits, amount: MinorUnits) -> VoucherRedeemOutcome {
+    let p = crate::verified_kernels::voucher_liability::Parameters { amount_minor: amount };
+    let u = crate::verified_kernels::voucher_liability::State { balance_minor: balance };
     if amount == 0 {
         VoucherRedeemOutcome::RejectedZero
-    } else if amount > balance {
+    } else if !crate::verified_kernels::voucher_liability::can_redeem(&p, &u) {
         VoucherRedeemOutcome::RejectedInsufficient
     } else {
         VoucherRedeemOutcome::Redeemed {
-            new_balance: balance - amount,
+            new_balance: crate::verified_kernels::voucher_liability::redeem_balance(&p, &u),
         }
     }
 }
