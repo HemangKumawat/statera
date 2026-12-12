@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Download, Laptop, RefreshCw, Wifi, X } from 'lucide-react';
+import { Check, Copy, Download, Laptop, Lock, RefreshCw, Wifi, X } from 'lucide-react';
+import { getSyncSnapshot, setStrictSyncLock } from '../sync/syncGuard';
 
 interface ConnectedPeer {
   peer_id: string;
@@ -42,6 +43,7 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
   const [copiedUrl, setCopiedUrl] = useState<string>('');
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
+  const [strictLock, setStrictLock] = useState<boolean>(() => getSyncSnapshot().strictLock);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -128,7 +130,7 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
                 <div>
                   <h3 style={{ margin: 0, fontSize: 16 }}>Multi-Computer LAN Auto-Sync &amp; Native App</h3>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    Sign in with Passkey or Password on any computer on your network — books, POS &amp; dragged layouts sync live.
+                    All computers &amp; phones sync live to this single server computer — zero duplicate databases, fail-closed write lock if disconnected.
                   </div>
                 </div>
               </div>
@@ -187,6 +189,46 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
                   ))}
                 </div>
               </div>
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                  cursor: 'pointer',
+                  fontSize: 12.5,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={strictLock}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setStrictLock(next);
+                    setStrictSyncLock(next);
+                    onNotify(
+                      next
+                        ? 'Strict Lock enabled: full-screen lock if server disconnects'
+                        : 'Read-Only Safe Mode active: edits blocked, screen stays readable if server disconnects'
+                    );
+                  }}
+                  style={{ marginTop: 2 }}
+                  data-testid="strict-lock-checkbox"
+                />
+                <span>
+                  <strong>
+                    <Lock size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                    Strict Full-Screen Lock on Disconnect (accounting/cashier terminals)
+                  </strong>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                    Default is Read-Only Safe Mode (blocks all edits while letting staff read bookings/tables). Turn this ON to block reading stale screens too.
+                  </div>
+                </span>
+              </label>
 
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>

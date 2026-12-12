@@ -1,4 +1,10 @@
 import type { AuthSession, BootstrapPayload, ChatterItem, DocVaultRow } from './types';
+import {
+  SyncOfflineError,
+  assertSyncWritable,
+  markSyncAlive,
+  verifyConnectionOrLock,
+} from './sync/syncGuard';
 
 export const TAB_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -80,6 +86,7 @@ export async function fetchBootstrap(): Promise<BootstrapPayload> {
   const res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
   if (res.status === 401) handle401();
   if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
+  markSyncAlive();
   return res.json() as Promise<BootstrapPayload>;
 }
 
@@ -143,13 +150,21 @@ export async function postJson<T = Record<string, unknown>>(
   url: string,
   body: unknown = {}
 ): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  assertSyncWritable();
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
   if (res.status === 401) handle401();
+  markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Request failed (${res.status})`));
@@ -161,14 +176,22 @@ export async function postJson<T = Record<string, unknown>>(
 export async function uploadDocumentFile(
   file: File
 ): Promise<{ result: { outcome: string; document: DocVaultRow } }> {
+  assertSyncWritable();
   const url = `/api/v2/docs/upload?filename=${encodeURIComponent(file.name)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': file.type || 'application/octet-stream' },
-    body: file,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
   if (res.status === 401) handle401();
+  markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Upload failed (${res.status})`));

@@ -24,6 +24,7 @@ interface Props {
   session: AuthSession;
   viewport: ViewportProfile;
   surfaceSyncTick: number;
+  syncLocked?: boolean;
   uxMode: UxMode;
   selectedVenue: string;
   onNavigate: (route: AppRoute) => void;
@@ -37,6 +38,7 @@ export function OverviewView({
   session,
   viewport,
   surfaceSyncTick,
+  syncLocked = false,
   uxMode,
   selectedVenue,
   onNavigate,
@@ -425,6 +427,7 @@ export function OverviewView({
         tiles={tiles}
         defaultLayouts={OVERVIEW_DEFAULT_LAYOUTS}
         syncTick={surfaceSyncTick}
+        syncLocked={syncLocked}
         onNotify={onNotify}
       />
 

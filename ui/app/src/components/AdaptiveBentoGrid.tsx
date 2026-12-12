@@ -13,6 +13,7 @@ import {
   type ViewportProfile,
   type ViewportTier,
 } from '../layout/useViewportProfile';
+import { isSyncWriteLocked } from '../sync/syncGuard';
 
 export interface BentoTileSpec {
   id: string;
@@ -48,6 +49,7 @@ interface Props {
   tiles: BentoTileSpec[];
   defaultLayouts: ResponsiveLayouts<ViewportTier>;
   syncTick: number;
+  syncLocked?: boolean;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
@@ -115,12 +117,14 @@ export function AdaptiveBentoGrid({
   tiles,
   defaultLayouts,
   syncTick,
+  syncLocked = false,
   onNotify,
 }: Props) {
   const { width, containerRef, mounted } = useContainerWidth({ initialWidth: 1280 });
   const [layouts, setLayouts] = useState<ResponsiveLayouts<ViewportTier>>(defaultLayouts);
   const [generatedBlocks, setGeneratedBlocks] = useState<AdaptiveSurfaceBlock[]>([]);
   const [locked, setLocked] = useState(false);
+  const effectiveLocked = locked || syncLocked;
   const [scope, setScope] = useState<'user' | 'company'>('user');
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default'>('default');
   const saveTimerRef = useRef<number | null>(null);
@@ -179,6 +183,7 @@ export function AdaptiveBentoGrid({
 
   const persistLayouts = useCallback(
     (nextLayouts: ResponsiveLayouts<ViewportTier>) => {
+      if (isSyncWriteLocked()) return;
       try {
         localStorage.setItem(localKey, JSON.stringify(nextLayouts));
       } catch {
@@ -221,6 +226,10 @@ export function AdaptiveBentoGrid({
   };
 
   const resetLayout = async () => {
+    if (isSyncWriteLocked()) {
+      onNotify?.('Cannot reset synced layout while server is unreachable (Read-Only Safe Mode).', true);
+      return;
+    }
     hydratingRef.current = true;
     localStorage.removeItem(localKey);
     setLayouts(defaultLayouts);
@@ -308,13 +317,14 @@ export function AdaptiveBentoGrid({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={syncLocked}
             onClick={() => setLocked((v) => !v)}
-            title={locked ? 'Unlock drag & resize' : 'Lock tile positions'}
+            title={effectiveLocked ? 'Unlock drag & resize' : 'Lock tile positions'}
           >
-            {locked ? <Lock size={12} /> : <Unlock size={12} />}
-            {locked ? 'Locked' : 'Free Snap'}
+            {effectiveLocked ? <Lock size={12} /> : <Unlock size={12} />}
+            {syncLocked ? 'Sync Locked' : locked ? 'Locked' : 'Free Snap'}
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void resetLayout()}>
+          <button type="button" className="btn btn-sm" disabled={syncLocked} onClick={() => void resetLayout()}>
             <RotateCcw size={12} />
             Reset
           </button>
@@ -333,22 +343,22 @@ export function AdaptiveBentoGrid({
             containerPadding={[0, 0]}
             compactor={verticalCompactor}
             dragConfig={{
-              enabled: !locked,
+              enabled: !effectiveLocked,
               bounded: false,
               handle: '.bento-drag-handle',
               threshold: 4,
             }}
             resizeConfig={{
-              enabled: !locked,
+              enabled: !effectiveLocked,
               handles: ['se'],
             }}
             onLayoutChange={handleLayoutChange}
           >
             {allTiles.map((tile) => (
-              <div key={tile.id} className={`bento-tile ${locked ? '' : 'editable'}`} data-bento-tile={tile.id}>
+              <div key={tile.id} className={`bento-tile ${effectiveLocked ? '' : 'editable'}`} data-bento-tile={tile.id}>
                 <div className="bento-tile-bar">
                   <div className="bento-drag-handle" title="Drag to rearrange and auto-snap">
-                    {!locked && <GripVertical size={13} />}
+                    {!effectiveLocked && <GripVertical size={13} />}
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {tile.title}
                     </span>

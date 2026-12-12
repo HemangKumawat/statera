@@ -15,9 +15,11 @@ import { type LocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { InkOverlay } from './components/InkOverlay';
 import { LoginGate } from './components/LoginGate';
+import { SyncLockBanner } from './components/SyncLockBanner';
 import { TopBarControls } from './components/TopBarControls';
 import { ViewErrorBoundary } from './components/ViewErrorBoundary';
 import { useViewportProfile } from './layout/useViewportProfile';
+import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/syncGuard';
 
 const FloatingMicBlackbox = lazy(() =>
   import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox }))
@@ -187,6 +189,17 @@ function WorkspaceApp() {
 
   const signedIn = session !== null;
   const activeCompanyId = session?.active_company_id ?? 0;
+  const handleSyncRecovered = useCallback(() => {
+    setSseConnected(true);
+    setSurfaceSyncTick((n) => n + 1);
+    void refresh();
+    notify('Reconnected & synced with server');
+  }, [notify, refresh]);
+  const { snapshot: syncSnap, retryNow: retrySyncNow, setStrict: setStrictLock } = useSyncGuard(
+    signedIn,
+    handleSyncRecovered
+  );
+  const syncLocked = syncSnap.state === 'offline';
   const isFloorRole =
     session?.role === 'waiter_pos' ||
     session?.role === 'order_taker' ||
@@ -225,7 +238,14 @@ function WorkspaceApp() {
         if (topic === 'ui_surface' || topic === 'reconnect') setSurfaceSyncTick((n) => n + 1);
         if (!document.hidden || topic === 'reconnect') void refresh();
       },
-      setSseConnected
+      (connected) => {
+        setSseConnected(connected);
+        if (connected) {
+          markSyncAlive();
+        } else {
+          void verifyConnectionOrLock();
+        }
+      }
     );
     return () => {
       unsubscribeSse();
@@ -400,7 +420,7 @@ function WorkspaceApp() {
             inkOpen={inkOpen}
             onToggleInk={() => setInkOpen((prev) => !prev)}
             onOpenCommand={() => setCmdOpen(true)}
-            syncConnected={sseConnected}
+            syncConnected={sseConnected && !syncLocked}
             syncOpen={syncOpen}
             onSyncOpen={() => setSyncOpen(true)}
             onSyncClose={() => setSyncOpen(false)}
@@ -408,7 +428,9 @@ function WorkspaceApp() {
           />
         </header>
 
-        <main key={session.active_company_id} className="workspace" data-ink-fold={`workspace:${route}:${selectedVenue}`}>
+        <SyncLockBanner snapshot={syncSnap} onRetryNow={retrySyncNow} onToggleStrict={setStrictLock} />
+
+        <main key={session.active_company_id} className="workspace" data-sync-locked={syncLocked ? 'true' : undefined} data-ink-fold={`workspace:${route}:${selectedVenue}`}>
           {error && (
             <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>
               <strong>Connection error:</strong> {error}
@@ -420,7 +442,7 @@ function WorkspaceApp() {
           ) : (
             <ViewErrorBoundary resetKey={`${session.active_company_id}:${route}`}>
               <Suspense fallback={<ViewSkeleton />}>
-                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onNotify={notify} />}
+                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onNotify={notify} />}
                 {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
                 {route === 'support' && <SupportView onNotify={notify} />}
                 {route === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
