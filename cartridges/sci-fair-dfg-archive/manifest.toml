@@ -1,0 +1,13 @@
+id = "sci-fair-dfg-archive"
+name = "Science OS FAIR RO-Crate & DFG 10-Year WORM Archive (DataLad/InvenioRDM)"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Science OS"
+profile = "university-lab-de"
+summary = "W3C RO-Crate & DataLad-compatible FAIR bags with DFG GWP Leitlinie 17 10-year immutable retention locks, fixity checks & Zenodo/InvenioRDM DOI links."
+provides_model = "x_sci.archive_bag"
+chart_of_accounts = ["Drittmittel"]
+custom_objects = ["x_sci.archive_bag"]
+fields = ["bag_uid", "grant_ref", "datalad_dataset_id", "invenio_record_id", "doi", "embargo_until", "retention_until", "storage_tier", "fixity_ok", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

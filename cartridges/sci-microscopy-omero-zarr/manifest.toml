@@ -1,0 +1,13 @@
+id = "sci-microscopy-omero-zarr"
+name = "Science OS Microscopy Auto-Sorter & OME-Zarr NGFF 0.5 Index"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Science OS"
+profile = "university-lab-de"
+summary = "Deterministic auto-sorter for Zeiss .czi, Leica .lif, Nikon .nd2 & OME-Zarr NGFF 0.5 into immutable FAIR trees or _quarantine/ with 10y DFG retention."
+provides_model = "x_sci.dataset_run"
+chart_of_accounts = ["Drittmittel"]
+custom_objects = ["x_sci.dataset_run"]
+fields = ["run_uid", "grant_ref", "project_slug", "instrument_ref", "sample_uid", "source_format", "canonical_rel_path", "derived_zarr_path", "sha3_256_manifest", "retention_until", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

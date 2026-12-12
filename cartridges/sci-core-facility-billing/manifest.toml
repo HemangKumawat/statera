@@ -1,0 +1,13 @@
+id = "sci-core-facility-billing"
+name = "Science OS Core-Facility Booking & Drittmittel Billing (OpenIRIS)"
+version = "0.6.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Science OS"
+profile = "university-lab-de"
+summary = "OpenIRIS-style safety-induction-gated microscope/SEM/cleanroom scheduling with automatic internal/external Drittmittel cost-center billing."
+provides_model = "x_sci.booking_usage"
+chart_of_accounts = ["Drittmittel"]
+custom_objects = ["x_sci.booking_usage"]
+fields = ["instrument_ref", "place_name", "user_email", "grant_ref", "safety_briefing_ok", "booking_mode", "billable_minutes", "rate_cents_per_hr", "total_cents", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -30,6 +30,7 @@ pub mod passkey_hospitality;
 pub mod pons_inspect;
 pub mod pos;
 pub mod reconcile;
+pub mod science_autosort;
 pub mod security;
 pub mod sentiment;
 pub mod service_connectors;

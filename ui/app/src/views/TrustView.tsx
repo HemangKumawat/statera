@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, Radio, ShieldCheck, Sparkles } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, Microscope, Radio, ShieldCheck, Sparkles } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
@@ -7,6 +7,7 @@ import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
 import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
+import { ScienceLabPanel } from '../components/ScienceLabPanel';
 import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
 import { VenueEdgeOpsPanel } from '../components/VenueEdgeOpsPanel';
 
@@ -41,14 +42,15 @@ const LEAN_MODULES = [
   { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
 ];
 
-type TrustTab = 'modules' | 'edge' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
+type TrustTab = 'modules' | 'edge' | 'science' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
 
 export function TrustView({ data, activeRole, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
   const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
+  const scienceEnabled = Boolean(data.modules?.enabled_ids?.includes('science-lab-ops'));
   const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [tab, setTab] = useState<TrustTab>('modules');
   useEffect(() => {
-    if (initialTab && ['modules', 'edge', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
+    if (initialTab && ['modules', 'edge', 'science', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
       setTab(initialTab as TrustTab);
     }
   }, [initialTab]);
@@ -96,6 +98,11 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
             <Radio size={14} /> Edge Ops (CCTV &amp; Wi-Fi)
           </button>
         )}
+        {scienceEnabled && (
+          <button type="button" className={`tab-btn ${tab === 'science' ? 'active' : ''}`} onClick={() => setTab('science')} data-testid="tab-science-lab">
+            <Microscope size={14} /> Science Lab OS
+          </button>
+        )}
         <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
           <Code2 size={14} /> Omarchy Workflows (*.toml)
         </button>
@@ -117,6 +124,10 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
 
       {tab === 'edge' && edgeOpsEnabled && (
         <VenueEdgeOpsPanel venues={venueNames} reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      )}
+
+      {tab === 'science' && scienceEnabled && (
+        <ScienceLabPanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}

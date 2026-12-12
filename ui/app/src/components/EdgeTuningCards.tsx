@@ -1,0 +1,238 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BellRing, FileCode2, Lock, Sliders, Wifi } from 'lucide-react';
+import { getJson, postJson } from '../api';
+import type { ReorderableBox } from './ReorderableSectionGrid';
+
+interface AlertRule {
+  id: number;
+  camera_id: number;
+  zone_name: string;
+  loitering_time_sec: number;
+  tripwire_direction: string;
+  vlm_verify_enabled: boolean;
+  vlm_endpoint_local: string;
+  alert_cooldown_sec: number;
+  burst_group_window_sec: number;
+  arm_schedule_mode: string;
+  arm_grace_after_close_min: number;
+  tamper_detect_enabled: boolean;
+  dsgvo_purge_watchdog_enabled: boolean;
+  severity: string;
+  notify_channels: string[];
+  enabled: boolean;
+}
+
+interface LegalHold {
+  id: number;
+  camera_id: number;
+  incident_ref: string;
+  clip_sha3_256: string;
+  locked_by_email: string;
+  max_hold_until: string;
+}
+
+interface WifiProfile {
+  node_id: number;
+  place_kind: string;
+  preset_slug: string;
+  bw_2g_mhz: number;
+  bw_5g_mhz: number;
+  tx_power_5g_dbm: number;
+  min_rssi_kick_dbm: number;
+  dot11r_ft_enabled: boolean;
+  sqm_qdisc: string;
+  sqm_diffserv: string;
+  pos_or_lab_dscp: string;
+  instrument_vlan_id: number;
+  instrument_vlan_airgapped: boolean;
+  eduroam_enabled: boolean;
+  desired_config_sha3: string;
+  degraded_knobs: string[];
+}
+
+interface WifiPreset {
+  slug: string;
+  name: string;
+  place_kind: string;
+  summary: string;
+}
+
+export function useEdgeTuningBoxes(
+  cameras: { id: number; name: string }[],
+  wifiNodes: { id: number; venue_name: string; vendor: string }[],
+  onNotify: (msg: string, isError?: boolean) => void
+): ReorderableBox[] {
+  const [rules, setRules] = useState<AlertRule[]>([]);
+  const [holds, setHolds] = useState<LegalHold[]>([]);
+  const [profiles, setProfiles] = useState<WifiProfile[]>([]);
+  const [presets, setPresets] = useState<WifiPreset[]>([]);
+  const [exportSnippet, setExportSnippet] = useState('');
+  const [holdCamId, setHoldCamId] = useState(cameras[0]?.id ?? 1);
+  const [holdIncident, setHoldIncident] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const res = await getJson<{
+        tuning: { alert_rules: AlertRule[]; legal_holds: LegalHold[]; wifi_tuning_profiles: WifiProfile[] };
+        wifi_presets: WifiPreset[];
+      }>('/api/v3/edge/tuning/overview');
+      setRules(res.tuning.alert_rules);
+      setHolds(res.tuning.legal_holds);
+      setProfiles(res.tuning.wifi_tuning_profiles);
+      setPresets(res.wifi_presets);
+    } catch {
+      // ignore initial load errors if disabled
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const toggleRuleFlag = async (r: AlertRule, patch: Partial<AlertRule>) => {
+    try {
+      await postJson('/api/v3/edge/alerts/rules', { ...r, ...patch });
+      onNotify(`Updated alert rule '${r.zone_name}'`);
+      await load();
+    } catch (e) {
+      onNotify(String(e), true);
+    }
+  };
+
+  const addLegalHold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await postJson<{ hold_id: number; clip_sha3_256: string }>('/api/v3/edge/legal-holds', {
+        camera_id: holdCamId,
+        incident_ref: holdIncident,
+      });
+      setHoldIncident('');
+      onNotify(`Art. 6(1)(f) Legal Hold #${res.hold_id} locked (SHA3 ${res.clip_sha3_256.slice(0, 12)})`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const applyPreset = async (nodeId: number, presetSlug: string) => {
+    try {
+      await postJson('/api/v3/edge/wifi/tuning/apply', { node_id: nodeId, preset_slug: presetSlug });
+      onNotify(`Applied '${presetSlug}' RF/QoS preset to node #${nodeId}`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const exportDryRun = async (nodeId: number) => {
+    try {
+      const res = await getJson<{ dry_run_snippet: string }>(`/api/v3/edge/wifi/tuning/${nodeId}/export`);
+      setExportSnippet(res.dry_run_snippet);
+      onNotify(`Generated dry-run router config for node #${nodeId}`);
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  return [
+    {
+      id: 'cctv-alert-toggles',
+      title: 'Pro Local CCTV Alert Engine Toggles (Frigate 0.17 · Local VLM · Legal Holds)',
+      badge: `${rules.length} rules · ${holds.length} legal holds`,
+      span: 'full',
+      render: () => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-testid="cctv-alert-toggles-card">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 10 }}>
+            {rules.map((r) => {
+              const cam = cameras.find((c) => c.id === r.camera_id);
+              return (
+                <div key={r.id} style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}><BellRing size={14} /> {cam?.name ?? `Cam #${r.camera_id}`} · {r.zone_name}</strong>
+                    <span className={`pill ${r.enabled ? 'ok' : 'warn'}`}>{r.severity}</span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    Dwell ≥ {r.loitering_time_sec}s · Tripwire {r.tripwire_direction} · Cooldown {r.alert_cooldown_sec}s · Burst {r.burst_group_window_sec}s · Arm: {r.arm_schedule_mode} (+{r.arm_grace_after_close_min}m grace)
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button type="button" className={`btn btn-sm ${r.vlm_verify_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { vlm_verify_enabled: !r.vlm_verify_enabled })}>
+                      Local VLM Verify: {r.vlm_verify_enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button type="button" className={`btn btn-sm ${r.tamper_detect_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { tamper_detect_enabled: !r.tamper_detect_enabled })}>
+                      Tamper Watchdog: {r.tamper_detect_enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button type="button" className={`btn btn-sm ${r.dsgvo_purge_watchdog_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { dsgvo_purge_watchdog_enabled: !r.dsgvo_purge_watchdog_enabled })}>
+                      48h Purge Guard: {r.dsgvo_purge_watchdog_enabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Routes: {r.notify_channels.join(', ') || 'local log only'}</div>
+                </div>
+              );
+            })}
+          </div>
+          <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+            <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
+              {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
+            <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
+          </form>
+        </div>
+      ),
+    },
+    {
+      id: 'wifi-unified-tuning',
+      title: 'Unified Multi-Venue & University Campus Wi-Fi RF / QoS / eduroam Tuning',
+      badge: `${profiles.length} tuned places · ${presets.length} presets`,
+      span: 'full',
+      render: () => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-testid="wifi-tuning-dashboard">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 10 }}>
+            {wifiNodes.map((n) => {
+              const prof = profiles.find((p) => p.node_id === n.id);
+              return (
+                <div key={n.id} style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Sliders size={13} /> {n.venue_name}</strong>
+                    <span className="pill">{n.vendor.toUpperCase()}</span>
+                  </div>
+                  {prof && (
+                    <>
+                      <div className="mono" style={{ fontSize: 11.5 }}>
+                        2.4G {prof.bw_2g_mhz}MHz · 5G {prof.bw_5g_mhz}MHz ({prof.tx_power_5g_dbm}dBm) · Kick {prof.min_rssi_kick_dbm}dBm · {prof.sqm_qdisc}/{prof.sqm_diffserv} ({prof.pos_or_lab_dscp})
+                      </div>
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', fontSize: 11 }}>
+                        {prof.instrument_vlan_airgapped && <span className="pill ok">Air-Gapped Lab VLAN {prof.instrument_vlan_id}</span>}
+                        {prof.eduroam_enabled && <span className="pill info">eduroam 802.1X</span>}
+                        {prof.dot11r_ft_enabled && <span className="pill">802.11r/k/v</span>}
+                        {prof.degraded_knobs.length > 0 && <span className="pill warn">{prof.degraded_knobs.length} vendor limit(s)</span>}
+                      </div>
+                    </>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <select
+                      className="select"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={prof?.preset_slug ?? 'restaurant_pos_guest'}
+                      onChange={(e) => void applyPreset(n.id, e.target.value)}
+                    >
+                      {presets.map((pr) => <option key={pr.slug} value={pr.slug}>{pr.name}</option>)}
+                    </select>
+                    <button type="button" className="btn btn-sm" onClick={() => void exportDryRun(n.id)} data-testid={`wifi-export-${n.id}`}>
+                      <FileCode2 size={12} /> Dry-Run Config
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {exportSnippet && (
+            <pre className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: 11, maxHeight: 200, overflow: 'auto' }}>
+              <Wifi size={12} style={{ marginRight: 6 }} />{exportSnippet}
+            </pre>
+          )}
+        </div>
+      ),
+    },
+  ];
+}

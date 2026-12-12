@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Atom, Download, FileJson, FlaskConical, Lock, Microscope, Plug, ShieldAlert } from 'lucide-react';
+import { getJson, postJson } from '../api';
+import { ReorderableSectionGrid, type ReorderableBox } from './ReorderableSectionGrid';
+
+interface SciExperiment {
+  id: number;
+  eln_code: string;
+  title: string;
+  project_ref: string;
+  author_orcid: string;
+  status: string;
+  body_markdown: string;
+  content_sha3_256: string;
+  signed_at: string;
+  witness_email: string;
+}
+
+interface SciBooking {
+  id: number;
+  instrument_ref: string;
+  place_name: string;
+  user_email: string;
+  grant_ref: string;
+  safety_briefing_ok: boolean;
+  booking_mode: string;
+  billable_minutes: number;
+  total_cents: number;
+  status: string;
+}
+
+interface SciChemical {
+  id: number;
+  substance_name: string;
+  cas_number: string;
+  ghs_pictograms: string[];
+  h_statements: string[];
+  signal_word: string;
+  cmr_category: string;
+  trgs510_storage_class: string;
+  quantity_value: string;
+  quantity_unit: string;
+  work_area: string;
+  sds_document_ref: string;
+}
+
+interface SciSample {
+  id: number;
+  sample_uid: string;
+  sample_kind: string;
+  project_ref: string;
+  biosafety_level: string;
+  freezer_id: string;
+  box_id: string;
+  grid_coord: string;
+  storage_temp_c: number;
+}
+
+interface SciDatasetRun {
+  id: number;
+  run_uid: string;
+  grant_ref: string;
+  instrument_ref: string;
+  sample_uid: string;
+  source_format: string;
+  original_filename: string;
+  canonical_rel_path: string;
+  derived_zarr_path: string;
+  ingest_state: string;
+  quarantine_reason: string;
+  retention_until: string;
+}
+
+interface SciHook {
+  id: number;
+  slug: string;
+  display_name: string;
+  place_scope: string;
+  hook_point: string;
+  cartridge_slug: string;
+  enabled: boolean;
+}
+
+interface SciOverview {
+  experiments: SciExperiment[];
+  bookings: SciBooking[];
+  chemicals: SciChemical[];
+  samples: SciSample[];
+  dataset_runs: SciDatasetRun[];
+  extension_hooks: SciHook[];
+  trgs510_warnings: string[];
+  signed_eln_count: number;
+  quarantined_runs_count: number;
+  total_billable_cents: number;
+}
+
+interface Props {
+  reorganiseMode?: boolean;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
+  const [ov, setOv] = useState<SciOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [manifestJson, setManifestJson] = useState('');
+  const [instRef, setInstRef] = useState('ZEISS-LSM980');
+  const [rawFile, setRawFile] = useState('[G:DFG-SFB1444][S:SMP-ACTIN-C04]_airyscan.czi');
+  const [hookSlug, setHookSlug] = useState('');
+  const [hookName, setHookName] = useState('');
+  const [hookPoint, setHookPoint] = useState('on_file_staged');
+  const [hookScope, setHookScope] = useState('microscopy');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await getJson<{ overview: SciOverview }>('/api/v3/science/overview');
+      setOv(res.overview);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setLoading(false);
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const runAutoSort = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await postJson<{ decision: { ingest_state: string; canonical_rel_path: string } }>(
+        '/api/v3/science/datasets/autosort',
+        { instrument_ref: instRef, original_filename: rawFile, size_bytes: 512_000_000 }
+      );
+      onNotify(`Auto-sorted (${res.decision.ingest_state}): ${res.decision.canonical_rel_path}`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const signEln = async (id: number) => {
+    try {
+      const res = await postJson<{ content_sha3_256: string }>(`/api/v3/science/experiments/${id}/sign`, {});
+      onNotify(`ELN #${id} immutably locked (SHA3 ${res.content_sha3_256.slice(0, 14)})`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const showManifest = async (id: number) => {
+    try {
+      const res = await getJson<Record<string, unknown>>(`/api/v3/science/datasets/${id}/manifest.json`);
+      setManifestJson(JSON.stringify(res, null, 2));
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const registerHook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/v3/science/hooks', {
+        slug: hookSlug,
+        display_name: hookName,
+        place_scope: hookScope,
+        hook_point: hookPoint,
+        cartridge_slug: `x_sci.${hookSlug}`,
+      });
+      setHookSlug('');
+      setHookName('');
+      onNotify('Registered future Science Lab add-on hook slot');
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  if (loading && !ov) return <div className="skeleton" style={{ height: 340 }} />;
+  if (!ov) return null;
+
+  const boxes: ReorderableBox[] = [
+    {
+      id: 'autosort',
+      title: 'Auto-Sorting Instrument Data Pipeline (.czi / .lif / .nd2 / .ome.zarr / .h5 / .nxs)',
+      badge: `${ov.dataset_runs.length} runs · ${ov.quarantined_runs_count} quarantine · DFG 10y WORM`,
+      span: 'full',
+      render: () => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <form onSubmit={runAutoSort} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <input className="input" style={{ width: 170 }} value={instRef} onChange={(e) => setInstRef(e.target.value)} placeholder="Instrument" required />
+            <input className="input mono" style={{ flex: 1, minWidth: 260 }} value={rawFile} onChange={(e) => setRawFile(e.target.value)} placeholder="[G:DFG-ID][S:SAMPLE]_scan.czi or untagged.lif" required />
+            <button type="submit" className="btn btn-sm btn-primary" data-testid="sci-autosort-btn">
+              <Microscope size={13} /> Auto-Sort Raw File
+            </button>
+          </form>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr><th>Run / Format</th><th>Instrument</th><th>Canonical FAIR Path / Quarantine</th><th>DFG Lock</th><th>RO-Crate</th></tr>
+              </thead>
+              <tbody>
+                {ov.dataset_runs.map((r) => (
+                  <tr key={r.id}>
+                    <td><strong className="mono">{r.run_uid}</strong> <span className="pill">{r.source_format}</span></td>
+                    <td>{r.instrument_ref}</td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>
+                      <div>{r.canonical_rel_path}</div>
+                      {r.derived_zarr_path && <div style={{ color: 'var(--ok)' }}>↳ {r.derived_zarr_path}</div>}
+                      {r.quarantine_reason && <div style={{ color: 'var(--warn)' }}>⚠ {r.quarantine_reason}</div>}
+                    </td>
+                    <td><span className={`pill ${r.ingest_state === 'quarantined' ? 'warn' : 'ok'}`}>{r.ingest_state}</span> <span className="mono" style={{ fontSize: 11 }}>{r.retention_until}</span></td>
+                    <td>
+                      <button type="button" className="btn btn-sm" onClick={() => void showManifest(r.id)} data-testid={`sci-manifest-${r.id}`}>
+                        <FileJson size={12} /> FAIR JSON
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {manifestJson && (
+            <pre className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: 11, maxHeight: 190, overflow: 'auto' }}>
+              {manifestJson}
+            </pre>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'eln',
+      title: 'Electronic Lab Notebook (ELN · SHA3-256 Witnessed Lock)',
+      badge: `${ov.signed_eln_count}/${ov.experiments.length} locked`,
+      span: 'half',
+      render: () => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {ov.experiments.map((ex) => (
+            <div key={ex.id} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <strong><Atom size={13} style={{ verticalAlign: 'middle' }} /> {ex.eln_code} · {ex.project_ref}</strong>
+                <span className={`pill ${ex.status === 'signed_locked' ? 'ok' : 'warn'}`}>{ex.status}</span>
+              </div>
+              <div style={{ fontWeight: 600, fontSize: 13, marginTop: 4 }}>{ex.title}</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>{ex.body_markdown}</div>
+              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <span>SHA3 {ex.content_sha3_256.slice(0, 14)} {ex.witness_email ? `· Witness: ${ex.witness_email}` : ''}</span>
+                {ex.status !== 'signed_locked' && (
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => void signEln(ex.id)}>
+                    <Lock size={11} /> Sign &amp; Lock ELN
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ),
+    },
+    {
+      id: 'hazmat',
+      title: 'Gefahrstoffkataster (GefStoffV § 6 Abs. 12 / TRGS 510) & Cryo LIMS',
+      badge: `${ov.chemicals.length} chemicals · ${ov.samples.length} cryo`,
+      span: 'half',
+      render: () => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Statutory German lab chemical register + TRGS 510 cabinet checks</span>
+            <a className="btn btn-sm" href="/api/v3/science/gefahrstoffkataster.csv" download>
+              <Download size={12} /> Export § 6 Abs. 12 CSV
+            </a>
+          </div>
+          {ov.trgs510_warnings.map((w) => (
+            <div key={w} style={{ padding: 8, borderRadius: 6, border: '1px solid var(--danger)', fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
+              <ShieldAlert size={14} style={{ color: 'var(--danger)' }} /> {w}
+            </div>
+          ))}
+          {ov.chemicals.map((c) => (
+            <div key={c.id} style={{ padding: 9, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                <strong><FlaskConical size={12} /> {c.substance_name}</strong>
+                <span className="mono">TRGS {c.trgs510_storage_class} · {c.quantity_value} {c.quantity_unit}</span>
+              </div>
+              <div style={{ color: 'var(--ink-muted)', marginTop: 2 }}>
+                CAS {c.cas_number} · {c.work_area} · {c.ghs_pictograms.join(', ')} {c.cmr_category !== 'none' ? `· CMR ${c.cmr_category} (40y log)` : ''}
+              </div>
+            </div>
+          ))}
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <strong style={{ fontSize: 12 }}>Cryo Freezers &amp; Dewars</strong>
+            {ov.samples.map((s) => (
+              <div key={s.id} className="mono" style={{ fontSize: 11.5, display: 'flex', justifyContent: 'space-between' }}>
+                <span>{s.sample_uid} ({s.sample_kind}, {s.biosafety_level})</span>
+                <span>{s.freezer_id} · {s.box_id}:{s.grid_coord} ({s.storage_temp_c}°C)</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'bookings-hooks',
+      title: 'OpenIRIS Core-Facility Bookings & Future Lab Add-On Hook Slots (x_sci.*)',
+      badge: `€${(ov.total_billable_cents / 100).toFixed(2)} Drittmittel · ${ov.extension_hooks.length} hooks`,
+      span: 'full',
+      render: () => (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>Safety-Gated Instrument Bookings</strong>
+            {ov.bookings.map((b) => (
+              <div key={b.id} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)', fontSize: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <strong>{b.instrument_ref}</strong>
+                  <span className="pill ok">€{(b.total_cents / 100).toFixed(2)} · {b.grant_ref}</span>
+                </div>
+                <div style={{ color: 'var(--ink-muted)', marginTop: 2 }}>
+                  {b.place_name} · {b.user_email} ({b.booking_mode}, {b.billable_minutes}m) · Safety Cert OK
+                </div>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <strong style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}><Plug size={13} /> Extensible University / Lab Add-On Hooks (x_sci.*)</strong>
+            {ov.extension_hooks.map((h) => (
+              <div key={h.id} style={{ padding: 8, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                <div>
+                  <strong>{h.display_name}</strong>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{h.hook_point} · scope:{h.place_scope} · {h.cartridge_slug}</div>
+                </div>
+                <span className="pill ok">armed</span>
+              </div>
+            ))}
+            <form onSubmit={registerHook} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+              <input className="input" style={{ width: 130 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} placeholder="hook-slug" required />
+              <input className="input" style={{ flex: 1, minWidth: 140 }} value={hookName} onChange={(e) => setHookName(e.target.value)} placeholder="Future lab add-on name" required />
+              <select className="select" style={{ width: 145 }} value={hookScope} onChange={(e) => setHookScope(e.target.value)}>
+                <option value="microscopy">microscopy</option><option value="wet_lab">wet_lab</option>
+                <option value="cleanroom">cleanroom</option><option value="hpc">hpc</option><option value="all">all places</option>
+              </select>
+              <select className="select" style={{ width: 170 }} value={hookPoint} onChange={(e) => setHookPoint(e.target.value)}>
+                <option value="on_file_staged">on_file_staged</option><option value="on_dataset_sorted">on_dataset_sorted</option>
+                <option value="on_booking_gate_check">on_booking_gate_check</option><option value="on_hazard_intake_check">on_hazard_intake_check</option>
+              </select>
+              <button type="submit" className="btn btn-sm btn-primary">Register Slot</button>
+            </form>
+          </div>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="science-lab-panel">
+      <ReorderableSectionGrid scopeKey="science-lab-os" boxes={boxes} reorganiseMode={reorganiseMode} />
+    </div>
+  );
+}
