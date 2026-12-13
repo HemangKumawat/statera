@@ -27,7 +27,7 @@ jobs:
           node-version: "22"
 
       - name: Baseline Trivy Vulnerability Scan (Before Upstream Patch Pull)
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: "."
@@ -41,7 +41,7 @@ jobs:
           # 1. Rust lockfile upstream security bumps (semver-compatible only)
           cargo update
           # 2. Embedded UI non-breaking upstream security bumps (never --force)
-          (cd ui/app && npm ci && npm audit fix || true)
+          (cd ui/app && npm ci && if ! npm audit fix; then echo "::notice::npm audit fix reported remaining non-semver advisories (skipped without --force)"; fi)
 
       - name: Check If Upstream Lockfiles Changed
         id: diff
@@ -64,7 +64,7 @@ jobs:
 
       - name: Post-Patch Trivy Zero-CVE Verification
         if: steps.diff.outputs.changed == 'true'
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: "."
