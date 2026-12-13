@@ -129,19 +129,20 @@ jobs:
           push-to-registry: true
 
       - name: Generate CycloneDX SBOM & Digest-Pinned OTA Manifest
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "${{ env.IMAGE }}@${{ steps.manifest.outputs.digest }}"
           format: cyclonedx
           output: /tmp/statera-sbom.cdx.json
 
       - name: Publish SBOM & Digest-Pinned OTA Feed Metadata to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           VER="${{ needs.build.outputs.version }}"
+          RELEASE_TAG="v${VER#v}"
           DIGEST="${{ steps.manifest.outputs.digest }}"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           EXP="$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)"
@@ -160,4 +161,7 @@ jobs:
             "sbom_asset": "statera-sbom.cdx.json"
           }
           EOF
-          gh release upload "${GITHUB_REF_NAME}" /tmp/ota-manifest.json /tmp/statera-sbom.cdx.json --clobber || true
+          gh release upload "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            /tmp/ota-manifest.json /tmp/statera-sbom.cdx.json \
+            --clobber
