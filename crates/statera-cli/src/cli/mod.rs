@@ -6,6 +6,7 @@ pub mod commerce_ops;
 pub mod growth_ops;
 pub mod ledger_ops;
 pub mod oracle;
+pub mod ota_cli;
 pub mod workflow_cli;
 
 use std::fs;
@@ -410,6 +411,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Commands { group, json } => agent_cli::run_commands_cli(&group, json)?,
         Commands::Agent { action } => agent_cli::run_agent_cli(&cli.db, action)?,
+        Commands::Ota { action } => ota_cli::run_ota_cli(action)?,
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

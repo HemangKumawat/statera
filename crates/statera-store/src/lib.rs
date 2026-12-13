@@ -28,6 +28,7 @@ pub mod ngo_store;
 pub mod omarchy_workflows_store;
 pub mod ops;
 pub mod ops_pulse;
+pub mod ota_store;
 pub mod pg_serializable;
 pub mod pons;
 pub mod pool;

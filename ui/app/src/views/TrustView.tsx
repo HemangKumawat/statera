@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, KeyRound, Layers, Mail, Microscope, Radio, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
+import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, Download, KeyRound, Layers, Mail, Microscope, Radio, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
 import type { BootstrapPayload, RoleKey } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
@@ -8,6 +8,7 @@ import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
 import { DiagnosticOutagePanel } from '../components/DiagnosticOutagePanel';
+import { OtaUpdatesPanel } from '../components/OtaUpdatesPanel';
 import { ScienceLabPanel } from '../components/ScienceLabPanel';
 import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
 import { VenueEdgeOpsPanel } from '../components/VenueEdgeOpsPanel';
@@ -22,6 +23,7 @@ interface Props {
 }
 
 const LEAN_MODULES = [
+  { name: 'OtaUpdateSafety.lean (IWinter ML-DSA-65 OTA · Anti-Rollback · A/B Watchdog)', theorems: 12, scope: 'Mandatory ML-DSA-65 manifest signature & SHA3-256 digest, TUF monotonic sequence anti-rollback, manifest expiry anti-freeze, security-only channel gate, active-service deferral, pre-backup & Canary Ring 1 soak gating, unconditional auto-rollback on health/ledger failure' },
   { name: 'StaffAccessAndDiagnostics.lean (Temp Leases · Sweeper→Tech · Break-Glass)', theorems: 12, scope: 'Fail-closed auto-expiry for temp/contractor leases, scope-pinned break-glass diagnostic grants, zero CCTV video frames, zero secrets, zero financial PII' },
   { name: 'NgoOperations.lean (SKR42 · § 10b · ZPP · Krishi Moats & Syndicator)', theorems: 20, scope: 'SKR42 4-sphere conservation, § 10b receipts, § 3 Nr. 26/26a stipends, ZPP >=80% packet, hash-locked ad/media gate, FTS5 quote gate, AEO safety, anti-spam watch, lineage board reports & Andreas bilingual social syndicator' },
   { name: 'CalmMail.lean (HEY Screener · Non-Destructive Block · SSE Sync)', theorems: 7, scope: 'Auto-routing never drops mail to spam, human-only block moves existing+future to searchable reversible spam, monotonic mailRev & GoBD preservation' },
@@ -45,7 +47,7 @@ const LEAN_MODULES = [
   { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
 ];
 
-type TrustTab = 'modules' | 'edge' | 'science' | 'diagnostics' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
+type TrustTab = 'modules' | 'edge' | 'science' | 'diagnostics' | 'ota' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
 
 export function TrustView({ data, activeRole, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
   const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
@@ -53,7 +55,7 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
   const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [tab, setTab] = useState<TrustTab>('modules');
   useEffect(() => {
-    if (initialTab && ['modules', 'edge', 'science', 'diagnostics', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
+    if (initialTab && ['modules', 'edge', 'science', 'diagnostics', 'ota', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
       setTab(initialTab as TrustTab);
     }
   }, [initialTab]);
@@ -109,6 +111,9 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
         <button type="button" className={`tab-btn ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')} data-testid="tab-staff-diagnostics">
           <Wrench size={14} /> Temp Access &amp; Diagnostics
         </button>
+        <button type="button" className={`tab-btn ${tab === 'ota' ? 'active' : ''}`} onClick={() => setTab('ota')} data-testid="tab-ota-updates">
+          <Download size={14} /> OTA &amp; IWinter Patches
+        </button>
         <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
           <Code2 size={14} /> Omarchy Workflows (*.toml)
         </button>
@@ -138,6 +143,10 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
 
       {tab === 'diagnostics' && (
         <DiagnosticOutagePanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      )}
+
+      {tab === 'ota' && (
+        <OtaUpdatesPanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
