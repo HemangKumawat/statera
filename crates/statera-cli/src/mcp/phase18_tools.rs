@@ -14,6 +14,7 @@ use statera_store::db::StateraDb;
 use statera_store::edge_tuning_store::{
     ApplyWifiPresetInput, CreateLegalHoldInput, UpsertCameraAlertRuleInput,
 };
+use statera_store::ota_store::{StageOtaReleaseInput, UpdateOtaPolicyInput};
 use statera_store::science_lab_store::{
     AutoSortDatasetInput, CreateSciBookingInput, RegisterSciHookInput, UpsertChemicalInput,
     UpsertExperimentInput,
@@ -88,6 +89,24 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "statera_ota_manager",
+            "description": "Manage IWinter PQC-signed (ML-DSA-65) upstream security patch rollouts: update channel/maintenance window/hold policy, stage verified manifests, evaluate Lean-4 anti-rollback/canary/service-idle gates, execute pre-backup + atomic A/B swap or rollback.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "action": {
+                        "type": "string",
+                        "enum": ["overview", "update_policy", "stage_release", "evaluate", "apply", "rollback"],
+                        "default": "overview"
+                    },
+                    "release_id": { "type": "integer" },
+                    "owner_override": { "type": "boolean", "default": false },
+                    "payload": { "type": "object" }
+                }
+            }
+        }),
     ]
 }
 
@@ -97,7 +116,11 @@ pub(crate) fn handle_phase18_tool_call(
     name: &str,
     args: &Value,
 ) -> Option<Value> {
-    if name != "statera_science_lab" && name != "statera_edge_tuning" && name != "statera_staff_diagnostics" {
+    if name != "statera_science_lab"
+        && name != "statera_edge_tuning"
+        && name != "statera_staff_diagnostics"
+        && name != "statera_ota_manager"
+    {
         return None;
     }
     let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
@@ -139,6 +162,26 @@ pub(crate) fn handle_phase18_tool_call(
                 Err(e) => err_text(format!("invalid hook payload: {e}")),
             },
             other => err_text(format!("unknown statera_science_lab action: {other}")),
+        });
+    }
+
+    if name == "statera_ota_manager" {
+        let rid = args.get("release_id").and_then(Value::as_i64).unwrap_or(0);
+        let ovr = args.get("owner_override").and_then(Value::as_bool).unwrap_or(false);
+        return Some(match action {
+            "overview" => db.ota_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
+            "update_policy" => match serde_json::from_value::<UpdateOtaPolicyInput>(payload) {
+                Ok(inp) => db.upsert_ota_policy(cid, &inp).map_or_else(|e| err_text(e.to_string()), |p| ok_text(&p)),
+                Err(e) => err_text(format!("invalid ota policy payload: {e}")),
+            },
+            "stage_release" => match serde_json::from_value::<StageOtaReleaseInput>(payload) {
+                Ok(inp) => db.stage_ota_release(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sig)| ok_text(&json!({ "release_id": id, "sig_verified": sig }))),
+                Err(e) => err_text(format!("invalid ota release payload: {e}")),
+            },
+            "evaluate" => db.evaluate_ota_release(cid, rid, true, ovr).map_or_else(|e| err_text(e.to_string()), |ev| ok_text(&ev)),
+            "apply" => db.apply_ota_release(cid, rid, &cap.agent_id, ovr, false).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+            "rollback" => db.manual_rollback_ota(cid, rid, &cap.agent_id, "MCP rollback request").map_or_else(|e| err_text(e.to_string()), |s| ok_text(&json!({ "active_slot": s }))),
+            other => err_text(format!("unknown statera_ota_manager action: {other}")),
         });
     }
 

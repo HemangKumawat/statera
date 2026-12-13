@@ -27,7 +27,8 @@ statera commands --json                     # Complete self-describing CLI comma
 Over HTTP / Tailscale (when connecting to a running Statera server):
 - `GET /llms.txt` — compact public discovery pointer
 - `GET /api/v1/agent/manifest.json` — live company-scoped routes, models, installed `x_*` schemas & AgentGate ceilings
-- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (`tools/list`, `tools/call`, `resources/list`, `resources/read`, including `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, and `statera_science_lab` for DSGVO local CCTV & multi-venue Wi-Fi monitoring)
+- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (`tools/list`, `tools/call`, `resources/list`, `resources/read`, including `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, `statera_science_lab`, and `statera_ota_manager` for IWinter `ML-DSA-65` OTA patches, Canary rings & A/B rollback)
+- `statera ota sign-manifest|verify-manifest|export-runner` — sign/verify PQC OTA manifests (`SigDomain::OtaRelease`) and export atomic A/B binary updater + digest-pinned Podman Quadlet units
 - `GET /api/v3/sync/status` — live multi-computer LAN/Tailscale URLs, connected peer devices (RAM), and installable PWA status (`/manifest.webmanifest`)
 
 ## Topic Guides (Read Only What Matches the Task)

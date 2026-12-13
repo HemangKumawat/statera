@@ -59,6 +59,7 @@ pub enum SigDomain {
     Backup,
     Export,
     Webhook,
+    OtaRelease,
 }
 
 impl SigDomain {
@@ -70,6 +71,7 @@ impl SigDomain {
             Self::Backup => b"statera/backup/v1",
             Self::Export => b"statera/export/v1",
             Self::Webhook => b"statera/webhook/v1",
+            Self::OtaRelease => b"statera/ota-release/v1",
         }
     }
 }

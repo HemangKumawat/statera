@@ -6,6 +6,8 @@
 pub mod ngo_api;
 #[path = "ngo_ops_api.rs"]
 pub mod ngo_ops_api;
+#[path = "ota_api.rs"]
+pub mod ota_api;
 #[path = "phase18_api.rs"]
 pub mod phase18_api;
 #[path = "staff_diag_api.rs"]
@@ -48,6 +50,7 @@ pub fn phase17_routes() -> Router<AppState> {
         .merge(phase18_api::phase18_routes())
         .merge(ngo_api::ngo_routes())
         .merge(staff_diag_api::phase19_staff_diag_routes())
+        .merge(ota_api::phase20_ota_routes())
 }
 
 fn require_mod(st: &AppState, cid: u64, mod_id: &str) -> Result<(), axum::response::Response> {

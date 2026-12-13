@@ -173,6 +173,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: PolicyCliAction,
     },
+    /// `IWinter` PQC-signed (`ML-DSA-65`) OTA patch manifests & atomic A/B runner export
+    Ota {
+        #[command(subcommand)]
+        action: crate::cli::ota_cli::OtaCliAction,
+    },
     /// Human co-sign approval queue for draft bills
     Approvals {
         #[command(subcommand)]
