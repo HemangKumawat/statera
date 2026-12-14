@@ -470,6 +470,13 @@ pub fn spawn_background_workers(state: AppState) {
                     state.emit("transports", &format!("outbox worker error: {err}"));
                 }
             }
+            for (bb_cid, bb_rid, entries) in state.blackbox_ring.drain_expired_watchers() {
+                if let Ok(srv_json) = serde_json::to_string(&entries) {
+                    let _ = state.pool.write(|db| {
+                        db.update_blackbox_post_logs(bb_cid, bb_rid, None, Some(&srv_json))
+                    });
+                }
+            }
         }
     });
 }

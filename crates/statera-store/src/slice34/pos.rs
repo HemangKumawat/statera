@@ -89,6 +89,27 @@ impl StateraDb {
         vat_rate_bps: u64,
         input: &PosReceiptInput,
     ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, vat_rate_bps, false, input)
+    }
+
+    /// Record an employee tip receipt (`§ 3 Nr. 51 EStG` pass-through liability -> `ca.tip_clearing`).
+    pub fn record_pos_tip_sale(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        input: &PosReceiptInput,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, 0, true, input)
+    }
+
+    fn record_pos_sale_flagged(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        vat_rate_bps: u64,
+        is_tip: bool,
+        input: &PosReceiptInput,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
         crate::db::ledger::validate_de_vat_rate_bps(vat_rate_bps)?;
         let existing: Option<i64> = self
             .conn_ref()
@@ -130,14 +151,15 @@ impl StateraDb {
         let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "INSERT INTO pos_receipts
-             (session_id, idempotency_key, amount_minor, method, vat_rate_bps, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             (session_id, idempotency_key, amount_minor, method, vat_rate_bps, is_tip, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 to_i64(session_id)?,
                 idempotency_key,
                 to_i64(input.amount_minor)?,
                 method_str,
                 to_i64(vat_rate_bps)?,
+                i64::from(is_tip),
                 prov_str,
                 stamp.tse_serial,
                 to_i64(stamp.transaction_number)?,
@@ -202,14 +224,14 @@ impl StateraDb {
             let mut z_move_id = None;
             if tot > 0 {
                 let mut vat_stmt = db.conn_ref().prepare(
-                    "SELECT vat_rate_bps, COALESCE(SUM(amount_minor), 0)
-                     FROM pos_receipts WHERE session_id = ?1 GROUP BY vat_rate_bps",
+                    "SELECT vat_rate_bps, is_tip, COALESCE(SUM(amount_minor), 0)
+                     FROM pos_receipts WHERE session_id = ?1 GROUP BY vat_rate_bps, is_tip",
                 )?;
-                let buckets: Vec<(u64, u64)> = vat_stmt
-                    .query_map(params![to_i64(session_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+                let buckets: Vec<(u64, bool, u64)> = vat_stmt
+                    .query_map(params![to_i64(session_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?
                     .collect::<Result<Vec<_>, _>>()?
                     .into_iter()
-                    .map(|(b, a)| Ok((to_u64(b)?, to_u64(a)?)))
+                    .map(|(b, t, a)| Ok((to_u64(b)?, t != 0, to_u64(a)?)))
                     .collect::<Result<Vec<_>, StoreError>>()?;
                 drop(vat_stmt);
 
@@ -221,9 +243,17 @@ impl StateraDb {
                 if closed.card_sales_minor > 0 {
                     lines.push(JournalLine { company_id: session_company_id, account_id: ca.bank, debit: closed.card_sales_minor, credit: 0, label: format!("POS Session #{session_id} Card") });
                 }
-                let effective_buckets = if buckets.is_empty() { vec![(1900_u64, tot)] } else { buckets };
-                for (bps, gross_b) in effective_buckets {
+                let effective_buckets = if buckets.is_empty() { vec![(1900_u64, false, tot)] } else { buckets };
+                for (bps, is_tip, gross_b) in effective_buckets {
                     if gross_b == 0 { continue; }
+                    if is_tip {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Employee Tips Clearing (§ 3 Nr. 51 EStG)', 'Trinkgeld durchlaufend § 3 Nr. 51 EStG', 'liability')",
+                            params![to_i64(session_company_id)?, to_i64(ca.tip_clearing)?],
+                        )?;
+                        lines.push(JournalLine { company_id: session_company_id, account_id: ca.tip_clearing, debit: 0, credit: gross_b, label: format!("POS Z-Report #{session_id} Trinkgeld § 3 Nr. 51 EStG") });
+                        continue;
+                    }
                     crate::db::ledger::validate_de_vat_rate_bps(bps)?;
                     let denom = 10_000_u128 + u128::from(bps);
                     let net_u128 = (u128::from(gross_b) * 10_000 + (denom / 2)) / denom;

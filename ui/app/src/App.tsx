@@ -216,21 +216,18 @@ function WorkspaceApp() {
     const unsubscribeSse = subscribeLiveStream(
       (topic) => {
         if (topic === 'ui_surface' || topic === 'reconnect') setSurfaceSyncTick((n) => n + 1);
+        window.dispatchEvent(new CustomEvent('statera:live-topic', { detail: topic }));
         if (!document.hidden || topic === 'reconnect') void refresh();
       },
       (connected) => {
         setSseConnected(connected);
-        if (connected) {
-          markSyncAlive();
-        } else {
-          void verifyConnectionOrLock();
-        }
+        if (connected) markSyncAlive();
+        else void verifyConnectionOrLock();
       }
     );
-    return () => {
-      unsubscribeSse();
-      bc?.close();
-    };
+    const onVis = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { document.removeEventListener('visibilitychange', onVis); unsubscribeSse(); bc?.close(); };
   }, [signedIn, activeCompanyId, refresh]);
 
   const navigate = useCallback((next: AppRoute) => {
@@ -379,14 +376,10 @@ function WorkspaceApp() {
               <LogOut size={14} />
             </button>
           </div>
-          {(session.role === 'owner' ||
-            session.role === 'manager' ||
-            session.role === 'tax_advisor' ||
-            session.role === 'betriebspruefer' ||
-            session.role === 'ai_agent') && (
+          {(session.role === 'owner' || session.role === 'manager' || session.role === 'tax_advisor' || session.role === 'betriebspruefer' || session.role === 'ai_agent' || session.role === 'lab_technician' || session.role === 'technician') && (
             <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
               <ShieldCheck size={15} />
-              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 357 })}</span>
+              <span>{session.role === 'lab_technician' ? 'Science Lab & Safety' : t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 357 })}</span>
             </button>
           )}
         </div>
@@ -447,7 +440,7 @@ function WorkspaceApp() {
           ) : (
             <ViewErrorBoundary resetKey={`${session.active_company_id}:${route}`}>
               <Suspense fallback={<ViewSkeleton />}>
-                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onNotify={notify} />}
+                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
                 {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
                 {route === 'support' && <SupportView onNotify={notify} />}
                 {route === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
@@ -462,7 +455,7 @@ function WorkspaceApp() {
                 )}
                 {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
                 {route === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
-                {route === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} onNotify={notify} />}
+                {route === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} fiscalMode={fiscalMode} onNotify={notify} />}
                 {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {route === 'trust' && <TrustView data={data} activeRole={session.role} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
               </Suspense>

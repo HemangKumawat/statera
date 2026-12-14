@@ -7,6 +7,8 @@
    preserving crisp readability on narrow/portrait screens & 32:9 monitors */
 .workspace {
   max-width: min(100%, 3440px);
+  min-width: 0;
+  overflow-x: clip;
   container-type: inline-size;
   container-name: workspace;
   padding: clamp(14px, 1.6vw, 28px);
@@ -85,7 +87,10 @@
 
 .bento-grid-wrap {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 220px;
+  overflow-x: clip;
 }
 
 .bento-tile {
@@ -444,10 +449,16 @@
 
 .workspace[data-sync-locked='true'] form button[type='submit'],
 .workspace[data-sync-locked='true'] .btn-primary,
+.workspace[data-sync-locked='true'] .btn-danger,
+.workspace[data-sync-locked='true'] select,
 .workspace[data-sync-locked='true'] input:not([type='search']),
 .workspace[data-sync-locked='true'] textarea {
   opacity: 0.55;
   pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  .bb-replay-grid { grid-template-columns: 1fr !important; }
 }
 
 .sync-strict-backdrop {

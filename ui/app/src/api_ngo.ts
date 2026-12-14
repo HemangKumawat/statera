@@ -193,7 +193,8 @@ async function ngoReq<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error('Network error reaching NGO API');
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? data.reason ?? `NGO API error (${res.status})`));
@@ -254,3 +255,4 @@ export const createLegalReview = (b: { title: string; jurisdiction?: string; ris
 export const listFieldDevices = () => ngoList<NgoFieldDevice>('/api/v3/ngo/field-devices');
 export const createFieldDevice = (b: { device_name: string; device_kind: string; location: string; last_heartbeat_epoch_secs: number; now_epoch_secs: number; stale_threshold_secs: number }) => ngoPost<{ ok: boolean; item: NgoFieldDevice }>('/api/v3/ngo/field-devices', b);
 export const generateBoardReport = (periodLabel = 'Q4 2026') => ngoPost<{ ok: boolean; report: NgoBoardReport }>('/api/v3/ngo/board-report', { period_label: periodLabel }).then((r) => r.report);
+export const seedNgoDemo = () => ngoPost<{ ok: boolean; seeded: boolean }>('/api/v3/ngo/seed-demo', {});

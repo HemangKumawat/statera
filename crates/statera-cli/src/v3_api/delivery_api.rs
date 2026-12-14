@@ -157,7 +157,14 @@ pub async fn api_public_order_menu(
     match st.pool.read(|db| {
         let comp = db.get_company(1).ok();
         let channels = db.list_delivery_channels(1)?;
-        let direct = channels.iter().find(|c| c.platform == "direct").cloned();
+        let req_venue = q.venue.trim();
+        let direct = if !req_venue.is_empty() && !req_venue.eq_ignore_ascii_case("ALL") {
+            channels.iter().find(|c| c.platform == "direct" && c.venue_name.eq_ignore_ascii_case(req_venue))
+                .or_else(|| channels.iter().find(|c| c.platform == "direct"))
+                .cloned()
+        } else {
+            channels.iter().find(|c| c.platform == "direct").cloned()
+        };
         let now_u = u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0);
         let paused = direct
             .as_ref()
@@ -166,12 +173,12 @@ pub async fn api_public_order_menu(
         let venues: Vec<String> = items
             .iter()
             .map(|m| m.venue_name.clone())
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("ALL"))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        if !q.venue.trim().is_empty() && q.venue != "ALL" {
-            items.retain(|m| m.venue_name.eq_ignore_ascii_case(q.venue.trim()));
+        if !req_venue.is_empty() && !req_venue.eq_ignore_ascii_case("ALL") {
+            items.retain(|m| m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case("ALL") || m.venue_name.eq_ignore_ascii_case(req_venue));
         }
         Ok((comp, venues, items, paused, direct))
     }) {

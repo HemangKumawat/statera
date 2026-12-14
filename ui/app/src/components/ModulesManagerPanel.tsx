@@ -81,12 +81,34 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
 
   const handleInstallCustom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const slug = customSlug.trim().toLowerCase();
+    const slug = customSlug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
     if (!slug) return;
-    await installCartridge(slug, customName.trim(), customModel.trim());
-    setCustomSlug('');
-    setCustomName('');
-    setCustomModel('');
+    const displayName = customName.trim() || slug;
+    const rawModel = customModel.trim() || `x_${slug.replace(/-/g, '_')}.record`;
+    const model = rawModel.startsWith('x_') ? rawModel : `x_${rawModel}`;
+    const toml = [
+      `id = "${slug}"`,
+      `name = "${displayName.replace(/"/g, '')}"`,
+      'version = "1.0.0"',
+      'ring = 2',
+      `provides_model = "${model}"`,
+      'required_module = "core-ledger"',
+      'fields = ["title", "owner", "status", "notes"]',
+    ].join('\n');
+    setBusyId(`cart:${slug}`);
+    try {
+      await postJson('/api/v3/modules/cartridges/upload', { manifest_toml: toml, apply_profile: false });
+      onNotify(`Uploaded custom Ring-2 pack "${slug}" (${model})`);
+      setCustomSlug('');
+      setCustomName('');
+      setCustomModel('');
+      await onRefresh();
+      setOpenWorkspaceSlug(slug);
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const enabledCount = overview?.enabled_ids.length ?? 0;

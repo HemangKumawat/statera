@@ -45,6 +45,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
   const [selected, setSelected] = useState<BlackboxDetailRow | null>(null);
   const [logTab, setLogTab] = useState<'pre_server' | 'post_server' | 'pre_client' | 'post_client'>('pre_server');
   const [playing, setPlaying] = useState(false);
+  const finishedRef = useRef(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const replayerRef = useRef<Replayer | null>(null);
 
@@ -61,7 +62,14 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
   };
 
   useEffect(() => {
-    if (open) void loadList();
+    if (!open) return;
+    void loadList();
+    const onTopic = (ev: Event) => {
+      const topic = (ev as CustomEvent<string>).detail;
+      if (topic === 'blackbox' || topic === 'reconnect') void loadList();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [open]);
 
   const openReport = async (id: number) => {
@@ -93,6 +101,11 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
         speed: 1,
         UNSAFE_replayCanvas: false,
       });
+      finishedRef.current = false;
+      replayer.on('finish', () => {
+        finishedRef.current = true;
+        setPlaying(false);
+      });
       replayerRef.current = replayer;
     } catch {
       // Malformed or empty replay payload
@@ -109,7 +122,12 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
       replayerRef.current.pause();
       setPlaying(false);
     } else {
-      replayerRef.current.play();
+      if (finishedRef.current) {
+        finishedRef.current = false;
+        replayerRef.current.play(0);
+      } else {
+        replayerRef.current.play();
+      }
       setPlaying(true);
     }
   };
@@ -174,7 +192,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0, 1fr)', gap: 14, minHeight: 420 }}>
+        <div className="bb-replay-grid" style={{ display: 'grid', gridTemplateColumns: '280px minmax(0, 1fr)', gap: 14, minHeight: 420 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', maxHeight: 520 }}>
             {reports.length === 0 && (
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: 12 }}>

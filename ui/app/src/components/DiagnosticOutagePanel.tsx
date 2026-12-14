@@ -75,6 +75,7 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
   const [data, setData] = useState<OverviewRes | null>(null);
   const [loading, setLoading] = useState(true);
   const [probeOut, setProbeOut] = useState<string | null>(null);
+  const [leaseInvite, setLeaseInvite] = useState<{ email: string; enroll_url: string; qr_svg: string; expires_at: string } | null>(null);
 
   // Outage form
   const [outSys, setOutSys] = useState('isp_wan');
@@ -180,18 +181,17 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
 
   const mintLease = async (e: React.FormEvent) => {
     e.preventDefault();
+    const targetEmail = lEmail.trim();
     try {
-      await postJson('/api/v3/staff/leases', {
-        user_email: lEmail.trim(),
-        display_name: lName.trim(),
-        role: lRole,
-        employment_kind: lKind,
-        zone_scope: lZone.trim(),
-        duration_hours: lHrs,
+      const res = await postJson<{ passkey_invite?: { enroll_url: string; qr_svg: string; expires_at: string } | null }>('/api/v3/staff/leases', {
+        user_email: targetEmail, display_name: lName.trim(), role: lRole,
+        employment_kind: lKind, zone_scope: lZone.trim(), duration_hours: lHrs,
       });
-      setLEmail('');
-      setLName('');
-      onNotify(`Auto-expiring ${lHrs}h ${lRole} lease issued`);
+      setLEmail(''); setLName('');
+      if (res.passkey_invite?.enroll_url) {
+        setLeaseInvite({ email: targetEmail, ...res.passkey_invite });
+        onNotify(`Auto-expiring ${lHrs}h ${lRole} lease + Passkey QR invite ready`);
+      } else { onNotify(`Auto-expiring ${lHrs}h ${lRole} lease issued`); }
       await load();
     } catch (err) { onNotify(String(err), true); }
   };
@@ -274,14 +274,29 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
               )}
             </div>
           ))}
-          <form onSubmit={(e) => void reportOutage(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="select" value={outSys} onChange={(e) => setOutSys(e.target.value)} style={{ width: 200 }}>
-              {ov.external_health.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-            </select>
-            <input className="input" value={outVenue} onChange={(e) => setOutVenue(e.target.value)} style={{ width: 170 }} placeholder="Venue / Lab" />
-            <input className="input" value={outSum} onChange={(e) => setOutSum(e.target.value)} style={{ flex: 1, minWidth: 220 }} placeholder="Describe external failure (e.g. ISP fiber down, TSE timeout)..." />
-            <button type="submit" className="btn btn-primary btn-sm"><Activity size={12} /> Log External Outage</button>
-          </form>
+          {ov.external_health.length > 0 && (
+            <form onSubmit={(e) => void reportOutage(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <select className="select" value={outSys} onChange={(e) => setOutSys(e.target.value)} style={{ width: 200 }}>
+                {ov.external_health.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+              </select>
+              <input className="input" value={outVenue} onChange={(e) => setOutVenue(e.target.value)} style={{ width: 170 }} placeholder="Venue / Lab" />
+              <input className="input" value={outSum} onChange={(e) => setOutSum(e.target.value)} style={{ flex: 1, minWidth: 220 }} placeholder="Describe external failure (e.g. ISP fiber down, TSE timeout)..." />
+              <button type="submit" className="btn btn-primary btn-sm"><Activity size={12} /> Log External Outage</button>
+            </form>
+          )}
+          {leaseInvite && (
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid var(--brand)', background: 'var(--surface-2)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              {leaseInvite.qr_svg && <div style={{ background: '#fff', padding: 6, borderRadius: 6 }} dangerouslySetInnerHTML={{ __html: leaseInvite.qr_svg }} />}
+              <div style={{ flex: 1, minWidth: 200, fontSize: 12 }}>
+                <strong>Passkey QR Invite for {leaseInvite.email}</strong>
+                <div className="mono" style={{ fontSize: 11, wordBreak: 'break-all', marginTop: 4 }}>{leaseInvite.enroll_url}</div>
+                <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
+                  <button type="button" className="btn btn-sm" onClick={() => { void navigator.clipboard?.writeText(leaseInvite.enroll_url); onNotify('Copied lease passkey invite URL'); }}>Copy Link</button>
+                  <button type="button" className="btn btn-sm" onClick={() => setLeaseInvite(null)}>Dismiss</button>
+                </div>
+              </div>
+            </div>
+          )}
           {probeOut && (
             <pre className="mono" style={{ fontSize: 11, padding: 10, borderRadius: 8, background: 'var(--surface-2)', overflowX: 'auto', margin: 0 }}>{probeOut}</pre>
           )}

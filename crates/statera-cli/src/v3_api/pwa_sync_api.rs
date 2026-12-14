@@ -260,16 +260,37 @@ async fn api_sync_status(
     } else {
         host_hdr.rsplit_once(':').map(|(_, p)| p)
     };
-    let lan_urls: Vec<String> = if is_admin {
-        discover_lan_ipv4s()
+    let (lan_urls, hostname_urls) = if is_admin {
+        let ips: Vec<String> = discover_lan_ipv4s()
             .iter()
             .map(|ip| match port_part {
                 Some(p) => format!("{scheme}://{ip}:{p}"),
                 None => format!("{scheme}://{ip}"),
             })
-            .collect()
+            .collect();
+        let mut hosts = Vec::new();
+        if let Ok(pub_u) = std::env::var("STATERA_PUBLIC_URL") {
+            let trimmed = pub_u.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                hosts.push(trimmed.to_owned());
+            }
+        }
+        if let Ok(hn) = std::fs::read_to_string("/etc/hostname") {
+            let clean = hn.trim();
+            if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+                let mdns = if clean.contains('.') { clean.to_owned() } else { format!("{clean}.local") };
+                let u = match port_part {
+                    Some(p) => format!("{scheme}://{mdns}:{p}"),
+                    None => format!("{scheme}://{mdns}"),
+                };
+                if !hosts.contains(&u) {
+                    hosts.push(u);
+                }
+            }
+        }
+        (ips, hosts)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let tip = match st.pool.read(statera_store::db::StateraDb::verify_tip_fast) {
         Ok(t) => t,
@@ -288,6 +309,8 @@ async fn api_sync_status(
             "connected_peer_count": peers.len(),
             "origin_url": format!("{scheme}://{host_hdr}"),
             "lan_urls": lan_urls,
+            "hostname_urls": hostname_urls,
+            "passkey_origin_hint": "WebAuthn Passkeys & PWA install require HTTPS on a real hostname (e.g. Tailscale MagicDNS, *.local mDNS with TLS, or reverse-proxy domain) or localhost — raw http://<LAN-IP> cannot bind Passkeys.",
             "pwa_installable": true,
             "auto_sync_transport": "sse+reconnect-catchup",
         })),

@@ -26,6 +26,7 @@ use crate::db::{StateraDb, StoreError, to_i64};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpsertExperimentInput {
+    #[serde(default)]
     pub eln_code: String,
     pub title: String,
     #[serde(default)]
@@ -47,13 +48,16 @@ pub struct CreateSciBookingInput {
     pub instrument_ref: String,
     #[serde(default)]
     pub place_name: String,
+    #[serde(default)]
     pub user_email: String,
     pub grant_ref: String,
     #[serde(default)]
     pub safety_briefing_ok: bool,
     #[serde(default = "def_unassisted")]
     pub booking_mode: String,
+    #[serde(default)]
     pub slot_start_utc: String,
+    #[serde(default)]
     pub slot_end_utc: String,
     #[serde(default = "def_60")]
     pub billable_minutes: i64,

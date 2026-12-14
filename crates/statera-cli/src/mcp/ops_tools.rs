@@ -199,6 +199,7 @@ pub(crate) fn mcp_resources_list() -> Value {
             { "uri": "statera://manifest", "name": "Live Company Capability Manifest", "mimeType": "application/json", "description": "Enabled HTTP routes, CLI commands, /json/2/ models, and installed Ring-2 x_* schemas." },
             { "uri": "statera://doctor", "name": "Live Statera Doctor Sensor", "mimeType": "application/json", "description": "Ledger verify, active modules, banks, ops pulse, and open agent_notes." },
             { "uri": "statera://commands", "name": "Self-Describing CLI Command Table", "mimeType": "application/json", "description": "All Statera CLI commands with args, examples, and safety classes." },
+            { "uri": "statera://notes", "name": "Statera Engineering Mini-Notes (01..06)", "mimeType": "application/json", "description": "Embedded Omarchy-style agent architecture notes including Mini-Note 06 Problem-Solution Ontology." },
         ]
     })
 }
@@ -229,10 +230,8 @@ pub(crate) fn mcp_resources_read(db: &StateraDb, cap: &AgentCapability, uri: &st
             let doc = db.run_statera_doctor(cid).map_or_else(|e| json!({ "error": e.to_string() }), |r| json!(r));
             ("application/json", serde_json::to_string_pretty(&doc).unwrap_or_default())
         }
-        "statera://commands" => (
-            "application/json",
-            serde_json::to_string_pretty(&CLI_COMMAND_CATALOG).unwrap_or_default(),
-        ),
+        "statera://commands" => ("application/json", serde_json::to_string_pretty(&CLI_COMMAND_CATALOG).unwrap_or_default()),
+        "statera://notes" => ("application/json", serde_json::to_string_pretty(&statera_core::agent_manifest::EMBEDDED_MINI_NOTES.iter().map(|(f, t, b)| json!({ "file": f, "title": t, "markdown": b })).collect::<Vec<_>>()).unwrap_or_default()),
         _ => return json!({ "isError": true, "error": format!("unknown resource URI: {uri}") }),
     };
     json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })

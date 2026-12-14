@@ -17,11 +17,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY cartridges ./cartridges
 COPY skills ./skills
+COPY .statera ./.statera
 COPY --from=ui-builder /ui/dist ./ui/app/dist
 RUN TARGET="$(uname -m)-unknown-linux-musl" \
     && CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static" \
        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static" \
-       cargo build --release --locked --target "${TARGET}" --bin statera \
+       cargo build --release --locked --target "${TARGET}" -p statera-cli --bin statera --features wasm,postgres \
     && strip "target/${TARGET}/release/statera" \
     && cp "target/${TARGET}/release/statera" /src/statera-static \
     && ! readelf -l /src/statera-static | grep -q INTERP

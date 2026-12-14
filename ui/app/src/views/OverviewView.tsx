@@ -27,9 +27,11 @@ interface Props {
   viewport: ViewportProfile;
   surfaceSyncTick: number;
   syncLocked?: boolean;
+  reorganiseMode?: boolean;
   uxMode: UxMode;
   selectedVenue: string;
   onNavigate: (route: AppRoute) => void;
+  onJump?: (route: AppRoute, tab?: string) => void;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
@@ -41,9 +43,11 @@ export function OverviewView({
   viewport,
   surfaceSyncTick,
   syncLocked = false,
+  reorganiseMode = false,
   uxMode,
   selectedVenue,
   onNavigate,
+  onJump,
   onNotify,
 }: Props) {
   const [aiBrief, setAiBrief] = useState<{ provider: string; draft: string } | null>(null);
@@ -95,9 +99,9 @@ export function OverviewView({
 
   const allowedRoutes = data.modules?.allowed_routes;
   const canNav = (r: AppRoute) => !allowedRoutes || allowedRoutes.includes(r);
-  const canAiBrief = session.role === 'owner' || session.role === 'manager';
-  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach')) && canAiBrief;
-  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops')) && (canAiBrief || session.role === 'technician');
+  const canAiBrief = (session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0;
+  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach')) && (session.role === 'owner' || session.role === 'manager');
+  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops')) && (session.role === 'owner' || session.role === 'manager' || session.role === 'technician');
 
   const tiles = useMemo<BentoTileSpec[]>(
     () => [
@@ -108,7 +112,7 @@ export function OverviewView({
               title: 'Web Reach & Sentiment Radar',
               badge: 'All Places',
               render: () => (
-                <ReachOverviewTile venue={selectedVenue} onOpenMarketing={() => onNavigate('marketing')} />
+                <ReachOverviewTile venue={selectedVenue} onOpenMarketing={() => (onJump ? onJump('marketing', 'presence') : onNavigate('marketing'))} />
               ),
             } satisfies BentoTileSpec,
           ]
@@ -120,7 +124,7 @@ export function OverviewView({
               title: 'Edge Ops: Local CCTV & Wi-Fi',
               badge: 'DSGVO Local',
               render: () => (
-                <EdgeOpsOverviewTile venue={selectedVenue} onOpenEdgeOps={() => onNavigate('trust')} />
+                <EdgeOpsOverviewTile venue={selectedVenue} onOpenEdgeOps={() => (onJump ? onJump('trust', 'edge') : onNavigate('trust'))} />
               ),
             } satisfies BentoTileSpec,
           ]
@@ -452,6 +456,7 @@ export function OverviewView({
         defaultLayouts={OVERVIEW_DEFAULT_LAYOUTS}
         syncTick={surfaceSyncTick}
         syncLocked={syncLocked}
+        reorganiseMode={reorganiseMode}
         onNotify={onNotify}
       />
 

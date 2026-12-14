@@ -239,30 +239,45 @@ impl StateraDb {
         } else {
             req.display_name.trim().to_owned()
         };
-        let store_id = if req.external_store_id.trim().is_empty() {
-            format!("statera-{}-c{company_id}", plat.as_str())
-        } else {
-            req.external_store_id.trim().to_owned()
-        };
-        let foreign_owner: Option<i64> = self
-            .conn_ref()
-            .query_row(
-                "SELECT company_id FROM delivery_channels WHERE platform = ?1 AND external_store_id = ?2 AND company_id != ?3 LIMIT 1",
-                params![plat.as_str(), store_id, to_i64(company_id)?],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if foreign_owner.is_some() {
-            return Err(StoreError::Conflict(format!(
-                "external_store_id '{store_id}' on '{}' is already registered to another tenant",
-                plat.as_str()
-            )));
-        }
         let venue = if req.venue_name.trim().is_empty() {
             "Seeblick Pavillon".to_owned()
         } else {
             req.venue_name.trim().to_owned()
         };
+        let venue_slug: String = venue
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(24)
+            .collect();
+        let store_id = if req.external_store_id.trim().is_empty() {
+            format!("statera-{}-c{company_id}-{}", plat.as_str(), if venue_slug.is_empty() { "main" } else { &venue_slug })
+        } else {
+            req.external_store_id.trim().to_owned()
+        };
+        let conflict_owner: Option<(i64, String)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id, venue_name FROM delivery_channels
+                 WHERE platform = ?1 AND external_store_id = ?2 AND (company_id != ?3 OR venue_name != ?4) LIMIT 1",
+                params![plat.as_str(), store_id, to_i64(company_id)?, venue],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((owner_cid, owner_venue)) = conflict_owner {
+            if owner_cid != to_i64(company_id)? {
+                return Err(StoreError::Conflict(format!(
+                    "external_store_id '{store_id}' on '{}' is already registered to another tenant",
+                    plat.as_str()
+                )));
+            }
+            return Err(StoreError::Conflict(format!(
+                "external_store_id '{store_id}' on '{}' is already registered to venue '{owner_venue}'",
+                plat.as_str()
+            )));
+        }
         let existing_secret: Option<String> = self
             .conn_ref()
             .query_row(

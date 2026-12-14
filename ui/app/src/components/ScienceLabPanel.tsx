@@ -109,6 +109,18 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
   const [hookName, setHookName] = useState('');
   const [hookPoint, setHookPoint] = useState('on_file_staged');
   const [hookScope, setHookScope] = useState('microscopy');
+  const [hookCartridge, setHookCartridge] = useState('sci-microscopy-omero-zarr');
+  const [elnTitle, setElnTitle] = useState('');
+  const [elnGrant, setElnGrant] = useState('DFG-SFB1444');
+  const [elnBody, setElnBody] = useState('');
+  const [chemName, setChemName] = useState('');
+  const [chemCas, setChemCas] = useState('64-17-5');
+  const [chemTrgs, setChemTrgs] = useState('3');
+  const [sampleUid, setSampleUid] = useState('');
+  const [sampleFreezer, setSampleFreezer] = useState('ULT-80-A');
+  const [bookInst, setBookInst] = useState('ZEISS-LSM980');
+  const [bookGrant, setBookGrant] = useState('DFG-SFB1444');
+  const [bookMins, setBookMins] = useState(90);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -124,7 +136,66 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
 
   useEffect(() => {
     void load();
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'science_lab' || t === 'reconnect') void load();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [load]);
+
+  const addExperiment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!elnTitle.trim()) return;
+    try {
+      await postJson('/api/v3/science/experiments', {
+        eln_code: `ELN-${Date.now().toString().slice(-6)}`,
+        title: elnTitle.trim(),
+        project_ref: elnGrant.trim(),
+        body_markdown: elnBody.trim() || 'Protocol logged.',
+      });
+      setElnTitle(''); setElnBody(''); onNotify('Created ELN experiment draft'); await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
+
+  const addChemical = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chemName.trim()) return;
+    try {
+      await postJson('/api/v3/science/chemicals', {
+        substance_name: chemName.trim(), cas_number: chemCas.trim(), trgs510_storage_class: chemTrgs,
+        quantity_value: '500', quantity_unit: 'mL', work_area: 'Wet Lab 2B', sds_document_ref: 'SDS-2026',
+      });
+      setChemName(''); onNotify('Added chemical to § 6 Abs. 12 Gefahrstoffkataster'); await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
+
+  const addSample = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sampleUid.trim()) return;
+    try {
+      await postJson('/api/v3/science/samples', {
+        sample_uid: sampleUid.trim(), sample_kind: 'cell_line', project_ref: elnGrant.trim(),
+        biosafety_level: 'S1', freezer_id: sampleFreezer.trim(), box_id: 'B01', grid_coord: 'A1', storage_temp_c: -80,
+      });
+      setSampleUid(''); onNotify('Logged Cryo sample aliquot'); await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
+
+  const addBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const now = new Date();
+      const end = new Date(now.getTime() + Math.max(15, bookMins) * 60_000);
+      await postJson('/api/v3/science/bookings', {
+        instrument_ref: bookInst.trim(), place_name: 'Microscopy Core', grant_ref: bookGrant.trim(),
+        booking_mode: 'unassisted', safety_briefing_ok: true,
+        slot_start_utc: now.toISOString(), slot_end_utc: end.toISOString(),
+        billable_minutes: bookMins, rate_cents_per_hr: 6000,
+      });
+      onNotify(`Booked ${bookInst} (${bookMins}m)`); await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
 
   const runAutoSort = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,7 +238,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
         display_name: hookName,
         place_scope: hookScope,
         hook_point: hookPoint,
-        cartridge_slug: `x_sci.${hookSlug}`,
+        cartridge_slug: hookCartridge,
       });
       setHookSlug('');
       setHookName('');
@@ -255,6 +326,16 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               </div>
             </div>
           ))}
+          <form onSubmit={addExperiment} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid var(--border)' }} data-testid="sci-create-eln-form">
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input className="input" style={{ flex: 1 }} value={elnTitle} onChange={(e) => setElnTitle(e.target.value)} placeholder="New ELN experiment title" required />
+              <input className="input mono" style={{ width: 135 }} value={elnGrant} onChange={(e) => setElnGrant(e.target.value)} placeholder="DFG/BMBF ref" />
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input className="input" style={{ flex: 1 }} value={elnBody} onChange={(e) => setElnBody(e.target.value)} placeholder="Protocol notes / parameters..." />
+              <button type="submit" className="btn btn-sm btn-primary">+ New ELN</button>
+            </div>
+          </form>
         </div>
       ),
     },
@@ -287,6 +368,12 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               </div>
             </div>
           ))}
+          <form onSubmit={addChemical} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <input className="input" style={{ flex: 1, minWidth: 130 }} value={chemName} onChange={(e) => setChemName(e.target.value)} placeholder="Chemical name" required />
+            <input className="input mono" style={{ width: 95 }} value={chemCas} onChange={(e) => setChemCas(e.target.value)} placeholder="CAS" />
+            <input className="input mono" style={{ width: 70 }} value={chemTrgs} onChange={(e) => setChemTrgs(e.target.value)} placeholder="TRGS" title="TRGS 510 Lagerklasse" />
+            <button type="submit" className="btn btn-sm btn-primary">+ Chemical</button>
+          </form>
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <strong style={{ fontSize: 12 }}>Cryo Freezers &amp; Dewars</strong>
             {ov.samples.map((s) => (
@@ -295,6 +382,11 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                 <span>{s.freezer_id} · {s.box_id}:{s.grid_coord} ({s.storage_temp_c}°C)</span>
               </div>
             ))}
+            <form onSubmit={addSample} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+              <input className="input mono" style={{ flex: 1, minWidth: 130 }} value={sampleUid} onChange={(e) => setSampleUid(e.target.value)} placeholder="Sample UID (e.g. SMP-HELA-09)" required />
+              <input className="input mono" style={{ width: 115 }} value={sampleFreezer} onChange={(e) => setSampleFreezer(e.target.value)} placeholder="Freezer ID" />
+              <button type="submit" className="btn btn-sm btn-primary">+ Sample</button>
+            </form>
           </div>
         </div>
       ),
@@ -319,6 +411,12 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                 </div>
               </div>
             ))}
+            <form onSubmit={addBooking} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={bookInst} onChange={(e) => setBookInst(e.target.value)} placeholder="Instrument" required />
+              <input className="input mono" style={{ width: 125 }} value={bookGrant} onChange={(e) => setBookGrant(e.target.value)} placeholder="Grant ref" />
+              <input className="input" style={{ width: 72 }} type="number" min={15} max={1440} value={bookMins} onChange={(e) => setBookMins(Number(e.target.value))} title="Minutes" />
+              <button type="submit" className="btn btn-sm btn-primary">Book Slot</button>
+            </form>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <strong style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}><Plug size={13} /> Extensible University / Lab Add-On Hooks (x_sci.*)</strong>
@@ -332,13 +430,22 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               </div>
             ))}
             <form onSubmit={registerHook} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-              <input className="input" style={{ width: 130 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} placeholder="hook-slug" required />
-              <input className="input" style={{ flex: 1, minWidth: 140 }} value={hookName} onChange={(e) => setHookName(e.target.value)} placeholder="Future lab add-on name" required />
-              <select className="select" style={{ width: 145 }} value={hookScope} onChange={(e) => setHookScope(e.target.value)}>
+              <input className="input" style={{ width: 120 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} placeholder="hook-slug" required />
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={hookName} onChange={(e) => setHookName(e.target.value)} placeholder="Future lab add-on name" required />
+              <select className="select" style={{ width: 165 }} value={hookCartridge} onChange={(e) => setHookCartridge(e.target.value)}>
+                <option value="sci-microscopy-omero-zarr">sci-microscopy-omero-zarr</option>
+                <option value="sci-eln-experiments">sci-eln-experiments</option>
+                <option value="sci-core-facility-billing">sci-core-facility-billing</option>
+                <option value="sci-gefahrstoff-lims">sci-gefahrstoff-lims</option>
+                <option value="sci-cryo-sample-biobank">sci-cryo-sample-biobank</option>
+                <option value="sci-fair-dfg-archive">sci-fair-dfg-archive</option>
+                <option value="sci-hpc-beamline-runs">sci-hpc-beamline-runs</option>
+              </select>
+              <select className="select" style={{ width: 130 }} value={hookScope} onChange={(e) => setHookScope(e.target.value)}>
                 <option value="microscopy">microscopy</option><option value="wet_lab">wet_lab</option>
                 <option value="cleanroom">cleanroom</option><option value="hpc">hpc</option><option value="all">all places</option>
               </select>
-              <select className="select" style={{ width: 170 }} value={hookPoint} onChange={(e) => setHookPoint(e.target.value)}>
+              <select className="select" style={{ width: 160 }} value={hookPoint} onChange={(e) => setHookPoint(e.target.value)}>
                 <option value="on_file_staged">on_file_staged</option><option value="on_dataset_sorted">on_dataset_sorted</option>
                 <option value="on_booking_gate_check">on_booking_gate_check</option><option value="on_hazard_intake_check">on_hazard_intake_check</option>
               </select>

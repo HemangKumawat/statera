@@ -38,12 +38,18 @@ export function LoginGate({ onSignedIn }: Props) {
   const [showInvite, setShowInvite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [serverOffline, setServerOffline] = useState(false);
   const secureCtx = browserSupportsWebAuthn();
 
-  useEffect(() => {
+  const loadPolicy = () => {
+    setServerOffline(false);
     void fetchAuthPolicy()
-      .then(setPolicy)
-      .catch(() => setPolicy(null));
+      .then((p) => { setPolicy(p); setServerOffline(false); })
+      .catch(() => { setPolicy(null); setServerOffline(true); });
+  };
+
+  useEffect(() => {
+    loadPolicy();
   }, []);
 
   const handlePasskeySignIn = async (e: React.FormEvent) => {
@@ -114,6 +120,13 @@ export function LoginGate({ onSignedIn }: Props) {
             </div>
           </div>
         </div>
+
+        {serverOffline && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
+            <span><strong>Server Unreachable</strong> — Cannot connect to your Statera server computer. Check LAN / Tailscale before signing in.</span>
+            <button type="button" className="btn btn-sm" onClick={loadPolicy}>Retry</button>
+          </div>
+        )}
 
         <div
           style={{

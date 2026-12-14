@@ -73,10 +73,15 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
   const [ov, setOv] = useState<SocialOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [platform, setPlatform] = useState('instagram');
+  const [selectedChannelId, setSelectedChannelId] = useState<number>(0);
+  const [newChHandle, setNewChHandle] = useState('');
+  const [newChProvider, setNewChProvider] = useState('postiz_bridge');
   const [copyText, setCopyText] = useState('');
   const [mediaRef, setMediaRef] = useState('/media/venue-special.jpg');
   const [imageAlt, setImageAlt] = useState('Fresh seasonal dish on oak dining table');
   const [scheduledAt, setScheduledAt] = useState('2026-12-20T17:00:00Z');
+  const [pubUrl, setPubUrl] = useState<Record<number, string>>({});
+  const [pubReach, setPubReach] = useState<Record<number, string>>({});
   const [commentAuthor, setCommentAuthor] = useState('Instagram Guest');
   const [commentText, setCommentText] = useState('');
 
@@ -95,17 +100,50 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
 
   useEffect(() => {
     void load();
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'social_autopilot' || t === 'marketing' || t === 'reconnect') void load();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [load]);
+
+  const connectChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newChHandle.trim()) return;
+    try {
+      await postJson('/api/v3/social-autopilot/channels', {
+        venue_name: venue || venues[0] || 'Seeblick Pavillon',
+        platform,
+        handle: newChHandle.trim(),
+        provider: newChProvider,
+        status: 'connected',
+        dsgvo_vvt_ok: true,
+      });
+      setNewChHandle('');
+      onNotify(`Connected ${platform} channel ${newChHandle.trim()}`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
 
   const draftPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ov) return;
-    const ch = ov.channels.find((c) => c.platform === platform) ?? ov.channels[0];
+    const ch =
+      ov.channels.find((c) => c.id === selectedChannelId) ??
+      ov.channels.find((c) => c.platform === platform) ??
+      ov.channels[0];
+    if (!ch) {
+      onNotify('Connect a social channel first before drafting posts.', true);
+      return;
+    }
     try {
       const res = await postJson<{ post_id: number; content_fingerprint: string }>('/api/v3/social-autopilot/posts', {
-        channel_id: ch?.id ?? 1,
-        venue_name: venue || venues[0] || 'Seeblick Pavillon',
-        platform,
+        channel_id: ch.id,
+        venue_name: venue || ch.venue_name || venues[0] || 'Seeblick Pavillon',
+        platform: ch.platform || platform,
         copy_text: copyText,
         media_ref: mediaRef,
         image_alt: imageAlt,
@@ -132,14 +170,42 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
   };
 
   const publishPost = async (post: SocialPost) => {
+    const extUrl = (pubUrl[post.id] ?? '').trim();
+    const reachNum = pubReach[post.id]?.trim() ? Number(pubReach[post.id]) : null;
     try {
       await postJson(`/api/v3/social-autopilot/posts/${post.id}/publish`, {
-        external_post_url: '',
-        reach_count: null,
+        external_post_url: extUrl,
+        reach_count: reachNum,
         likes_count: null,
         comments_count: null,
       });
-      onNotify(`Post #${post.id} marked published (awaiting verified connector metrics)`);
+      onNotify(
+        extUrl
+          ? `Post #${post.id} published & synced to Web Presence Reach (${reachNum ?? 0} reach)`
+          : `Post #${post.id} marked published (paste live URL + reach to sync into Web Presence)`
+      );
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const resolveComplaint = async (c: GuestComplaint) => {
+    try {
+      await postJson('/api/v3/social-autopilot/complaints', {
+        id: c.id,
+        venue_name: c.venue_name,
+        channel: c.channel,
+        date_reported: c.date_reported,
+        subject: c.subject,
+        theme_tag: c.theme_tag,
+        first_answer_date: c.first_answer_date || new Date().toISOString().slice(0, 10),
+        action_taken: c.action_taken || 'Owner followed up with guest',
+        gesture_offered: c.gesture_offered || 'Personal apology + voucher',
+        follow_up: 'Resolved in Statera',
+        guest_satisfied: 'yes',
+      });
+      onNotify(`Complaint #${c.id} marked resolved`);
       await load();
     } catch (err) {
       onNotify(String(err), true);
@@ -204,6 +270,15 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
               </div>
             </div>
           ))}
+          <form onSubmit={connectChannel} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+            <input className="input" style={{ flex: 1, minWidth: 140 }} value={newChHandle} onChange={(e) => setNewChHandle(e.target.value)} placeholder="@handle or page name" required />
+            <select className="select" style={{ width: 135 }} value={newChProvider} onChange={(e) => setNewChProvider(e.target.value)}>
+              <option value="postiz_bridge">Postiz Bridge</option>
+              <option value="direct_api">Direct API</option>
+              <option value="manual_handoff">Manual Handoff</option>
+            </select>
+            <button type="submit" className="btn btn-sm btn-primary">Connect Channel</button>
+          </form>
         </div>
       ),
     },
@@ -215,6 +290,15 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
       render: () => (
         <form onSubmit={draftPost} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <select className="select" value={selectedChannelId} onChange={(e) => {
+              const cid = Number(e.target.value);
+              setSelectedChannelId(cid);
+              const found = ov.channels.find((c) => c.id === cid);
+              if (found) setPlatform(found.platform);
+            }}>
+              <option value={0}>Auto channel ({platform})</option>
+              {ov.channels.map((c) => <option key={c.id} value={c.id}>{c.handle} ({c.platform})</option>)}
+            </select>
             <select className="select" value={platform} onChange={(e) => setPlatform(e.target.value)}>
               <option value="instagram">Instagram (Media + Alt Req)</option>
               <option value="facebook">Facebook (Postiz / Meta)</option>
@@ -222,8 +306,8 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
               <option value="x">X / Twitter (280 char cap)</option>
               <option value="tiktok">TikTok</option>
             </select>
-            <input className="input" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="ISO Schedule" />
           </div>
+          <input className="input" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="ISO Schedule" />
           <textarea className="input" rows={3} value={copyText} onChange={(e) => setCopyText(e.target.value)} placeholder="Write bilingual post copy — any edit automatically resets approval to draft..." required />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <input className="input" value={mediaRef} onChange={(e) => setMediaRef(e.target.value)} placeholder="Media path or URL" />
@@ -258,10 +342,14 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
                     <ShieldCheck size={12} /> Approve Fingerprint
                   </button>
                 )}
-                {(p.status === 'approved' || p.status === 'scheduled') && (
-                  <button type="button" className="btn btn-sm" onClick={() => void publishPost(p)}>
-                    <Send size={12} /> Publish &amp; Sync Reach
-                  </button>
+                {(p.status === 'approved' || p.status === 'scheduled' || p.status === 'published') && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', width: '100%' }}>
+                    <input className="input" style={{ flex: 1, minWidth: 150 }} placeholder="https://instagram.com/p/..." value={pubUrl[p.id] ?? ''} onChange={(e) => setPubUrl((m) => ({ ...m, [p.id]: e.target.value }))} />
+                    <input className="input" style={{ width: 96 }} type="number" min={0} placeholder="Reach" value={pubReach[p.id] ?? (p.reach_count ?? '')} onChange={(e) => setPubReach((m) => ({ ...m, [p.id]: e.target.value }))} />
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void publishPost(p)}>
+                      <Send size={12} /> {p.status === 'published' ? 'Update Reach' : 'Publish & Sync'}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -306,9 +394,14 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
                     <td>{c.subject}</td>
                     <td style={{ fontSize: 12 }}>{c.action_taken || c.follow_up} {c.gesture_offered ? `· ${c.gesture_offered}` : ''}</td>
                     <td>
-                      <span className={`pill ${c.guest_satisfied === 'yes' ? 'ok' : 'warn'}`}>
-                        {c.guest_satisfied === 'yes' && <CheckCircle2 size={11} />} {c.guest_satisfied}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span className={`pill ${c.guest_satisfied === 'yes' ? 'ok' : 'warn'}`}>
+                          {c.guest_satisfied === 'yes' && <CheckCircle2 size={11} />} {c.guest_satisfied}
+                        </span>
+                        {c.guest_satisfied !== 'yes' && (
+                          <button type="button" className="btn btn-sm" onClick={() => void resolveComplaint(c)}>Resolve</button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

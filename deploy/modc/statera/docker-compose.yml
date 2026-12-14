@@ -17,6 +17,8 @@ services:
       STATERA_FISCAL_MODE: ${STATERA_FISCAL_MODE:-de_prod}
       STATERA_COMPANY: "My Company GmbH"
       STATERA_COUNTRY: "DE"
+      STATERA_OWNER_EMAIL: ${STATERA_OWNER_EMAIL:-owner@statera.local}
+      STATERA_BACKUP_RECIPIENT: ${STATERA_BACKUP_RECIPIENT:-}
       STATERA_WEBHOOK_SECRET: ${APP_SEED:?APP_SEED must be set to a strong random secret}
     volumes:
       - ${APP_DATA_DIR}/data:/storage

@@ -263,6 +263,7 @@
     position: fixed;
     inset-inline-start: 0;
     top: 0;
+    z-index: 55;
     transform: translateX(-100%);
     transition: transform var(--dur-move) var(--ease-enter);
     width: 268px;

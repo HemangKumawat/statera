@@ -21,6 +21,8 @@ interface SyncStatusResponse {
   connected_peer_count: number;
   origin_url: string;
   lan_urls: string[];
+  hostname_urls?: string[];
+  passkey_origin_hint?: string;
   pwa_installable: boolean;
   auto_sync_transport: string;
 }
@@ -169,7 +171,7 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
                   Open on another computer, iPad, or waiter phone (same LAN / Tailscale)
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {Array.from(new Set([status?.origin_url, ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
+                  {Array.from(new Set([status?.origin_url, ...(status?.hostname_urls ?? []), ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
                     <div
                       key={url}
                       style={{
@@ -191,6 +193,11 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
                     </div>
                   ))}
                 </div>
+                {status?.passkey_origin_hint && (
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 6, lineHeight: 1.45 }}>
+                    {status.passkey_origin_hint}
+                  </div>
+                )}
               </div>
 
               <label

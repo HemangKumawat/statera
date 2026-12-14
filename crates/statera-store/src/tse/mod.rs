@@ -168,24 +168,30 @@ fn json_contains_redacted_marker(val: &serde_json::Value) -> bool {
     }
 }
 
+fn norm_tse_endpoint(kind: TseAdapterKind, ep: &str) -> &str {
+    let s = ep.trim().trim_end_matches('/');
+    if kind == TseAdapterKind::FiskalyCloudV2 { s.trim_end_matches("/api/v2").trim_end_matches('/') } else { s }
+}
+
 fn merge_preserved_value_recursive(inc: &mut serde_json::Value, ex: &serde_json::Value) {
     if let (Some(iobj), Some(eobj)) = (inc.as_object_mut(), ex.as_object()) {
         for (k, v) in iobj.iter_mut() {
-            if v.as_str() == Some("[REDACTED]")
-                && let Some(prev) = eobj.get(k)
-            {
+            if v.as_str() == Some("[REDACTED]") && let Some(prev) = eobj.get(k) {
                 *v = prev.clone();
             } else if let Some(prev) = eobj.get(k) {
                 merge_preserved_value_recursive(v, prev);
+            }
+        }
+        for (k, v) in eobj {
+            if !iobj.contains_key(k) {
+                iobj.insert(k.clone(), v.clone());
             }
         }
     }
 }
 
 fn merge_preserved_tse_secrets(existing_json: Option<&str>, incoming_json: &str) -> String {
-    let Ok(mut inc) = serde_json::from_str::<serde_json::Value>(incoming_json) else {
-        return incoming_json.to_owned();
-    };
+    let Ok(mut inc) = serde_json::from_str::<serde_json::Value>(incoming_json) else { return incoming_json.to_owned(); };
     let Some(ex_raw) = existing_json else { return incoming_json.to_owned(); };
     let Ok(ex) = serde_json::from_str::<serde_json::Value>(ex_raw) else { return incoming_json.to_owned(); };
     merge_preserved_value_recursive(&mut inc, &ex);
@@ -203,29 +209,31 @@ impl StateraDb {
         let client_id = spec.client_id.trim();
         let reg_code = spec.register_code.trim();
         if client_id.is_empty() || reg_code.is_empty() {
-            return Err(StoreError::Integrity(
-                "register_code and unique physical client_id are required".to_owned(),
-            ));
+            return Err(StoreError::Integrity("register_code and unique physical client_id are required".to_owned()));
         }
-        let existing: Option<(String, String)> = self.conn_ref().query_row(
-            "SELECT endpoint, config_json FROM fiscal_registers WHERE company_id = ?1 AND client_id = ?2",
+        let existing: Option<(String, String, String)> = self.conn_ref().query_row(
+            "SELECT endpoint, adapter_kind, config_json FROM fiscal_registers WHERE company_id = ?1 AND client_id = ?2",
             params![to_i64(company_id)?, client_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional()?;
         let has_redacted_marker = spec.config_json.contains("[REDACTED]")
-            || serde_json::from_str::<serde_json::Value>(&spec.config_json)
-                .is_ok_and(|v| json_contains_redacted_marker(&v));
-        if let Some((prev_ep, _)) = &existing
-            && prev_ep.trim() != spec.endpoint.trim()
-            && has_redacted_marker
-        {
+            || serde_json::from_str::<serde_json::Value>(&spec.config_json).is_ok_and(|v| json_contains_redacted_marker(&v));
+        let kind = TseAdapterKind::parse(&spec.adapter_kind);
+        let norm_ep = norm_tse_endpoint(kind, &spec.endpoint);
+        let same_target = existing.as_ref().is_some_and(|(ep, ak, _)| {
+            ak == kind.as_str() && norm_tse_endpoint(kind, ep) == norm_ep
+        });
+        if existing.is_some() && !same_target && has_redacted_marker {
             return Err(StoreError::Forbidden(
-                "TSE credentials cannot be preserved with [REDACTED] when changing the register endpoint".to_owned(),
+                "TSE credentials cannot be preserved with [REDACTED] when changing the register endpoint or adapter".to_owned(),
             ));
         }
-        let existing_cfg = existing.map(|(_, c)| c);
-        let merged_cfg = merge_preserved_tse_secrets(existing_cfg.as_deref(), &spec.config_json);
-        let kind = TseAdapterKind::parse(&spec.adapter_kind);
+        let existing_cfg = existing.map(|(_, _, c)| c);
+        let merged_cfg = if same_target {
+            merge_preserved_tse_secrets(existing_cfg.as_deref(), &spec.config_json)
+        } else {
+            spec.config_json.clone()
+        };
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO fiscal_registers
@@ -241,16 +249,8 @@ impl StateraDb {
                registered_elster = excluded.registered_elster,
                active = 1",
             params![
-                to_i64(company_id)?,
-                reg_code,
-                spec.venue_name.trim(),
-                kind.as_str(),
-                spec.tss_id.trim(),
-                client_id,
-                spec.endpoint.trim(),
-                merged_cfg,
-                i64::from(spec.registered_elster),
-                now
+                to_i64(company_id)?, reg_code, spec.venue_name.trim(), kind.as_str(),
+                spec.tss_id.trim(), client_id, norm_ep, merged_cfg, i64::from(spec.registered_elster), now
             ],
         )?;
         let id: i64 = self.conn_ref().query_row(

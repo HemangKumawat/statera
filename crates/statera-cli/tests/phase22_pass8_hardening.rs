@@ -37,14 +37,18 @@ fn pass8_banking_parsers_fints_mt940_ebics_hardening() {
     let mt = "\
 :20:STMT1
 :25:10050000/1234567890
+:60F:C261214EUR0,00
 :61:2612141214C50,00NTRFNONREF
 :86:Invoice INV-001 Mueller
 :61:2612141214C50,00NTRFNONREF
 :86:Invoice INV-002 Schmidt
+:62F:C261214EUR100,00
 -";
     let txs = parse_mt940_entries(mt).expect("parse mt940");
     assert_eq!(txs.len(), 2);
     assert_ne!(txs[0].bank_tx_id, txs[1].bank_tx_id);
+    // Headerless MT940 without an explicit EUR balance tag must fail closed
+    assert!(parse_mt940_entries(":20:STMT2\n:61:2612141214C50,00NTRFNONREF\n:86:NoHeader\n-").is_err());
 
     // 3. EBICS: invalid Base64 OrderData must fail closed (never Ok(empty))
     let bad_xml = "<ebicsResponse><OrderData>!!!not-valid-base64!!!</OrderData></ebicsResponse>";

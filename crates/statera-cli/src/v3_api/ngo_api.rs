@@ -79,6 +79,7 @@ pub fn ngo_routes() -> Router<AppState> {
             get(api_ngo_list_outreach).post(api_ngo_create_outreach),
         )
         .route("/api/v3/ngo/contacts/dedupe", get(api_ngo_contact_dedupe))
+        .route("/api/v3/ngo/seed-demo", post(api_ngo_seed_demo))
         .merge(super::ngo_ops_api::ngo_ops_routes())
 }
 
@@ -359,4 +360,69 @@ async fn api_ngo_contact_dedupe(
     Query(q): Query<DedupeQuery>,
 ) -> impl IntoResponse {
     run_ngo_read_result(&st, &session, MOD_OUTREACH, |db, cid| db.ngo_check_contact_dedupe(cid, &q.name))
+}
+
+async fn api_ngo_seed_demo(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "NGO demo seeder is disabled in de_prod fiscal mode (prevents synthetic § 10b EStG donations in live books)",
+        );
+    }
+    let cid = match guard_ngo_write(&st, &session, MOD_FUNDS) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let seeded = st.pool.write(|db| {
+        let ov = db.ngo_overview(cid)?;
+        if ov.donations_count > 0 || ov.courses_count > 0 || ov.chapters_count > 0 {
+            return Ok(false);
+        }
+        let _ = db.ngo_record_donation(cid, &RecordDonationInput {
+            donor_name: "Dr. Clara Lindemann".to_owned(), donor_email: "clara@stiftung-nord.de".to_owned(),
+            sphere: "ideell".to_owned(), amount_cents: 45_000,
+            purpose: "Jugend-Achtsamkeitsprogramm Berlin".to_owned(), paid_at: "2026-12-01".to_owned(),
+        })?;
+        let _ = db.ngo_create_grant(cid, &CreateGrantInput {
+            title: "Senatsverwaltung Soziales — Prävention 2027".to_owned(), funder: "Land Berlin".to_owned(),
+            sphere: "zweckbetrieb".to_owned(), restricted: true, budget_cents: 2_500_000, cofunding_cents: 250_000,
+            deadline_date: "2027-06-30".to_owned(), prerequisites: "Verwendungsnachweis + SKR42 Sphärentrennung".to_owned(),
+        })?;
+        let _ = db.ngo_upsert_member(cid, &UpsertMemberInput {
+            full_name: "Jonas Weber".to_owned(), email: "jonas.weber@verein-demo.de".to_owned(),
+            tier: "foerder".to_owned(), annual_dues_cents: 12_000, included_course_credits: 2,
+            sepa_mandate_ref: "MNDT-2026-001".to_owned(),
+        })?;
+        let _ = db.ngo_create_course(cid, &CreateCourseInput {
+            title: "Atem & Stressbewältigung (§ 20 SGB V)".to_owned(), track_level: "basis".to_owned(),
+            zpp_course_id: "KU-ST-994218".to_owned(), zpp_certified: true,
+            primary_teacher: "Anja Richter".to_owned(), fallback_teacher: "Miriam Keller".to_owned(),
+            total_units: 8, fee_cents: 19_000, starts_at: "2027-01-14".to_owned(),
+        })?;
+        let _ = db.ngo_upsert_chapter(cid, &UpsertChapterInput {
+            name: "Berlin Mitte Chapter".to_owned(), city: "Berlin".to_owned(),
+            chapter_kind: "city_chapter".to_owned(), lead_name: "Anja Richter".to_owned(),
+            lead_email: "berlin@verein-demo.de".to_owned(), active_volunteers: 18,
+            last_touched_at: chrono::Utc::now().to_rfc3339(),
+        })?;
+        let _ = db.ngo_create_outreach_org(cid, &CreateOutreachOrgInput {
+            name: "Volkshochschule Charlottenburg".to_owned(), category: "education".to_owned(),
+            city: "Berlin".to_owned(), contact_name: "Sabine Kraus".to_owned(),
+            contact_email: "s.kraus@vhs-demo.de".to_owned(), dsgvo_opt_in: true,
+            stage: "engaged".to_owned(), notes: "Gemeinsamer Frühlingskurs geplant".to_owned(),
+        })?;
+        Ok(true)
+    });
+    match seeded {
+        Ok(did_seed) => {
+            if did_seed {
+                st.emit_for(cid, "ngo", "Seeded starter German SKR42 e.V. / ZPP demo dataset");
+            }
+            (StatusCode::OK, Json(json!({ "ok": true, "seeded": did_seed }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
 }

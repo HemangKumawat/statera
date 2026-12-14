@@ -12,6 +12,9 @@ desktop_cockpit = "statera-ui"
 theme_file = "~/.config/omarchy/current/theme/colors.toml"
 starter_cartridges = [
   "hospitality-de",
+  "ngo-verein-de",
+  "seva-courses-zpp-de",
+  "university-lab-de",
   "agency-crm",
   "retail-pos",
   "services-trades",

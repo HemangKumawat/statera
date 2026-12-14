@@ -6,7 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
@@ -114,6 +114,7 @@ async fn api_diag_overview(
 async fn api_create_staff_lease(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    headers: HeaderMap,
     Json(inp): Json<CreateStaffLeaseInput>,
 ) -> impl IntoResponse {
     if !matches!(session.role, Role::Owner | Role::Manager) {
@@ -132,6 +133,7 @@ async fn api_create_staff_lease(
     let caller_role = session.role;
     let caller_companies = session.allowed_companies;
     let caller_venues = session.allowed_venues;
+    let parsed_role = Role::parse(&inp.role).unwrap_or(Role::TempWorker);
     match st.pool.write(|db| {
         if db.get_auth_user_by_email(&inp.user_email)?.is_some() {
             db.assert_can_manage_user_email(
@@ -141,11 +143,32 @@ async fn api_create_staff_lease(
                 &caller_venues,
             )?;
         }
-        db.create_staff_access_lease(cid, &actor, &inp)
+        let id = db.create_staff_access_lease(cid, &actor, &inp)?;
+        let invite_opt = db.create_passkey_invite(
+            cid,
+            &inp.user_email,
+            &inp.display_name,
+            parsed_role,
+            &[cid],
+            &inp.allowed_venues,
+            &actor,
+            inp.duration_hours.clamp(1, 168),
+        ).ok();
+        Ok((id, invite_opt))
     }) {
-        Ok(id) => {
+        Ok((id, invite_opt)) => {
+            let invite_json = invite_opt.map(|(raw_token, inv)| {
+                let base = crate::web::staff_passkey_api::build_base_url(&headers, st.tls_enabled);
+                let enroll_url = format!("{base}/enroll/{raw_token}");
+                let qr_svg = statera_core::banking::render_qr_svg(&enroll_url, 180).unwrap_or_default();
+                json!({
+                    "enroll_url": enroll_url,
+                    "qr_svg": qr_svg,
+                    "expires_at": inv.expires_at,
+                })
+            });
             st.emit_for(cid, "security", &format!("Issued access lease #{id} for {} ({})", inp.user_email, inp.role));
-            (StatusCode::CREATED, Json(json!({ "ok": true, "lease_id": id }))).into_response()
+            (StatusCode::CREATED, Json(json!({ "ok": true, "lease_id": id, "passkey_invite": invite_json }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

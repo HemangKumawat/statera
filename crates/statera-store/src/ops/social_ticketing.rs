@@ -283,6 +283,7 @@ impl StateraDb {
         {
             return Err(StoreError::Conflict(format!("Event slug '{slug}' is already owned by another entity")));
         }
+        crate::db::ledger::validate_de_vat_rate_bps(spec.vat_rate_bps)?;
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO events

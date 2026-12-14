@@ -219,6 +219,28 @@ impl BlackboxRing {
         })
     }
 
+    /// Drain all post-1h watchers whose observation window has expired (`now >= end_epoch`),
+    /// returning `(company_id, report_id, captured_entries)` for one-shot SQLite persistence
+    /// even if the browser tab was closed before the +1h window elapsed.
+    #[must_use]
+    pub fn drain_expired_watchers(&self) -> Vec<(u64, u64, Vec<ServerRingEntry>)> {
+        let now = now_epoch_secs();
+        let Ok(mut g) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut drained = Vec::new();
+        let mut i = 0;
+        while i < g.watchers.len() {
+            if now >= g.watchers[i].end_epoch {
+                let w = g.watchers.remove(i);
+                drained.push((w.company_id, w.report_id, w.captured));
+            } else {
+                i += 1;
+            }
+        }
+        drained
+    }
+
     #[must_use]
     pub fn stats(&self, company_id: u64) -> BlackboxRingStats {
         let now = now_epoch_secs();

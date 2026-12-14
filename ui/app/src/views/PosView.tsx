@@ -154,7 +154,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
     }
   };
 
-  const openKdsCount = (data.kitchen_tickets ?? []).filter((k) => k.status !== 'served').length;
+  const openKdsCount = (data.kitchen_tickets ?? []).filter((k) => k.status !== 'served' && k.status !== 'closed').length;
   const isProdFiscal = (data.fiscal_mode ?? 'de_prod') === 'de_prod';
 
   return (
@@ -472,7 +472,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
             <div className="card-head">
               <h3 className="card-title">Fiscal Receipt (KassenSichV)</h3>
               <div style={{ display: 'flex', gap: 6 }}>
-                <a className="btn btn-sm btn-primary" href="/api/v3/pos/receipts/latest/print.html" target="_blank" rel="noreferrer"><Printer size={12} /> Print 80mm</a>
+                <a className="btn btn-sm btn-primary" href={`/api/v3/pos/receipts/${tseReceipt.id ?? tseReceipt.receipt_id ?? 'latest'}/print.html`} target="_blank" rel="noreferrer"><Printer size={12} /> Print 80mm</a>
                 <button className="btn btn-sm" onClick={() => setTseReceipt(null)}>Done</button>
               </div>
             </div>

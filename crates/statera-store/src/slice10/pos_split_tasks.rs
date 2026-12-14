@@ -141,28 +141,29 @@ impl StateraDb {
             }
             let mut primary_vat = 1900_u64;
             if payable > 0 {
+                let tip_payable = tip_minor.min(payable);
+                let food_payable = payable.saturating_sub(tip_payable);
                 let mut raw_buckets: BTreeMap<u64, u128> = BTreeMap::new();
                 for item in &selected {
                     let line_gross = u128::from(item.unit_minor) * u128::from(item.qty);
                     if line_gross > 0 { *raw_buckets.entry(u64::from(item.vat_bps)).or_insert(0) += line_gross; }
                 }
-                if tip_minor > 0 { *raw_buckets.entry(0).or_insert(0) += u128::from(tip_minor); }
                 let total_raw: u128 = raw_buckets.values().copied().sum();
                 let mut scaled = Vec::new();
-                if total_raw > 0 {
+                if food_payable > 0 && total_raw > 0 {
                     let mut allocated = 0_u64;
                     let keys: Vec<u64> = raw_buckets.keys().copied().collect();
                     for (idx, bps) in keys.iter().enumerate() {
                         let raw = raw_buckets[bps];
-                        let part = if idx + 1 == keys.len() { payable.saturating_sub(allocated) } else {
-                            (raw * u128::from(payable)).checked_div(total_raw).and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
+                        let part = if idx + 1 == keys.len() { food_payable.saturating_sub(allocated) } else {
+                            (raw * u128::from(food_payable)).checked_div(total_raw).and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
                         };
                         allocated = allocated.saturating_add(part);
                         if part > 0 { scaled.push((*bps, part)); }
                     }
                 }
-                if scaled.is_empty() { scaled.push((1900, payable)); }
-                primary_vat = scaled.iter().max_by_key(|(_, amt)| *amt).map_or(1900, |(bps, _)| *bps);
+                if food_payable > 0 && scaled.is_empty() { scaled.push((1900, food_payable)); }
+                primary_vat = scaled.iter().max_by_key(|(_, amt)| *amt).map_or(if tip_payable > 0 { 0 } else { 1900 }, |(bps, _)| *bps);
                 for (idx, (bps, bucket_minor)) in scaled.into_iter().enumerate() {
                     let key = format!("pos-split-{table_id}-{now_ms}-{nonce}-vat{bps}-{idx}");
                     let (_sess, outcome) = db.record_pos_sale(
@@ -173,15 +174,26 @@ impl StateraDb {
                         return Err(StoreError::Integrity(format!("Split POS sale rejected by Lean invariant: {outcome:?}")));
                     }
                 }
+                if tip_payable > 0 {
+                    let tip_key = format!("pos-split-{table_id}-{now_ms}-{nonce}-tip");
+                    let (_sess, outcome) = db.record_pos_tip_sale(
+                        open_session_id, &tip_key,
+                        &PosReceiptInput { amount_minor: tip_payable, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) },
+                    )?;
+                    if outcome != PosOutcome::Recorded {
+                        return Err(StoreError::Integrity(format!("Split POS tip rejected by Lean invariant: {outcome:?}")));
+                    }
+                }
             }
             db.save_pos_table_check_for_checkout(company_id, table_id, next_guest_count, &table.check_note, &remaining)?;
             Ok(primary_vat)
         })?;
         let real_receipt_id: u64 = if payable > 0 {
+            let prefix = format!("pos-split-{table_id}-{now_ms}-{nonce}-%");
             self.conn_ref()
                 .query_row(
-                    "SELECT id FROM pos_receipts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
-                    params![to_i64(open_session_id)?],
+                    "SELECT id FROM pos_receipts WHERE session_id = ?1 AND idempotency_key LIKE ?2 ORDER BY is_tip ASC, id DESC LIMIT 1",
+                    params![to_i64(open_session_id)?, prefix],
                     |r| r.get::<_, i64>(0),
                 )
                 .optional()?

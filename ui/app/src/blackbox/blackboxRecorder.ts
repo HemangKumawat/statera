@@ -218,6 +218,11 @@ export class RamDashcamRecorder {
     this.capturing = true;
   }
 
+  /** Freeze the post-click window at 30s (or on Stop Early) without discarding captured frames. */
+  freezeCapture(): void {
+    this.capturing = false;
+  }
+
   /** Finalize capture and return either `video_480p_10fps` data URL or `rrweb` event JSON. */
   async finishCapture(): Promise<{ mode: ReplayMode; payload: string; eventCount: number }> {
     this.capturing = false;

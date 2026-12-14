@@ -47,6 +47,22 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
   const [closing, setClosing] = useState(false);
   const [lastClose, setLastClose] = useState<ZCloseResp | null>(null);
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
+  const [registers, setRegisters] = useState<Array<{ id: number; register_code: string; venue_name: string; adapter_kind: string; active: boolean }>>([]);
+  const [regCode, setRegCode] = useState('POS-MAIN-01');
+  const [regAdapter, setRegAdapter] = useState<'fiskaly_cloud_v2' | 'swissbit_usb_local' | 'dev_sandbox'>('fiskaly_cloud_v2');
+  const [regEndpoint, setRegEndpoint] = useState('https://kassensichv-middleware.fiskaly.com');
+  const [regTssId, setRegTssId] = useState('');
+  const [regApiKey, setRegApiKey] = useState('');
+  const [regApiSecret, setRegApiSecret] = useState('');
+
+  const loadRegisters = () => {
+    void fetch('/api/v3/pos/registers', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { registers?: Array<{ id: number; register_code: string; venue_name: string; adapter_kind: string; active: boolean }> } | null) => {
+        if (j?.registers) setRegisters(j.registers);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     setCountedEur('');
@@ -59,7 +75,33 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
         if (j?.receipts) setReceipts(j.receipts);
       })
       .catch(() => {});
+    loadRegisters();
   }, [data.pos_sessions.length, lastClose?.session_id]);
+
+  const saveRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const cfg: Record<string, string> = {};
+      if (regApiKey.trim()) cfg.api_key = regApiKey.trim();
+      if (regApiSecret.trim()) cfg.api_secret = regApiSecret.trim();
+      await postJson('/api/v3/pos/registers', {
+        register_code: regCode.trim(),
+        venue_name: data.venues[0]?.venue_name ?? '',
+        adapter_kind: regAdapter,
+        endpoint: regEndpoint.trim().replace(/\/+$/, '').replace(/\/api\/v2$/, ''),
+        tss_id: regTssId.trim() || `tss-${regCode.trim().toLowerCase()}`,
+        client_id: `client-${regCode.trim().toLowerCase()}`,
+        config_json: JSON.stringify(cfg),
+        active: true,
+      });
+      setRegApiKey('');
+      setRegApiSecret('');
+      onNotify(`Saved BSI TSE register '${regCode.trim()}' (${regAdapter})`);
+      loadRegisters();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
 
   const countedMinor = parseEurToMinor(countedEur);
   const varianceMinor = countedMinor - expectedMinor;
@@ -173,6 +215,9 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
                 <a className="btn" href="/api/v3/pos/dsfinvk.zip" target="_blank" rel="noreferrer">
                   <Download size={14} /> DSFinV-K 2.4 (.zip)
                 </a>
+                <a className="btn" href="/api/v3/pos/kassennachschau.zip" target="_blank" rel="noreferrer" title="§ 146b AO Unannounced Cash Audit Bundle">
+                  <Download size={14} /> Kassen-Nachschau (.zip)
+                </a>
               </div>
             </form>
           ) : (
@@ -193,10 +238,37 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
               </div>
               <div style={{ marginTop: 4, color: 'var(--ink-muted)' }}>
                 Sales {fmtEur(lastClose.total_sales_minor)} · Counted {fmtEur(lastClose.counted_cash_minor)}
-                {lastClose.z_report_move_id ? ` · SKR03 Move #${lastClose.z_report_move_id}` : ''}
+                {lastClose.z_report_move_id ? ` · Move #${lastClose.z_report_move_id}` : ''}
               </div>
             </div>
           )}
+
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>BSI TSE Fiscal Registers ({registers.length})</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 8 }}>
+              {registers.map((r) => (
+                <div key={r.id} className="mono" style={{ fontSize: 11.5, display: 'flex', justifyContent: 'space-between', padding: '5px 8px', background: 'var(--surface-2)', borderRadius: 6 }}>
+                  <span>{r.register_code} ({r.venue_name || 'All'})</span>
+                  <span className={`badge ${r.active ? 'badge-ok' : ''}`}>{r.adapter_kind}</span>
+                </div>
+              ))}
+            </div>
+            {data.session?.role === 'owner' && (
+              <form onSubmit={saveRegister} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <input className="input mono" value={regCode} onChange={(e) => setRegCode(e.target.value)} placeholder="Register code" required />
+                <select className="select" value={regAdapter} onChange={(e) => setRegAdapter(e.target.value as typeof regAdapter)}>
+                  <option value="fiskaly_cloud_v2">Fiskaly Cloud TSE v2</option>
+                  <option value="swissbit_usb_local">Swissbit USB Local TSE</option>
+                  <option value="dev_sandbox">Dev Sandbox TSE</option>
+                </select>
+                <input className="input mono" value={regEndpoint} onChange={(e) => setRegEndpoint(e.target.value)} placeholder="https://kassensichv-middleware.fiskaly.com" />
+                <input className="input mono" value={regTssId} onChange={(e) => setRegTssId(e.target.value)} placeholder="TSS ID / Serial" />
+                <input className="input mono" value={regApiKey} onChange={(e) => setRegApiKey(e.target.value)} placeholder="Fiskaly API Key (blank preserves existing)" />
+                <input className="input mono" type="password" value={regApiSecret} onChange={(e) => setRegApiSecret(e.target.value)} placeholder="Fiskaly API Secret (blank preserves)" />
+                <button type="submit" className="btn btn-sm btn-primary" style={{ gridColumn: '1 / -1' }}>Save BSI TSE Register</button>
+              </form>
+            )}
+          </div>
         </div>
 
         {/* All POS Sessions + Print Z-Report */}

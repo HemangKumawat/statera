@@ -6,7 +6,7 @@ import {
   type Layout,
   type ResponsiveLayouts,
 } from 'react-grid-layout';
-import { GripVertical, Lock, Monitor, RotateCcw, Unlock, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Lock, Monitor, RotateCcw, Unlock, Users } from 'lucide-react';
 import {
   ADAPTIVE_BREAKPOINTS,
   ADAPTIVE_COLS,
@@ -50,6 +50,7 @@ interface Props {
   defaultLayouts: ResponsiveLayouts<ViewportTier>;
   syncTick: number;
   syncLocked?: boolean;
+  reorganiseMode?: boolean;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
@@ -118,17 +119,33 @@ export function AdaptiveBentoGrid({
   defaultLayouts,
   syncTick,
   syncLocked = false,
+  reorganiseMode = false,
   onNotify,
 }: Props) {
-  const { width, containerRef, mounted } = useContainerWidth({ initialWidth: 1280 });
+  const { width, containerRef, mounted } = useContainerWidth({ measureBeforeMount: true });
+  const safeWidth = Math.max(280, Math.min(width || viewport.width, viewport.width));
   const [layouts, setLayouts] = useState<ResponsiveLayouts<ViewportTier>>(defaultLayouts);
   const [generatedBlocks, setGeneratedBlocks] = useState<AdaptiveSurfaceBlock[]>([]);
   const [locked, setLocked] = useState(false);
-  const effectiveLocked = locked || syncLocked;
+  const effectiveLocked = (locked && !reorganiseMode) || syncLocked;
   const [scope, setScope] = useState<'user' | 'company'>('user');
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default'>('default');
   const saveTimerRef = useRef<number | null>(null);
   const hydratingRef = useRef(true);
+
+  useEffect(() => {
+    if (reorganiseMode) setLocked(false);
+  }, [reorganiseMode]);
+
+  const activeTier: ViewportTier = useMemo(() => {
+    if (safeWidth >= ADAPTIVE_BREAKPOINTS.superwide) return 'superwide';
+    if (safeWidth >= ADAPTIVE_BREAKPOINTS.ultrawide) return 'ultrawide';
+    if (safeWidth >= ADAPTIVE_BREAKPOINTS.wide) return 'wide';
+    if (safeWidth >= ADAPTIVE_BREAKPOINTS.lg) return 'lg';
+    if (safeWidth >= ADAPTIVE_BREAKPOINTS.md) return 'md';
+    return 'sm';
+  }, [safeWidth]);
+  const activeCols = ADAPTIVE_COLS[activeTier];
 
   const localKey = `statera_bento_v1:${companyId}:${userEmail}:${scope}:${route}`;
 
@@ -153,6 +170,13 @@ export function AdaptiveBentoGrid({
           }, 120);
           return;
         }
+        // Server explicitly confirmed no saved surface (e.g. another computer ran Reset): clear stale local cache
+        try { localStorage.removeItem(localKey); } catch { /* ignore */ }
+        setLayouts(defaultLayouts);
+        setGeneratedBlocks([]);
+        setSyncState('default');
+        window.setTimeout(() => { hydratingRef.current = false; }, 120);
+        return;
       }
     } catch {
       // Fall back to local cache / built-in adaptive default
@@ -292,16 +316,36 @@ export function AdaptiveBentoGrid({
     return out;
   }, [allTiles, defaultLayouts, layouts]);
 
+  const nudgeTile = (tileId: string, delta: -1 | 1) => {
+    if (effectiveLocked) return;
+    const cur = [...(mergedLayouts[activeTier] ?? [])].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+    const idx = cur.findIndex((it) => it.i === tileId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= cur.length) return;
+    const a = cur[idx];
+    const b = cur[target];
+    const nextTier = cur.map((it) => {
+      if (it.i === a.i) return { ...it, x: b.x, y: b.y };
+      if (it.i === b.i) return { ...it, x: a.x, y: a.y };
+      return it;
+    });
+    const nextAll: ResponsiveLayouts<ViewportTier> = { ...mergedLayouts, [activeTier]: nextTier };
+    setLayouts(nextAll);
+    persistLayouts(nextAll);
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="bento-toolbar" data-testid="adaptive-bento-toolbar">
         <div className="bento-toolbar-group">
           <span className="badge badge-info" title="Live screen geometry & auto-snap column count">
             <Monitor size={12} />
-            {viewport.width}×{viewport.height} · {viewport.aspectLabel} · {viewport.cols} cols
+            {viewport.width}×{viewport.height} · {viewport.aspectLabel} · {activeCols} cols
           </span>
           <span style={{ color: 'var(--ink-muted)' }}>
-            Drag any header grip to snap modules around each other · resize bottom-right corner
+            {reorganiseMode
+              ? 'Rearrange Mode ON — drag any card handle or tap arrows to snap-reorder & sync'
+              : 'Drag any header grip to snap modules around each other · resize bottom-right corner'}
           </span>
         </div>
         <div className="bento-toolbar-group">
@@ -347,7 +391,7 @@ export function AdaptiveBentoGrid({
       <div ref={containerRef} className="bento-grid-wrap">
         {mounted && (
           <ResponsiveGridLayout
-            width={width}
+            width={safeWidth}
             breakpoints={ADAPTIVE_BREAKPOINTS}
             cols={ADAPTIVE_COLS}
             layouts={mergedLayouts}
@@ -368,7 +412,7 @@ export function AdaptiveBentoGrid({
             onLayoutChange={handleLayoutChange}
           >
             {allTiles.map((tile) => (
-              <div key={tile.id} className={`bento-tile ${effectiveLocked ? '' : 'editable'}`} data-bento-tile={tile.id}>
+              <div key={tile.id} className={`bento-tile ${effectiveLocked ? '' : 'editable'} ${reorganiseMode ? 'reorganising' : ''}`} data-bento-tile={tile.id}>
                 <div className="bento-tile-bar">
                   <div className="bento-drag-handle" title="Drag to rearrange and auto-snap">
                     {!effectiveLocked && <GripVertical size={13} />}
@@ -376,7 +420,15 @@ export function AdaptiveBentoGrid({
                       {tile.title}
                     </span>
                   </div>
-                  {tile.badge && <span className="badge">{tile.badge}</span>}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {reorganiseMode && !effectiveLocked && (
+                      <>
+                        <button type="button" className="btn btn-sm btn-icon" onClick={() => nudgeTile(tile.id, -1)} aria-label={`Move ${tile.title} up`}><ArrowUp size={11} /></button>
+                        <button type="button" className="btn btn-sm btn-icon" onClick={() => nudgeTile(tile.id, 1)} aria-label={`Move ${tile.title} down`}><ArrowDown size={11} /></button>
+                      </>
+                    )}
+                    {tile.badge && <span className="badge">{tile.badge}</span>}
+                  </div>
                 </div>
                 <div className="bento-tile-body">{tile.render()}</div>
               </div>

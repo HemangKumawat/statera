@@ -156,7 +156,7 @@ pub async fn api_v3_export_gobd_z3_zip(
 pub struct ElsterUstvaQuery {
     #[serde(default)] pub period: Option<u64>,
     #[serde(default)] pub organschaft: bool,
-    #[serde(default)] pub test: bool,
+    #[serde(default)] pub test: Option<bool>,
     #[serde(default)] pub steuernummer: Option<String>,
 }
 
@@ -168,6 +168,17 @@ pub async fn api_v3_export_elster_ustva(
     if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
+    let is_sandbox = st.fiscal_mode != statera_store::slice9::FiscalMode::DeProd;
+    let is_test = match q.test {
+        Some(false) if is_sandbox => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "ELSTER UStVA live submission XML requires de_prod fiscal mode (dev_sandbox emits test-flagged XML only)",
+            );
+        }
+        Some(v) => v,
+        None => is_sandbox,
+    };
     let cid = session.active_company_id;
     let period = q.period.unwrap_or_else(current_period_id);
     if !(200_001..=210_012).contains(&period) || !(1..=12).contains(&(period % 100)) {
@@ -188,7 +199,7 @@ pub async fn api_v3_export_elster_ustva(
             let Some(stnr) = q.steuernummer.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                 return json_err(StatusCode::BAD_REQUEST, "steuernummer query parameter required for ELSTER UStVA XML");
             };
-            let xml = render_elster_ustva_xml(stnr, &comp.name, &ustva, q.test);
+            let xml = render_elster_ustva_xml(stnr, &comp.name, &ustva, is_test);
             crate::v3_api::tax_audit_api::signed_export_response(
                 &st,
                 "application/xml; charset=utf-8",

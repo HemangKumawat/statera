@@ -45,6 +45,7 @@ const ROLE_OPTIONS = [
   { value: 'host_desk', label: 'Host Desk (Zenchef Reservations)', desc: 'Reservations, waitlist auto-fill, floor check-in & guestbook only.' },
   { value: 'manager', label: 'Venue Manager', desc: 'Operations, CRM, Zenchef shifts, POS, break-glass diagnostics & floor/facility invites.' },
   { value: 'tax_advisor', label: 'Steuerberater (Read-Only GoBD)', desc: 'Read-only ledger, trial balance & DATEV exports.' },
+  { value: 'betriebspruefer', label: 'Betriebsprüfer (GoBD Z1 Tax Auditor)', desc: 'Isolated German Finanzamt GoBD Z1 read-only fiscal export scope (zero CRM/HR/PII).' },
   { value: 'owner', label: 'Owner (Full Access)', desc: 'Full executive control, legal entities, passkey policy & SEPA.' },
 ];
 
@@ -143,9 +144,29 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
             </div>
           </div>
         </div>
-        <span className="badge badge-ok">
-          <ShieldCheck size={12} /> {passkeyOnly ? 'Passkey-Only Enforced' : 'Passkeys Enabled'}
-        </span>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="badge badge-ok">
+            <ShieldCheck size={12} /> {passkeyOnly ? 'Passkey-Only Enforced' : 'Open-Kitchen / Passkeys'}
+          </span>
+          {isOwner && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                try {
+                  const next = !passkeyOnly;
+                  await postJson('/api/v3/auth/policy', { passkey_only: next });
+                  setPasskeyOnly(next);
+                  onNotify(next ? 'Auth policy sealed to Passkey-Only' : 'Switched to Passkeys + Open-Kitchen');
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : String(err), true);
+                }
+              }}
+            >
+              {passkeyOnly ? 'Policy: Passkey-Only' : 'Enforce Passkey-Only'}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

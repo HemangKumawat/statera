@@ -230,18 +230,42 @@ async fn run_cli_subscription(svc: &ServiceConnectorStatusRow, prompt: &str) -> 
     Ok(text)
 }
 
+fn is_safe_model_name(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= 80
+        && !m.contains("..")
+        && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn parse_target_override(svc: &ServiceConnectorStatusRow) -> (Option<String>, Option<String>) {
+    let raw = serde_json::from_str::<Value>(&svc.config_public_json)
+        .ok()
+        .and_then(|v| v.get("target").and_then(Value::as_str).map(str::trim).map(ToOwned::to_owned))
+        .filter(|s| !s.is_empty());
+    match raw {
+        Some(t) if t.starts_with("http://") || t.starts_with("https://") => (Some(t), None),
+        Some(t) if is_safe_model_name(&t) => (None, Some(t)),
+        _ => (None, None),
+    }
+}
+
 async fn run_local_ollama(svc: &ServiceConnectorStatusRow, prompt: &str) -> Result<String, String> {
-    let url = if svc.manifest.endpoint_url.is_empty() {
-        "http://127.0.0.1:11434/api/generate"
+    let (url_ov, model_ov) = parse_target_override(svc);
+    let url = if let Some(u) = url_ov {
+        if u.contains("/api/") { u } else { format!("{}/api/generate", u.trim_end_matches('/')) }
+    } else if svc.manifest.endpoint_url.is_empty() {
+        "http://127.0.0.1:11434/api/generate".to_owned()
     } else {
-        svc.manifest.endpoint_url.as_str()
+        svc.manifest.endpoint_url.clone()
     };
-    let model = if svc.manifest.default_model.is_empty() {
-        "qwen2.5:7b"
-    } else {
-        svc.manifest.default_model.as_str()
-    };
-    let (client, parsed) = pqc_client_for_url(url, EgressPolicy::ConnectorOrLocal, INTERACTIVE_AI_TIMEOUT).await?;
+    let model = model_ov.unwrap_or_else(|| {
+        if svc.manifest.default_model.is_empty() {
+            "qwen2.5:7b".to_owned()
+        } else {
+            svc.manifest.default_model.clone()
+        }
+    });
+    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::ConnectorOrLocal, INTERACTIVE_AI_TIMEOUT).await?;
     let resp = client
         .post(parsed)
         .json(&json!({ "model": model, "prompt": prompt, "stream": false }))
@@ -268,14 +292,22 @@ async fn run_byo_api(
 ) -> Result<String, String> {
     let secret = read_connector_secret_0600(vault_dir, company_id, &svc.manifest.slug)
         .ok_or_else(|| format!("No API key saved in PQ vault for '{}'", svc.manifest.slug))?;
-    let target_url = if svc.manifest.slug == "ai-gemini-api" {
+    // Cloud BYO API keys must NEVER be redirected to arbitrary URLs via config_public_json["target"];
+    // only validated model-name overrides are permitted here (manifest.endpoint_url remains canonical).
+    let (_ignored_url_ov, model_ov) = parse_target_override(svc);
+    let model = model_ov.unwrap_or_else(|| svc.manifest.default_model.clone());
+    if !is_safe_model_name(&model) {
+        return Err(format!("invalid AI model identifier for '{}'", svc.manifest.slug));
+    }
+    let base_endpoint = svc.manifest.endpoint_url.clone();
+    let target_url = if svc.manifest.slug == "ai-gemini-api" && !base_endpoint.contains(":generateContent") {
         format!(
             "{}/models/{}:generateContent",
-            svc.manifest.endpoint_url.trim_end_matches('/'),
-            svc.manifest.default_model
+            base_endpoint.trim_end_matches('/'),
+            model
         )
     } else {
-        svc.manifest.endpoint_url.clone()
+        base_endpoint
     };
     let (client, parsed) =
         pqc_client_for_url(&target_url, EgressPolicy::PublicHttps, INTERACTIVE_AI_TIMEOUT).await?;
@@ -287,7 +319,7 @@ async fn run_byo_api(
                 .header("x-api-key", &secret)
                 .header("anthropic-version", "2023-06-01")
                 .json(&json!({
-                    "model": svc.manifest.default_model,
+                    "model": model,
                     "max_tokens": 400,
                     "system": system_prompt,
                     "messages": [{ "role": "user", "content": user_block }],
@@ -331,7 +363,7 @@ async fn run_byo_api(
                 .post(parsed)
                 .bearer_auth(&secret)
                 .json(&json!({
-                    "model": svc.manifest.default_model,
+                    "model": model,
                     "messages": [
                         { "role": "system", "content": system_prompt },
                         { "role": "user", "content": user_block }

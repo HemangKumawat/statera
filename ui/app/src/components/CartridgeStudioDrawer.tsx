@@ -37,7 +37,18 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const SUITE_PILLS = ['All', 'Odoo Enterprise', 'StarLight', 'GoHighLevel', 'Zenchef & Delivery', 'Statera Vertical'] as const;
+const SUITE_PILLS = [
+  'All',
+  'Odoo Enterprise',
+  'StarLight',
+  'GoHighLevel',
+  'Zenchef & Delivery',
+  'Statera Vertical',
+  'SevaHub / Art of Living',
+  'Krishi Deck / Agency Ops',
+  'Statera Science OS',
+  'Statera Edge Ops',
+] as const;
 
 export function CartridgeStudioDrawer({
   installedSlugs,
@@ -352,7 +363,7 @@ export function CartridgeStudioDrawer({
                   <a className="btn btn-sm" href={`/api/v3/modules/cartridges/${encodeURIComponent(r.slug)}/manifest.toml`} title="Download portable .toml module">
                     <Download size={11} /> .toml
                   </a>
-                  {r.source_suite === 'Statera Vertical' && r.profile && (
+                  {r.profile && (
                     <button type="button" className="btn btn-sm" disabled={busyId !== null} onClick={() => void onActivateProfile(r.profile, r.name)}>
                       Activate
                     </button>

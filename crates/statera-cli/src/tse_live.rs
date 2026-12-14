@@ -66,7 +66,7 @@ async fn sign_fiskaly_v2(
     let base = if reg.endpoint.trim().is_empty() {
         "https://kassensichv-middleware.fiskaly.com"
     } else {
-        reg.endpoint.trim().trim_end_matches('/')
+        reg.endpoint.trim().trim_end_matches('/').trim_end_matches("/api/v2").trim_end_matches('/')
     };
     let (client, _) = crate::egress::pqc_client_for_url(
         base,

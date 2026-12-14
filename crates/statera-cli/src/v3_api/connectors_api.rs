@@ -190,9 +190,18 @@ pub async fn api_v3_install_service(
     let secret_opt = b.secret_value.as_ref().filter(|s| !s.is_empty());
     match st.pool.write(|db| {
         let prev = db.list_service_connectors_status(cid)?.into_iter().find(|s| s.installed && s.manifest.slug == manifest.slug);
+        let extract_dests = |raw: &str| -> Vec<String> {
+            let v = serde_json::from_str::<serde_json::Value>(raw).ok();
+            ["target", "endpoint_url", "smtp_host", "imap_host", "base_url", "url", "host"]
+                .iter()
+                .map(|k| v.as_ref().and_then(|o| o.get(*k)).and_then(serde_json::Value::as_str).map_or_else(String::new, |s| s.trim().to_owned()))
+                .collect()
+        };
+        let new_dests = extract_dests(&b.config_public_json);
         let endpoint_or_cat_changed = prev.as_ref().is_some_and(|p| {
             p.manifest.endpoint_url.trim() != manifest.endpoint_url.trim()
                 || p.manifest.category != manifest.category
+                || extract_dests(&p.config_public_json) != new_dests
         });
         let (has_secret, wipe_prev_secret) = if let Some(sec) = secret_opt {
             save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec.expose())?;
@@ -459,4 +468,15 @@ pub async fn api_v3_quarantine_learned_rule(State(st): State<AppState>, AuthCtx(
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "quarantined_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
+}
+
+pub async fn api_v3_list_mini_notes(AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager | statera_core::banking::Role::Technician | statera_core::banking::Role::LabTechnician) {
+        return json_err(StatusCode::FORBIDDEN, "Engineering mini-notes require Owner, Manager, or Technician role");
+    }
+    let notes: Vec<serde_json::Value> = statera_core::agent_manifest::EMBEDDED_MINI_NOTES
+        .iter()
+        .map(|(file, title, markdown)| json!({ "file": file, "title": title, "markdown": markdown }))
+        .collect();
+    (StatusCode::OK, Json(json!({ "ok": true, "notes": notes }))).into_response()
 }

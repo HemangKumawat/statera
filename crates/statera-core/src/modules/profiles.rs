@@ -36,7 +36,12 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
             "reputation-reach", "postiz-social-autopilot", "venue-edge-ops",
             "banquet-events", "inventory-mrp", "projects-field", "team-hr-de", "compliance-estate",
         ],
-        recommended_cartridges: &["haccp-temp-log"],
+        recommended_cartridges: &[
+            "haccp-temp-log",
+            "krishi-whatsapp-campaigns",
+            "krishi-seo-aeo-ads-ops",
+            "krishi-city-event-press-portal",
+        ],
     },
     VerticalProfileSpec {
         slug: "ghost-kitchen-de",

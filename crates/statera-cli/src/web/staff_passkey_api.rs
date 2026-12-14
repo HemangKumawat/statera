@@ -12,7 +12,7 @@ use statera_core::banking::{Role, render_qr_svg};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, json_err, store_err_response};
 
-fn build_base_url(headers: &HeaderMap, tls_enabled: bool) -> String {
+pub(crate) fn build_base_url(headers: &HeaderMap, tls_enabled: bool) -> String {
     if let Some(orig) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         return orig.trim_end_matches('/').to_owned();
     }

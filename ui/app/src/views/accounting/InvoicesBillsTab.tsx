@@ -107,6 +107,9 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                         <a className="btn btn-sm" href={`/api/v2/orders/${ord.id}/invoice.pdf`} target="_blank" rel="noreferrer">
                           <FileDown size={13} /> PDF
                         </a>
+                        <a className="btn btn-sm" href={`/api/v3/orders/${ord.id}/zugferd.pdf`} target="_blank" rel="noreferrer" title="Hybrid EN 16931 ZUGFeRD 2.3 PDF/A-3">
+                          <FileDown size={13} /> ZUGFeRD
+                        </a>
                         <a className="btn btn-sm" href={`/api/v2/orders/${ord.id}/xrechnung.xml`}>
                           <FileCode2 size={13} /> XML
                         </a>

@@ -254,9 +254,15 @@ async fn api_sci_upsert_experiment(
     Json(mut inp): Json<UpsertExperimentInput>,
 ) -> impl IntoResponse {
     let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
+    if inp.eln_code.trim().is_empty() {
+        inp.eln_code = format!("ELN-{}", chrono::Utc::now().timestamp_millis());
+    }
     inp.author_email = session.user_email;
     match st.pool.write(|db| db.upsert_sci_experiment(cid, &inp)) {
-        Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "experiment_id": id }))).into_response(),
+        Ok(id) => {
+            st.emit_for(cid, "science_lab", &format!("Saved ELN experiment {}", inp.eln_code));
+            (StatusCode::OK, Json(json!({ "ok": true, "experiment_id": id }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -278,11 +284,23 @@ async fn api_sci_sign_experiment(
 async fn api_sci_book_instrument(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
-    Json(inp): Json<CreateSciBookingInput>,
+    Json(mut inp): Json<CreateSciBookingInput>,
 ) -> impl IntoResponse {
     let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
+    if inp.user_email.trim().is_empty() {
+        inp.user_email = session.user_email;
+    }
+    if inp.slot_start_utc.trim().is_empty() || inp.slot_end_utc.trim().is_empty() {
+        let now = chrono::Utc::now();
+        let mins = inp.billable_minutes.clamp(15, 24 * 60);
+        inp.slot_start_utc = now.to_rfc3339();
+        inp.slot_end_utc = (now + chrono::Duration::minutes(mins)).to_rfc3339();
+    }
     match st.pool.write(|db| db.book_sci_instrument(cid, &inp)) {
-        Ok((id, cents)) => (StatusCode::CREATED, Json(json!({ "ok": true, "booking_id": id, "total_cents": cents }))).into_response(),
+        Ok((id, cents)) => {
+            st.emit_for(cid, "science_lab", &format!("Booked instrument {}", inp.instrument_ref));
+            (StatusCode::CREATED, Json(json!({ "ok": true, "booking_id": id, "total_cents": cents }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }

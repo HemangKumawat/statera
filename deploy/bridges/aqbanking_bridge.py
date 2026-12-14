@@ -55,10 +55,11 @@ def run_aqbanking_fetch(req: dict) -> dict:
                 amt = (row.get("value_value") or row.get("amount") or "0").replace(",", ".")
                 dt = (row.get("date") or row.get("valutadate") or "").replace("/", "-")
                 remit = " ".join(filter(None, [row.get("remoteName"), row.get("purpose"), row.get("purpose1")])).strip()
+                ccy = (row.get("value_currency") or row.get("currency") or "EUR").strip().upper() or "EUR"
                 booked.append({
                     "transactionId": row.get("transactionId") or f"aqb-{iban[-6:]}-{idx}",
                     "bookingDate": dt,
-                    "transactionAmount": {"amount": amt, "currency": "EUR"},
+                    "transactionAmount": {"amount": amt, "currency": ccy},
                     "remittanceInformationUnstructured": remit,
                 })
         return {"ok": True, "bridge": "aqbanking-cli", "transactions": {"booked": booked}}

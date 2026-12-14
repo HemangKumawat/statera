@@ -256,6 +256,13 @@ impl StateraDb {
         let now = Utc::now().to_rfc3339();
         let vs = venue_slug.trim().to_ascii_lowercase();
         let ss = screen_slug.trim().to_ascii_lowercase();
+        if let Some(existing) = self.get_public_signage_screen(&vs, &ss)?
+            && existing.company_id != company_id
+        {
+            return Err(StoreError::Conflict(format!(
+                "Signage screen '{vs}/{ss}' is already owned by another entity"
+            )));
+        }
         self.conn_ref().execute(
             "INSERT INTO signage_screens (company_id, venue_slug, screen_slug, title, items_json, allergen_legend, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

@@ -28,7 +28,10 @@ pub async fn api_v3_edge_pos_sync(
     AuthCtx(session): AuthCtx,
     Json(b): Json<EdgePosSyncBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "company-wide Edge POS sync") {
         return resp;
     }
     match st.pool.write(|db| {

@@ -19,17 +19,20 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
   const [subPlan, setSubPlan] = useState('');
   const [subPrice, setSubPrice] = useState('950.00');
 
+  const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42'].includes(
+    (data.company?.preset ?? '').toLowerCase()
+  );
   const totalRevenue = data.trial_balance
-    .filter((a) => a.code >= 8000 && a.code < 9000)
+    .filter((a) => (isSkr04Like ? a.code >= 4000 && a.code < 5000 : a.code >= 8000 && a.code < 9000))
     .reduce((s, a) => s + Math.max(0, a.credit_minor - a.debit_minor), 0);
   const totalVatOut = data.trial_balance
-    .filter((a) => a.code === 1776 || a.code === 1771)
+    .filter((a) => (isSkr04Like ? a.code === 3806 || a.code === 3801 : a.code === 1776 || a.code === 1771))
     .reduce((s, a) => s + Math.max(0, a.credit_minor - a.debit_minor), 0);
   const totalBankCash = data.trial_balance
-    .filter((a) => a.code === 1000 || a.code === 1200)
+    .filter((a) => (isSkr04Like ? a.code === 1600 || a.code === 1800 : a.code === 1000 || a.code === 1200))
     .reduce((s, a) => s + Math.max(0, a.debit_minor - a.credit_minor), 0);
   const totalAr = data.trial_balance
-    .filter((a) => a.code === 1400)
+    .filter((a) => (isSkr04Like ? a.code === 1200 : a.code === 1400))
     .reduce((s, a) => s + Math.max(0, a.debit_minor - a.credit_minor), 0);
 
   if (mode === 'assets') {
@@ -117,7 +120,12 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                       className="btn btn-sm btn-ok"
                       onClick={async () => {
                         try {
-                          const nextPeriod = s.billed_periods.includes(202612) ? 202701 : 202612;
+                          const nowD = new Date();
+                          const curYm = nowD.getFullYear() * 100 + (nowD.getMonth() + 1);
+                          const maxBilled = s.billed_periods.length > 0 ? Math.max(...s.billed_periods) : 0;
+                          const nextPeriod = maxBilled > 0
+                            ? (maxBilled % 100 === 12 ? (Math.floor(maxBilled / 100) + 1) * 100 + 1 : maxBilled + 1)
+                            : curYm;
                           await postJson(`/api/v2/subscriptions/${s.id}/bill`, { period_id: nextPeriod });
                           onNotify(`Billed ${s.plan_name} for ${nextPeriod}`);
                           await onRefresh();

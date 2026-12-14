@@ -420,10 +420,10 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         .await;
         assert_eq!(parse_j(&r)["result"]["isError"], Value::Bool(true), "MCP {tool}.{action} must be blocked");
     }
-    // 9b. Live agent manifest emits mcp_tools array with 38 tools; diag_blackbox_logs probe runs cleanly
+    // 9b. Live agent manifest emits mcp_tools array with 39 tools (incl. statera_ngo); diag_blackbox_logs probe runs cleanly
     let (st_man, man_raw, _) = send_req(&app, Method::GET, "/api/v1/agent/manifest.json", &owner_h, None).await;
     assert_eq!(st_man, StatusCode::OK);
-    assert_eq!(parse_j(&man_raw)["mcp_tools"].as_array().map_or(0, Vec::len), 38);
+    assert_eq!(parse_j(&man_raw)["mcp_tools"].as_array().map_or(0, Vec::len), 39);
     let (_, bb_probe, _) = send_req(
         &app,
         Method::POST,

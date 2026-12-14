@@ -7,6 +7,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   min-height: 34px;
   padding: 4px 14px;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
@@ -25,7 +28,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 
@@ -222,6 +225,11 @@
   color: var(--brand);
   opacity: 1;
   cursor: grab;
+}
+
+.bento-tile.reorganising {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 22%, transparent);
 }
 
 @media (max-width: 960px) {
