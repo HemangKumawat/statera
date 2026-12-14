@@ -19,6 +19,38 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
   const [sepaIban, setSepaIban] = useState('DE44500105175407324931');
   const [sepaEur, setSepaEur] = useState('1420.50');
   const [sepaStepupToken, setSepaStepupToken] = useState('');
+  const [sepaBoundMsgId, setSepaBoundMsgId] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [cosignBusy, setCosignBusy] = useState(false);
+
+  const mintTotpStepup = async () => {
+    if (!totpCode.trim()) {
+      onNotify('Enter your 6-digit TOTP authenticator code to mint a SEPA co-sign token', true);
+      return;
+    }
+    const amt = parseEurToMinor(sepaEur);
+    const mid = `PAIN-${Date.now().toString().slice(-6)}`;
+    setCosignBusy(true);
+    try {
+      const res = await postJson<{ stepup_token?: string; msg_id?: string }>('/api/v3/auth/totp/stepup', {
+        code: totpCode.trim(),
+        action: 'approve_sepa',
+        sepa_msg_id: mid,
+        sepa_iban: sepaIban.trim(),
+        sepa_amount_minor: amt,
+      });
+      if (res.stepup_token) {
+        setSepaStepupToken(res.stepup_token);
+        setSepaBoundMsgId(res.msg_id ?? mid);
+        setTotpCode('');
+        onNotify(`Co-signed SEPA token bound to ${res.msg_id ?? mid} & ${fmtEur(amt)} (180s TTL)`);
+      }
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setCosignBusy(false);
+    }
+  };
 
   const activeTx: BankTransaction | undefined =
     data.bank_transactions.find((t) => t.id === selectedTxId) ?? data.bank_transactions[0];
@@ -39,7 +71,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
     e.preventDefault();
     try {
       const res = await postJson<{ batch?: { outcome: string; msg_id: string } }>('/api/v2/bank/sepa-batch', {
-        msg_id: `PAIN-${Date.now().toString().slice(-6)}`,
+        msg_id: sepaBoundMsgId || `PAIN-${Date.now().toString().slice(-6)}`,
         creditor_name: sepaCreditor.trim(),
         creditor_iban: sepaIban.trim(),
         amount_minor: parseEurToMinor(sepaEur),
@@ -48,6 +80,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
       });
       setSepaCreditor('');
       setSepaStepupToken('');
+      setSepaBoundMsgId('');
       onNotify(`SEPA pain.001 ${res.batch?.msg_id ?? ''}: ${res.batch?.outcome ?? 'ok'}`);
       await onRefresh();
     } catch (err) {
@@ -199,9 +232,15 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 <input className="input mono" required value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
                 <input className="input num" required value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
               </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input className="input mono" style={{ width: 120 }} placeholder="6-digit TOTP" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} />
+                <button type="button" className="btn btn-sm" disabled={cosignBusy} onClick={() => void mintTotpStepup()}>
+                  {cosignBusy ? 'Verifying…' : 'Co-Sign Step-Up'}
+                </button>
+              </div>
               <input
                 className="input mono"
-                placeholder="Server-minted WebAuthn / TOTP stepup_token (required by Lean 4 theorem)"
+                placeholder="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)"
                 value={sepaStepupToken}
                 onChange={(e) => setSepaStepupToken(e.target.value)}
               />

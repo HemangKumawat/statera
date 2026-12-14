@@ -116,7 +116,7 @@ async fn fetch_entries_from_rail(
         BankRailKind::Ebics3 => {
             if rail.endpoint.trim().is_empty() { return Err("EBICS 3.0 endpoint URL required".to_owned()); }
             let (client, _) = pqc_client_for_url(rail.endpoint.trim(), bank_egress, timeout).await?;
-            let host_id = cfg.get("host_id").and_then(Value::as_str).unwrap_or(&rail.bank_code);
+            let host_id = cfg.get("ebics_host_id").or_else(|| cfg.get("host_id")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(&rail.bank_code);
             let xml_req = build_ebics_btd_request(host_id, &rail.customer_id, &rail.user_id, "C53", from_date, to_date);
             let resp = client.post(rail.endpoint.trim()).header("Content-Type", "text/xml; charset=UTF-8").body(xml_req).send().await
                 .map_err(|e| format!("EBICS HTTP failed: {e}"))?;
@@ -481,6 +481,7 @@ pub async fn api_v3_dispatch_sepa_via_bridge(
             Ok(parsed) => (StatusCode::OK, Json(json!({ "ok": true, "batch_id": batch_id, "bridge": parsed }))).into_response(),
             Err(_) => json_err(StatusCode::BAD_GATEWAY, "SEPA bridge returned invalid non-JSON response"),
         },
+        Ok(resp) if resp.status() == StatusCode::NOT_IMPLEMENTED => (StatusCode::NOT_IMPLEMENTED, Json(json!({ "ok": false, "batch_id": batch_id, "error": "AqBanking bridge does not automate live pain.001 transmission; batch was admitted & sealed — export pain.001 XML for manual bank/Hibiscus upload." }))).into_response(),
         Ok(resp) => json_err(StatusCode::BAD_GATEWAY, format!("SEPA bridge HTTP {}", resp.status().as_u16())),
         Err(e) => json_err(StatusCode::BAD_GATEWAY, format!("SEPA bridge unreachable: {e}")),
     }

@@ -174,7 +174,7 @@ pub async fn api_v2_bootstrap(
 
         let unmatched_bank_count = bank_transactions.iter().filter(|t| t.matched_ref.trim().is_empty()).count();
         let active_bookings_count = banquet_bookings.iter().filter(|b| b.state == "option" || b.state == "bestaetigt").count();
-        let open_kds_count = kitchen_tickets.iter().filter(|k| k.status != "served").count();
+        let open_kds_count = kitchen_tickets.iter().filter(|k| !matches!(k.status.as_str(), "served" | "closed")).count();
         let open_tasks_count = project_tasks.iter().filter(|t| t.stage != "done").count();
 
         let mut body = serde_json::Map::new();
@@ -279,7 +279,7 @@ pub async fn api_v2_bootstrap(
                 "pos_tables", "workflow_rules", "trigger_links", "capi_outbox", "employees",
                 "shifts", "approvals", "project_tasks", "campaigns", "custom_forms", "gift_vouchers",
                 "loyalty_accounts", "users", "transport_outbox", "agent_notes", "sign_templates", "sign_requests",
-                "kitchen_tickets", "learned_rules", "bank_rails", "service_connectors", "sepa_batches",
+                "kitchen_tickets", "learned_rules", "bank_rails", "bank_drivers", "service_connectors", "sepa_batches",
                 "menu_items", "venues",
             ] {
                 body.insert(k.to_owned(), json!([]));
@@ -399,7 +399,7 @@ fn floor_staff_bootstrap(
             .iter()
             .filter(|b| b.state == "option" || b.state == "bestaetigt")
             .count();
-        let open_kds_count = kitchen_tickets.iter().filter(|k| k.status != "served").count();
+        let open_kds_count = kitchen_tickets.iter().filter(|k| !matches!(k.status.as_str(), "served" | "closed")).count();
         let auth_policy = db.get_auth_policy(cid)?;
 
         let mut body = serde_json::Map::new();

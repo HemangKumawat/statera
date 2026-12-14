@@ -91,7 +91,10 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const PLATFORMS = ['ALL', 'google_maps', 'tripadvisor', 'zenchef', 'lieferando', 'wolt', 'uber_eats', 'eventinc', 'trustpilot'];
+const PLATFORMS = [
+  'ALL', 'google_maps', 'tripadvisor', 'zenchef', 'lieferando', 'wolt', 'uber_eats', 'eventinc', 'trustpilot',
+  'social_instagram', 'social_facebook', 'social_x', 'social_tiktok', 'social_gbp',
+];
 
 export function SentimentRadarPanel({ venues, onNotify }: Props) {
   const [venue, setVenue] = useState('ALL');
@@ -121,6 +124,15 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'marketing' || t === 'social_autopilot' || t === 'reconnect') void load();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [load]);
 
   const ingestOne = async () => {
@@ -168,6 +180,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
     }
   };
 
+  const dynamicPlatforms = Array.from(new Set([...PLATFORMS, ...(overview?.reviews ?? []).map((r) => r.platform)]));
   const filteredReviews = (overview?.reviews ?? []).filter(
     (r) => platformFilter === 'ALL' || r.platform === platformFilter
   );
@@ -298,9 +311,9 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ fontSize: 14 }}>Multi-Platform Reviews ({filteredReviews.length})</strong>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {PLATFORMS.map((p) => (
+            {dynamicPlatforms.map((p) => (
               <button key={p} type="button" className={`btn btn-sm ${platformFilter === p ? 'btn-primary' : ''}`} onClick={() => setPlatformFilter(p)}>
-                {p === 'ALL' ? 'All Platforms' : p.replace('_', ' ')}
+                {p === 'ALL' ? 'All Platforms' : p.replace(/_/g, ' ')}
               </button>
             ))}
           </div>
@@ -350,6 +363,11 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
                 <button type="button" className="btn btn-sm" onClick={() => void saveDraft(r.id, 'approved', r.reply_draft)}>
                   <Check size={12} /> Approve Draft
                 </button>
+                {r.reply_status !== 'posted' && (
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => void saveDraft(r.id, 'posted', r.reply_draft)}>
+                    Mark Posted
+                  </button>
+                )}
                 <span className="badge">{r.reply_status}</span>
               </div>
             </div>

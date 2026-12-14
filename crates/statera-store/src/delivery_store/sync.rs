@@ -99,7 +99,7 @@ impl StateraDb {
         let menu = self.list_menu_items(company_id)?;
         let items: Vec<MenuSyncItemInput> = menu
             .into_iter()
-            .filter(|m| m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case(&ch.venue_name))
+            .filter(|m| m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case("ALL") || m.venue_name.eq_ignore_ascii_case(&ch.venue_name))
             .map(|m| MenuSyncItemInput {
                 id: m.id,
                 sku: format!("MENU-{}", m.id),
@@ -156,7 +156,7 @@ impl StateraDb {
             if !ch.enabled {
                 continue;
             }
-            if !venue_name.is_empty() && !ch.venue_name.eq_ignore_ascii_case(&venue_name) {
+            if !venue_name.is_empty() && !venue_name.eq_ignore_ascii_case("ALL") && !ch.venue_name.eq_ignore_ascii_case(&venue_name) {
                 continue;
             }
             let Some(plat) = DeliveryPlatform::parse_slug(&ch.platform) else {

@@ -70,6 +70,17 @@ export function useEdgeTuningBoxes(
   const [exportSnippet, setExportSnippet] = useState('');
   const [holdCamId, setHoldCamId] = useState(cameras[0]?.id ?? 0);
   const [holdIncident, setHoldIncident] = useState('');
+  const [newRuleZone, setNewRuleZone] = useState('entry_perimeter');
+  const [newRuleDwell, setNewRuleDwell] = useState(6);
+  const [newRuleDir, setNewRuleDir] = useState('a_to_b');
+  const [newRuleArm, setNewRuleArm] = useState('closed_hours');
+  const [newRuleCooldown, setNewRuleCooldown] = useState(120);
+  const [newRuleVlmUrl, setNewRuleVlmUrl] = useState('http://127.0.0.1:11434/api/generate');
+  const [newRuleNotify, setNewRuleNotify] = useState('telegram_owner,statera_inbox');
+  const [wifiTxPower, setWifiTxPower] = useState<Record<number, string>>({});
+  const [wifiKickRssi, setWifiKickRssi] = useState<Record<number, string>>({});
+  const [wifiEduroam, setWifiEduroam] = useState<Record<number, boolean>>({});
+  const [wifiAirgap, setWifiAirgap] = useState<Record<number, boolean>>({});
   const [loadErr, setLoadErr] = useState('');
 
   useEffect(() => {
@@ -96,6 +107,12 @@ export function useEdgeTuningBoxes(
 
   useEffect(() => {
     void load();
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'edge_ops' || t === 'reconnect') void load();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [load]);
 
   const toggleRuleFlag = async (r: AlertRule, patch: Partial<AlertRule>) => {
@@ -105,6 +122,31 @@ export function useEdgeTuningBoxes(
       await load();
     } catch (e) {
       onNotify(String(e), true);
+    }
+  };
+
+  const createAlertRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!holdCamId) { onNotify('Select a camera first', true); return; }
+    try {
+      await postJson('/api/v3/edge/alerts/rules', {
+        camera_id: holdCamId,
+        zone_name: newRuleZone.trim() || 'entry_perimeter',
+        loitering_time_sec: newRuleDwell,
+        tripwire_direction: newRuleDir,
+        arm_schedule_mode: newRuleArm,
+        alert_cooldown_sec: newRuleCooldown,
+        vlm_verify_enabled: true,
+        vlm_endpoint_local: newRuleVlmUrl.trim(),
+        tamper_detect_enabled: true,
+        dsgvo_purge_watchdog_enabled: true,
+        notify_channels: newRuleNotify.split(',').map((s) => s.trim()).filter(Boolean),
+        enabled: true,
+      });
+      onNotify(`Saved CCTV alert rule '${newRuleZone}'`);
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
     }
   };
 
@@ -124,8 +166,17 @@ export function useEdgeTuningBoxes(
   };
 
   const applyPreset = async (nodeId: number, presetSlug: string) => {
+    const txRaw = wifiTxPower[nodeId]?.trim();
+    const rssiRaw = wifiKickRssi[nodeId]?.trim();
     try {
-      await postJson('/api/v3/edge/wifi/tuning/apply', { node_id: nodeId, preset_slug: presetSlug });
+      await postJson('/api/v3/edge/wifi/tuning/apply', {
+        node_id: nodeId,
+        preset_slug: presetSlug,
+        ...(txRaw ? { tx_power_5g_dbm_override: Number(txRaw) } : {}),
+        ...(rssiRaw ? { min_rssi_kick_dbm_override: Number(rssiRaw) } : {}),
+        ...(wifiAirgap[nodeId] !== undefined ? { instrument_vlan_airgapped_override: wifiAirgap[nodeId] } : {}),
+        ...(wifiEduroam[nodeId] !== undefined ? { eduroam_enabled_override: wifiEduroam[nodeId] } : {}),
+      });
       onNotify(`Applied '${presetSlug}' RF/QoS preset to node #${nodeId}`);
       await load();
     } catch (err) {
@@ -169,6 +220,9 @@ export function useEdgeTuningBoxes(
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {canMutate ? (
                       <>
+                        <button type="button" className={`btn btn-sm ${r.enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { enabled: !r.enabled })}>
+                          Rule: {r.enabled ? 'ON' : 'OFF'}
+                        </button>
                         <button type="button" className={`btn btn-sm ${r.vlm_verify_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { vlm_verify_enabled: !r.vlm_verify_enabled })}>
                           Local VLM Verify: {r.vlm_verify_enabled ? 'ON' : 'OFF'}
                         </button>
@@ -193,13 +247,42 @@ export function useEdgeTuningBoxes(
             })}
           </div>
           {canMutate && (
-            <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-              <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
-                {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-              <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
-              <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
-            </form>
+            <>
+              <form onSubmit={createAlertRule} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }} data-testid="create-cctv-rule-form">
+                <select className="select" value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
+                  {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <input className="input" value={newRuleZone} onChange={(e) => setNewRuleZone(e.target.value)} placeholder="Zone name" required />
+                <input className="input" type="number" min={1} max={300} value={newRuleDwell} onChange={(e) => setNewRuleDwell(Number(e.target.value))} title="Loitering dwell (sec)" placeholder="Dwell sec" />
+                <select className="select" value={newRuleDir} onChange={(e) => setNewRuleDir(e.target.value)}>
+                  <option value="a_to_b">Tripwire A → B</option><option value="b_to_a">Tripwire B → A</option><option value="bidirectional">Bidirectional</option>
+                </select>
+                <select className="select" value={newRuleArm} onChange={(e) => setNewRuleArm(e.target.value)}>
+                  <option value="closed_hours">Closed Hours</option><option value="always">Always Armed</option><option value="manual_night">Manual Night</option>
+                </select>
+                <input className="input" type="number" min={10} max={3600} value={newRuleCooldown} onChange={(e) => setNewRuleCooldown(Number(e.target.value))} title="Alert cooldown (sec)" placeholder="Cooldown sec" />
+                <input className="input mono" value={newRuleVlmUrl} onChange={(e) => setNewRuleVlmUrl(e.target.value)} placeholder="Local Ollama VLM URL" />
+                <input className="input" value={newRuleNotify} onChange={(e) => setNewRuleNotify(e.target.value)} placeholder="Notify channels (csv)" />
+                <button type="submit" className="btn btn-sm btn-primary"><BellRing size={12} /> Save Alert Rule</button>
+              </form>
+              <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
+                  {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
+                <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
+              </form>
+            </>
+          )}
+          {holds.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12 }}>
+              <strong>Active Art. 6(1)(f) Legal Holds ({holds.length})</strong>
+              {holds.map((h) => (
+                <div key={h.id} className="mono" style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+                  #{h.id} · Cam #{h.camera_id} · <strong>{h.incident_ref}</strong> · SHA3 {h.clip_sha3_256.slice(0, 16)}… · until {h.max_hold_until} ({h.locked_by_email})
+                </div>
+              ))}
+            </div>
           )}
         </div>
       ),
@@ -229,9 +312,21 @@ export function useEdgeTuningBoxes(
                         {prof.instrument_vlan_airgapped && <span className="pill ok">Air-Gapped Lab VLAN {prof.instrument_vlan_id}</span>}
                         {prof.eduroam_enabled && <span className="pill info">eduroam 802.1X</span>}
                         {prof.dot11r_ft_enabled && <span className="pill">802.11r/k/v</span>}
-                        {prof.degraded_knobs.length > 0 && <span className="pill warn">{prof.degraded_knobs.length} vendor limit(s)</span>}
+                        {prof.degraded_knobs.length > 0 && (
+                          <span className="pill warn" title={prof.degraded_knobs.join(' · ')}>
+                            Vendor limits: {prof.degraded_knobs.join(', ')}
+                          </span>
+                        )}
                       </div>
                     </>
+                  )}
+                  {canMutate && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
+                      <input className="input" style={{ width: 92 }} type="number" placeholder="5G dBm" value={wifiTxPower[n.id] ?? ''} onChange={(e) => setWifiTxPower((m) => ({ ...m, [n.id]: e.target.value }))} />
+                      <input className="input" style={{ width: 96 }} type="number" placeholder="Kick dBm" value={wifiKickRssi[n.id] ?? ''} onChange={(e) => setWifiKickRssi((m) => ({ ...m, [n.id]: e.target.value }))} />
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={wifiAirgap[n.id] ?? Boolean(prof?.instrument_vlan_airgapped)} onChange={(e) => setWifiAirgap((m) => ({ ...m, [n.id]: e.target.checked }))} /> Lab Air-Gap</label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={wifiEduroam[n.id] ?? Boolean(prof?.eduroam_enabled)} onChange={(e) => setWifiEduroam((m) => ({ ...m, [n.id]: e.target.checked }))} /> eduroam</label>
+                    </div>
                   )}
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {canMutate ? (

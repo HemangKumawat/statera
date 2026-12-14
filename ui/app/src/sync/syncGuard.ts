@@ -22,9 +22,9 @@ export class SyncOfflineError extends Error {
 
 function readStrictPref(): boolean {
   try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(STRICT_STORAGE_KEY) === '1';
+    return typeof localStorage === 'undefined' || localStorage.getItem(STRICT_STORAGE_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 

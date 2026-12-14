@@ -124,7 +124,13 @@ async fn probe_local_ollama(
     slug: String,
     elapsed: impl Fn() -> u64,
 ) -> ServiceProbeResult {
-    let base = if svc.manifest.endpoint_url.is_empty() {
+    let custom_url = serde_json::from_str::<Value>(&svc.config_public_json)
+        .ok()
+        .and_then(|v| v.get("target").and_then(Value::as_str).map(str::trim).map(ToOwned::to_owned))
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+    let base = if let Some(ref u) = custom_url {
+        u.split("/api/").next().unwrap_or("http://127.0.0.1:11434")
+    } else if svc.manifest.endpoint_url.is_empty() {
         "http://127.0.0.1:11434"
     } else {
         svc.manifest

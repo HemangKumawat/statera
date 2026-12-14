@@ -9,7 +9,7 @@ Image=ghcr.io/hemangkumawat/statera:0.8.2
 ContainerName=statera
 PublishPort=127.0.0.1:8432:8080
 Volume=%h/.local/share/statera:/storage:Z
-UserNS=keep-id
+UserNS=keep-id:uid=1000,gid=1000
 Environment=STATERA_DB=/storage/statera.sqlite
 Environment=STATERA_FISCAL_MODE=de_prod
 Environment="STATERA_COMPANY=My Restaurant GmbH"

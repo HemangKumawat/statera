@@ -55,13 +55,36 @@ pub async fn api_omarchy_workflows_list(
         Ok((workflows, runs, modules.enabled_ids))
     }) {
         Ok((workflows, runs, enabled_modules)) => {
-            let templates: Vec<Value> = builtin_omarchy_workflow_templates()
-                .into_iter()
-                .map(|t| {
+            let mut seen_slugs = std::collections::HashSet::new();
+            let mut templates: Vec<Value> = Vec::new();
+            for t in builtin_omarchy_workflow_templates() {
+                if seen_slugs.insert(t.slug.clone()) {
                     let toml = render_omarchy_workflow_toml(&t);
-                    json!({ "spec": t, "toml": toml })
-                })
-                .collect();
+                    templates.push(json!({ "spec": t, "toml": toml }));
+                }
+            }
+            for bundled in [
+                include_str!("../../../../cartridges/workflows/krishi-whatsapp-vip-nudge.toml"),
+                include_str!("../../../../cartridges/workflows/krishi-seo-event-press-sync.toml"),
+                include_str!("../../../../cartridges/workflows/sodi-jan-feb-winter-blitz.toml"),
+                include_str!("../../../../cartridges/workflows/social-48h-staleness-alert.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-donation-receipt.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-zpp-reimbursement.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-social-promo-fanout.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-ad-grants-pacing.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-chapter-staleness-nudge.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-field-device-watchdog.toml"),
+                include_str!("../../../../cartridges/workflows/ngo-media-watch-digest.toml"),
+                include_str!("../../../../cartridges/workflows/seva-sankalpa-due-ping.toml"),
+                include_str!("../../../../cartridges/workflows/uni-hiwi-expiry-alert.toml"),
+                include_str!("../../../../cartridges/workflows/trades-esign-auto-project.toml"),
+            ] {
+                if let Ok(spec) = statera_core::omarchy_workflows::parse_omarchy_workflow_toml(bundled)
+                    && seen_slugs.insert(spec.slug.clone())
+                {
+                    templates.push(json!({ "spec": spec, "toml": bundled }));
+                }
+            }
             (
                 StatusCode::OK,
                 Json(json!({
@@ -85,7 +108,13 @@ pub async fn api_omarchy_workflows_list(
                         "pos.checkout.completed",
                         "esign.completed",
                         "deal.stage.won",
-                        "bank.tx.imported"
+                        "bank.tx.imported",
+                        "ngo.donation.recorded",
+                        "ngo.zpp.completed",
+                        "ngo.promo.created",
+                        "social.post.published",
+                        "science.dataset.sorted",
+                        "edge.camera.alert"
                     ],
                 })),
             )

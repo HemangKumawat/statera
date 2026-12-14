@@ -178,6 +178,12 @@ impl StateraDb {
                 || {
                     if rail.contains("ebics") {
                         driver.ebics_url.clone()
+                    } else if rail == "aqbanking_bridge" {
+                        if driver.fints_url.starts_with("http://127.0.0.1:") || driver.fints_url.starts_with("http://localhost:") {
+                            driver.fints_url.clone()
+                        } else {
+                            String::new()
+                        }
                     } else {
                         driver.fints_url.clone()
                     }

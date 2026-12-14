@@ -85,8 +85,60 @@ async fn api_reputation_overview(
             let active_preset = q.preset.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&overview.preset).to_owned();
             let catalog = aspects_for_preset(&active_preset);
             if q.preset.as_deref().is_some_and(|p| !p.trim().is_empty() && p != overview.preset) {
-                let allowed_keys: std::collections::HashSet<&str> = catalog.iter().map(|a| a.key).collect();
-                overview.aspects.retain(|a| allowed_keys.contains(a.aspect.as_str()));
+                struct AspectAcc {
+                    label: String,
+                    sum: i64,
+                    mentions: usize,
+                    positive: usize,
+                    negative: usize,
+                    praise: String,
+                    complaint: String,
+                }
+                let mut acc: std::collections::BTreeMap<String, AspectAcc> = std::collections::BTreeMap::new();
+                for rev in &mut overview.reviews {
+                    let res = statera_core::sentiment::analyze_review_sentiment(
+                        &rev.review_text,
+                        rev.rating_tenths,
+                        &active_preset,
+                    );
+                    rev.aspects = res.aspects;
+                    for hit in &rev.aspects {
+                        let e = acc.entry(hit.aspect.clone()).or_insert_with(|| AspectAcc {
+                            label: hit.label.clone(),
+                            sum: 0,
+                            mentions: 0,
+                            positive: 0,
+                            negative: 0,
+                            praise: String::new(),
+                            complaint: String::new(),
+                        });
+                        e.sum = e.sum.saturating_add(i64::from(hit.score));
+                        e.mentions += 1;
+                        if hit.score >= 20 {
+                            e.positive += 1;
+                            if e.praise.is_empty() { e.praise.clone_from(&hit.excerpt); }
+                        } else if hit.score <= -15 {
+                            e.negative += 1;
+                            if e.complaint.is_empty() { e.complaint.clone_from(&hit.excerpt); }
+                        }
+                    }
+                }
+                overview.aspects = acc
+                    .into_iter()
+                    .map(|(aspect, a)| {
+                        let avg_score = i32::try_from(a.sum / i64::try_from(a.mentions.max(1)).unwrap_or(1)).unwrap_or(0);
+                        statera_store::reputation_store::AspectSummary {
+                            aspect,
+                            label: a.label,
+                            avg_score,
+                            mentions: a.mentions,
+                            positive_count: a.positive,
+                            negative_count: a.negative,
+                            sample_praise: a.praise,
+                            sample_complaint: a.complaint,
+                        }
+                    })
+                    .collect();
                 overview.preset.clone_from(&active_preset);
             }
             (

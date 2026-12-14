@@ -168,21 +168,36 @@ pub async fn api_v3_checkout_table_items(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
-            Ok(t) => t,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Some(t) = tbls.into_iter().find(|x| x.id == id)
-            && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
-        {
-            return resp;
-        }
+    let table_opt = match st.pool.read(|db| db.list_pos_tables(cid)) {
+        Ok(t) => t.into_iter().find(|x| x.id == id),
+        Err(e) => return store_err_response(&e),
+    };
+    if !session.allowed_venues.is_empty()
+        && let Some(ref t) = table_opt
+        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+    {
+        return resp;
     }
     let method = if b.method.eq_ignore_ascii_case("cash") {
         PaymentMethod::Cash
     } else {
         PaymentMethod::Card
+    };
+    let tse_stamp = match b.certified_tse {
+        Some(stamp) => Some(stamp),
+        None => match table_opt.as_ref() {
+            Some(tbl) => {
+                let unique: std::collections::BTreeSet<usize> = b.selected_indices.iter().copied().collect();
+                let sel: Vec<_> = unique.into_iter().filter_map(|idx| tbl.items.get(idx).cloned()).collect();
+                match crate::v2_api::pos_sign::auto_sign_de_prod_tse(
+                    &st, cid, Some(&tbl.venue_name), &sel, b.tip_minor, b.voucher_code.as_deref(), method,
+                ).await {
+                    Ok(s) => s,
+                    Err(resp) => return resp,
+                }
+            }
+            None => None,
+        },
     };
     match st.pool.write(|db| {
         db.checkout_pos_table_items(
@@ -193,7 +208,7 @@ pub async fn api_v3_checkout_table_items(
             b.tip_minor,
             b.voucher_code.as_deref(),
             st.fiscal_mode,
-            b.certified_tse,
+            tse_stamp,
         )
     }) {
         Ok(receipt) => {

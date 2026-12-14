@@ -422,16 +422,7 @@ pub async fn api_auth_webauthn_challenge(
     match st.pool.write(|db| {
         db.mint_webauthn_challenge(&session.user_email, &b.purpose, &b.action, &b.payload_hash)
     }) {
-        Ok(challenge) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "challenge_b64url": challenge,
-                "action": b.action,
-                "payload_hash": b.payload_hash,
-            })),
-        )
-            .into_response(),
+        Ok(challenge) => (StatusCode::OK, Json(json!({ "ok": true, "challenge_b64url": challenge, "action": b.action, "payload_hash": b.payload_hash }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
@@ -450,22 +441,9 @@ pub async fn api_auth_webauthn_verify(
         Err(r) => return r,
     };
     match st.pool.write(|db| {
-        db.verify_webauthn_and_mint_stepup_bound(
-            &proof,
-            Some(&session.user_email),
-            origin_hdr.as_deref(),
-            host_rp.as_deref(),
-        )
+        db.verify_webauthn_and_mint_stepup_bound(&proof, Some(&session.user_email), origin_hdr.as_deref(), host_rp.as_deref())
     }) {
-        Ok((stepup_token, sign_count)) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "stepup_token": stepup_token,
-                "sign_count": sign_count,
-            })),
-        )
-            .into_response(),
+        Ok((stepup_token, sign_count)) => (StatusCode::OK, Json(json!({ "ok": true, "stepup_token": stepup_token, "sign_count": sign_count }))).into_response(),
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::UNAUTHORIZED, m),
         Err(StoreError::Pqc(e)) => json_err(StatusCode::UNAUTHORIZED, e.to_string()),
         Err(e) => store_err_response(&e),
@@ -474,10 +452,8 @@ pub async fn api_auth_webauthn_verify(
 
 #[derive(Debug, Deserialize)]
 pub struct TotpStepupBody {
-    pub code: String,
-    pub action: String,
-    #[serde(default)]
-    pub payload_hash: String,
+    pub code: String, pub action: String, #[serde(default)] pub payload_hash: String,
+    #[serde(default)] pub sepa_msg_id: Option<String>, #[serde(default)] pub sepa_iban: Option<String>, #[serde(default)] pub sepa_amount_minor: Option<u64>,
 }
 
 /// `POST /api/v3/auth/totp/stepup` — verify RFC 6238 TOTP code and mint one-time `stepup_token`.
@@ -486,10 +462,20 @@ pub async fn api_auth_totp_stepup(
     AuthCtx(session): AuthCtx,
     Json(b): Json<TotpStepupBody>,
 ) -> impl IntoResponse {
-    match st.pool.write(|db| {
-        db.verify_totp_and_mint_stepup(&session.user_email, &b.code, &b.action, &b.payload_hash)
-    }) {
-        Ok(stepup_token) => (StatusCode::OK, Json(json!({ "ok": true, "stepup_token": stepup_token }))).into_response(),
+    let mut bound_msg_id: Option<String> = None;
+    let phash = if b.payload_hash.trim().is_empty() && b.action == "approve_sepa"
+        && let (Some(iban), Some(amt)) = (b.sepa_iban.as_deref().map(str::trim).filter(|s| !s.is_empty()), b.sepa_amount_minor)
+    {
+        let mid = b.sepa_msg_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+            || format!("PAIN-{}", chrono::Utc::now().timestamp_millis() % 1_000_000), ToOwned::to_owned,
+        );
+        bound_msg_id = Some(mid.clone());
+        crate::v2_api::commerce_bank::sepa_batch_payload_hash(session.active_company_id, &mid, iban, amt)
+    } else {
+        b.payload_hash
+    };
+    match st.pool.write(|db| db.verify_totp_and_mint_stepup(&session.user_email, &b.code, &b.action, &phash)) {
+        Ok(stepup_token) => (StatusCode::OK, Json(json!({ "ok": true, "stepup_token": stepup_token, "msg_id": bound_msg_id }))).into_response(),
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::UNAUTHORIZED, m),
         Err(e) => store_err_response(&e),
     }

@@ -102,6 +102,22 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "statera_ngo",
+            "description": "Read-only overview & FTS5 quote/AEO/media-watch search across the NGO & SevaHub OS (SKR42 funds, grants, ZPP § 20 SGB V courses, chapters, social syndication & board reports; member/donor PII requires Owner or Manager role).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "company_id": { "type": "integer", "default": 1 },
+                    "action": {
+                        "type": "string",
+                        "enum": ["overview", "search_quotes"],
+                        "default": "overview"
+                    },
+                    "query": { "type": "string" }
+                }
+            }
+        }),
     ]
 }
 
@@ -129,6 +145,7 @@ pub(crate) fn handle_phase18_tool_call(
         && name != "statera_edge_tuning"
         && name != "statera_staff_diagnostics"
         && name != "statera_ota_manager"
+        && name != "statera_ngo"
     {
         return None;
     }
@@ -137,7 +154,7 @@ pub(crate) fn handle_phase18_tool_call(
         return Some(err_text(format!("company {cid} not authorized for agent {}", cap.agent_id)));
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
-    let is_read_only = matches!(action, "overview" | "evaluate");
+    let is_read_only = matches!(action, "overview" | "evaluate" | "search_quotes");
     if !is_read_only && !cap.allow_live_commit {
         return Some(err_text("AgentGate: deny_commit_disabled"));
     }
@@ -193,6 +210,32 @@ pub(crate) fn handle_phase18_tool_call(
                 Err(e) => err_text(format!("invalid hook payload: {e}")),
             },
             other => err_text(format!("unknown statera_science_lab action: {other}")),
+        });
+    }
+
+    if name == "statera_ngo" {
+        if let Some(r) = http_restricted_role
+            && !matches!(r, Role::Owner | Role::Manager)
+        {
+            return Some(err_text("Forbidden: NGO hub contains member/donor records and requires Owner or Manager role"));
+        }
+        let any_ngo = ["ngo-funds-grants", "ngo-courses-zpp", "ngo-outreach-chapters", "ngo-social-syndicator", "ngo-ads-studio", "ngo-watch-knowledge"]
+            .iter()
+            .any(|m| db.is_module_enabled(cid, m).unwrap_or(false));
+        if !any_ngo {
+            return Some(err_text("No NGO modules are enabled for this company (apply ngo-verein-de or seva-hub-aol-de profile)"));
+        }
+        return Some(match action {
+            "overview" => db.ngo_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
+            "search_quotes" => {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+                if q.is_empty() {
+                    db.ngo_list_verified_quotes(cid).map_or_else(|e| err_text(e.to_string()), |rows| ok_text(&rows))
+                } else {
+                    db.ngo_verify_quote(cid, q).map_or_else(|e| err_text(e.to_string()), |res| ok_text(&res))
+                }
+            }
+            other => err_text(format!("unknown statera_ngo action: {other}")),
         });
     }
 

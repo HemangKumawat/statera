@@ -61,7 +61,6 @@ pub async fn api_v3_print_pos_receipt(
     {
         return json_err(StatusCode::FORBIDDEN, "Receipt printing requires ledger or cashier POS access");
     }
-    if let Err(resp) = deny_venue_scoped(&session, "company-wide POS receipt print") { return resp; }
     let cid = session.active_company_id;
     let target_id = if id_str == "latest" {
         None
@@ -71,9 +70,10 @@ pub async fn api_v3_print_pos_receipt(
             Err(_) => return json_err(StatusCode::BAD_REQUEST, "invalid receipt id"),
         }
     };
+    let allowed_venues = session.allowed_venues;
     let fetched = st.pool.read(|db| {
         let comp = db.get_company(cid)?;
-        let rec = db.get_pos_receipt_for_print(cid, target_id)?;
+        let rec = db.get_pos_receipt_for_print_scoped(cid, target_id, &allowed_venues)?;
         Ok((comp, rec))
     });
     let Ok((comp, Some(rec))) = fetched else {
@@ -277,15 +277,27 @@ pub async fn api_v3_print_z_report(
     let cid = session.active_company_id;
     let data = st.pool.read(|db| {
         let comp = db.get_company(cid)?;
+        let ca = db.chart_accounts(cid)?;
         let s = db
             .list_pos_sessions(cid)?
             .into_iter()
             .find(|x| x.id == session_id);
-        Ok((comp, s))
+        Ok((comp, ca, s))
     });
-    let Ok((comp, Some(s))) = data else {
+    let Ok((comp, ca, Some(s))) = data else {
         return (StatusCode::NOT_FOUND, Html("<h1>POS session not found.</h1>".to_owned()))
             .into_response();
+    };
+    let chart_label = match comp.preset.to_ascii_lowercase().as_str() {
+        "skr04" | "gmbh_skr04" => "SKR04",
+        "skr42" | "ngo_skr42" => "SKR42",
+        "uni_drittmittel" => "UNI_DRITTMITTEL",
+        _ => "SKR03",
+    };
+    let posted_label = if s.z_report_posted {
+        format!("Ja ({chart_label} gebucht)")
+    } else {
+        "Offen".to_owned()
     };
     let total = s.cash_sales_minor.saturating_add(s.card_sales_minor);
     let expected = s.opening_cash_minor.saturating_add(s.cash_sales_minor);
@@ -307,8 +319,8 @@ pub async fn api_v3_print_z_report(
            <div class=\"row\"><span>Z-Sitzung</span><strong>#{id}</strong></div>\
            <div class=\"row\"><span>Status</span><strong>{state:?}</strong></div>\
            <div class=\"row\"><span>Anfangsbestand Kasse</span><span>{open}</span></div>\
-           <div class=\"row\"><span>Bar-Umsatz (SKR03 1000)</span><span>{cash}</span></div>\
-           <div class=\"row\"><span>EC/Karten-Umsatz (SKR03 1200)</span><span>{card}</span></div>\
+           <div class=\"row\"><span>Bar-Umsatz ({chart} {cash_code})</span><span>{cash}</span></div>\
+           <div class=\"row\"><span>EC/Karten-Umsatz ({chart} {bank_code})</span><span>{card}</span></div>\
            <div class=\"hr\"></div>\
            <div class=\"row\" style=\"font-weight:800;font-size:14px\"><span>GESAMTUMSATZ</span><span>{total}</span></div>\
            <div class=\"row\"><span>Soll-Kassenbestand</span><strong>{expected}</strong></div>\
@@ -320,11 +332,14 @@ pub async fn api_v3_print_z_report(
         cname = esc(&comp.name),
         state = s.state,
         open = fmt_eur_minor(s.opening_cash_minor),
+        chart = chart_label,
+        cash_code = ca.cash,
+        bank_code = ca.bank,
         cash = fmt_eur_minor(s.cash_sales_minor),
         card = fmt_eur_minor(s.card_sales_minor),
         total = fmt_eur_minor(total),
         expected = fmt_eur_minor(expected),
-        posted = if s.z_report_posted { "Ja (SKR03 gebucht)" } else { "Offen" },
+        posted = posted_label,
         now = Utc::now().to_rfc3339(),
     );
     (StatusCode::OK, Html(html)).into_response()

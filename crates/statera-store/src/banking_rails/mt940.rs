@@ -81,6 +81,7 @@ pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
         buf86.clear();
     };
 
+    let mut saw_eur_balance_currency = false;
     for raw_line in mt940.lines() {
         let line = raw_line.trim_end_matches('\r');
         if line.starts_with(":20:") || line.starts_with(":60F:") || line.starts_with(":60M:") || line.starts_with(":62F:") || line.starts_with(":62M:") || line.starts_with(":61:") {
@@ -98,6 +99,7 @@ pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
             if !ccy.eq_ignore_ascii_case("EUR") {
                 return Err(format!("non-EUR MT940 currency '{ccy}' rejected (EUR ledger requires explicit FX conversion)"));
             }
+            saw_eur_balance_currency = true;
         }
         if let Some(rest) = line.strip_prefix(":61:") {
             flush(&mut current, &mut raw_86, &mut entries);
@@ -184,6 +186,9 @@ pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
     flush(&mut current, &mut raw_86, &mut entries);
     if !mt940.trim().is_empty() && !saw_mt940_tag {
         return Err("input is not a valid SWIFT MT940 statement (missing :20:/:61:/:60F:/:62F: tags)".to_owned());
+    }
+    if !entries.is_empty() && !saw_eur_balance_currency {
+        return Err("MT940 statement missing EUR balance header (:60F:/:60M:/:62F:/:62M:) — refusing unverified currency".to_owned());
     }
     Ok(entries)
 }

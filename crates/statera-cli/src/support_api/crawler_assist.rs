@@ -177,7 +177,8 @@ pub async fn run_human_agent_assist(
         .unwrap_or_default();
     let primary_ai = active_svc
         .iter()
-        .find(|s| s.installed && matches!(s.manifest.category.as_str(), "ai_cli" | "ai_local" | "ai_api"));
+        .find(|s| s.installed && s.is_active_default && matches!(s.manifest.category.as_str(), "ai_cli" | "ai_local" | "ai_api"))
+        .or_else(|| active_svc.iter().find(|s| s.installed && matches!(s.manifest.category.as_str(), "ai_cli" | "ai_local" | "ai_api")));
     let kb_pairs: Vec<(String, String)> =
         hits.iter().map(|h| (h.title.clone(), h.snippet.clone())).collect();
     let kb_hint = hits.first().map_or_else(String::new, |h| {

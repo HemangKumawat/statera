@@ -102,6 +102,18 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
   const [camName, setCamName] = useState('');
   const [camZone, setCamZone] = useState('entrance');
   const [camVenue, setCamVenue] = useState(venues[0] || 'Seeblick Pavillon');
+  const [camBackend, setCamBackend] = useState('frigate_openvino_igpu');
+  const [camModel, setCamModel] = useState('Reolink RLC-520A');
+  const [camVlanIp, setCamVlanIp] = useState('10.20.40.15');
+  const [camRetention, setCamRetention] = useState(48);
+  const [viewCamId, setViewCamId] = useState(0);
+  const [viewPurpose, setViewPurpose] = useState('');
+  const [viewIncident, setViewIncident] = useState('');
+  const [wifiVenue, setWifiVenue] = useState(venues[0] || 'Seeblick Pavillon');
+  const [wifiName, setWifiName] = useState('');
+  const [wifiVendor, setWifiVendor] = useState('openwrt');
+  const [wifiSsid, setWifiSsid] = useState('Statera-Guest');
+  const [wifiMgmtIp, setWifiMgmtIp] = useState('10.20.10.2');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,6 +129,12 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
 
   useEffect(() => {
     void load();
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'edge_ops' || t === 'reconnect') void load();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
   }, [load]);
 
   const addCamera = async (e: React.FormEvent) => {
@@ -127,21 +145,68 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
         name: camName,
         zone_role: camZone,
         stream_protocol: 'http_flv',
-        model_backend: 'frigate_openvino_igpu',
-        camera_model: 'Reolink RLC-520A',
+        model_backend: camBackend,
+        camera_model: camModel,
+        vlan_ip: camVlanIp,
         has_hardware_mic: true,
         mic_disabled_verified: true,
         audio_enabled: false,
         p2p_uid_disabled: true,
         firmware_privacy_masks_verified: true,
         local_only_enforced: true,
-        retention_hours: 48,
-        schedule_mode: camZone === 'cold_rooms' || camZone === 'storage' ? 'always' : 'closed_hours',
+        retention_hours: camRetention,
+        schedule_mode: camZone === 'cold_rooms' || camZone === 'storage' || camZone === 'safe' ? 'always' : 'closed_hours',
         dsgvo_signage_l1_ok: true,
         dsgvo_vvt_ok: true,
       });
       setCamName('');
       onNotify('Local-only DSGVO camera registered');
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const logViewing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cid = viewCamId || ov?.cameras[0]?.id;
+    if (!cid || !viewPurpose.trim()) return;
+    try {
+      await postJson('/api/v3/edge/cameras/viewing-log', {
+        camera_id: cid,
+        viewer_email: 'owner@statera.local',
+        purpose: viewPurpose.trim(),
+        incident_ref: viewIncident.trim(),
+        footage_window: 'last_24h',
+      });
+      setViewPurpose('');
+      setViewIncident('');
+      onNotify('Logged Art. 32 DSGVO CCTV viewing entry');
+      await load();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const registerWifiNode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wifiName.trim()) return;
+    try {
+      await postJson('/api/v3/edge/wifi/nodes', {
+        venue_name: wifiVenue,
+        name: wifiName.trim(),
+        vendor: wifiVendor,
+        mgmt_ip: wifiMgmtIp,
+        guest_ssid: wifiSsid,
+        pos_vlan_id: 20,
+        pos_vlan_isolated: true,
+        camera_vlan_isolated: true,
+        ap_client_isolation: true,
+        guest_ipv6_disabled: true,
+        dns_piracy_shield: true,
+      });
+      setWifiName('');
+      onNotify(`Registered Wi-Fi node '${wifiName.trim()}' (${wifiVendor})`);
       await load();
     } catch (err) {
       onNotify(String(err), true);
@@ -202,18 +267,32 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
             ))}
           </div>
           {isAdmin && (
-            <form onSubmit={addCamera} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-              <input className="input" style={{ width: 170 }} value={camVenue} onChange={(e) => setCamVenue(e.target.value)} placeholder="Venue" required />
-              <input className="input" style={{ flex: 1, minWidth: 180 }} value={camName} onChange={(e) => setCamName(e.target.value)} placeholder="Camera name (e.g. Seitenausgang Ost)" required />
-              <select className="select" style={{ width: 220 }} value={camZone} onChange={(e) => setCamZone(e.target.value)}>
+            <form onSubmit={addCamera} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+              <input className="input" value={camVenue} onChange={(e) => setCamVenue(e.target.value)} placeholder="Venue" required />
+              <input className="input" value={camName} onChange={(e) => setCamName(e.target.value)} placeholder="Camera name" required />
+              <select className="select" value={camZone} onChange={(e) => setCamZone(e.target.value)}>
                 <option value="entrance">entrance (closed_hours)</option>
                 <option value="delivery_door">delivery_door (closed_hours)</option>
                 <option value="staff_door">staff_door (closed_hours)</option>
                 <option value="storage">storage (always)</option>
                 <option value="cold_rooms">cold_rooms (always)</option>
                 <option value="safe">safe (always)</option>
+                <option value="laser_interlock_door">laser_interlock_door (lab)</option>
+                <option value="cryo_storage">cryo_storage (lab)</option>
+                <option value="cleanroom_airlock">cleanroom_airlock (lab)</option>
+                <option value="server_rack">server_rack (IT)</option>
+                <option value="hazmat_cabinet_door">hazmat_cabinet_door (lab)</option>
                 <option value="dining_room">dining_room (TEST DSGVO BLOCK)</option>
               </select>
+              <select className="select" value={camBackend} onChange={(e) => setCamBackend(e.target.value)}>
+                <option value="frigate_openvino_igpu">Frigate OpenVINO iGPU</option>
+                <option value="frigate_coral_tpu">Frigate Coral TPU</option>
+                <option value="frigate_jetson_trt">Frigate Jetson TensorRT</option>
+                <option value="onvif_nvr_only">ONVIF NVR Only</option>
+              </select>
+              <input className="input" value={camModel} onChange={(e) => setCamModel(e.target.value)} placeholder="Camera model" />
+              <input className="input mono" value={camVlanIp} onChange={(e) => setCamVlanIp(e.target.value)} placeholder="VLAN IP" />
+              <input className="input" type="number" min={1} max={72} value={camRetention} onChange={(e) => setCamRetention(Number(e.target.value))} title="Retention hours (≤72h BlnBDI)" />
               <button type="submit" className="btn btn-sm btn-primary" data-testid="add-edge-camera-btn">Add Local Camera</button>
             </form>
           )}
@@ -270,6 +349,18 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
               {evidenceJson}
             </pre>
           )}
+          {isAdmin && (
+            <form onSubmit={registerWifiNode} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }} data-testid="register-wifi-node-form">
+              <input className="input" value={wifiVenue} onChange={(e) => setWifiVenue(e.target.value)} placeholder="Venue / Campus" required />
+              <input className="input" value={wifiName} onChange={(e) => setWifiName(e.target.value)} placeholder="AP / Router name" required />
+              <select className="select" value={wifiVendor} onChange={(e) => setWifiVendor(e.target.value)}>
+                <option value="openwrt">OpenWrt</option><option value="unifi">UniFi</option><option value="mikrotik">MikroTik</option><option value="aruba_cisco">Aruba / Cisco</option><option value="fritzbox">FRITZ!Box</option>
+              </select>
+              <input className="input" value={wifiSsid} onChange={(e) => setWifiSsid(e.target.value)} placeholder="Guest SSID" />
+              <input className="input mono" value={wifiMgmtIp} onChange={(e) => setWifiMgmtIp(e.target.value)} placeholder="Mgmt IP" />
+              <button type="submit" className="btn btn-sm btn-primary"><Wifi size={12} /> Register Wi-Fi Node</button>
+            </form>
+          )}
         </div>
       ),
     },
@@ -279,7 +370,18 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
       badge: `${ov.viewing_log.length} entries`,
       span: 'full',
       render: () => (
-        <div style={{ overflowX: 'auto' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {isAdmin && ov.cameras.length > 0 && (
+            <form onSubmit={logViewing} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <select className="select" style={{ width: 190 }} value={viewCamId || ov.cameras[0]?.id || 0} onChange={(e) => setViewCamId(Number(e.target.value))}>
+                {ov.cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <input className="input" style={{ flex: 1, minWidth: 180 }} value={viewPurpose} onChange={(e) => setViewPurpose(e.target.value)} placeholder="Art. 32 viewing purpose (e.g. Delivery dispute check)" required />
+              <input className="input mono" style={{ width: 170 }} value={viewIncident} onChange={(e) => setViewIncident(e.target.value)} placeholder="Incident ref (opt)" />
+              <button type="submit" className="btn btn-sm btn-primary">Log Viewing</button>
+            </form>
+          )}
+          <div style={{ overflowX: 'auto' }}>
           <table className="table">
             <thead>
               <tr><th>Viewer</th><th>Camera #</th><th>Purpose</th><th>Incident Ref</th><th>Footage Window</th></tr>
@@ -296,6 +398,7 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       ),
     },

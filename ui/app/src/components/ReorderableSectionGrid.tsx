@@ -20,6 +20,7 @@ interface Props {
 export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false }: Props) {
   const defaultOrder = boxes.map((b) => b.id);
   const storageKey = `statera_card_order:${scopeKey}`;
+  const [syncRev, setSyncRev] = useState(0);
   const [order, setOrder] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -43,8 +44,17 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
   }, []);
 
   useEffect(() => {
+    const onTopic = (ev: Event) => {
+      const topic = (ev as CustomEvent<string>).detail;
+      if (topic === 'ui_surface' || topic === 'reconnect') setSyncRev((n) => n + 1);
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
+  }, []);
+
+  useEffect(() => {
     let alive = true;
-    getJson<{ surface?: { surface?: { order?: string[] } } }>(
+    getJson<{ surface?: { surface?: { order?: string[] } } | null }>(
       `/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`
     )
       .then((res) => {
@@ -55,7 +65,7 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [scopeKey]);
+  }, [scopeKey, syncRev]);
 
   const persistOrder = useCallback(
     (next: string[]) => {

@@ -219,7 +219,7 @@ pub fn render_cartridge_manifest_toml(
 pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridgeManifest, String> {
     let mut slug = String::new();
     let mut name = String::new();
-    let mut version = "0.4.0".to_owned();
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
     let mut ring: u8 = 2;
     let mut source_suite = "Community".to_owned();
     let mut summary = String::new();

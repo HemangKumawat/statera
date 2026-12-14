@@ -6,6 +6,8 @@ import type { PosCheckItem, PosTable } from '../../types';
 import { fmtEur, postJson } from '../../api';
 
 export interface TseReceiptInfo {
+  id?: number;
+  receipt_id?: number;
   amount_minor: number;
   method: string;
   tse_serial: string;

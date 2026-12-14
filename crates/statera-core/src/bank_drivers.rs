@@ -103,6 +103,15 @@ pub fn validate_bank_driver_manifest(m: &BankDriverManifest) -> Result<(), Strin
         if u.is_empty() {
             continue;
         }
+        let is_loopback_bridge = m.primary_rail == "aqbanking_bridge"
+            && label == "fints_url"
+            && (u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"));
+        if is_loopback_bridge {
+            if u.contains('@') {
+                return Err(format!("{label} must not contain userinfo '@'"));
+            }
+            continue;
+        }
         if !u.starts_with("https://") {
             return Err(format!("{label} must use strict https:// transport"));
         }

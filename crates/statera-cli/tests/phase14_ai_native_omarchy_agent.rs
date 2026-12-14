@@ -68,13 +68,16 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     assert!(tools.len() >= 28, "expected >= 28 MCP tools, got {}", tools.len());
     assert!(tools.iter().any(|t| t["name"] == "statera_query"));
     assert!(tools.iter().any(|t| t["name"] == "statera_modules"));
+    assert!(tools.iter().any(|t| t["name"] == "statera_ngo"));
 
     let (res_list_status, res_list_body, _) = send_req(
         &app, Method::POST, "/api/v3/mcp", &owner_hdr,
         Some(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })),
     ).await;
     assert_eq!(res_list_status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&res_list_body).expect("res")["result"]["resources"].as_array().expect("arr").len(), 4);
+    let resources = serde_json::from_str::<Value>(&res_list_body).expect("res")["result"]["resources"].as_array().cloned().expect("arr");
+    assert_eq!(resources.len(), 5);
+    assert!(resources.iter().any(|r| r["uri"] == "statera://notes"));
 
     // Read embedded runtime skill directly from MCP resource (works with zero repo checkout!)
     let (skill_status, skill_body, _) = send_req(

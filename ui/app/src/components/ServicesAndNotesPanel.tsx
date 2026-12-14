@@ -22,7 +22,9 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
   const [modelOrUrl, setModelOrUrl] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
-  const [aiBrief, setAiBrief] = useState<{ provider: string; mode: string; draft: string } | null>(null);
+  const [aiBrief, setAiBrief] = useState<{ provider: string; mode: string; draft: string; fallback_note?: string | null } | null>(null);
+  const [miniNotes, setMiniNotes] = useState<Array<{ file: string; title: string; markdown: string }> | null>(null);
+  const [openMiniNote, setOpenMiniNote] = useState('');
   const [doctorJson, setDoctorJson] = useState<string>('');
   const [probeMap, setProbeMap] = useState<Record<string, { ok: boolean; summary: string; detail: string; latency_ms: number }>>({});
 
@@ -93,7 +95,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
   const runAiBrief = async () => {
     setBusy('ai-brief');
     try {
-      const res = await postJson<{ provider: string; mode: string; draft: string }>('/api/v3/ai/assist', {
+      const res = await postJson<{ provider: string; mode: string; draft: string; fallback_note?: string | null }>('/api/v3/ai/assist', {
         task: 'ops_brief',
         prompt: 'Give a crisp 5-bullet owner operational brief for today.',
       });
@@ -234,15 +236,22 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                     <Activity size={11} /> Test
                   </button>
                   {isOwner && (s.manifest.auth_mode === 'cli_login' || s.manifest.auth_mode === 'local_no_auth' ? (
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${s.is_active_default ? '' : 'btn-primary'}`}
-                      style={{ whiteSpace: 'nowrap' }}
-                      disabled={busy !== null}
-                      onClick={() => void installOrActivate(s, { setDefault: true })}
-                    >
-                      {s.is_active_default ? 'Active' : s.manifest.auth_mode === 'cli_login' ? 'Use CLI' : 'Use Local'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${s.is_active_default ? '' : 'btn-primary'}`}
+                        style={{ whiteSpace: 'nowrap' }}
+                        disabled={busy !== null}
+                        onClick={() => void installOrActivate(s, { setDefault: true })}
+                      >
+                        {s.is_active_default ? 'Active' : s.manifest.auth_mode === 'cli_login' ? 'Use CLI' : 'Use Local'}
+                      </button>
+                      {s.manifest.auth_mode === 'local_no_auth' && (
+                        <button type="button" className="btn btn-sm" onClick={() => { setSelectedSvc(s); setModelOrUrl(s.manifest.default_model || s.manifest.endpoint_url); }}>
+                          Configure
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -270,6 +279,9 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
               <strong style={{ fontSize: 12.5 }}>AI Owner Brief (Draft-Only)</strong>
               <span className="badge badge-info">{aiBrief.provider} · {aiBrief.mode}</span>
             </div>
+            {aiBrief.fallback_note && (
+              <div style={{ fontSize: 11.5, color: 'var(--warn)', marginBottom: 6 }}>Fallback reason: {aiBrief.fallback_note}</div>
+            )}
             <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 12.5, lineHeight: 1.5 }}>{aiBrief.draft}</pre>
           </div>
         )}
@@ -364,6 +376,36 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
 
       {/* Section 3: Owner <-> Agent Mini-Notes, Gripes & Live Doctor (DHH x Omarchy x Soma) */}
       <AgentNativeDiscoveryCard onNotify={onNotify} />
+      <div className="card card-pad">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 13.5 }}>Embedded Architecture Mini-Notes (01–06 · incl. Problem-Solution Ontology)</strong>
+          <button type="button" className="btn btn-sm" onClick={async () => {
+            if (miniNotes) { setMiniNotes(null); setOpenMiniNote(''); return; }
+            try {
+              const r = await fetch('/api/v3/agent/mini-notes', { credentials: 'same-origin' });
+              const j = (await r.json()) as { notes?: Array<{ file: string; title: string; markdown: string }> };
+              setMiniNotes(j.notes ?? []);
+              if (j.notes?.[0]) setOpenMiniNote(j.notes[0].file);
+            } catch (e) { onNotify(String(e), true); }
+          }}>
+            {miniNotes ? 'Hide Mini-Notes' : 'Read .statera/notes/ (01..06)'}
+          </button>
+        </div>
+        {miniNotes && (
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {miniNotes.map((n) => (
+                <button key={n.file} type="button" className={`btn btn-sm ${openMiniNote === n.file ? 'btn-primary' : ''}`} onClick={() => setOpenMiniNote(n.file)}>
+                  {n.file.slice(0, 2)} · {n.title}
+                </button>
+              ))}
+            </div>
+            {miniNotes.filter((n) => n.file === openMiniNote).map((n) => (
+              <pre key={n.file} className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: 11.5, maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{n.markdown}</pre>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="kpi-grid">
         <div className="card card-pad col-5">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>

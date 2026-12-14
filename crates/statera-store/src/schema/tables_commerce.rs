@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS pos_receipts (
     amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
     method TEXT NOT NULL,
     vat_rate_bps INTEGER NOT NULL DEFAULT 1900,
+    is_tip INTEGER NOT NULL DEFAULT 0,
     tse_provider TEXT NOT NULL,
     tse_serial TEXT NOT NULL,
     tse_tx_number INTEGER NOT NULL,

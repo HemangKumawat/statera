@@ -222,6 +222,7 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
 
   useEffect(() => {
     if (recording && postElapsed >= POST_RECORD_SECONDS) {
+      recorderRef.current?.freezeCapture();
       void stopMicAndSpeech();
       setRecording(false);
     }
@@ -368,20 +369,32 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
 
   return (
     <>
-      <button
-        type="button"
-        className={`blackbox-fab statera-no-record ${dragging ? 'dragging' : ''} ${recording ? 'recording' : ''}`}
-        style={{ left: pos.x, top: pos.y }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        title="Voice Blackbox (Alt+M) · RAM-only 30s pre/post 480p@10fps dashcam + ±1h logs · 0 B SSD idle · Drag to snap edge"
-        data-testid="floating-mic-blackbox"
-      >
-        <span className="blackbox-pulse" />
-        {recording ? <MicOff size={15} /> : <Mic size={15} />}
-        <span>{recording ? `REC +${postElapsed}s / 30s` : `Voice · ${preRollSecs}s RAM`}</span>
-      </button>
+      <div className="statera-no-record" style={{ position: 'fixed', left: Math.max(8, pos.x - 42), top: pos.y, zIndex: 82, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ borderRadius: 999, padding: '6px 9px', boxShadow: 'var(--shadow-md)' }}
+          onClick={() => setInboxOpen(true)}
+          title="View saved Voice Blackbox reports & ±1h logs (without starting a new recording)"
+          data-testid="blackbox-reports-btn"
+        >
+          <Inbox size={13} />
+        </button>
+        <button
+          type="button"
+          className={`blackbox-fab ${dragging ? 'dragging' : ''} ${recording ? 'recording' : ''}`}
+          style={{ position: 'static' }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          title="Voice Blackbox (Alt+M) · RAM-only 30s pre/post 480p@10fps dashcam + ±1h logs · 0 B SSD idle · Drag to snap edge"
+          data-testid="floating-mic-blackbox"
+        >
+          <span className="blackbox-pulse" />
+          {recording ? <MicOff size={15} /> : <Mic size={15} />}
+          <span>{recording ? `REC +${postElapsed}s / 30s` : `Voice · ${preRollSecs}s RAM`}</span>
+        </button>
+      </div>
 
       {hudOpen && (
         <div
@@ -440,7 +453,8 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  stopMicAndSpeech();
+                  recorderRef.current?.freezeCapture();
+                  void stopMicAndSpeech();
                   setRecording(false);
                 }}
               >

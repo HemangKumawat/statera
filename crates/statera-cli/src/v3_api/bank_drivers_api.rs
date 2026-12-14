@@ -325,7 +325,7 @@ pub async fn api_v3_connect_bank_account(
         return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install bank driver manifests");
     }
     if let Some(ep) = b.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Err(msg) = statera_core::delivery::validate_custom_delivery_endpoint(ep)
+        && let Err(msg) = crate::egress::validate_egress_url(ep, crate::egress::EgressPolicy::ConnectorOrLocal)
     {
         return json_err(StatusCode::BAD_REQUEST, format!("Invalid bank rail endpoint: {msg}"));
     }

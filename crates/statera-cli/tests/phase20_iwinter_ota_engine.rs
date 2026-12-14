@@ -43,13 +43,13 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
     let (st, _, _) = send_req(&app, Method::GET, "/api/v3/ota/overview", &h_cleaner, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 2. Owner reads seeded overview: security_only channel, 0.8.1-sec1 (seq 9) + 0.9.0 (seq 10)
+    // 2. Owner reads seeded overview: security_only channel, 0.8.2-sec1 (seq 9) + 0.9.0 (seq 10)
     let (st, ov_raw, _) = send_req(&app, Method::GET, "/api/v3/ota/overview", &h_owner, None).await;
     assert_eq!(st, StatusCode::OK, "ota overview: {ov_raw}");
     let ov = parse_j(&ov_raw);
     assert_eq!(ov["ota"]["policy"]["channel"], Value::String("security_only".to_owned()));
     let releases = ov["ota"]["releases"].as_array().expect("releases");
-    let sec_rel = releases.iter().find(|r| r["version"] == "0.8.1-sec1").expect("sec rel");
+    let sec_rel = releases.iter().find(|r| r["version"] == "0.8.2-sec1").expect("sec rel");
     let feat_rel = releases.iter().find(|r| r["version"] == "0.9.0").expect("feat rel");
     assert_eq!(sec_rel["sig_verified"], Value::Bool(true));
     let sec_id = sec_rel["id"].as_i64().expect("sec id");

@@ -10,7 +10,12 @@ BIN_DIR="${HOME}/.local/bin"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/statera"
 DB_PATH="${DATA_DIR}/statera.sqlite"
 PORT="${STATERA_PORT:-8432}"
-FISCAL_MODE="${STATERA_FISCAL_MODE:-dev_sandbox}"
+DEMO_MODE="${STATERA_DEMO:-1}"
+DEFAULT_FISCAL_MODE="de_prod"
+if [ "${DEMO_MODE}" = "1" ]; then
+  DEFAULT_FISCAL_MODE="dev_sandbox"
+fi
+FISCAL_MODE="${STATERA_FISCAL_MODE:-${DEFAULT_FISCAL_MODE}}"
 
 mkdir -p "${BIN_DIR}" "${DATA_DIR}"
 chmod 0700 "${DATA_DIR}"
@@ -27,6 +32,17 @@ if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
   elif [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1 && [ -n "${STATERA_RELEASE_URL:-}" ]; then
     echo "==> Downloading prebuilt static Statera release binary..."
     curl -fsSL "${STATERA_RELEASE_URL}" -o "${BIN_DIR}/statera.tmp"
+    if [ -n "${STATERA_RELEASE_SHA256:-}" ]; then
+      echo "${STATERA_RELEASE_SHA256}  ${BIN_DIR}/statera.tmp" | sha256sum -c -
+    elif [ -n "${STATERA_RELEASE_MANIFEST_URL:-}" ] && [ -x "${BIN_DIR}/statera" ]; then
+      # Upgrade path: verify the newly downloaded binary using the ALREADY-installed trusted binary (never self-execute unverified downloads).
+      curl -fsSL "${STATERA_RELEASE_MANIFEST_URL}" -o "${DATA_DIR}/ota-manifest.json"
+      "${BIN_DIR}/statera" ota verify-manifest --manifest "${DATA_DIR}/ota-manifest.json" --binary "${BIN_DIR}/statera.tmp" --min-seq 0 >/dev/null
+    else
+      echo "ERROR: Fresh STATERA_RELEASE_URL installs require STATERA_RELEASE_SHA256 (ota verify-manifest requires an already-installed trusted ${BIN_DIR}/statera)" >&2
+      rm -f "${BIN_DIR}/statera.tmp"
+      exit 1
+    fi
     install -m 0755 "${BIN_DIR}/statera.tmp" "${BIN_DIR}/statera"
     rm -f "${BIN_DIR}/statera.tmp"
   else

@@ -33,6 +33,9 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
   const [customerId, setCustomerId] = useState('');
   const [preferGithub, setPreferGithub] = useState(false);
   const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
+  const [customSlug, setCustomSlug] = useState('');
+  const [mt940Text, setMt940Text] = useState('');
+  const [showMt940, setShowMt940] = useState(false);
   const [detected, setDetected] = useState<IbanDetectResult | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -121,6 +124,42 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
     }
   };
 
+  const syncRailNow = async (railId: number, labelStr: string) => {
+    setBusy(`sync:${railId}`);
+    try {
+      const res = await postJson<{ report?: { imported?: number; duplicates?: number } }>(
+        `/api/v3/banking/rails/${railId}/sync`,
+        {}
+      );
+      onNotify(`Synced ${labelStr}: ${res.report?.imported ?? 0} imported, ${res.report?.duplicates ?? 0} duplicates`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const importMt940 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mt940Text.trim()) return;
+    setBusy('mt940');
+    try {
+      const res = await postJson<{ report?: { imported?: number; duplicates?: number } }>(
+        '/api/v3/banking/import-mt940',
+        { bank_account: connected[0]?.iban ?? '', mt940_text: mt940Text }
+      );
+      setMt940Text('');
+      setShowMt940(false);
+      onNotify(`MT940 imported: ${res.report?.imported ?? 0} new lines, ${res.report?.duplicates ?? 0} duplicates`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const selectedDriver = drivers.find((d) => d.manifest.slug === (driverSlug || detected?.matched_slug));
 
   return (
@@ -189,6 +228,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                 <label className="field-label">Banking Rail</label>
                 <select className="select" value={railKind} onChange={(e) => setRailKind(e.target.value)}>
                   <option value="fints_3_hbci">FinTS 3.0 / HBCI (PIN/TAN)</option>
+                  <option value="aqbanking_bridge">AqBanking / Hibiscus Local Bridge (3,000+ DE Banks)</option>
                   <option value="ebics_3">EBICS 3.0 H005 (Corporate Treasury)</option>
                   <option value="psd2_open_banking">PSD2 Open Banking (OAuth2)</option>
                   <option value="file_import">CAMT.053 / MT940 File Import</option>
@@ -247,14 +287,27 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
               <Landmark size={16} style={{ color: 'var(--brand)' }} />
               <h3 className="card-title">Connected Bank Accounts ({connected.length})</h3>
             </div>
-            <span className="badge badge-info">Multi-Rail Active</span>
+            <button type="button" className="btn btn-sm" onClick={() => setShowMt940((v) => !v)}>
+              {showMt940 ? 'Close MT940' : 'Import MT940'}
+            </button>
           </div>
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {showMt940 && (
+              <form onSubmit={(e) => void importMt940(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface-2)' }}>
+                <textarea className="input mono" rows={4} required placeholder="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)..." value={mt940Text} onChange={(e) => setMt940Text(e.target.value)} />
+                <button type="submit" className="btn btn-sm btn-primary" disabled={busy !== null}>Import MT940 into Ledger</button>
+              </form>
+            )}
             {connected.map((acc) => (
               <div key={acc.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <strong style={{ fontSize: 13.5 }}>{acc.account_label}</strong>
-                  <span className="badge badge-ok mono">{acc.rail_kind}</span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <span className="badge badge-ok mono">{acc.rail_kind}</span>
+                    <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void syncRailNow(acc.id, acc.account_label)}>
+                      {busy === `sync:${acc.id}` ? 'Syncing…' : 'Sync Now'}
+                    </button>
+                  </div>
                 </div>
                 <div className="mono" style={{ fontSize: 12, marginTop: 4 }}>
                   {acc.iban} · BLZ {acc.bank_code || '—'} · {acc.bic}
@@ -282,9 +335,15 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
             <Building2 size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Swappable German Bank Mini-Modules ({drivers.length} Banks · GitHub-Syncable)</h3>
           </div>
-          <span className="badge badge-ok">
-            <CheckCircle2 size={12} /> {drivers.filter((d) => d.installed).length} Installed
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <input className="input mono" style={{ width: 175, fontSize: 11.5 }} placeholder="Custom GitHub bank slug..." value={customSlug} onChange={(e) => setCustomSlug(e.target.value)} />
+            <button type="button" className="btn btn-sm" disabled={busy !== null || !customSlug.trim()} onClick={() => void installDriver(customSlug.trim(), true)}>
+              <CloudDownload size={12} /> Fetch Signed Pack
+            </button>
+            <span className="badge badge-ok">
+              <CheckCircle2 size={12} /> {drivers.filter((d) => d.installed).length} Installed
+            </span>
+          </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>

@@ -7,6 +7,8 @@ export interface QuickActionItem {
   label: string;
   route: AppRoute;
   tab?: string;
+  tileId?: string;
+  requiredModule?: string;
   hint?: string;
 }
 
@@ -36,20 +38,19 @@ const ALL_CATEGORIES: DockCategory[] = [
     label: 'Overview',
     actions: [
       { label: 'Bento Command Deck', route: 'overview', hint: 'Auto-snapping draggable cards' },
-      { label: 'Web Reach & Sentiment Tile', route: 'overview', hint: 'Consolidated 30d reach' },
-      { label: 'Edge Ops CCTV & Wi-Fi Tile', route: 'overview', hint: 'Live venue sensors' },
+      { label: 'Web Reach & Sentiment Tile', route: 'overview', tileId: 'reach', requiredModule: 'reputation-reach', hint: 'Consolidated 30d reach' },
+      { label: 'Edge Ops CCTV & Wi-Fi Tile', route: 'overview', tileId: 'edge', requiredModule: 'venue-edge-ops', hint: 'Live venue sensors' },
     ],
   },
   {
     route: 'marketing',
     label: 'Marketing & Social',
-    requiredModule: 'reputation-reach',
     actions: [
-      { label: 'Social Autopilot (Postiz)', route: 'marketing', tab: 'social', hint: 'Schedule, approve & sync' },
-      { label: 'Web Presence & Reach Hub', route: 'marketing', tab: 'presence', hint: 'All scraped places' },
-      { label: 'Sentiment Radar & Reviews', route: 'marketing', tab: 'reputation', hint: 'DE/EN aspect heatmap' },
-      { label: 'Automations & Omarchy TOML', route: 'marketing', tab: 'workflows', hint: 'Declarative workflows' },
-      { label: 'Cash ROAS & CAPI', route: 'marketing', tab: 'roas', hint: 'True posted cash ROAS' },
+      { label: 'Social Autopilot (Postiz)', route: 'marketing', tab: 'social', requiredModule: 'postiz-social-autopilot', hint: 'Schedule, approve & sync' },
+      { label: 'Web Presence & Reach Hub', route: 'marketing', tab: 'presence', requiredModule: 'reputation-reach', hint: 'All scraped places' },
+      { label: 'Sentiment Radar & Reviews', route: 'marketing', tab: 'reputation', requiredModule: 'reputation-reach', hint: 'DE/EN aspect heatmap' },
+      { label: 'Automations & Omarchy TOML', route: 'marketing', tab: 'workflows', requiredModule: 'omarchy-workflows', hint: 'Declarative workflows' },
+      { label: 'Cash ROAS & CAPI', route: 'marketing', tab: 'roas', requiredModule: 'growth-automation', hint: 'True posted cash ROAS' },
     ],
   },
   {
@@ -165,7 +166,16 @@ export function QuickSliceDock({
     };
   }, []);
 
-  // Reload scoped local usage & pull cross-device synced most-used weights when company/user changes
+  // Reload scoped local usage & pull cross-device synced most-used weights when company/user changes or ui_surface updates
+  const [dockRev, setDockRev] = useState(0);
+  useEffect(() => {
+    const onTopic = (ev: Event) => {
+      const topic = (ev as CustomEvent<string>).detail;
+      if (topic === 'ui_surface' || topic === 'reconnect') setDockRev((n) => n + 1);
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
+  }, []);
   useEffect(() => {
     let active = true;
     hydratedRef.current = false;
@@ -186,7 +196,7 @@ export function QuickSliceDock({
         if (active) hydratedRef.current = true;
       });
     return () => { active = false; };
-  }, [scopeKey]);
+  }, [scopeKey, dockRev]);
 
   const persistUsage = useCallback((next: UsageState) => {
     try {
@@ -261,6 +271,7 @@ export function QuickSliceDock({
         ...c,
         actions: c.actions.filter(
           (a) =>
+            (!a.requiredModule || !enabled || enabled.includes(a.requiredModule)) &&
             (!allowedRoutes || allowedRoutes.length === 0 || allowedRoutes.includes(a.route)) &&
             (a.route !== 'trust' || trustTabOk(a.tab))
         ),
@@ -276,8 +287,15 @@ export function QuickSliceDock({
     });
   }, [available, usage]);
 
-  const topSlice = ranked.slice(0, 5);
-  const overflow = ranked.slice(5);
+  const [barWidth, setBarWidth] = useState<number>(() => (typeof window === 'undefined' ? 1280 : window.innerWidth));
+  useEffect(() => {
+    const onResize = () => setBarWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const sliceCap = barWidth <= 560 ? 2 : barWidth <= 920 ? 3 : barWidth <= 1180 ? 4 : 5;
+  const topSlice = ranked.slice(0, sliceCap);
+  const overflow = ranked.slice(sliceCap);
 
   const togglePin = (r: AppRoute) => {
     setUsage((prev) => {
@@ -343,6 +361,11 @@ export function QuickSliceDock({
                       onClick={() => {
                         setOpenMenu(null);
                         onJump(act.route, act.tab);
+                        if (act.tileId) {
+                          window.setTimeout(() => {
+                            document.querySelector(`[data-bento-tile="${act.tileId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }, 120);
+                        }
                       }}
                     >
                       <strong>{act.label}</strong>

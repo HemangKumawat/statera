@@ -340,7 +340,7 @@ impl StateraDb {
             // Official bundled registry cartridges cannot be shadowed by caller-supplied name/model/objects.
             (
                 r.name.clone(),
-                "0.4.0".to_owned(),
+                env!("CARGO_PKG_VERSION").to_owned(),
                 format!("[{}] {}", r.source_suite, r.summary),
                 r.provides_model.clone(),
                 r.required_module.clone(),
@@ -351,7 +351,7 @@ impl StateraDb {
                 .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
             (
                 custom_name.unwrap_or(&clean_slug).trim().to_owned(),
-                parsed_manifest.as_ref().map_or_else(|| "0.4.0".to_owned(), |m| m.version.clone()),
+                parsed_manifest.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), |m| m.version.clone()),
                 parsed_manifest.as_ref().filter(|m| !m.summary.is_empty()).map_or_else(|| "Installed custom Ring-2 extension cartridge".to_owned(), |m| m.summary.clone()),
                 model,
                 "core-ledger".to_owned(),

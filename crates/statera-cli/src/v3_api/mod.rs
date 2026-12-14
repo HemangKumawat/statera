@@ -398,6 +398,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route("/api/v3/connectors/services/{slug}/remove", post(connectors_api::api_v3_remove_service))
         .route("/api/v3/ai/assist", post(connectors_api::api_v3_ai_assist))
         .route("/api/v3/agent/doctor", get(connectors_api::api_v3_agent_doctor))
+        .route("/api/v3/agent/mini-notes", get(connectors_api::api_v3_list_mini_notes))
         .route("/api/v3/agent/notes", get(connectors_api::api_v3_list_agent_notes).post(connectors_api::api_v3_create_agent_note))
         .route("/api/v3/agent/notes/{id}/resolve", post(connectors_api::api_v3_resolve_agent_note))
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))

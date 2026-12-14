@@ -16,6 +16,7 @@ interface PostWindowWatcher {
   startedAtMs: number;
   untilMs: number;
   timerId: number;
+  periodicId: number;
 }
 
 const ONE_HOUR_MS = 3_600_000;
@@ -102,7 +103,10 @@ class ClientBlackboxRingLog {
     if (this.origConsoleError) console.error = this.origConsoleError;
     if (this.origConsoleWarn) console.warn = this.origConsoleWarn;
     if (this.origFetch) window.fetch = this.origFetch;
-    for (const w of this.watchers) window.clearTimeout(w.timerId);
+    for (const w of this.watchers) {
+      window.clearTimeout(w.timerId);
+      window.clearInterval(w.periodicId);
+    }
     this.watchers = [];
     this.entries = [];
   }
@@ -134,17 +138,23 @@ class ClientBlackboxRingLog {
   registerPostHourWatcher(reportId: number, startedAtMs = Date.now()): void {
     if (!this.active || typeof window === 'undefined') return;
     const untilMs = startedAtMs + ONE_HOUR_MS;
+    const periodicId = window.setInterval(() => {
+      const target = this.watchers.find((w) => w.reportId === reportId);
+      if (target) this.sendPostSlice(target, false);
+    }, 300_000);
     const timerId = window.setTimeout(() => {
       const target = this.watchers.find((w) => w.reportId === reportId);
       if (target) this.flushWatcher(target, false);
     }, ONE_HOUR_MS);
-    this.watchers.push({ reportId, startedAtMs, untilMs, timerId });
+    this.watchers.push({ reportId, startedAtMs, untilMs, timerId, periodicId });
   }
 
-  private flushWatcher(w: PostWindowWatcher, keepalive: boolean): void {
-    window.clearTimeout(w.timerId);
-    this.watchers = this.watchers.filter((x) => x.reportId !== w.reportId);
-    const slice = this.entries.filter((e) => e.epochMs >= w.startedAtMs && e.epochMs <= w.untilMs);
+  private sendPostSlice(w: PostWindowWatcher, keepalive: boolean): void {
+    let slice = this.entries.filter((e) => e.epochMs >= w.startedAtMs && e.epochMs <= w.untilMs);
+    if (keepalive && slice.length > 180) {
+      // Browser fetch keepalive enforces a 64 KiB body cap — keep newest entries under ~50 KiB
+      slice = slice.slice(-180);
+    }
     const fetchFn = this.origFetch ?? window.fetch.bind(window);
     void fetchFn(`/api/v3/blackbox/reports/${w.reportId}/post-logs`, {
       method: 'POST',
@@ -153,8 +163,15 @@ class ClientBlackboxRingLog {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ post_client_logs: slice }),
     }).catch(() => {
-      // Best-effort post-window flush on close
+      // Best-effort post-window flush
     });
+  }
+
+  private flushWatcher(w: PostWindowWatcher, keepalive: boolean): void {
+    window.clearTimeout(w.timerId);
+    window.clearInterval(w.periodicId);
+    this.watchers = this.watchers.filter((x) => x.reportId !== w.reportId);
+    this.sendPostSlice(w, keepalive);
   }
 
   approxRamBytes(): number {

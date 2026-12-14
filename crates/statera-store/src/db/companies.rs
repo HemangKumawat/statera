@@ -261,17 +261,111 @@ impl StateraDb {
         Ok(out)
     }
 
+    fn fetch_pos_receipt_by_id(
+        &self,
+        company_id: CompanyId,
+        target_id: u64,
+    ) -> Result<Option<(PosReceiptPrintRow, String)>, StoreError> {
+        let row = self.conn.query_row(
+            "SELECT r.id, r.session_id, r.amount_minor, r.method, r.vat_rate_bps,
+                    r.tse_provider, r.tse_serial, r.tse_tx_number, r.tse_sig_counter,
+                    r.tse_sig_value, r.certified_bsi, r.created_at, r.idempotency_key
+             FROM pos_receipts r JOIN pos_sessions s ON s.id = r.session_id
+             WHERE s.company_id = ?1 AND r.id = ?2",
+            params![to_i64(company_id)?, to_i64(target_id)?],
+            |r| Ok((
+                r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?, r.get::<_, String>(9)?, r.get::<_, i64>(10)? != 0, r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+            )),
+        ).optional()?;
+        row.map(|(id, sid, amt, method, bps, prov, ser, tx_no, sc, sig, cert, ca, ikey)| {
+            Ok((PosReceiptPrintRow {
+                id: to_u64(id)?, session_id: to_u64(sid)?, amount_minor: to_u64(amt)?, method,
+                vat_rate_bps: to_u64(bps)?, tse_provider: prov, tse_serial: ser,
+                tse_tx_number: to_u64(tx_no)?, tse_sig_counter: to_u64(sc)?,
+                tse_sig_value: sig, certified_bsi: cert, created_at: ca,
+            }, ikey))
+        }).transpose()
+    }
+
+    fn prefer_primary_sibling_in_checkout(&self, company_id: CompanyId, latest: PosReceiptPrintRow) -> Result<PosReceiptPrintRow, StoreError> {
+        let meta: Option<(i64, String)> = self.conn.query_row(
+            "SELECT is_tip, idempotency_key FROM pos_receipts WHERE id = ?1",
+            params![to_i64(latest.id)?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        if let Some((1, ikey)) = meta && let Some(base) = ikey.strip_suffix("-tip") {
+            let like_pat = format!("{base}-%");
+            let sib: Option<i64> = self.conn.query_row(
+                "SELECT r.id FROM pos_receipts r JOIN pos_sessions s ON s.id = r.session_id
+                 WHERE s.company_id = ?1 AND r.is_tip = 0 AND r.idempotency_key LIKE ?2 ORDER BY r.id DESC LIMIT 1",
+                params![to_i64(company_id)?, like_pat],
+                |r| r.get(0),
+            ).optional()?;
+            if let Some(sid) = sib && let Ok(uid) = to_u64(sid)
+                && let Some((row, _)) = self.fetch_pos_receipt_by_id(company_id, uid)?
+            {
+                return Ok(row);
+            }
+        }
+        Ok(latest)
+    }
+
     pub fn get_pos_receipt_for_print(
         &self,
         company_id: CompanyId,
         receipt_id: Option<u64>,
     ) -> Result<Option<PosReceiptPrintRow>, StoreError> {
-        let list = self.list_recent_pos_receipts(company_id, 50)?;
         if let Some(target_id) = receipt_id {
-            Ok(list.into_iter().find(|r| r.id == target_id))
-        } else {
-            Ok(list.into_iter().next())
+            return Ok(self.fetch_pos_receipt_by_id(company_id, target_id)?.map(|(r, _)| r));
         }
+        match self.list_recent_pos_receipts(company_id, 1)?.into_iter().next() {
+            Some(latest) => Ok(Some(self.prefer_primary_sibling_in_checkout(company_id, latest)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Return a printable POS receipt restricted to tables in `allowed_venues` (when non-empty).
+    pub fn get_pos_receipt_for_print_scoped(
+        &self,
+        company_id: CompanyId,
+        receipt_id: Option<u64>,
+        allowed_venues: &[String],
+    ) -> Result<Option<PosReceiptPrintRow>, StoreError> {
+        if allowed_venues.is_empty() {
+            return self.get_pos_receipt_for_print(company_id, receipt_id);
+        }
+        let allowed_tids: std::collections::HashSet<u64> = self
+            .list_pos_tables(company_id)?
+            .into_iter()
+            .filter(|t| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&t.venue_name)))
+            .map(|t| t.id)
+            .collect();
+        let belongs_to_venue = |ikey: &str| {
+            ikey.strip_prefix("pos-table-")
+                .or_else(|| ikey.strip_prefix("pos-split-"))
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|num| num.parse::<u64>().ok())
+                .is_some_and(|tid| allowed_tids.contains(&tid))
+        };
+        if let Some(target_id) = receipt_id {
+            return Ok(self
+                .fetch_pos_receipt_by_id(company_id, target_id)?
+                .filter(|(_, ikey)| belongs_to_venue(ikey))
+                .map(|(r, _)| r));
+        }
+        for r in self.list_recent_pos_receipts(company_id, 50)? {
+            let ikey: Option<String> = self
+                .conn
+                .query_row("SELECT idempotency_key FROM pos_receipts WHERE id = ?1", params![to_i64(r.id)?], |row| row.get(0))
+                .optional()?;
+            if ikey.as_deref().is_some_and(belongs_to_venue) {
+                return Ok(Some(self.prefer_primary_sibling_in_checkout(company_id, r)?));
+            }
+        }
+        Ok(None)
     }
 }
 

@@ -120,7 +120,7 @@ impl StateraDb {
         }
     }
 
-    pub(crate) fn chart_accounts(&self, company_id: CompanyId) -> Result<ChartAccounts, StoreError> {
+    pub fn chart_accounts(&self, company_id: CompanyId) -> Result<ChartAccounts, StoreError> {
         Ok(if self.company_is_skr04(company_id)? { ChartAccounts::SKR04 } else { ChartAccounts::SKR03 })
     }
 

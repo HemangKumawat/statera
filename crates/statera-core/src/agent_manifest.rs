@@ -122,6 +122,19 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET|PUT|DELETE", path: "/api/v3/ui/surfaces/{route}", summary: "Cross-device synced draggable Bento layouts & LLM closed-catalog Adaptive Surface specs", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET", path: "/api/v3/sync/status", summary: "Live multi-computer LAN/SSE sync status, connected peers in RAM & QR onboarding URLs", safety: "read" },
     HttpSurfaceMeta { module_id: "team-hr-de", method: "GET|POST", path: "/api/v2/team/*", summary: "Shift roster, ArbZG/MiLoG/Minijob compliance & DATEV LODAS export", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "ngo-funds-grants", method: "GET|POST", path: "/api/v3/ngo/*", summary: "Complete NGO/SevaHub OS: SKR42 donations & § 10b receipts, grants, ZPP § 20 SGB V courses, chapters, social syndication, Ad Grants, quote/AEO/media watch & board reports", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/ota/*", summary: "IWinter PQC-signed (ML-DSA-65) OTA policy, fleet nodes, Lean-4 anti-rollback gate evaluation, staging & A/B atomic rollback", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/staff/*", summary: "Granular employee & temporary/contractor access leases (Sweeper/Cleaner, Technician, Lab Tech, TempWorker) with auto-expiry", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/diagnostics/*", summary: "Default-OFF break-glass diagnostic grants, zero-video/zero-secret/zero-PII probes, external outage log & facility turnaround tasks", safety: "commit_gated" },
+];
+
+pub const EMBEDDED_MINI_NOTES: &[(&str, &str, &str)] = &[
+    ("01-architecture-rings.md", "Architecture Rings (Ring 0/1/2/3)", include_str!("../../../.statera/notes/01-architecture-rings.md")),
+    ("02-add-bank-or-service.md", "Adding Banks & Services", include_str!("../../../.statera/notes/02-add-bank-or-service.md")),
+    ("03-debug-and-fix-playbook.md", "Debug & Fix Playbook", include_str!("../../../.statera/notes/03-debug-and-fix-playbook.md")),
+    ("04-invariants-and-facts.md", "Invariants & FACTS", include_str!("../../../.statera/notes/04-invariants-and-facts.md")),
+    ("05-agent-safety-envelope.md", "Agent Safety Envelope", include_str!("../../../.statera/notes/05-agent-safety-envelope.md")),
+    ("06-problem-solution-ontology-and-reactive-assurance.md", "Problem-Solution Ontology & Reactive Assurance", include_str!("../../../.statera/notes/06-problem-solution-ontology-and-reactive-assurance.md")),
 ];
 
 pub const JSON2_MODELS_CATALOG: &[&str] = &[

@@ -398,6 +398,9 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         )?;
     }
 
+    // Migration v20: track § 3 Nr. 51 EStG employee tips separately from 0%-VAT revenue on pos_receipts
+    add_column_if_missing(conn, "pos_receipts", "is_tip", "INTEGER NOT NULL DEFAULT 0")?;
+
     Ok(())
 }
 

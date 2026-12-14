@@ -100,22 +100,42 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
 
   // Policy form state
   const [channel, setChannel] = useState<'security_only' | 'stable' | 'canary'>('security_only');
+  const [autoSec, setAutoSec] = useState(true);
   const [winStart, setWinStart] = useState('03:00');
   const [winEnd, setWinEnd] = useState('05:00');
   const [hold, setHold] = useState(false);
   const [holdReason, setHoldReason] = useState('');
   const [autoKev, setAutoKev] = useState(false);
+  const [rolloutRing, setRolloutRing] = useState(1);
+  const [watchdogSec, setWatchdogSec] = useState(60);
+  const [feedUrl, setFeedUrl] = useState('');
+  const [allowOverride, setAllowOverride] = useState(false);
+  const [stageVer, setStageVer] = useState('');
+  const [stageSeq, setStageSeq] = useState(11);
+  const [stageSev, setStageSev] = useState<'security_patch' | 'kev_emergency' | 'feature_release'>('security_patch');
+  const [stageNotes, setStageNotes] = useState('');
+  const [stageAmd64, setStageAmd64] = useState('');
+  const [stageArm64, setStageArm64] = useState('');
+  const [stageSig, setStageSig] = useState('');
+  const [nodeName, setNodeName] = useState('');
+  const [nodePlace, setNodePlace] = useState('restaurant');
+  const [nodeRing, setNodeRing] = useState(2);
 
   const load = useCallback(async () => {
     try {
       const res = await getJson<OtaOverviewRes>('/api/v3/ota/overview');
       setData(res.ota);
       setChannel(res.ota.policy.channel);
+      setAutoSec(res.ota.policy.auto_apply_security);
       setWinStart(res.ota.policy.maintenance_window_start);
       setWinEnd(res.ota.policy.maintenance_window_end);
       setHold(res.ota.policy.update_hold);
       setHoldReason(res.ota.policy.hold_reason);
       setAutoKev(res.ota.policy.auto_apply_kev_immediately);
+      setRolloutRing(res.ota.policy.rollout_ring);
+      setWatchdogSec(res.ota.policy.health_watchdog_sec);
+      setFeedUrl(res.ota.policy.release_feed_url);
+      setStageSeq(Math.max(res.ota.policy.current_seq + 1, ...res.ota.releases.map((r) => r.release_seq + 1)));
     } catch (e) {
       onNotify(String(e), true);
     } finally {
@@ -132,16 +152,54 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
     try {
       await postJson('/api/v3/ota/policy', {
         channel,
-        auto_apply_security: true,
+        auto_apply_security: autoSec,
         auto_apply_kev_immediately: autoKev,
         maintenance_window_start: winStart,
         maintenance_window_end: winEnd,
         update_hold: hold,
         hold_reason: holdReason,
-        rollout_ring: data.policy.rollout_ring,
-        health_watchdog_sec: data.policy.health_watchdog_sec,
+        rollout_ring: rolloutRing,
+        health_watchdog_sec: watchdogSec,
+        release_feed_url: feedUrl.trim(),
       });
-      onNotify(`Saved IWinter OTA policy (${channel}, hold=${hold ? 'ON' : 'OFF'})`);
+      onNotify(`Saved IWinter OTA policy (${channel}, ring ${rolloutRing}, hold=${hold ? 'ON' : 'OFF'})`);
+      await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
+
+  const stageRelease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stageVer.trim()) return;
+    try {
+      await postJson('/api/v3/ota/releases/stage', {
+        version: stageVer.trim(), release_seq: stageSeq,
+        channel: stageSev === 'feature_release' ? 'stable' : 'security_only', severity: stageSev,
+        amd64_sha3_256: stageAmd64.trim(), arm64_sha3_256: stageArm64.trim() || stageAmd64.trim(),
+        ml_dsa_65_sig_hex: stageSig.trim(), schema_reversible: true,
+        sign_with_local_key: stageSig.trim().length === 0,
+        notes: stageNotes.trim() || 'Staged upstream IWinter patch bundle',
+      });
+      setStageVer(''); setStageNotes(''); setStageAmd64(''); setStageArm64(''); setStageSig('');
+      onNotify(`Staged ML-DSA-65 release v${stageVer.trim()} (seq #${stageSeq})`);
+      await load();
+    } catch (err) { onNotify(String(err), true); }
+  };
+
+  const registerFleetNode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nodeName.trim()) return;
+    try {
+      await postJson('/api/v3/ota/fleet/nodes', {
+        node_name: nodeName.trim(),
+        place_kind: nodePlace,
+        rollout_ring: nodeRing,
+        current_version: data.policy.current_version,
+        current_seq: data.policy.current_seq,
+        active_slot: 'slot_a',
+        health_status: 'healthy',
+      });
+      setNodeName('');
+      onNotify(`Registered Ring ${nodeRing} fleet node '${nodeName.trim()}'`);
       await load();
     } catch (err) { onNotify(String(err), true); }
   };
@@ -230,7 +288,24 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
                 <label className="field-label">Freeze / Hold Reason</label>
                 <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} placeholder="e.g. Wedding weekend / exam week" />
               </div>
+              <div>
+                <label className="field-label">Ring &amp; Watchdog (s)</label>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <select className="select" value={rolloutRing} onChange={(e) => setRolloutRing(Number(e.target.value))}>
+                    <option value={0}>Ring 0 (Staging)</option><option value={1}>Ring 1 (Canary)</option><option value={2}>Ring 2 (Fleet)</option>
+                  </select>
+                  <input className="input mono" style={{ width: 68 }} type="number" min={15} max={600} value={watchdogSec} onChange={(e) => setWatchdogSec(Number(e.target.value))} />
+                </div>
+              </div>
+              <div>
+                <label className="field-label">Signed Release Feed URL</label>
+                <input className="input mono" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} placeholder="https://github.com/.../ota-manifest.json" />
+              </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={autoSec} onChange={(e) => setAutoSec(e.target.checked)} />
+                  Auto-Apply Security Patches in Window
+                </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
                   <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />
                   {hold ? <Lock size={12} /> : <Unlock size={12} />} Freeze All Unattended Updates
@@ -284,15 +359,21 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
                   </button>
                   {isOwner && (
                     <>
-                      <button type="button" className="btn btn-sm btn-primary" onClick={() => void applyRelease(r.id, true, false)}>
-                        <Play size={11} /> Backup &amp; Atomic Apply
-                      </button>
-                      <button type="button" className="btn btn-sm" onClick={() => void applyRelease(r.id, true, true)} title="Test 60s health watchdog automatic A/B rollback">
-                        <ShieldAlert size={11} /> Test Auto-Rollback
-                      </button>
-                      <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void rollbackRelease(r.id)}>
-                        <RotateCcw size={11} /> Rollback
-                      </button>
+                      {r.state !== 'applied' && (
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => void applyRelease(r.id, allowOverride, false)}>
+                          <Play size={11} /> Backup &amp; Atomic Apply
+                        </button>
+                      )}
+                      {r.state !== 'applied' && (
+                        <button type="button" className="btn btn-sm" onClick={() => void applyRelease(r.id, allowOverride, true)} title="Test 60s health watchdog automatic A/B rollback">
+                          <ShieldAlert size={11} /> Test Auto-Rollback
+                        </button>
+                      )}
+                      {r.state === 'applied' && (
+                        <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void rollbackRelease(r.id)}>
+                          <RotateCcw size={11} /> Rollback
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -312,6 +393,26 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
               </div>
             </div>
           ))}
+          {isOwner && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                <input type="checkbox" checked={allowOverride} onChange={(e) => setAllowOverride(e.target.checked)} />
+                Owner Override (bypass maintenance window / service-idle deferral on manual Apply)
+              </label>
+              <form onSubmit={(e) => void stageRelease(e)} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <input className="input mono" style={{ width: 120 }} value={stageVer} onChange={(e) => setStageVer(e.target.value)} placeholder="0.8.3-sec1" required />
+                <input className="input mono" style={{ width: 72 }} type="number" min={1} value={stageSeq} onChange={(e) => setStageSeq(Number(e.target.value))} title="Monotonic release_seq" />
+                <select className="select" style={{ width: 150 }} value={stageSev} onChange={(e) => setStageSev(e.target.value as typeof stageSev)}>
+                  <option value="security_patch">security_patch</option><option value="kev_emergency">kev_emergency</option><option value="feature_release">feature_release</option>
+                </select>
+                <input className="input mono" style={{ flex: 1, minWidth: 180 }} value={stageAmd64} onChange={(e) => setStageAmd64(e.target.value)} placeholder="amd64 SHA3-256 (64 hex)" required pattern="[0-9a-fA-F]{64}" />
+                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageArm64} onChange={(e) => setStageArm64(e.target.value)} placeholder="arm64 SHA3-256 (opt, defaults amd64)" />
+                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageSig} onChange={(e) => setStageSig(e.target.value)} placeholder="ML-DSA-65 sig hex (req in de_prod)" />
+                <input className="input" style={{ flex: 1, minWidth: 160 }} value={stageNotes} onChange={(e) => setStageNotes(e.target.value)} placeholder="Upstream CVE patch summary..." />
+                <button type="submit" className="btn btn-sm btn-primary">Stage Release</button>
+              </form>
+            </div>
+          )}
         </div>
       ),
     },
@@ -338,6 +439,18 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
               </span>
             </div>
           ))}
+          {isOwner && (
+            <form onSubmit={(e) => void registerFleetNode(e)} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={nodeName} onChange={(e) => setNodeName(e.target.value)} placeholder="Node name (e.g. Lab Wing B)" required />
+              <select className="select" style={{ width: 125 }} value={nodePlace} onChange={(e) => setNodePlace(e.target.value)}>
+                <option value="restaurant">restaurant</option><option value="banquet_hall">banquet_hall</option><option value="research_lab">research_lab</option><option value="staging">staging</option>
+              </select>
+              <select className="select" style={{ width: 96 }} value={nodeRing} onChange={(e) => setNodeRing(Number(e.target.value))}>
+                <option value={0}>Ring 0</option><option value={1}>Ring 1</option><option value={2}>Ring 2</option>
+              </select>
+              <button type="submit" className="btn btn-sm btn-primary">+ Node</button>
+            </form>
+          )}
         </div>
       ),
     },

@@ -53,8 +53,16 @@ export class UnauthorizedError extends Error {
 }
 
 export async function fetchMe(): Promise<{ session: AuthSession; fiscal_mode: string } | null> {
-  const res = await fetch('/api/v3/auth/me', { credentials: 'same-origin' });
+  let res: Response;
+  try {
+    res = await fetch('/api/v3/auth/me', { credentials: 'same-origin' });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
   if (res.status === 401) return null;
+  if (res.status >= 502) void verifyConnectionOrLock();
+  else if (res.status < 500) markSyncAlive();
   if (!res.ok) throw new Error(`Auth check failed (${res.status})`);
   const data = (await res.json()) as { ok: boolean; session: AuthSession; fiscal_mode?: string };
   return { session: data.session, fiscal_mode: data.fiscal_mode ?? 'de_prod' };
@@ -95,8 +103,15 @@ export async function switchActiveCompany(companyId: number): Promise<AuthSessio
 }
 
 export async function fetchBootstrap(): Promise<BootstrapPayload> {
-  const res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
+  let res: Response;
+  try {
+    res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
   if (res.status === 401) handle401();
+  if (res.status >= 502) void verifyConnectionOrLock();
   if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
   markSyncAlive();
   return res.json() as Promise<BootstrapPayload>;
@@ -182,7 +197,8 @@ export async function postJson<T = Record<string, unknown>>(
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(extractApiError(data, `Request failed (${res.status})`));
@@ -192,9 +208,16 @@ export async function postJson<T = Record<string, unknown>>(
 }
 
 export async function getJson<T = Record<string, unknown>>(url: string): Promise<T> {
-  const res = await fetch(url, { credentials: 'same-origin' });
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'same-origin' });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(extractApiError(data, `Request failed (${res.status})`));
@@ -220,7 +243,8 @@ export async function putJson<T = Record<string, unknown>>(
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(extractApiError(data, `Request failed (${res.status})`));
@@ -247,7 +271,8 @@ export async function patchJson<T = Record<string, unknown>>(
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(extractApiError(data, `Request failed (${res.status})`));
@@ -269,7 +294,8 @@ export async function deleteJson<T = Record<string, unknown>>(url: string): Prom
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(extractApiError(data, `Request failed (${res.status})`));
@@ -296,7 +322,8 @@ export async function uploadDocumentFile(
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  markSyncAlive();
+  if (res.status < 500) markSyncAlive();
+  else if (res.status >= 502) void verifyConnectionOrLock();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Upload failed (${res.status})`));

@@ -44,7 +44,7 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
     let _ = db.stage_ota_release(
         company_id,
         &StageOtaReleaseInput {
-            version: "0.8.1-sec1".to_owned(),
+            version: "0.8.2-sec1".to_owned(),
             release_seq: 9,
             channel: "security_only".to_owned(),
             severity: "security_patch".to_owned(),
@@ -54,8 +54,8 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
                 "libsqlite3-sys 0.40.0 -> 0.40.1 (upstream)".to_owned(),
                 "undici 8.14.1 -> 8.14.2 (upstream)".to_owned(),
             ],
-            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.8.1-sec1-seq9"),
-            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.8.1-sec1-seq9"),
+            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.8.2-sec1-seq9"),
+            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.8.2-sec1-seq9"),
             container_digest: "ghcr.io/hemangkumawat/statera@sha256:7d3a9f18c4b1e2058821d0c9a3f7e8124b6a1f02d93e7c44110b8a2f9e1c3d55".to_owned(),
             schema_reversible: true,
             expires_utc: String::new(),
@@ -86,10 +86,10 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
     )?;
 
     for (name, kind, ring, ver, seq, slot, soak_h, soaked) in [
-        ("Staging Test Box", "staging", 0, "0.8.1-sec1", 9, "slot_b", 24, true),
-        ("Kaminhaus Bistro (Canary)", "restaurant", 1, "0.8.1-sec1", 9, "slot_b", 24, true),
-        ("Seeblick Pavillon (Fleet)", "banquet_hall", 2, "0.8.0", 8, "slot_a", 0, false),
-        ("Physics & Microscopy Wing (Lab)", "research_lab", 2, "0.8.0", 8, "slot_a", 0, false),
+        ("Staging Test Box", "staging", 0, "0.8.2-sec1", 9, "slot_b", 24, true),
+        ("Kaminhaus Bistro (Canary)", "restaurant", 1, "0.8.2-sec1", 9, "slot_b", 24, true),
+        ("Seeblick Pavillon (Fleet)", "banquet_hall", 2, "0.8.2", 8, "slot_a", 0, false),
+        ("Physics & Microscopy Wing (Lab)", "research_lab", 2, "0.8.2", 8, "slot_a", 0, false),
     ] {
         let _ = db.upsert_ota_fleet_node(
             company_id,

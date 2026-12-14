@@ -1,58 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  CalendarDays,
-  CheckCircle2,
-  Download,
-  FileCheck2,
-  Landmark,
-  Send,
-  ShieldCheck,
-} from 'lucide-react';
+import { CalendarDays, CheckCircle2, Download, FileCheck2, Landmark, Send, ShieldCheck } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
 import { downloadWithRole, fmtEur, postJson } from '../../api';
 import { TaxAuditReadinessCard } from './TaxAuditReadinessCard';
 import { TaxDeductionCard } from './TaxDeductionCard';
 
-interface UstvaKz {
-  kz: string;
-  label: string;
-  base_minor: number;
-  tax_minor: number;
-  source_move_ids: number[];
-}
-interface BwaLine {
-  line_no: number;
-  label: string;
-  amount_minor: number;
-  pct_of_revenue_tenths: number;
-}
-interface SusaRow {
-  account_code: number;
-  name_de: string;
-  debit_minor: number;
-  credit_minor: number;
-  balance_minor: number;
-}
+interface UstvaKz { kz: string; label: string; base_minor: number; tax_minor: number; source_move_ids: number[]; }
+interface BwaLine { line_no: number; label: string; amount_minor: number; pct_of_revenue_tenths: number; }
+interface SusaRow { account_code: number; name_de: string; debit_minor: number; credit_minor: number; balance_minor: number; }
 interface TaxFilingRow {
-  id: number;
-  filing_kind: string;
-  period_label: string;
-  status: string;
-  tax_due_minor: number;
-  xml_sha3_hex: string;
-  transfer_ticket: string;
-  eric_mode: string;
-  created_at: string;
-  submitted_at: string;
+  id: number; filing_kind: string; period_label: string; status: string; tax_due_minor: number;
+  xml_sha3_hex: string; transfer_ticket: string; eric_mode: string; created_at: string; submitted_at: string;
 }
-interface TaxDeadline {
-  id: string;
-  filing_kind: string;
-  title: string;
-  due_date: string;
-  statutory_note: string;
-  frequency: string;
-}
+interface TaxDeadline { id: string; filing_kind: string; title: string; due_date: string; statutory_note: string; frequency: string; }
 interface TaxCockpit {
   company_name: string;
   legal_form: string;
@@ -117,6 +77,11 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
   const canAuditReadiness = data.session?.role !== 'betriebspruefer' && data.session?.role !== 'ai_agent';
   const [hebesatz, setHebesatz] = useState(410);
   const [steuernummer, setSteuernummer] = useState('11/222/33333');
+  const [fiscalYear, setFiscalYear] = useState(new Date().getFullYear());
+  const [periodLabel, setPeriodLabel] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [dauerfrist, setDauerfrist] = useState(false);
   const [cockpit, setCockpit] = useState<TaxCockpit | null>(null);
   const [stmtView, setStmtView] = useState<'ustva' | 'bwa' | 'euer' | 'bilanz' | 'susa'>('ustva');
@@ -124,7 +89,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
 
   const loadCockpit = useCallback(async (signal?: AbortSignal) => {
     try {
-      const r = await fetch(`/api/v3/tax/cockpit?hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, {
+      const r = await fetch(`/api/v3/tax/cockpit?year=${fiscalYear}&hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, {
         credentials: 'same-origin',
         signal,
       });
@@ -137,7 +102,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
         onNotify(String(err), true);
       }
     }
-  }, [hebesatz, dauerfrist, onNotify]);
+  }, [fiscalYear, hebesatz, dauerfrist, onNotify]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -161,6 +126,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
     try {
       const res = await postJson<{ filing: TaxFilingRow }>('/api/v3/tax/filings/prepare', {
         filing_kind: kind,
+        period_label: kind === 'ustva' ? periodLabel.trim() : String(fiscalYear),
         hebesatz,
         steuernummer: steuernummer.trim(),
       });
@@ -206,6 +172,10 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <select className="select" style={{ width: 88, minHeight: 30, fontSize: 12 }} aria-label="Fiscal Year" value={fiscalYear} onChange={(e) => setFiscalYear(Number(e.target.value))}>
+              {[2024, 2025, 2026, 2027].map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+            <input className="input mono" style={{ width: 92, minHeight: 30, fontSize: 12 }} aria-label="UStVA Period" placeholder="YYYY-MM" value={periodLabel} onChange={(e) => setPeriodLabel(e.target.value)} />
             {canMutate && (
               <input
                 className="input mono"
@@ -317,10 +287,24 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
               )}
               {canFiscalExport && (
                 <>
-                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/export/elster/ustva.xml', 'statera-ustva.xml', 'UStVA XML')}><Download size={12} /> UStVA.xml</button>
-                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/euer.xml', 'statera-anlage-euer.xml', 'Anlage EÜR XML')}><Download size={12} /> EÜR.xml</button>
-                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/ebilanz.xbrl.xml', 'statera-ebilanz-xbrl.xml', 'E-Bilanz XBRL')}><Download size={12} /> E-Bilanz XBRL</button>
-                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/susa.csv', 'statera-susa.csv', 'SuSa CSV')}><Download size={12} /> SuSa.csv</button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const periodNum = periodLabel.replace('-', '').slice(0, 6);
+                      const isTest = data.fiscal_mode !== 'de_prod';
+                      const qs = new URLSearchParams({
+                        steuernummer: steuernummer.trim() || '11/222/33333',
+                        test: String(isTest),
+                        ...(periodNum.length === 6 && /^\d{6}$/.test(periodNum) ? { period: periodNum } : {}),
+                      });
+                      void downloadTaxExport(`/api/v3/export/elster/ustva.xml?${qs.toString()}`, 'statera-ustva.xml', 'UStVA XML');
+                    }}
+                  ><Download size={12} /> UStVA.xml</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/export/euer.xml?year=${fiscalYear}`, 'statera-anlage-euer.xml', 'Anlage EÜR XML')}><Download size={12} /> EÜR.xml</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/export/ebilanz.xbrl.xml?year=${fiscalYear}`, 'statera-ebilanz-xbrl.xml', 'E-Bilanz XBRL')}><Download size={12} /> E-Bilanz XBRL</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/export/susa.csv?year=${fiscalYear}`, 'statera-susa.csv', 'SuSa CSV')}><Download size={12} /> SuSa.csv</button>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => void downloadTaxExport(`/api/v3/tax/steuerberater-pack.zip?year=${fiscalYear}&hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, `statera-steuerberater-${fiscalYear}.zip`, 'Steuerberater Pack')}><Download size={12} /> Steuerberater .zip</button>
                 </>
               )}
             </div>

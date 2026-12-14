@@ -247,6 +247,19 @@ impl StateraDb {
         charge_id: Option<&str>,
     ) -> Result<PaymentWebhookOutcome, StoreError> {
         let ev_key = format!("c{}:stripe:{}", req.company_id, req.external_event_id.trim());
+        if !req.signature_valid {
+            return Ok(PaymentWebhookOutcome {
+                decision: PaymentWebhookDecision::RejectedSignature,
+                gl_move_id: None,
+                event_id: ev_key,
+            });
+        }
+        if !req.currency.trim().eq_ignore_ascii_case("EUR") {
+            return Err(StoreError::Integrity(format!(
+                "non-EUR payment webhook currency '{}' rejected (EUR ledger requires explicit FX conversion)",
+                req.currency.trim()
+            )));
+        }
         if req.gross_minor == 0 {
             return Ok(PaymentWebhookOutcome {
                 decision: PaymentWebhookDecision::RejectedInvalidAmount,
@@ -254,66 +267,68 @@ impl StateraDb {
                 event_id: ev_key,
             });
         }
-        let seen: Option<Option<i64>> = self.conn_ref().query_row(
-            "SELECT gl_move_id FROM payment_webhook_events WHERE company_id = ?1 AND external_event_id = ?2",
-            params![to_i64(req.company_id)?, ev_key],
-            |r| r.get(0),
-        ).optional()?;
-        if let Some(m) = seen {
-            return Ok(PaymentWebhookOutcome {
-                decision: PaymentWebhookDecision::DuplicateNoop,
-                gl_move_id: m.and_then(|v| u64::try_from(v).ok()),
-                event_id: ev_key,
-            });
-        }
-        let cid_i = to_i64(req.company_id)?;
-        let Some(ch) = charge_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.ingest_payment_webhook(req);
-        };
-        let like_bare = format!("c{}:stripe:stripe:ref:{ch}:%", req.company_id);
-        let bare_sum: i64 = self.conn_ref().query_row(
-            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
-             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund' AND external_event_id LIKE ?2",
-            params![cid_i, like_bare],
-            |r| r.get(0),
-        )?;
-        let covered_sum: i64 = self.conn_ref().query_row(
-            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
-             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund_covered' AND reference = ?2",
-            params![cid_i, ch],
-            |r| r.get(0),
-        )?;
-        let rem_bare = to_u64(bare_sum.max(0))?.saturating_sub(to_u64(covered_sum.max(0))?);
-        let covered = rem_bare.min(req.gross_minor);
-        let net_to_post = req.gross_minor.saturating_sub(covered);
-        let now = Utc::now().to_rfc3339();
-        let raw_sha3 = sha3_256_hex(req.raw_payload);
-        if net_to_post == 0 {
-            self.conn_ref().execute(
-                "INSERT INTO payment_webhook_events
-                 (company_id, provider, external_event_id, event_kind, order_id, reference,
-                  gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
-                 VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
-                params![cid_i, ev_key, req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+        self.run_atomic_tx("stripe_re_refund", |db| {
+            let seen: Option<Option<i64>> = db.conn_ref().query_row(
+                "SELECT gl_move_id FROM payment_webhook_events WHERE company_id = ?1 AND external_event_id = ?2",
+                params![to_i64(req.company_id)?, ev_key],
+                |r| r.get(0),
+            ).optional()?;
+            if let Some(m) = seen {
+                return Ok(PaymentWebhookOutcome {
+                    decision: PaymentWebhookDecision::DuplicateNoop,
+                    gl_move_id: m.and_then(|v| u64::try_from(v).ok()),
+                    event_id: ev_key,
+                });
+            }
+            let cid_i = to_i64(req.company_id)?;
+            let Some(ch) = charge_id.map(str::trim).filter(|s| !s.is_empty()) else {
+                return db.ingest_payment_webhook(req);
+            };
+            let like_bare = format!("c{}:stripe:stripe:ref:{ch}:%", req.company_id);
+            let bare_sum: i64 = db.conn_ref().query_row(
+                "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+                 WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund' AND external_event_id LIKE ?2",
+                params![cid_i, like_bare],
+                |r| r.get(0),
             )?;
-            return Ok(PaymentWebhookOutcome {
-                decision: PaymentWebhookDecision::DuplicateNoop,
-                gl_move_id: None,
-                event_id: ev_key,
-            });
-        }
-        if covered > 0 {
-            self.conn_ref().execute(
-                "INSERT OR IGNORE INTO payment_webhook_events
-                 (company_id, provider, external_event_id, event_kind, order_id, reference,
-                  gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
-                 VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
-                params![cid_i, format!("{ev_key}:covered"), req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+            let covered_sum: i64 = db.conn_ref().query_row(
+                "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+                 WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund_covered' AND reference = ?2",
+                params![cid_i, ch],
+                |r| r.get(0),
             )?;
-        }
-        let mut adj = req.clone();
-        adj.gross_minor = net_to_post;
-        self.ingest_payment_webhook(&adj)
+            let rem_bare = to_u64(bare_sum.max(0))?.saturating_sub(to_u64(covered_sum.max(0))?);
+            let covered = rem_bare.min(req.gross_minor);
+            let net_to_post = req.gross_minor.saturating_sub(covered);
+            let now = Utc::now().to_rfc3339();
+            let raw_sha3 = sha3_256_hex(req.raw_payload);
+            if net_to_post == 0 {
+                db.conn_ref().execute(
+                    "INSERT INTO payment_webhook_events
+                     (company_id, provider, external_event_id, event_kind, order_id, reference,
+                      gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
+                     VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
+                    params![cid_i, ev_key, req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+                )?;
+                return Ok(PaymentWebhookOutcome {
+                    decision: PaymentWebhookDecision::DuplicateNoop,
+                    gl_move_id: None,
+                    event_id: ev_key,
+                });
+            }
+            if covered > 0 {
+                db.conn_ref().execute(
+                    "INSERT OR IGNORE INTO payment_webhook_events
+                     (company_id, provider, external_event_id, event_kind, order_id, reference,
+                      gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
+                     VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
+                    params![cid_i, format!("{ev_key}:covered"), req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+                )?;
+            }
+            let mut adj = req.clone();
+            adj.gross_minor = net_to_post;
+            db.ingest_payment_webhook(&adj)
+        })
     }
 
     pub fn list_payment_webhook_events(

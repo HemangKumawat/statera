@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { fmtEur, parseEurToMinor } from '../api';
 import * as ngo from '../api_ngo';
+import { NgoQuickCreateBar } from './NgoQuickCreateBar';
 
 type NgoTab = 'funds' | 'courses' | 'social' | 'outreach' | 'ads' | 'watch';
 const SPHERES: Array<[ngo.NgoSphere, string]> = [
@@ -27,7 +28,7 @@ const TableCard = ({ span, title, right, cols, children, top }: { span: string; 
 );
 
 interface NgoData {
-  donations: ngo.NgoDonation[]; grants: ngo.NgoGrant[]; stipends: ngo.NgoStipend[];
+  donations: ngo.NgoDonation[]; grants: ngo.NgoGrant[]; members: ngo.NgoMember[]; stipends: ngo.NgoStipend[];
   courses: ngo.NgoCourse[]; zppPackets: ngo.NgoZppPacket[]; checkins: ngo.NgoPartnerCheckin[];
   channels: ngo.NgoSocialChannel[]; drops: ngo.NgoPromoDrop[]; groups: ngo.NgoTargetGroup[];
   banners: ngo.BannerAuditRow[]; fanout: ngo.PromoFanoutResult | null;
@@ -39,7 +40,7 @@ interface NgoData {
 }
 
 const INIT_DATA: NgoData = {
-  donations: [], grants: [], stipends: [], courses: [], zppPackets: [], checkins: [],
+  donations: [], grants: [], members: [], stipends: [], courses: [], zppPackets: [], checkins: [],
   channels: [], drops: [], groups: [], banners: [], fanout: null,
   chapters: [], outreach: [], dedupe: null, adGrants: [], media: [],
   quotes: [], quoteCheck: null, aeo: [], watch: [], legal: [], devices: [], report: null,
@@ -70,9 +71,11 @@ const TAB_MODULE: Record<NgoTab, string> = {
 
 export function NgoView({
   enabledModules,
+  fiscalMode,
   onNotify,
 }: {
   enabledModules?: string[];
+  fiscalMode?: string;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const isTabEnabled = useCallback(
@@ -104,9 +107,9 @@ export function NgoView({
     setTabBusy(true);
     try {
       if (active === 'funds') {
-        const [don, gr, st] = await Promise.allSettled([ngo.listDonations(), ngo.listGrants(), ngo.listStipends()]);
+        const [don, gr, mb, st] = await Promise.allSettled([ngo.listDonations(), ngo.listGrants(), ngo.listMembers(), ngo.listStipends()]);
         const gl = settled(gr, []);
-        setD((p) => ({ ...p, donations: settled(don, []), grants: gl, stipends: settled(st, []) }));
+        setD((p) => ({ ...p, donations: settled(don, []), grants: gl, members: settled(mb, []), stipends: settled(st, []) }));
         if (gl.length > 0) setForm((p) => (p.spendGrantId ? p : { ...p, spendGrantId: gl[0].id }));
       } else if (active === 'courses') {
         const [co, zp, ci] = await Promise.allSettled([ngo.listCourses(), ngo.listZppPackets(), ngo.listPartnerCheckins()]);
@@ -133,6 +136,14 @@ export function NgoView({
 
   useEffect(() => { void loadOverview(); }, [loadOverview]);
   useEffect(() => { void loadTab(tab); }, [tab, loadTab]);
+  useEffect(() => {
+    const onTopic = (ev: Event) => {
+      const t = (ev as CustomEvent<string>).detail;
+      if (t === 'ngo' || t === 'reconnect') { void loadOverview(); void loadTab(tab); }
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => window.removeEventListener('statera:live-topic', onTopic);
+  }, [loadOverview, loadTab, tab]);
 
   const runAction = async (fn: () => Promise<string>) => {
     try { onNotify(await fn()); await Promise.all([loadOverview(), loadTab(tab)]); }
@@ -170,6 +181,13 @@ export function NgoView({
           <button key={id} type="button" className={`tab-btn ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>{icon} {label}</button>
         ))}
       </div>
+
+      <NgoQuickCreateBar
+        tab={tab}
+        isEmpty={overview.donations_count === 0 && overview.courses_count === 0 && overview.chapters_count === 0}
+        isDeProd={fiscalMode === 'de_prod'}
+        onRun={(fn) => void runAction(fn)}
+      />
 
       {tabBusy && <div className="kpi-grid"><div className="skeleton col-5" style={{ height: 220 }} /><div className="skeleton col-7" style={{ height: 220 }} /></div>}
 
@@ -221,7 +239,7 @@ export function NgoView({
             </div>
           </div>
 
-          <TableCard span="col-7" title={`Recent SKR42 Donations (${d.donations.length})`} cols={['Donor', 'Sphere', 'Amount', 'Receipt']}>
+          <TableCard span="col-7" title={`Recent SKR42 Donations (${d.donations.length}) · Members (${d.members.length})`} cols={['Donor', 'Sphere', 'Amount', 'Receipt']}>
             {d.donations.slice(0, 8).map((x) => <tr key={x.id}><td><strong>{x.donor_name}</strong></td><td><B c="badge-neutral" v={x.sphere} /></td><td className="num">{fmtEur(x.amount_cents)}</td><td><B v={x.receipt_kind} /></td></tr>)}
           </TableCard>
 
@@ -289,7 +307,7 @@ export function NgoView({
           <div className="card card-pad col-5" style={COL}>
             <h3 className="card-title">Urban Sports Club / Wellpass Check-In ({d.checkins.length})</h3>
             <form style={grd('1fr 1fr')} onSubmit={onSub(async () => {
-              await ngo.recordPartnerCheckin({ course_id: f.zppCourseId || 1, partner_network: f.uscNet, member_external_id: f.uscExtId.trim() || `USC-${Date.now()}`, member_name: f.uscMember.trim() });
+              await ngo.recordPartnerCheckin({ course_id: f.zppCourseId, partner_network: f.uscNet, member_external_id: f.uscExtId.trim() || `USC-${Date.now()}`, member_name: f.uscMember.trim() });
               setForm((p) => ({ ...p, uscMember: '', uscExtId: '' })); return 'Partner check-in recorded';
             })}>
               <select className="select" value={f.uscNet} onChange={(e) => setF('uscNet', e.target.value)}><option value="urban_sports_club">Urban Sports Club</option><option value="wellpass">EGYM Wellpass</option></select>

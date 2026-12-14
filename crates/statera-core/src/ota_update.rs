@@ -212,8 +212,10 @@ pub fn render_ota_runner_bundle(
          # Maintenance window: {safe_start}..{safe_end} | Watchdog: {watchdog_sec}s\n\
          # Feed: {safe_feed}\n\
          set -euo pipefail\n\
-         BASE=/opt/statera\n\
-         DB=\"$BASE/data/statera.sqlite\"\n\
+         BASE=\"${{STATERA_BASE_DIR:-/opt/statera}}\"\n\
+         DB=\"${{STATERA_DB:-$BASE/data/statera.sqlite}}\"\n\
+         PORT=\"${{STATERA_PORT:-8080}}\"\n\
+         SERVICE=\"${{STATERA_SERVICE:-statera.service}}\"\n\
          SEQ_FILE=\"$BASE/data/current_ota_seq\"\n\
          MIN_SEQ=\"$(cat \"$SEQ_FILE\" 2>/dev/null || echo 0)\"\n\
          PREV_TARGET=\"$(readlink -f \"$BASE/current\")\"\n\
@@ -226,16 +228,16 @@ pub fn render_ota_runner_bundle(
          echo \"[2/5] Verify ML-DSA-65 pinned manifest + expiry + SHA3-256 + anti-rollback (seq > $MIN_SEQ)...\"\n\
          NEW_SEQ=\"$(\"$BASE/current/statera\" ota verify-manifest --manifest \"$BASE/staged/ota-manifest.json\" --binary \"$NEXT_SLOT/statera\" --min-seq \"$MIN_SEQ\" | sed -n 's/.*\"release_seq\": *\\([0-9][0-9]*\\).*/\\1/p' | head -n1)\"\n\
          [[ -n \"$NEW_SEQ\" && \"$NEW_SEQ\" -gt \"$MIN_SEQ\" ]]\n\
-         echo \"[3/5] Atomic symlink swap -> $NEXT_SLOT & restart statera.service...\"\n\
+         echo \"[3/5] Atomic symlink swap -> $NEXT_SLOT & restart $SERVICE...\"\n\
          ln -sfn \"$NEXT_SLOT\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
-         systemctl restart statera.service\n\
-         echo \"[4/5] Probation health watchdog ({watchdog_sec}s)...\"\n\
-         if ! timeout \"{watchdog_sec}\" bash -c 'until curl -fsS http://127.0.0.1:8080/up >/dev/null; do sleep 2; done'; then\n\
-           echo \"[ROLLBACK] Health failed — stopping service & restoring $PREV_TARGET + $SNAP immediately!\" >&2\n\
-           systemctl stop statera.service || true\n\
+         systemctl restart \"$SERVICE\"\n\
+         echo \"[4/5] Probation health watchdog ({watchdog_sec}s: /up + GoBD ledger verify)...\"\n\
+         if ! timeout \"{watchdog_sec}\" bash -c 'until curl -fsS \"http://127.0.0.1:'\"$PORT\"'/up\" >/dev/null; do sleep 2; done' || ! \"$BASE/current/statera\" --db \"$DB\" verify --json >/dev/null; then\n\
+           echo \"[ROLLBACK] Health or ledger verification failed — stopping $SERVICE & restoring $PREV_TARGET + $SNAP immediately!\" >&2\n\
+           systemctl stop \"$SERVICE\" || true\n\
            ln -sfn \"$PREV_TARGET\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
            cp -f \"$SNAP\" \"$DB\" && rm -f \"${{DB}}-wal\" \"${{DB}}-shm\"\n\
-           systemctl start statera.service\n\
+           systemctl start \"$SERVICE\"\n\
            exit 1\n\
          fi\n\
          printf '%s\\n' \"$NEW_SEQ\" > \"${{SEQ_FILE}}.tmp\" && mv -f \"${{SEQ_FILE}}.tmp\" \"$SEQ_FILE\"\n\
