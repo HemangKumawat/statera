@@ -33,7 +33,7 @@ if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
     echo "==> Building embedded React UI (source build)..."
     (cd "${REPO_ROOT}/ui/app" && npm ci --no-audit --no-fund && npm run build)
     echo "==> Building single stripped Statera Rust binary (source build)..."
-    (cd "${REPO_ROOT}" && cargo build --release --locked --bin statera --features wasm,postgres)
+    (cd "${REPO_ROOT}" && cargo build --release --locked -p statera-cli --bin statera --features wasm,postgres)
     install -m 0755 "${REPO_ROOT}/target/release/statera" "${BIN_DIR}/statera"
     strip "${BIN_DIR}/statera" 2>/dev/null || true
   fi

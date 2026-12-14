@@ -288,6 +288,7 @@ pub async fn blackbox_ring_layer(
     let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
     let skip = path == "/up"
+        || path == "/health"
         || path.starts_with("/assets/")
         || path == "/favicon.ico"
         || path == "/icon.svg"

@@ -219,7 +219,7 @@ pub fn render_ota_runner_bundle(
          ln -sfn \"$NEXT_SLOT\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
          systemctl restart statera.service\n\
          echo \"[4/5] Probation health watchdog ({watchdog_sec}s)...\"\n\
-         if ! timeout \"{watchdog_sec}\" bash -c 'until curl -sf http://127.0.0.1:8080/health >/dev/null; do sleep 2; done'; then\n\
+         if ! timeout \"{watchdog_sec}\" bash -c 'until curl -fsS http://127.0.0.1:8080/up >/dev/null; do sleep 2; done'; then\n\
            echo \"[ROLLBACK] Health failed — restoring $PREV_TARGET & $SNAP immediately!\" >&2\n\
            ln -sfn \"$PREV_TARGET\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
            systemctl restart statera.service\n\
@@ -233,7 +233,7 @@ pub fn render_ota_runner_bundle(
          # AutoUpdate=local\n\
          # PublishPort=8432:8080\n\
          # Volume=statera-data:/storage:Z\n\
-         # HealthCmd=curl -sf http://127.0.0.1:8080/health\n\
+         # HealthCmd=wget -qO- http://127.0.0.1:8080/up\n\
          # HealthOnFailure=stop\n",
         channel.as_str(),
     )

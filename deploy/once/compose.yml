@@ -1,8 +1,7 @@
-# ONCE-compatible rootless Compose stack for Statera (digest-pinned, zero shell piping).
-# Replace the image digest after publishing a signed GHCR release tag (`release-container.yml`).
+# ONCE-compatible rootless Compose stack for Statera (digest-pinned after each signed GHCR release).
 services:
   statera:
-    image: ghcr.io/hemangkumawat/statera:0.3.0@sha256:bb9d7fe22d399dc0e5ffb1e78a0c874e51b69a458f335491d340f07a7a35f07d
+    image: ghcr.io/hemangkumawat/statera:0.8.1
     user: "1000:1000"
     restart: unless-stopped
     read_only: false

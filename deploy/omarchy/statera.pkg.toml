@@ -1,7 +1,7 @@
 # Omarchy Server BBS Door & Native Package Manifest (`omarchy-server-menu`).
 id = "statera"
 name = "Statera ERP & Growth CRM"
-version = "0.4.0"
+version = "0.8.1"
 license = "MIT OR Apache-2.0"
 binary = "/usr/local/bin/statera"
 door_command = "statera door"
@@ -26,5 +26,5 @@ passkey_auto_seal = true
 tls_kem = "X25519MLKEM768"
 audit_sig = "ML-DSA-65"
 backup_cipher = "ML-KEM-1024+X25519/age1pq1"
-lean_modules = 37
-lean_theorems = 286
+lean_modules = 46
+lean_theorems = 357

@@ -5,7 +5,7 @@ Description=Statera — Formally Verified Rust Hospitality ERP, POS & Calm CRM
 After=network-online.target
 
 [Container]
-Image=ghcr.io/hemangkumawat/statera:0.4.0
+Image=ghcr.io/hemangkumawat/statera:0.8.1
 ContainerName=statera
 PublishPort=127.0.0.1:8432:8080
 Volume=%h/.local/share/statera:/storage:Z
@@ -17,6 +17,9 @@ NoNewPrivileges=true
 DropCapability=ALL
 ReadOnly=true
 Tmpfs=/tmp:rw,noexec,nosuid,size=64m
+HealthCmd=wget -qO- http://127.0.0.1:8080/up
+HealthInterval=15s
+HealthOnFailure=stop
 
 [Service]
 Restart=on-failure
