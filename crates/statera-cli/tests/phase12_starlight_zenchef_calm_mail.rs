@@ -26,6 +26,7 @@ async fn phase12_starlight_banquet_zenchef_modify_and_calm_mail_gobd() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "omarchy-workflows", true, false).expect("enable omarchy");
     }
     let state = AppState::open(ws.db_path.clone(), "sec-p12".to_owned(), FiscalMode::DevSandbox, false).expect("state");
     let app = build_router(state);

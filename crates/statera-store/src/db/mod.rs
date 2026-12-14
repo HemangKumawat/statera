@@ -450,6 +450,26 @@ impl StateraDb {
         };
         tx.commit()?;
         self.flush_committed_anchors();
+        let existing_mod_rows: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM company_modules WHERE company_id = 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        if existing_mod_rows == 0 {
+            let starter_profile = match preset.trim().to_ascii_lowercase().as_str() {
+                "hospitality" | "hospitality_de" | "hospitality-de" | "hospitality-starter" => {
+                    Some("hospitality-starter")
+                }
+                "ngo_skr42" | "de_skr42" | "ngo-verein-de" => Some("ngo-verein-de"),
+                "uni_drittmittel" | "de_uni_drittmittel" | "university-lab-de" => {
+                    Some("university-lab-de")
+                }
+                "minimal" | "minimal-books" => Some("minimal-books"),
+                _ => None,
+            };
+            if let Some(slug) = starter_profile {
+                let _ = self.apply_vertical_profile(1, slug)?;
+            }
+        }
         Ok((1, active_key_id))
     }
 

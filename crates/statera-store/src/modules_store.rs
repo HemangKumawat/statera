@@ -34,6 +34,16 @@ pub struct InstalledCartridgeRow {
     pub manifest_sha3_hex: String, pub installed_at: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CartridgeInstallRequest<'a> {
+    pub profile_slug: Option<&'a str>,
+    pub slug: &'a str,
+    pub name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub manifest_text: Option<&'a str>,
+    pub enable_dependencies: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleOverview {
     pub company_id: CompanyId, pub active_profile: Option<String>,
@@ -250,44 +260,26 @@ impl StateraDb {
         self.list_company_modules(company_id)
     }
 
-    pub fn list_cartridges_status(
-        &self,
-        company_id: CompanyId,
-    ) -> Result<Vec<InstalledCartridgeRow>, StoreError> {
+    pub fn list_cartridges_status(&self, company_id: CompanyId) -> Result<Vec<InstalledCartridgeRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
             "SELECT slug, name, version, provides_model, manifest_sha3_hex, status, installed_at
              FROM installed_cartridges WHERE company_id = ?1 ORDER BY slug ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-            ))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?))
         })?;
-        let mut installed_map: HashMap<String, (String, String, String, String, String, String)> =
-            HashMap::new();
+        let mut installed_map: HashMap<String, (String, String, String, String, String, String)> = HashMap::new();
         for row in rows {
             let (slug, name, ver, model, sha, st, ts) = row?;
-            if st == "installed" {
-                installed_map.insert(slug, (name, ver, model, sha, st, ts));
-            }
+            if st == "installed" { installed_map.insert(slug, (name, ver, model, sha, st, ts)); }
         }
         let mut out = Vec::new();
         for b in BUILTIN_CARTRIDGES {
             let entry = installed_map.remove(b.slug);
             out.push(InstalledCartridgeRow {
-                slug: b.slug.to_owned(),
-                name: b.name.to_owned(),
-                version: b.version.to_owned(),
-                summary: b.summary.to_owned(),
-                provides_model: b.provides_model.to_owned(),
-                required_module: b.required_module.to_owned(),
-                installed: entry.is_some(),
+                slug: b.slug.to_owned(), name: b.name.to_owned(), version: b.version.to_owned(),
+                summary: b.summary.to_owned(), provides_model: b.provides_model.to_owned(),
+                required_module: b.required_module.to_owned(), installed: entry.is_some(),
                 manifest_sha3_hex: entry.as_ref().map_or_else(String::new, |e| e.3.clone()),
                 installed_at: entry.as_ref().map_or_else(String::new, |e| e.5.clone()),
             });
@@ -296,31 +288,37 @@ impl StateraDb {
         for (slug, (name, version, provides_model, manifest_sha3_hex, _, installed_at)) in installed_map {
             let reg = find_registry_entry(&bundled, &slug);
             out.push(InstalledCartridgeRow {
-                slug,
-                name,
-                version,
-                summary: reg.as_ref().map_or_else(
-                    || "Installed custom Ring-2 extension cartridge".to_owned(),
-                    |r| format!("[{}] {}", r.source_suite, r.summary),
-                ),
+                slug, name, version,
+                summary: reg.as_ref().map_or_else(|| "Installed custom Ring-2 extension cartridge".to_owned(), |r| format!("[{}] {}", r.source_suite, r.summary)),
                 provides_model,
                 required_module: reg.map_or_else(|| "core-ledger".to_owned(), |r| r.required_module),
-                installed: true,
-                manifest_sha3_hex,
-                installed_at,
+                installed: true, manifest_sha3_hex, installed_at,
             });
         }
         Ok(out)
     }
 
+    fn enable_module_deps_inline(&self, company_id: CompanyId, module_id: &str, now: &str) -> Result<(), StoreError> {
+        for dep in required_dependencies(module_id).map_err(StoreError::Integrity)? {
+            self.conn_ref().execute(
+                "INSERT INTO company_modules (company_id, module_id, enabled, updated_at) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at",
+                params![to_i64(company_id)?, dep, now],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Install a Ring-2 cartridge (built-in catalog or custom declarative pack) without touching Ring-0 tables.
     pub fn install_cartridge(
-        &mut self,
-        company_id: CompanyId,
-        slug: &str,
-        custom_name: Option<&str>,
-        custom_model: Option<&str>,
-        manifest_text: Option<&str>,
+        &mut self, company_id: CompanyId, slug: &str, custom_name: Option<&str>, custom_model: Option<&str>, manifest_text: Option<&str>,
+    ) -> Result<InstalledCartridgeRow, StoreError> {
+        self.install_cartridge_opt_deps(company_id, slug, custom_name, custom_model, manifest_text, false)
+    }
+
+    /// Install a Ring-2 cartridge, optionally auto-enabling its required Ring-1 module atomically.
+    pub fn install_cartridge_opt_deps(
+        &mut self, company_id: CompanyId, slug: &str, custom_name: Option<&str>, custom_model: Option<&str>, manifest_text: Option<&str>, enable_dependencies: bool,
     ) -> Result<InstalledCartridgeRow, StoreError> {
         let clean_slug = slug.trim().to_ascii_lowercase();
         if clean_slug.is_empty() || !clean_slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -376,14 +374,18 @@ impl StateraDb {
         } else {
             parsed_manifest.as_ref().map_or_else(default_cartridge_fields, |m| m.fields.clone())
         };
-        if !self.is_module_enabled(company_id, &required_module)? {
-            return Err(StoreError::Conflict(format!("Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first")));
-        }
         let now = Utc::now().to_rfc3339();
         let sha = sha3_256_hex(manifest_text.unwrap_or(&format!("{clean_slug}|{version}|{provides_model}")).as_bytes());
         let ns_prefix = provides_model.split('.').next().unwrap_or("x_ext").to_owned();
+        if !enable_dependencies && !self.is_module_enabled(company_id, &required_module)? {
+            return Err(StoreError::Conflict(format!("Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first")));
+        }
         self.conn_ref().execute_batch("SAVEPOINT install_cartridge")?;
         let ins_res: Result<(), StoreError> = (|| {
+            if enable_dependencies && !self.is_module_enabled(company_id, &required_module)? {
+                self.conn_ref().execute("DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'", params![to_i64(company_id)?])?;
+                self.enable_module_deps_inline(company_id, &required_module, &now)?;
+            }
             self.upsert_custom_object(company_id, &ns_prefix, &provides_model, &name, &fields)?;
             if !is_official && let Some(ref pm) = parsed_manifest {
                 for extra in &pm.custom_objects {
@@ -446,10 +448,16 @@ impl StateraDb {
     pub fn apply_profile_and_install_cartridge(
         &mut self, company_id: CompanyId, profile_slug: Option<&str>, slug: &str, name: Option<&str>, model: Option<&str>, manifest_text: Option<&str>,
     ) -> Result<InstalledCartridgeRow, StoreError> {
+        self.apply_cartridge_install(company_id, CartridgeInstallRequest { profile_slug, slug, name, model, manifest_text, enable_dependencies: false })
+    }
+
+    pub fn apply_cartridge_install(
+        &mut self, company_id: CompanyId, req: CartridgeInstallRequest<'_>,
+    ) -> Result<InstalledCartridgeRow, StoreError> {
         self.conn_ref().execute_batch("SAVEPOINT apply_profile_install_cartridge")?;
         let res = (|| {
-            if let Some(prof) = profile_slug { self.apply_vertical_profile(company_id, prof)?; }
-            self.install_cartridge(company_id, slug, name, model, manifest_text)
+            if let Some(prof) = req.profile_slug { self.apply_vertical_profile(company_id, prof)?; }
+            self.install_cartridge_opt_deps(company_id, req.slug, req.name, req.model, req.manifest_text, req.enable_dependencies)
         })();
         match res {
             Ok(row) => { self.conn_ref().execute_batch("RELEASE SAVEPOINT apply_profile_install_cartridge")?; Ok(row) }
@@ -466,6 +474,10 @@ mod tests {
         let mut db = StateraDb::open_in_memory().expect("db");
         db.init_company("ModTest GmbH", "DE", "skr03", "DE123456789").expect("init");
         assert!(matches!(db.set_company_module(1, "core-ledger", false, false), Err(StoreError::Forbidden(_))));
+        let ov0 = db.list_company_modules(1).expect("ov0");
+        assert_eq!(ov0.enabled_ids, vec!["core-ledger", "inbox-crm"]);
+        assert!(!ov0.enabled_ids.iter().any(|m| m == "science-lab-ops" || m == "venue-edge-ops"));
+        db.set_company_module(1, "banquet-events", true, false).expect("enable banquet");
         assert!(matches!(db.set_company_module(1, "inbox-crm", false, false), Err(StoreError::Conflict(_))));
         let agency = db.apply_vertical_profile(1, "agency-crm").expect("agency");
         assert!(!agency.enabled_ids.iter().any(|m| m == "hospitality-pos") && agency.enabled_ids.iter().any(|m| m == "growth-automation"));

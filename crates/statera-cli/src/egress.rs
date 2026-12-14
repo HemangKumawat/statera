@@ -30,13 +30,20 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
                 return IpAddr::V4(v4);
             }
             let segs = v6.segments();
-            // Deprecated IPv4-compatible IPv6 (::a.b.c.d, excluding :: and ::1)
-            // and RFC 6052 well-known NAT64 prefix (64:ff9b::/96)
+            // Deprecated IPv4-compatible IPv6 (::a.b.c.d, excluding :: and ::1),
+            // RFC 6052 well-known NAT64 (64:ff9b::/96), and SIIT IPv4-translated (::ffff:0:a.b.c.d)
             let is_compat = segs[0..6] == [0; 6] && !(segs[6] == 0 && segs[7] <= 1);
             let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4];
-            if is_compat || is_nat64 {
+            let is_v4_trans = segs[0..4] == [0; 4] && segs[4] == 0xffff && segs[5] == 0;
+            if is_compat || is_nat64 || is_v4_trans {
                 let [o0, o1] = segs[6].to_be_bytes();
                 let [o2, o3] = segs[7].to_be_bytes();
+                return IpAddr::V4(std::net::Ipv4Addr::new(o0, o1, o2, o3));
+            }
+            // RFC 3056 6to4 (2002:aabb:ccdd::/16) embeds IPv4 in segments[1..3]
+            if segs[0] == 0x2002 {
+                let [o0, o1] = segs[1].to_be_bytes();
+                let [o2, o3] = segs[2].to_be_bytes();
                 return IpAddr::V4(std::net::Ipv4Addr::new(o0, o1, o2, o3));
             }
             IpAddr::V6(v6)
@@ -45,7 +52,24 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+fn is_ipv6_transition_prefix(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let is_compat = s[0..6] == [0; 6] && !(s[6] == 0 && s[7] <= 1);
+            let is_nat64 = s[0] == 0x0064 && s[1] == 0xff9b;
+            let is_v4_trans = s[0..4] == [0; 4] && s[4] == 0xffff && s[5] == 0;
+            let is_6to4 = s[0] == 0x2002;
+            is_compat || is_nat64 || is_v4_trans || is_6to4
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
 fn is_cloud_metadata_or_unspecified(ip: IpAddr) -> bool {
+    if is_ipv6_transition_prefix(ip) {
+        return true;
+    }
     match normalize_ip(ip) {
         IpAddr::V4(a) => {
             a.is_link_local()
@@ -68,9 +92,18 @@ fn is_private_or_tailscale(ip: IpAddr) -> bool {
     match normalize_ip(ip) {
         IpAddr::V4(a) => {
             let o = a.octets();
-            a.is_loopback() || a.is_private() || (o[0] == 100 && (o[1] & 0xC0) == 64)
+            a.is_loopback()
+                || a.is_private()
+                || (o[0] == 100 && (o[1] & 0xC0) == 64)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240
         }
-        IpAddr::V6(a) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            a.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001) // RFC 8215 local NAT64
+        }
     }
 }
 
@@ -137,7 +170,7 @@ pub fn validate_egress_url(url_str: &str, policy: EgressPolicy) -> Result<reqwes
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| "URL missing port".to_owned())?;
-    let allowlisted = is_operator_allowlisted(host, port);
+    let allowlisted = policy == EgressPolicy::ConnectorOrLocal && is_operator_allowlisted(host, port);
     if let Ok(ip) = host.parse::<IpAddr>()
         && (is_cloud_metadata_or_unspecified(ip) || (!allowlisted && !ip_allowed(ip, policy)))
     {
@@ -170,7 +203,7 @@ pub async fn pqc_client_for_url(
         .port_or_known_default()
         .ok_or_else(|| "URL missing port".to_owned())?;
 
-    let allowlisted = is_operator_allowlisted(host, port);
+    let allowlisted = policy == EgressPolicy::ConnectorOrLocal && is_operator_allowlisted(host, port);
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("DNS lookup failed for {host}: {e}"))?
@@ -221,7 +254,7 @@ pub async fn dial_pinned_tcp(
     if clean_host.is_empty() || clean_host.chars().any(char::is_control) {
         return Err("invalid target host".to_owned());
     }
-    let allowlisted = is_operator_allowlisted(clean_host, port);
+    let allowlisted = policy == EgressPolicy::ConnectorOrLocal && is_operator_allowlisted(clean_host, port);
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((clean_host, port))
         .await
         .map_err(|e| format!("DNS lookup failed for {clean_host}: {e}"))?

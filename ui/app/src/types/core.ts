@@ -13,7 +13,10 @@ export type AppRoute =
   | 'sign'
   | 'marketing'
   | 'ngo'
+  | 'edge'
+  | 'science'
   | 'team'
+  | 'apps'
   | 'trust';
 
 export type ThemeMode = 'chalk' | 'obsidian';

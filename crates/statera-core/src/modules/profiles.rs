@@ -26,22 +26,26 @@ pub struct BuiltinCartridgeSpec {
 
 pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
     VerticalProfileSpec {
-        slug: "hospitality-de",
-        name: "Hospitality & Multi-Venue Gastro (DE)",
-        summary: "Full restaurant POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, banquet halls, social autopilot, local CCTV/Wi-Fi edge ops, recipes, shifts & GoBD books.",
+        slug: "hospitality-starter",
+        name: "Restaurant & Venue Essentials (Clean Start)",
+        summary: "Calm, clutter-free restaurant workspace: POS, Kitchen KDS, Table Reservations, Banquet Halls, Inbox & GoBD Books. Add Delivery, CCTV, Social or any plugin from App Store anytime.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "hospitality-pos",
-            "reservations-host", "delivery-aggregators", "omarchy-workflows", "voice-blackbox",
-            "reputation-reach", "postiz-social-autopilot", "venue-edge-ops",
-            "banquet-events", "inventory-mrp", "projects-field", "team-hr-de", "compliance-estate",
+            "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host", "banquet-events",
         ],
-        recommended_cartridges: &[
-            "haccp-temp-log",
-            "krishi-whatsapp-campaigns",
-            "krishi-seo-aeo-ads-ops",
-            "krishi-city-event-press-portal",
+        recommended_cartridges: &[],
+    },
+    VerticalProfileSpec {
+        slug: "hospitality-de",
+        name: "Hospitality & Multi-Venue Gastro (DE)",
+        summary: "Full restaurant operations: POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, banquet halls, kitchen recipes, staff shifts & custom workflows.",
+        default_chart_preset: "de_skr03",
+        enabled_modules: &[
+            "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host",
+            "delivery-aggregators", "banquet-events", "inventory-mrp", "team-hr-de",
+            "omarchy-workflows",
         ],
+        recommended_cartridges: &["haccp-temp-log"],
     },
     VerticalProfileSpec {
         slug: "ghost-kitchen-de",
@@ -49,8 +53,8 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Zero dining-room clutter: KDS + Auto-86, Lieferando/Wolt/Uber Eats/Foodora + Direct /order, recipes, shifts & Omarchy workflows.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "hospitality-pos", "delivery-aggregators", "omarchy-workflows", "voice-blackbox",
-            "inventory-mrp", "team-hr-de", "compliance-estate",
+            "core-ledger", "hospitality-pos", "delivery-aggregators", "omarchy-workflows",
+            "inventory-mrp", "team-hr-de",
         ],
         recommended_cartridges: &["haccp-temp-log"],
     },
@@ -61,8 +65,8 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host",
-            "omarchy-workflows", "voice-blackbox", "reputation-reach", "banquet-events",
-            "inventory-mrp", "team-hr-de", "compliance-estate",
+            "omarchy-workflows", "reputation-reach", "banquet-events",
+            "inventory-mrp", "team-hr-de",
         ],
         recommended_cartridges: &["sommelier-cellar", "haccp-temp-log"],
     },
@@ -74,7 +78,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "reputation-reach",
             "postiz-social-autopilot", "banquet-events", "projects-field", "team-hr-de",
-            "omarchy-workflows", "voice-blackbox", "compliance-estate",
+            "omarchy-workflows", "compliance-estate",
             "ngo-funds-grants", "ngo-courses-zpp", "ngo-outreach-chapters",
             "ngo-social-syndicator", "ngo-ads-studio", "ngo-watch-knowledge",
         ],
@@ -87,7 +91,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr42",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "reputation-reach",
-            "postiz-social-autopilot", "banquet-events", "projects-field", "omarchy-workflows", "voice-blackbox",
+            "postiz-social-autopilot", "banquet-events", "projects-field", "omarchy-workflows",
             "ngo-funds-grants", "ngo-outreach-chapters", "ngo-social-syndicator",
             "ngo-ads-studio", "ngo-watch-knowledge",
         ],
@@ -101,7 +105,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "reputation-reach",
             "postiz-social-autopilot", "banquet-events", "projects-field", "team-hr-de",
-            "omarchy-workflows", "voice-blackbox", "compliance-estate",
+            "omarchy-workflows", "compliance-estate",
             "ngo-funds-grants", "ngo-courses-zpp", "ngo-outreach-chapters",
             "ngo-social-syndicator", "ngo-ads-studio", "ngo-watch-knowledge",
         ],
@@ -122,9 +126,9 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "DFG/BMBF/EU Drittmittel budgets, immutable ELN, .czi/.lif/.nd2/.ome.zarr/.h5 auto-sorting, GefStoffV § 6 Abs. 12 Gefahrstoffkataster, OpenIRIS lab booking, campus eduroam & air-gapped Instrument VLANs, HiWi/WissZeitVG radar & x_sci.* add-on hooks.",
         default_chart_preset: "de_uni_drittmittel",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "banquet-events", "reputation-reach",
+            "core-ledger", "inbox-crm", "banquet-events",
             "venue-edge-ops", "science-lab-ops", "inventory-mrp", "projects-field",
-            "team-hr-de", "omarchy-workflows", "voice-blackbox", "compliance-estate",
+            "team-hr-de", "omarchy-workflows", "compliance-estate",
         ],
         recommended_cartridges: &[
             "uni-grants-drittmittel", "uni-lab-instruments", "uni-hiwi-contracts",
@@ -140,7 +144,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         default_chart_preset: "de_skr03",
         enabled_modules: &[
             "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
-            "voice-blackbox", "reputation-reach", "postiz-social-autopilot",
+            "reputation-reach", "postiz-social-autopilot",
             "projects-field", "compliance-estate", "agency-multitenant",
         ],
         recommended_cartridges: &["krishi-whatsapp-campaigns", "krishi-seo-aeo-ads-ops", "krishi-media-dub-pipeline"],
@@ -148,11 +152,11 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
     VerticalProfileSpec {
         slug: "retail-pos",
         name: "Retail Shop & Offline Edge POS",
-        summary: "Fast checkout POS, BSI TSE, barcode inventory/FIFO, staff shifts, local edge ops, Omarchy workflows & SKR03 accounting (no tables or delivery apps).",
+        summary: "Fast checkout POS, BSI TSE, barcode inventory/FIFO, staff shifts, Omarchy workflows & SKR03 accounting (no tables or delivery apps).",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "hospitality-pos", "omarchy-workflows",
-            "voice-blackbox", "venue-edge-ops", "inventory-mrp", "team-hr-de", "compliance-estate",
+            "core-ledger", "inbox-crm", "hospitality-pos", "omarchy-workflows",
+            "inventory-mrp", "team-hr-de",
         ],
         recommended_cartridges: &[],
     },
@@ -162,8 +166,8 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "CRM, E-Sign quotes, field worksheets, custom Omarchy workflows, recurring subscriptions, shifts & German accounting.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "support-desk", "growth-automation", "omarchy-workflows",
-            "voice-blackbox", "reputation-reach", "projects-field", "team-hr-de", "compliance-estate",
+            "core-ledger", "inbox-crm", "growth-automation", "omarchy-workflows",
+            "reputation-reach", "projects-field", "team-hr-de",
         ],
         recommended_cartridges: &["fleet-vehicles", "repairs-workshop"],
     },

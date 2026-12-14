@@ -286,6 +286,11 @@ pub async fn api_v2_bootstrap(
             }
             body.insert("roas".to_owned(), json!(null));
             body.insert("ops_pulse".to_owned(), json!(null));
+            if let Some(mods) = body.get_mut("modules").and_then(serde_json::Value::as_object_mut)
+                && let Some(routes) = mods.get_mut("allowed_routes").and_then(serde_json::Value::as_array_mut)
+            {
+                routes.retain(|v| !matches!(v.as_str(), Some("apps" | "science")));
+            }
             if let Some(kpis) = body.get_mut("kpis").and_then(serde_json::Value::as_object_mut) {
                 for f in ["pipeline_open_minor", "inbox_count", "active_bookings_count", "open_kds_count", "open_tasks_count"] {
                     kpis.insert(f.to_owned(), json!(0));
@@ -309,6 +314,11 @@ pub async fn api_v2_bootstrap(
             if let Some(comp_obj) = body.get_mut("company").and_then(serde_json::Value::as_object_mut) {
                 comp_obj.insert("iban".to_owned(), json!(""));
                 comp_obj.insert("bic".to_owned(), json!(""));
+            }
+            if let Some(mods) = body.get_mut("modules").and_then(serde_json::Value::as_object_mut)
+                && let Some(routes) = mods.get_mut("allowed_routes").and_then(serde_json::Value::as_array_mut)
+            {
+                routes.retain(|v| !matches!(v.as_str(), Some("apps" | "science")));
             }
             if let Some(kpis) = body.get_mut("kpis").and_then(serde_json::Value::as_object_mut) {
                 for f in ["pipeline_open_minor", "unmatched_bank_count", "pending_sign_count", "documents_count", "inbox_count", "vendor_bills_count", "stock_skus_count"] {
@@ -452,12 +462,14 @@ fn floor_staff_bootstrap(
                 }
             })
             .collect();
-        let floor_routes: Vec<&str> = if !role.is_pos_floor_role() {
-            vec!["trust"]
-        } else if can_banquet_diary {
-            vec!["pos", "banquet"]
-        } else {
-            vec!["pos"]
+        let has_sci = floor_enabled.iter().any(|m| m == "science-lab-ops");
+        let has_edge = floor_enabled.iter().any(|m| m == "venue-edge-ops");
+        let floor_routes: Vec<&str> = match role {
+            Role::LabTechnician if has_sci && allowed_venues.is_empty() => vec!["science", "trust"],
+            Role::Technician if has_edge => vec!["edge", "trust"],
+            _ if !role.is_pos_floor_role() => vec!["trust"],
+            _ if can_banquet_diary => vec!["pos", "banquet"],
+            _ => vec!["pos"],
         };
         body.insert(
             "modules".to_owned(),

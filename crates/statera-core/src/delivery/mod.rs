@@ -367,17 +367,31 @@ pub fn validate_custom_delivery_endpoint(raw: &str) -> Result<(), String> {
     {
         return Err("Delivery API base URL has invalid authority or userinfo '@'".to_owned());
     }
-    let host_raw = if let Some(rest) = authority.strip_prefix('[') {
+    let (host_raw, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
         let Some((v6, rem)) = rest.split_once(']') else {
             return Err("Malformed IPv6 bracket host in URL".to_owned());
         };
-        if !rem.is_empty() && !rem.starts_with(':') {
+        let port = if rem.is_empty() {
+            None
+        } else if let Some(p) = rem.strip_prefix(':') {
+            Some(p)
+        } else {
             return Err("Malformed IPv6 host/port in URL".to_owned());
-        }
-        v6
+        };
+        (v6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
     } else {
-        authority.split(':').next().unwrap_or("")
+        (authority, None)
     };
+    if let Some(p) = port_opt
+        && (p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) || p.parse::<u16>().map_or(true, |n| n == 0))
+    {
+        return Err(format!("Malformed port in URL '{p}'"));
+    }
+    if !host_raw.is_ascii() {
+        return Err("Refusing non-ASCII host in URL".to_owned());
+    }
     let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
@@ -397,12 +411,16 @@ pub fn validate_custom_delivery_endpoint(raw: &str) -> Result<(), String> {
                     || v4.is_broadcast()
                     || v4.is_multicast()
                     || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+                    || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                    || o[0] >= 240
             }
             std::net::IpAddr::V6(v6) => {
                 let s = v6.segments();
                 v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
                     || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
                     || (s[0] & 0xffc0) == 0xfec0 || (s[0] == 0x0064 && s[1] == 0xff9b)
+                    || s[0] == 0x2002
+                    || (s[0..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0)
                     || v6.to_ipv4_mapped().is_some() || s[0..6] == [0, 0, 0, 0, 0, 0]
             }
         };
@@ -460,36 +478,15 @@ mod tests {
 
     #[test]
     fn native_lieferando_wolt_ubereats_parsers_and_menu_builders_work() {
-        for plat in [
-            DeliveryPlatform::Lieferando,
-            DeliveryPlatform::Wolt,
-            DeliveryPlatform::UberEats,
-        ] {
+        for plat in [DeliveryPlatform::Lieferando, DeliveryPlatform::Wolt, DeliveryPlatform::UberEats] {
             let sample = sample_native_webhook_payload(plat, "ORD-991");
             let norm = normalize_delivery_payload(plat, &sample).expect("parse sample");
             assert_eq!(norm.platform, plat);
-            assert!(!norm.items.is_empty());
-            assert!(norm.gross_total_minor > 0);
-            assert!(norm.food_7pct_minor > 0);
-            assert!(norm.drinks_19pct_minor > 0);
-
-            let (path, menu_json) = build_native_menu_push_payload(
-                plat,
-                "store-42",
-                "Seeblick Pavillon",
-                1500,
-                &[MenuSyncItemInput {
-                    id: 1,
-                    sku: "SKU-ZANDER".to_owned(),
-                    category: "Hauptgang".to_owned(),
-                    name: "Zanderfilet".to_owned(),
-                    base_price_minor: 2000,
-                    vat_bps: 700,
-                    sold_out: false,
-                    portions_left: Some(8),
-                    allergens: "Fisch".to_owned(),
-                }],
-            );
+            assert!(!norm.items.is_empty() && norm.gross_total_minor > 0 && norm.food_7pct_minor > 0 && norm.drinks_19pct_minor > 0);
+            let (path, menu_json) = build_native_menu_push_payload(plat, "store-42", "Seeblick Pavillon", 1500, &[MenuSyncItemInput {
+                id: 1, sku: "SKU-ZANDER".to_owned(), category: "Hauptgang".to_owned(), name: "Zanderfilet".to_owned(),
+                base_price_minor: 2000, vat_bps: 700, sold_out: false, portions_left: Some(8), allergens: "Fisch".to_owned(),
+            }]);
             assert_ne!(path, "");
             assert!(menu_json.to_string().contains("2300"));
         }

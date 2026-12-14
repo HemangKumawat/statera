@@ -72,8 +72,8 @@ pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Workflow URL is required".to_owned());
     }
-    if trimmed.contains(['?', '#']) {
-        return Err("Remote recipe/cartridge URLs must not contain query strings or fragments".to_owned());
+    if trimmed.contains(['?', '#', '%']) || trimmed.split('/').any(|s| s == "." || s == "..") {
+        return Err("Remote recipe/cartridge URLs must not contain query strings, fragments, percent-escapes, or traversal segments".to_owned());
     }
     validate_custom_delivery_endpoint(trimmed)?;
     let authority = trimmed
@@ -169,21 +169,7 @@ pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String
 pub async fn fetch_cartridge_manifest_from_url(
     raw_url: &str,
 ) -> Result<(String, String, ParsedCartridgeManifest, bool), String> {
-    let (resolved, text) = fetch_public_toml_from_url(raw_url).await?;
-    let parsed = parse_and_validate_cartridge_manifest(&text)?;
-    let clean_url = resolved.split(['?', '#']).next().unwrap_or("");
-    let sig_url = clean_url
-        .strip_suffix("manifest.toml")
-        .map(|p| format!("{p}signature.hex"))
-        .ok_or_else(|| "Remote cartridge URL must end with manifest.toml so sibling ML-DSA-65 signature.hex can be verified".to_owned())?;
-    let (_, sig_hex) = fetch_public_toml_from_url(&sig_url)
-        .await
-        .map_err(|e| format!("Mandatory sibling ML-DSA-65 signature.hex required for remote cartridge install: {e}"))?;
-    if !statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false) {
-        return Err("Remote cartridge signature.hex failed ML-DSA-65 verification against pinned release key".to_owned());
-    }
-    let sig_verified = true;
-    Ok((resolved, text, parsed, sig_verified))
+    crate::cli::plugin_store_url::fetch_store_cartridge_manifest(raw_url, false).await
 }
 
 pub async fn run_workflow_cli(
@@ -362,10 +348,20 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
         }
         CartridgesAction::Registry { query, url } => {
             let (src, raw) = match url {
-                Some(u) => fetch_public_toml_from_url(&u).await?,
+                Some(u) => crate::cli::plugin_store_url::fetch_plugin_text_from_url(&u, "registry.toml", "plugin registry").await?,
                 None => ("bundled:cartridges/registry.toml".to_owned(), BUNDLED_REGISTRY_TOML.to_owned()),
             };
-            let entries = search_registry(&parse_registry_toml(&raw), &query);
+            let mut entries = search_registry(&parse_registry_toml(&raw), &query);
+            if src.starts_with("https://") {
+                entries.retain_mut(|e| {
+                    if let Ok(resolved) = crate::cli::plugin_store_url::resolve_registry_entry_manifest_url(&src, &e.manifest_url) {
+                        e.manifest_url = resolved;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
             println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "source": src, "count": entries.len(), "cartridges": entries }))?);
         }
     }
@@ -375,7 +371,7 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
 pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), Box<dyn std::error::Error>> {
     let out = match action {
         ModuleAction::InstallUrl { url, company, apply_profile } => {
-            let (resolved, raw, parsed, sig_ok) = fetch_cartridge_manifest_from_url(&url).await?;
+            let (resolved, raw, parsed, sig_ok) = crate::cli::plugin_store_url::fetch_store_cartridge_manifest(&url, false).await?;
             let mut db = StateraDb::open(db_path)?;
             let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
             let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;

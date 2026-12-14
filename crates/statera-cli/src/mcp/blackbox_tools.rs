@@ -198,8 +198,11 @@ fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
         Ok(c) => c,
         Err(e) => return e,
     };
-    let route = args.get("route").and_then(Value::as_str).unwrap_or("overview");
+    let route = args.get("route").and_then(Value::as_str).unwrap_or("overview").trim();
     let scope = args.get("scope").and_then(Value::as_str).unwrap_or("company");
+    if route == "__plugin_sources__" && matches!(action, "save" | "reset") {
+        return err_text("AgentGate: saved plugin server sources (__plugin_sources__) may only be managed by unscoped Owner via HTTP");
+    }
     // User-scoped surfaces are strictly bound to the authenticated caller identity (never cross-user overwrite).
     let caller_identity = cap.agent_id.strip_prefix("http-mcp:").unwrap_or(&cap.agent_id);
     let owner_email = if scope == "user" { caller_identity } else { "" };

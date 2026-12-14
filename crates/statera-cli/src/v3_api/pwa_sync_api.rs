@@ -188,6 +188,15 @@ async fn api_ui_surface_put(
         return resp;
     }
     let cid = session.active_company_id;
+    let clean_route = route.trim();
+    if clean_route == "__plugin_sources__" {
+        if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may manage saved plugin server sources");
+        }
+        if b.scope != "company" {
+            return json_err(StatusCode::BAD_REQUEST, "Saved plugin sources must use company scope");
+        }
+    }
     let owner_email = if b.scope == "company" {
         if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
             return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager can save a shared team layout");
@@ -198,13 +207,13 @@ async fn api_ui_surface_put(
     };
     match st
         .pool
-        .write(|db| db.upsert_adaptive_surface(cid, owner_email, &route, &b.surface, &session.user_email))
+        .write(|db| db.upsert_adaptive_surface(cid, owner_email, clean_route, &b.surface, &session.user_email))
     {
         Ok(saved) => {
             st.emit_for(
                 cid,
                 "ui_surface",
-                &format!("Synced {} layout for '{route}' ({})", saved.scope, session.user_email),
+                &format!("Synced {} layout for '{clean_route}' ({})", saved.scope, session.user_email),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "surface": saved }))).into_response()
         }
@@ -222,6 +231,15 @@ async fn api_ui_surface_delete(
         return resp;
     }
     let cid = session.active_company_id;
+    let clean_route = route.trim();
+    if clean_route == "__plugin_sources__" {
+        if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may remove saved plugin server sources");
+        }
+        if q.scope.as_deref() != Some("company") {
+            return json_err(StatusCode::BAD_REQUEST, "Saved plugin sources require scope=company");
+        }
+    }
     let owner_email = if q.scope.as_deref() == Some("company") {
         if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
             return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager can reset a shared team layout");
@@ -230,9 +248,9 @@ async fn api_ui_surface_delete(
     } else {
         session.user_email.as_str()
     };
-    match st.pool.write(|db| db.delete_adaptive_surface(cid, owner_email, &route)) {
+    match st.pool.write(|db| db.delete_adaptive_surface(cid, owner_email, clean_route)) {
         Ok(deleted) => {
-            st.emit_for(cid, "ui_surface", &format!("Reset layout for '{route}'"));
+            st.emit_for(cid, "ui_surface", &format!("Reset layout for '{clean_route}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "deleted": deleted }))).into_response()
         }
         Err(e) => store_err_response(&e),

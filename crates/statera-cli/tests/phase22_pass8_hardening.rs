@@ -61,6 +61,8 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
+        db.set_company_module(1, "voice-blackbox", true, false).expect("enable blackbox");
+        db.set_company_module(1, "postiz-social-autopilot", true, false).expect("enable social");
         db.upsert_auth_user("ai@statera.demo", "Bounded AI", Role::AiAgent, None, &[1])
             .expect("seed ai agent");
         db.upsert_auth_user("tech-p8@statera.demo", "Tech Pass8", Role::Technician, None, &[1])
