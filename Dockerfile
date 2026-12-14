@@ -23,11 +23,11 @@ RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --b
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.title="Statera" \
-      org.opencontainers.image.description="Formally verified (311 Lean 4 theorems / 43 modules, 6 Lanyon specs), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1), AI-native Rust ERP, POS, Delivery & Growth CRM" \
+      org.opencontainers.image.description="Formally verified (357 Lean 4 theorems / 46 modules, 6 Lanyon specs), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1), AI-native Rust ERP, POS, Delivery, Science Lab & Growth CRM" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.8.0"
+      org.opencontainers.image.version="0.8.1"
 RUN apk add --no-cache \
       age=1.4.0-r0 \
       ca-certificates=20261020-r0 \

@@ -161,10 +161,18 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
     assert_eq!(commit_j["result"]["health_outcome"], Value::String("commit_new_slot".to_owned()));
     assert_eq!(commit_j["result"]["active_slot"], Value::String("slot_b".to_owned()));
 
-    // 8. Export Atomic A/B Binary Updater & Podman Quadlet runner
+    // 8. Export Atomic A/B Binary Updater & Podman Quadlet runner + verify /up and /health probes
     let (st, run_raw, _) = send_req(&app, Method::GET, "/api/v3/ota/export-runner", &h_owner, None).await;
     assert_eq!(st, StatusCode::OK);
     let script = parse_j(&run_raw)["runner_script"].as_str().unwrap_or_default().to_owned();
     assert!(script.contains("ota verify-manifest"));
     assert!(script.contains("Podman Quadlet"));
+    assert!(script.contains("http://127.0.0.1:8080/up"));
+    assert!(script.contains("HealthCmd=wget -qO- http://127.0.0.1:8080/up"));
+    let (st_up, body_up, _) = send_req(&app, Method::GET, "/up", &[], None).await;
+    assert_eq!(st_up, StatusCode::OK);
+    assert_eq!(body_up, "ok");
+    let (st_health, body_health, _) = send_req(&app, Method::GET, "/health", &[], None).await;
+    assert_eq!(st_health, StatusCode::OK);
+    assert_eq!(body_health, "ok");
 }

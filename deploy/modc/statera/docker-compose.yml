@@ -1,13 +1,19 @@
 services:
   web:
-    image: ghcr.io/hemangkumawat/statera:0.1.2@sha256:bb9d7fe22d399dc0e5ffb1e78a0c874e51b69a458f335491d340f07a7a35f07d
+    image: ghcr.io/hemangkumawat/statera:0.8.1
     restart: unless-stopped
     environment:
-      TZ: ${TZ}
+      TZ: ${TZ:-Europe/Berlin}
       PORT: "8080"
       STATERA_DB: /storage/statera.db
+      STATERA_FISCAL_MODE: ${STATERA_FISCAL_MODE:-de_prod}
       STATERA_COMPANY: "My Company GmbH"
       STATERA_COUNTRY: "DE"
       STATERA_WEBHOOK_SECRET: ${APP_SEED}
     volumes:
       - ${APP_DATA_DIR}/data:/storage
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/up"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
