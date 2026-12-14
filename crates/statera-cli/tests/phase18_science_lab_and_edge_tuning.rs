@@ -38,6 +38,8 @@ async fn phase18_science_lab_cctv_alert_toggles_wifi_tuning_and_50_cartridges() 
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "venue-edge-ops", true, false).expect("enable edge");
+        db.set_company_module(1, "science-lab-ops", true, false).expect("enable science");
     }
     let state = AppState::open(ws.db_path.clone(), "sec-p18".to_owned(), FiscalMode::DevSandbox, false).expect("state");
     let app = build_router(state);

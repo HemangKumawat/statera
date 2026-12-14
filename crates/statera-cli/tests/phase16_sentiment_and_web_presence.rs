@@ -17,6 +17,7 @@ async fn phase16_sentiment_radar_and_consolidated_web_presence_reach() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "reputation-reach", true, false).expect("enable opt-in reputation");
     }
     let state = AppState::open(
         ws.db_path.clone(),

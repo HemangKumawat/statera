@@ -29,6 +29,7 @@ async fn phase15_voice_blackbox_ram_ring_adaptive_surfaces_and_pwa_sync() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "voice-blackbox", true, false).expect("enable opt-in blackbox");
         db.upsert_auth_user("waiter@statera.demo", "Waiter", Role::WaiterPos, None, &[1])
             .expect("waiter");
     }

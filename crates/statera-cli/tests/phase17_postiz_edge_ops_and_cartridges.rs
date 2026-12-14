@@ -46,6 +46,8 @@ async fn phase17_social_autopilot_edge_ops_and_42_signed_cartridges() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "postiz-social-autopilot", true, false).expect("enable social");
+        db.set_company_module(1, "venue-edge-ops", true, false).expect("enable edge");
     }
     let state = AppState::open(ws.db_path.clone(), "sec-p17".to_owned(), FiscalMode::DevSandbox, false).expect("state");
     let app = build_router(state);

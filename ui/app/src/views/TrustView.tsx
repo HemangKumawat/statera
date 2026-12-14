@@ -1,23 +1,22 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, Download, KeyRound, Layers, Mail, Microscope, Radio, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
-import type { BootstrapPayload, RoleKey } from '../types';
+import { Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, Download, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Store, Wrench } from 'lucide-react';
+import type { AppRoute, BootstrapPayload, RoleKey, UxMode } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
-import { ModulesManagerPanel } from '../components/ModulesManagerPanel';
 import { OmarchyWorkflowsPanel } from '../components/OmarchyWorkflowsPanel';
 import { ServicesAndNotesPanel } from '../components/ServicesAndNotesPanel';
 import { OwnerSetupAndBackupPanel } from '../components/OwnerSetupAndBackupPanel';
 import { DiagnosticOutagePanel } from '../components/DiagnosticOutagePanel';
 import { OtaUpdatesPanel } from '../components/OtaUpdatesPanel';
-import { ScienceLabPanel } from '../components/ScienceLabPanel';
 import { StaffPasskeyPanel } from '../components/StaffPasskeyPanel';
-import { VenueEdgeOpsPanel } from '../components/VenueEdgeOpsPanel';
 
 interface Props {
   data: BootstrapPayload;
   activeRole: RoleKey;
+  uxMode?: UxMode;
   initialTab?: string;
   reorganiseMode?: boolean;
+  onNavigate?: (route: AppRoute) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -48,48 +47,58 @@ const LEAN_MODULES = [
   { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 45 spec modules (46 total)' },
 ];
 
-type TrustTab = 'modules' | 'edge' | 'science' | 'diagnostics' | 'ota' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
+type TrustTab = 'setup' | 'services' | 'ota' | 'diagnostics' | 'workflows' | 'v4' | 'security';
 
-export function TrustView({ data, activeRole, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
+export function TrustView({ data, activeRole, uxMode = 'simple', initialTab, reorganiseMode = false, onNavigate, onRefresh, onNotify }: Props) {
   const isUnscoped = (data.session?.allowed_venues?.length ?? 0) === 0;
   const isAdmin = activeRole === 'owner' || activeRole === 'manager';
   const isUnscopedAdmin = isAdmin && isUnscoped;
   const isAuditor = activeRole === 'tax_advisor' || activeRole === 'betriebspruefer';
-  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops')) && (isAdmin || activeRole === 'technician');
-  const scienceEnabled = Boolean(data.modules?.enabled_ids?.includes('science-lab-ops')) && isUnscoped && (isAdmin || activeRole === 'lab_technician');
-  const omarchyEnabled = isUnscopedAdmin && (!data.modules?.enabled_ids || data.modules.enabled_ids.includes('omarchy-workflows'));
+  const enabledIds = data.modules?.enabled_ids;
+  const omarchyEnabled = isUnscopedAdmin && Boolean(enabledIds?.includes('omarchy-workflows'));
+  const showEnterpriseTab =
+    isUnscopedAdmin &&
+    (uxMode === 'pro' || Boolean(enabledIds?.includes('agency-multitenant')) || Boolean(enabledIds?.includes('compliance-estate')));
   const canSeeDiagnostics = isAdmin || activeRole === 'cleaner' || activeRole === 'technician' || activeRole === 'lab_technician' || activeRole === 'temp_worker';
   const canSeeSecurity = isAdmin || isAuditor || activeRole === 'ai_agent';
   const defaultTab: TrustTab = isUnscopedAdmin
-    ? 'modules'
+    ? 'setup'
     : (isAuditor || activeRole === 'ai_agent')
       ? 'security'
-      : activeRole === 'lab_technician' && scienceEnabled
-        ? 'science'
-        : 'diagnostics';
+      : 'diagnostics';
   const isTabAllowed = (t: TrustTab): boolean => {
-    if (t === 'modules' || t === 'ota' || t === 'services' || t === 'setup' || t === 'v4') return isUnscopedAdmin;
+    if (t === 'setup' || t === 'services' || t === 'ota') return isUnscopedAdmin;
+    if (t === 'v4') return showEnterpriseTab;
     if (t === 'workflows') return omarchyEnabled;
-    if (t === 'edge') return edgeOpsEnabled;
-    if (t === 'science') return scienceEnabled;
     if (t === 'diagnostics') return canSeeDiagnostics;
     if (t === 'security') return canSeeSecurity;
     return false;
   };
-  const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [tab, setTab] = useState<TrustTab>(() =>
     initialTab && isTabAllowed(initialTab as TrustTab) ? (initialTab as TrustTab) : defaultTab
   );
   useEffect(() => {
+    if (initialTab === 'modules' && onNavigate && isUnscopedAdmin) {
+      onNavigate('apps');
+      return;
+    }
+    if (initialTab === 'edge' && onNavigate && data.modules?.allowed_routes?.includes('edge')) {
+      onNavigate('edge');
+      return;
+    }
+    if (initialTab === 'science' && onNavigate && data.modules?.allowed_routes?.includes('science')) {
+      onNavigate('science');
+      return;
+    }
     if (initialTab && isTabAllowed(initialTab as TrustTab)) {
       setTab(initialTab as TrustTab);
     }
-  }, [initialTab, isAdmin, isAuditor, edgeOpsEnabled, scienceEnabled, omarchyEnabled, canSeeDiagnostics, canSeeSecurity]);
+  }, [initialTab, onNavigate, isUnscopedAdmin, showEnterpriseTab, omarchyEnabled, canSeeDiagnostics, canSeeSecurity, data.modules?.allowed_routes]);
   useEffect(() => {
     if (!isTabAllowed(tab)) {
       setTab(defaultTab);
     }
-  }, [tab, defaultTab, isAdmin, isAuditor, edgeOpsEnabled, scienceEnabled, omarchyEnabled, canSeeDiagnostics, canSeeSecurity]);
+  }, [tab, defaultTab, isUnscopedAdmin, showEnterpriseTab, omarchyEnabled, canSeeDiagnostics, canSeeSecurity]);
   const [role, setRole] = useState('order_taker');
   const [action, setAction] = useState('ring_pos');
   const [passkey, setPasskey] = useState(false);
@@ -127,65 +136,53 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="tabs" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
         {isUnscopedAdmin && (
-          <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
-            <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 19})
-          </button>
-        )}
-        {edgeOpsEnabled && (
-          <button type="button" className={`tab-btn ${tab === 'edge' ? 'active' : ''}`} onClick={() => setTab('edge')} data-testid="tab-edge-ops">
-            <Radio size={14} /> Edge Ops (CCTV &amp; Wi-Fi)
-          </button>
-        )}
-        {scienceEnabled && (
-          <button type="button" className={`tab-btn ${tab === 'science' ? 'active' : ''}`} onClick={() => setTab('science')} data-testid="tab-science-lab">
-            <Microscope size={14} /> Science Lab OS
-          </button>
-        )}
-        {canSeeDiagnostics && (
-          <button type="button" className={`tab-btn ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')} data-testid="tab-staff-diagnostics">
-            <Wrench size={14} /> Temp Access &amp; Diagnostics
-          </button>
-        )}
-        {isUnscopedAdmin && (
-          <button type="button" className={`tab-btn ${tab === 'ota' ? 'active' : ''}`} onClick={() => setTab('ota')} data-testid="tab-ota-updates">
-            <Download size={14} /> OTA &amp; IWinter Patches
-          </button>
-        )}
-        {omarchyEnabled && (
-          <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
-            <Code2 size={14} /> Omarchy Workflows (*.toml)
+          <button type="button" className={`tab-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
+            <DatabaseBackup size={14} /> Setup &amp; Backups
           </button>
         )}
         {isUnscopedAdmin && (
           <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
-            <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
+            <Bot size={14} /> AI &amp; Connectors
           </button>
         )}
         {isUnscopedAdmin && (
-          <button type="button" className={`tab-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
-            <DatabaseBackup size={14} /> Setup Wizard &amp; Backups
+          <button type="button" className={`tab-btn ${tab === 'ota' ? 'active' : ''}`} onClick={() => setTab('ota')} data-testid="tab-ota-updates">
+            <Download size={14} /> Updates
           </button>
         )}
-        {isUnscopedAdmin && (
+        {canSeeDiagnostics && (
+          <button type="button" className={`tab-btn ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')} data-testid="tab-staff-diagnostics">
+            <Wrench size={14} /> Staff &amp; Diagnostics
+          </button>
+        )}
+        {omarchyEnabled && (
+          <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+            <Code2 size={14} /> Custom Workflows
+          </button>
+        )}
+        {showEnterpriseTab && (
           <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
-            <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
+            <Sparkles size={14} /> Enterprise Console
           </button>
         )}
         {canSeeSecurity && (
           <button type="button" className={`tab-btn ${tab === 'security' ? 'active' : ''}`} onClick={() => setTab('security')}>
-            <ShieldCheck size={14} /> Security, RBAC &amp; {data.lean_theorems} Lean 4 Theorems
+            <ShieldCheck size={14} /> Security &amp; Audit
+          </button>
+        )}
+        {isUnscopedAdmin && onNavigate && (
+          <button type="button" className="tab-btn" onClick={() => onNavigate('apps')}>
+            <Store size={14} /> Open App Store
           </button>
         )}
       </div>
 
-      {tab === 'modules' && isUnscopedAdmin && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'setup' && isUnscopedAdmin && <OwnerSetupAndBackupPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'edge' && edgeOpsEnabled && (
-        <VenueEdgeOpsPanel venues={venueNames} activeRole={activeRole} reorganiseMode={reorganiseMode} onNotify={onNotify} />
-      )}
+      {tab === 'services' && isUnscopedAdmin && <ServicesAndNotesPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'science' && scienceEnabled && (
-        <ScienceLabPanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      {tab === 'ota' && isUnscopedAdmin && (
+        <OtaUpdatesPanel isOwner={activeRole === 'owner'} reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'diagnostics' && canSeeDiagnostics && (
@@ -197,17 +194,9 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
         />
       )}
 
-      {tab === 'ota' && isUnscopedAdmin && (
-        <OtaUpdatesPanel isOwner={activeRole === 'owner'} reorganiseMode={reorganiseMode} onNotify={onNotify} />
-      )}
-
       {tab === 'workflows' && omarchyEnabled && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'services' && isUnscopedAdmin && <ServicesAndNotesPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
-
-      {tab === 'setup' && isUnscopedAdmin && <OwnerSetupAndBackupPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
-
-      {tab === 'v4' && isUnscopedAdmin && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
+      {tab === 'v4' && showEnterpriseTab && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
 
       {tab === 'security' && canSeeSecurity && (
         <>

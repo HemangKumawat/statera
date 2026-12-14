@@ -29,7 +29,7 @@ fn require_reservations_module(st: &AppState, cid: u64) -> Result<(), axum::resp
     if !can_access_module_endpoint(false, enabled) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
-            "Module 'reservations-host' is disabled for this company. Enable it in Trust → Modules.",
+            "Module 'reservations-host' is disabled for this company. Install it in App Store.",
         ));
     }
     Ok(())

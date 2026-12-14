@@ -190,6 +190,8 @@ async fn pass12_http_venue_wall_webhooks_tracking_and_mcp_gates() {
     let reg_id = {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "delivery-aggregators", true, false).expect("enable delivery");
+        db.set_company_module(1, "support-desk", true, false).expect("enable support");
         db.create_passkey_invite(
             1,
             "vmgr@statera.demo",

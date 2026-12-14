@@ -28,6 +28,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     let first_menu_id = {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "delivery-aggregators", true, false).expect("enable delivery");
         db.list_menu_items(1)
             .expect("menu")
             .into_iter()

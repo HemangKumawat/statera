@@ -1,21 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Briefcase,
-  CalendarDays,
-  CheckSquare,
-  Clock,
-  CreditCard,
-  FileSignature,
-  FileText,
-  Headphones,
-  Inbox,
-  LayoutDashboard,
-  Megaphone,
-  Package,
-  Search,
-  ShieldCheck,
-  Users,
-  UtensilsCrossed,
+  Briefcase, CalendarDays, CheckSquare, Clock, CreditCard, FileSignature, FileText,
+  Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Microscope, Package,
+  Radio, Search, Settings, Store, Users, UtensilsCrossed,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
 import { fmtEur } from '../api';
@@ -41,9 +28,13 @@ const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof In
   { route: 'projects', label: 'Projects & Checklists', hint: 'Event BEO checklists & staff requests Kanban', Icon: CheckSquare },
   { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, edit, merge, GHL/CSV import', Icon: Users },
   { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & sealed PDF', Icon: FileSignature },
-  { route: 'marketing', label: 'Marketing, Flows & Forms', hint: 'Omarchy TOML workflows, DSGVO campaigns, hosted forms & ROAS', Icon: Megaphone },
+  { route: 'marketing', label: 'Marketing & Social', hint: 'Workflows, social autopilot, sentiment radar & web reach', Icon: Megaphone },
+  { route: 'ngo', label: 'NGO Hub', hint: 'SKR42 funds, grants, ZPP courses, chapters & outreach', Icon: HeartHandshake },
+  { route: 'edge', label: 'CCTV & Wi-Fi', hint: 'Local DSGVO cameras, alerts & multi-venue Wi-Fi tuning', Icon: Radio },
+  { route: 'science', label: 'Science Lab', hint: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting', Icon: Microscope },
   { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift roster, open shift claims, attendance & payroll CSV', Icon: Clock },
-  { route: 'trust', label: 'Trust, Proofs & API', hint: 'Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities', Icon: ShieldCheck },
+  { route: 'apps', label: 'App Store', hint: 'Install apps, combine modules, or download GitHub & server plugins', Icon: Store },
+  { route: 'trust', label: 'Settings', hint: 'Setup, backups, staff passkeys, updates & security audit', Icon: Settings },
 ];
 
 export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord }: Props) {

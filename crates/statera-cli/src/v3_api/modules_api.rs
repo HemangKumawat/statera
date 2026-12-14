@@ -107,6 +107,8 @@ pub struct InstallCartridgeBody {
     pub model_name: Option<String>,
     #[serde(default)]
     pub manifest_text: Option<String>,
+    #[serde(default)]
+    pub enable_dependencies: bool,
 }
 
 pub async fn api_v3_install_cartridge(
@@ -121,7 +123,7 @@ pub async fn api_v3_install_cartridge(
     let _ = (&b.name, &b.model_name, &b.manifest_text);
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        let cart = db.install_cartridge(cid, &b.slug, None, None, None)?;
+        let cart = db.install_cartridge_opt_deps(cid, &b.slug, None, None, None, b.enable_dependencies)?;
         let overview = db.list_company_modules(cid)?;
         Ok((cart, overview))
     }) {
@@ -162,9 +164,14 @@ pub async fn api_v3_remove_cartridge(
 pub struct RegistryQuery {
     #[serde(default)]
     pub q: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub live: bool,
 }
 
-/// Browse/search the Community Cartridge Registry (`GET /api/v3/modules/registry?q=...`).
+/// Browse/search the App Store Cartridge Registry (`GET /api/v3/modules/registry?q=...&source=...&live=true`).
+/// Supports both the offline bundled catalog and live GitHub / self-hosted HTTPS plugin hosting servers.
 pub async fn api_v3_cartridge_registry(
     AuthCtx(session): AuthCtx,
     Query(q): Query<RegistryQuery>,
@@ -175,13 +182,43 @@ pub async fn api_v3_cartridge_registry(
     if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge registry") {
         return resp;
     }
-    let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
-    let entries = search_registry(&all, &q.q);
+    let custom_source = q.source.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (source_url, live, mut entries) = if custom_source.is_some() || q.live {
+        if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may fetch remote plugin registries");
+        }
+        let target = custom_source.unwrap_or(DEFAULT_REGISTRY_URL);
+        let (resolved, raw) = match crate::cli::plugin_store_url::fetch_plugin_text_from_url(target, "registry.toml", "plugin registry").await {
+            Ok(v) => v,
+            Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+        };
+        let all = parse_registry_toml(&raw);
+        let list = search_registry(&all, &q.q);
+        (resolved, true, list)
+    } else {
+        let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+        let list = search_registry(&all, &q.q);
+        (DEFAULT_REGISTRY_URL.to_owned(), false, list)
+    };
+    let is_official_source = custom_source.is_none() && source_url == DEFAULT_REGISTRY_URL;
+    entries.retain_mut(|e| {
+        if !is_official_source {
+            e.verified_official = false;
+        }
+        if let Ok(resolved) = crate::cli::plugin_store_url::resolve_registry_entry_manifest_url(&source_url, &e.manifest_url) {
+            e.manifest_url = resolved;
+            true
+        } else {
+            false
+        }
+    });
     (
         StatusCode::OK,
         Json(json!({
             "ok": true,
-            "registry_url": DEFAULT_REGISTRY_URL,
+            "live": live,
+            "source_url": source_url,
+            "registry_url": source_url,
             "count": entries.len(),
             "entries": entries,
         })),
@@ -194,10 +231,14 @@ pub struct InstallCartridgeUrlBody {
     pub url: String,
     #[serde(default)]
     pub apply_profile: bool,
+    #[serde(default)]
+    pub allow_community_unsigned: bool,
+    #[serde(default)]
+    pub enable_dependencies: bool,
 }
 
 /// Download, Ring-2 validate, verify `ML-DSA-65` signature, and install a community cartridge
-/// `manifest.toml` over PQC TLS 1.3 (`POST /api/v3/modules/cartridges/install-url`).
+/// `manifest.toml` from GitHub or a self-hosted HTTPS plugin server over PQC TLS 1.3.
 pub async fn api_v3_install_cartridge_url(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
@@ -206,25 +247,52 @@ pub async fn api_v3_install_cartridge_url(
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
         return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install remote Ring-2 cartridges");
     }
-    let (resolved, raw, parsed, sig_ok) = match crate::cli::workflow_cli::fetch_cartridge_manifest_from_url(&b.url).await {
-        Ok(tuple) => tuple,
-        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
-    };
+    let (resolved, raw, parsed, sig_ok) =
+        match crate::cli::plugin_store_url::fetch_store_cartridge_manifest(&b.url, b.allow_community_unsigned).await {
+            Ok(tuple) => tuple,
+            Err(msg) => {
+                let code = if msg.contains("signature") { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST };
+                return json_err(code, msg);
+            }
+        };
     if !sig_ok {
-        return json_err(StatusCode::FORBIDDEN, "Remote Ring-2 cartridge manifests require a valid pinned ML-DSA-65 signature");
+        if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+            return json_err(StatusCode::FORBIDDEN, "Unsigned community packs are blocked in de_prod (pinned ML-DSA-65 release signature required)");
+        }
+        if !b.allow_community_unsigned {
+            return json_err(StatusCode::FORBIDDEN, "Remote Ring-2 cartridge manifests require a valid pinned ML-DSA-65 signature");
+        }
+        let clean_slug = parsed.slug.trim().to_ascii_lowercase();
+        let shadows_official = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
+            || statera_core::cartridge_registry::find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &clean_slug).is_some();
+        if shadows_official {
+            return json_err(StatusCode::FORBIDDEN, format!("Unsigned community pack cannot shadow official cartridge slug '{clean_slug}'"));
+        }
     }
     let cid = session.active_company_id;
-    let prof_opt = b.apply_profile.then_some(parsed.profile.as_deref()).flatten();
+    // Unsigned community packs are strictly confined to Ring-2 data tables: zero vertical profile or Ring-1 module mutation!
+    let prof_opt = if sig_ok { b.apply_profile.then_some(parsed.profile.as_deref()).flatten() } else { None };
+    let enable_deps = sig_ok && b.enable_dependencies;
     match st.pool.write(|db| {
-        let cart = db.apply_profile_and_install_cartridge(cid, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
+        let cart = db.apply_cartridge_install(
+            cid,
+            statera_store::modules_store::CartridgeInstallRequest {
+                profile_slug: prof_opt,
+                slug: &parsed.slug,
+                name: Some(&parsed.name),
+                model: Some(&parsed.provides_model),
+                manifest_text: Some(&raw),
+                enable_dependencies: enable_deps,
+            },
+        )?;
         let overview = db.list_company_modules(cid)?;
         Ok((cart, overview))
     }) {
         Ok((cartridge, overview)) => {
-            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}' from URL (sig={sig_ok})", cartridge.slug));
+            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}' from {} (sig={sig_ok})", cartridge.slug, resolved));
             (StatusCode::OK, Json(json!({
                 "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok,
-                "cartridge": cartridge, "overview": overview,
+                "community_unsigned": !sig_ok, "cartridge": cartridge, "overview": overview,
             }))).into_response()
         }
         Err(e) => store_err_response(&e),

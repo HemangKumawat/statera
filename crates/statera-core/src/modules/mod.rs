@@ -42,7 +42,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         ring: ModuleRing::Ring0Core,
         category: "Core Spine",
         summary: "Argon2id/WebAuthn, Cedar RBAC, SKR03/04 Double-Entry GL, Bank CAMT.053/SEPA, GoBD Vault, Contacts Spine, ML-DSA-65 Audit.",
-        routes: &["overview", "accounting", "documents", "contacts", "trust"],
+        routes: &["overview", "accounting", "documents", "contacts", "apps", "trust"],
         depends_on: &[],
         default_enabled: true,
     },
@@ -64,7 +64,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "1-line iframe website widget (/w.js), SQLite FTS5 + live-data KB, 6-digit OTP booking/order gate, Agent Assist, custom-domain portal & $0/resolution metrics.",
         routes: &["support"],
         depends_on: &["inbox-crm"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "growth-automation",
@@ -74,7 +74,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "58/77 GHL workflow engine, DSGVO campaigns, hosted forms, Trigger Links, True Cash ROAS/CAPI, 1.7 KB LiveChat, SIP/IVR, FTS5 AI KB.",
         routes: &["marketing"],
         depends_on: &["inbox-crm"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "hospitality-pos",
@@ -84,7 +84,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Floor plan, live headcount, per-person dishes, KDS Hold/Fire, Auto-86 sold-out lock, GoBD Storno audit & BSI TSE.",
         routes: &["pos"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "reservations-host",
@@ -94,7 +94,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Zero-commission /book & /reserve.js widget, service pacing shifts, 2-table combinations, waitlist auto-fill & verified dining reviews.",
         routes: &["pos"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "delivery-aggregators",
@@ -104,7 +104,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Zero-middleware Lieferando, Wolt, Uber Eats, Foodora, DISH, Glovo, Bolt, Deliveroo, DoorDash webhooks, Auto-86 sync & Direct /order.",
         routes: &["pos"],
         depends_on: &["hospitality-pos"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "omarchy-workflows",
@@ -114,7 +114,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Declarative Omarchy-style TOML user workflows on top of Statera: forkable recipes, dry-run sandbox, GitHub import & Lean-proved safety guards.",
         routes: &[],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "voice-blackbox",
@@ -124,7 +124,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Opt-in always-floating voice mic with RAM-only 30s pre/post 480p@10fps app dashcam & ±1h diagnostic ring log (zero SSD wear while idling) for instant bug/feature capture.",
         routes: &[],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "reputation-reach",
@@ -134,7 +134,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Adaptive aspect-level sentiment tracking across Google Maps, TripAdvisor, Zenchef & Delivery apps plus agent-scraped consolidated event pages, listings & 30d reach hub.",
         routes: &["marketing"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "postiz-social-autopilot",
@@ -144,7 +144,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Clean-room Rust multi-channel scheduler (IG/FB/GBP/X/TikTok/YT) + optional Postiz REST bridge, SHA3-256 fingerprint approval lock, 48h staleness alert, 9-field complaint register & direct sentiment/reach sync.",
         routes: &["marketing"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "venue-edge-ops",
@@ -152,9 +152,9 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         ring: ModuleRing::Ring1FirstParty,
         category: "Infrastructure & Edge Ops",
         summary: "DSGVO-enforced local-only CCTV with Frigate 0.17 alert toggles (loitering/tripwire/local-VLM/legal-hold) & unified multi-venue/university Wi-Fi RF/QoS/eduroam/air-gap tuning dashboard.",
-        routes: &["trust"],
+        routes: &["edge"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "science-lab-ops",
@@ -162,9 +162,9 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         ring: ModuleRing::Ring1FirstParty,
         category: "Science & Research Labs",
         summary: "Immutable SHA3-256 ELN, OpenIRIS safety-gated instrument booking & Drittmittel billing, German GefStoffV § 6 Abs. 12 Gefahrstoffkataster + TRGS 510 guard, Cryo LIMS, .czi/.lif/.nd2/.ome.zarr/.h5 auto-sorting (10y DFG lock) & extensible x_sci.* lab add-on hooks.",
-        routes: &["trust", "projects", "inventory"],
+        routes: &["science"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "banquet-events",
@@ -174,7 +174,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Multi-venue hall Gantt, cross-entity overlap guard, BEO PDF, .ics, Digital Signage TV boards, 0%-fee QR event ticketing.",
         routes: &["banquet"],
         depends_on: &["inbox-crm"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "inventory-mrp",
@@ -184,7 +184,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "GS1-128 warehouse stock, Lean-proved FIFO/AVCO == GL 3980, supplier POs, BoM / Kitchen Wareneinsatzquote, HACCP logs.",
         routes: &["inventory"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "projects-field",
@@ -194,7 +194,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Project checklists Kanban, BEO tasks, field service worksheets, helpdesk SLA tickets, recurring subscriptions.",
         routes: &["projects"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "team-hr-de",
@@ -204,7 +204,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Weekly shift roster, live labor cost %, ArbZG/MiLoG/Minijob compliance guards, leave/eAU block, DATEV LODAS CSV.",
         routes: &["team"],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "compliance-estate",
@@ -214,7 +214,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Live German L1–L14 compliance audit, Contract AGB trap scanner, Property & Lease register, HGB § 290/311 consolidation.",
         routes: &[],
         depends_on: &["core-ledger"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "agency-multitenant",
@@ -224,7 +224,7 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         summary: "Multi-tenant sub-account orchestration and ML-DSA-65-signed vertical snapshot cloning with zero cross-tenant bleed.",
         routes: &[],
         depends_on: &["growth-automation"],
-        default_enabled: true,
+        default_enabled: false,
     },
     ModuleSpec {
         id: "ngo-funds-grants",
@@ -369,5 +369,8 @@ mod tests {
         let deps = required_dependencies("postiz-social-autopilot").expect("deps");
         assert!(deps.contains(&"core-ledger"));
         assert!(find_profile("seva-hub-aol-de").is_some());
+        assert!(find_profile("hospitality-starter").is_some());
+        let defaults: Vec<&str> = MODULE_CATALOG.iter().filter(|m| m.default_enabled).map(|m| m.id).collect();
+        assert_eq!(defaults, vec!["core-ledger", "inbox-crm"]);
     }
 }

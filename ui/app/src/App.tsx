@@ -18,10 +18,11 @@ import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/sync
 
 const FloatingMicBlackbox = lazy(() => import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox })));
 import {
-  AccountingView, BanquetView, ContactsView, DocumentsView, InboxView, InventoryView, MarketingView,
-  NgoView, OverviewView, PipelineView, PosView, ProjectsView, PublicBookView, PublicBookingManageView,
-  PublicEnquiryView, PublicEnrollView, PublicOrderView, PublicSignView, SignView, SupportView,
-  TeamView, TrustView, buildNavGroups, initialParams, resolveRouteMeta,
+  AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, InboxView,
+  InventoryView, MarketingView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
+  PublicBookView, PublicBookingManageView, PublicEnquiryView, PublicEnrollView, PublicOrderView,
+  PublicSignView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
+  initialParams, resolveRouteMeta,
 } from './routes';
 
 const ViewSkeleton = () => (
@@ -55,12 +56,7 @@ function WorkspaceApp() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [fiscalMode, setFiscalMode] = useState<string>('de_prod');
   const [focusRecord, setFocusRecord] = useState<{ route: AppRoute; id: number } | null>(null);
-  const [banquetDraft, setBanquetDraft] = useState<{
-    title: string;
-    contactName: string;
-    contactId?: number;
-    opportunityId?: number;
-  } | null>(null);
+  const [banquetDraft, setBanquetDraft] = useState<{ title: string; contactName: string; contactId?: number; opportunityId?: number } | null>(null);
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [error, setError] = useState<string>('');
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -146,20 +142,9 @@ function WorkspaceApp() {
   useEffect(() => {
     let active = true;
     void fetchMe()
-      .then((res) => {
-        if (!active) return;
-        if (res) {
-          setSession(res.session);
-          setFiscalMode(res.fiscal_mode);
-        }
-        setAuthChecked(true);
-      })
-      .catch(() => {
-        if (active) setAuthChecked(true);
-      });
-    return () => {
-      active = false;
-    };
+      .then((res) => { if (!active) return; if (res) { setSession(res.session); setFiscalMode(res.fiscal_mode); } setAuthChecked(true); })
+      .catch(() => { if (active) setAuthChecked(true); });
+    return () => { active = false; };
   }, []);
 
   const signedIn = session !== null;
@@ -182,16 +167,20 @@ function WorkspaceApp() {
     session?.role === 'host_desk';
   const floorCanBanquet = session?.role === 'host_desk' || session?.role === 'kitchen_kds';
 
-  useEffect(() => {
+  const allowedRoutes = data?.modules?.allowed_routes;
+  const effectiveRoute: AppRoute = useMemo(() => {
     if (isFloorRole && route !== 'pos' && !(floorCanBanquet && route === 'banquet')) {
-      setRoute('pos');
-      return;
+      return 'pos';
     }
-    const allowed = data?.modules?.allowed_routes;
-    if (allowed && allowed.length > 0 && !allowed.includes(route)) {
-      setRoute(allowed.includes('overview') ? 'overview' : (allowed[0] as AppRoute));
+    if (allowedRoutes && allowedRoutes.length > 0 && !allowedRoutes.includes(route)) {
+      return allowedRoutes.includes('overview') ? 'overview' : (allowedRoutes[0] as AppRoute);
     }
-  }, [isFloorRole, floorCanBanquet, route, data?.modules?.allowed_routes]);
+    return route;
+  }, [isFloorRole, floorCanBanquet, route, allowedRoutes]);
+
+  useEffect(() => {
+    if (effectiveRoute !== route) setRoute(effectiveRoute);
+  }, [effectiveRoute, route]);
 
   useEffect(() => {
     if (signedIn) void refresh();
@@ -292,7 +281,23 @@ function WorkspaceApp() {
     );
   }
 
-  const meta = resolveRouteMeta(route, data);
+  const meta = resolveRouteMeta(effectiveRoute, data);
+  const canSci = Boolean(allowedRoutes?.includes('science'));
+  const canEdge = Boolean(allowedRoutes?.includes('edge'));
+  const footerTarget: AppRoute =
+    session.role === 'lab_technician' && canSci
+      ? 'science'
+      : session.role === 'technician' && canEdge
+        ? 'edge'
+        : 'trust';
+  const footerLabel =
+    footerTarget === 'science'
+      ? 'Science Lab'
+      : footerTarget === 'edge'
+        ? 'CCTV & Wi-Fi'
+        : session.role === 'lab_technician' || session.role === 'technician'
+          ? 'Diagnostics'
+          : t(locale, 'topbar.proofs');
 
   return (
     <div className="app-shell">
@@ -377,9 +382,9 @@ function WorkspaceApp() {
             </button>
           </div>
           {(session.role === 'owner' || session.role === 'manager' || session.role === 'tax_advisor' || session.role === 'betriebspruefer' || session.role === 'ai_agent' || session.role === 'lab_technician' || session.role === 'technician') && (
-            <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
+            <button type="button" className="trust-pill" onClick={() => navigate(footerTarget)}>
               <ShieldCheck size={15} />
-              <span>{session.role === 'lab_technician' ? 'Science Lab & Safety' : t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 357 })}</span>
+              <span>{footerLabel}</span>
             </button>
           )}
         </div>
@@ -387,7 +392,7 @@ function WorkspaceApp() {
 
       <div className="main-col">
         <QuickSliceDock
-          activeRoute={route}
+          activeRoute={effectiveRoute}
           activeRole={session.role}
           data={data}
           allowedRoutes={
@@ -404,7 +409,7 @@ function WorkspaceApp() {
             <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
               <Menu size={17} />
             </button>
-            <h1 className="topbar-title">{t(locale, `nav.${route}`)}</h1>
+            <h1 className="topbar-title">{t(locale, `nav.${effectiveRoute}`)}</h1>
             <span className="topbar-sub">{meta.subtitle}</span>
           </div>
 
@@ -438,26 +443,29 @@ function WorkspaceApp() {
           {!data ? (
             <ViewSkeleton />
           ) : (
-            <ViewErrorBoundary resetKey={`${session.active_company_id}:${route}`}>
+            <ViewErrorBoundary resetKey={`${session.active_company_id}:${effectiveRoute}`}>
               <Suspense fallback={<ViewSkeleton />}>
-                {route === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
-                {route === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
-                {route === 'support' && <SupportView onNotify={notify} />}
-                {route === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
-                {route === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}
-                {route === 'documents' && <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />}
-                {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
-                {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} initialTab={tabHint?.route === 'pos' ? tabHint.tab : undefined} onRefresh={refresh} onNotify={notify} />}
-                {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
-                {route === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-                {route === 'contacts' && (
+                {effectiveRoute === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
+                {effectiveRoute === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {effectiveRoute === 'support' && <SupportView onNotify={notify} />}
+                {effectiveRoute === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {effectiveRoute === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'documents' && <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'pos' && <PosView data={data} selectedVenue={selectedVenue} initialTab={tabHint?.route === 'pos' ? tabHint.tab : undefined} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'contacts' && (
                   <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
                 )}
-                {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
-                {route === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
-                {route === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} fiscalMode={fiscalMode} onNotify={notify} />}
-                {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-                {route === 'trust' && <TrustView data={data} activeRole={session.role} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} fiscalMode={fiscalMode} onNotify={notify} />}
+                {effectiveRoute === 'edge' && <EdgeOpsView data={data} activeRole={session.role} reorganiseMode={reorganiseMode} onNotify={notify} />}
+                {effectiveRoute === 'science' && <ScienceLabView reorganiseMode={reorganiseMode} onNotify={notify} />}
+                {effectiveRoute === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'apps' && <AppStoreView data={data} activeRole={session.role} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
+                {effectiveRoute === 'trust' && <TrustView data={data} activeRole={session.role} uxMode={uxMode} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
               </Suspense>
             </ViewErrorBoundary>
           )}

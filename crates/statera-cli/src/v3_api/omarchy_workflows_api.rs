@@ -28,7 +28,7 @@ fn require_omarchy_module(st: &AppState, cid: u64) -> Result<(), axum::response:
     if !can_access_module_endpoint(false, enabled) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
-            "Module 'omarchy-workflows' is disabled for this company. Enable it in Trust → Modules.",
+            "Module 'omarchy-workflows' is disabled for this company. Install it in App Store.",
         ));
     }
     Ok(())

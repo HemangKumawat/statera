@@ -29,90 +29,116 @@ interface Props {
   onJump: (route: AppRoute, tab?: string) => void;
 }
 
-const STORAGE_KEY_PREFIX = 'statera_quick_slice_usage_v1';
-const REORGANISABLE_ROUTES: ReadonlySet<AppRoute> = new Set(['overview', 'marketing', 'trust']);
+const STORAGE_KEY_PREFIX = 'statera_quick_slice_usage_v2';
+const REORGANISABLE_ROUTES: ReadonlySet<AppRoute> = new Set(['overview', 'marketing', 'edge', 'science', 'trust']);
 
 const ALL_CATEGORIES: DockCategory[] = [
   {
     route: 'overview',
     label: 'Overview',
     actions: [
-      { label: 'Bento Command Deck', route: 'overview', hint: 'Auto-snapping draggable cards' },
+      { label: 'Workspace Overview', route: 'overview', hint: 'Active daily summary' },
       { label: 'Web Reach & Sentiment Tile', route: 'overview', tileId: 'reach', requiredModule: 'reputation-reach', hint: 'Consolidated 30d reach' },
-      { label: 'Edge Ops CCTV & Wi-Fi Tile', route: 'overview', tileId: 'edge', requiredModule: 'venue-edge-ops', hint: 'Live venue sensors' },
-    ],
-  },
-  {
-    route: 'marketing',
-    label: 'Marketing & Social',
-    actions: [
-      { label: 'Social Autopilot (Postiz)', route: 'marketing', tab: 'social', requiredModule: 'postiz-social-autopilot', hint: 'Schedule, approve & sync' },
-      { label: 'Web Presence & Reach Hub', route: 'marketing', tab: 'presence', requiredModule: 'reputation-reach', hint: 'All scraped places' },
-      { label: 'Sentiment Radar & Reviews', route: 'marketing', tab: 'reputation', requiredModule: 'reputation-reach', hint: 'DE/EN aspect heatmap' },
-      { label: 'Automations & Omarchy TOML', route: 'marketing', tab: 'workflows', requiredModule: 'omarchy-workflows', hint: 'Declarative workflows' },
-      { label: 'Cash ROAS & CAPI', route: 'marketing', tab: 'roas', requiredModule: 'growth-automation', hint: 'True posted cash ROAS' },
+      { label: 'CCTV & Wi-Fi Tile', route: 'overview', tileId: 'edge', requiredModule: 'venue-edge-ops', hint: 'Live venue sensors' },
     ],
   },
   {
     route: 'pos',
     label: 'POS & Floor',
-    requiredModule: 'hospitality-pos',
     actions: [
-      { label: 'Live Floor Plan & Tables', route: 'pos', tab: 'floor', hint: 'Headcount & auto-clear' },
-      { label: 'Kitchen KDS (Hold / Fire)', route: 'pos', tab: 'kds', hint: 'Live kitchen tickets' },
-      { label: 'Zenchef Host & Waitlist', route: 'pos', tab: 'reservations', hint: '0% commission bookings' },
-      { label: 'Delivery (Lieferando/Wolt)', route: 'pos', tab: 'delivery', hint: 'Auto-86 & direct /order' },
+      { label: 'Live Floor Plan & Tables', route: 'pos', tab: 'floor', requiredModule: 'hospitality-pos', hint: 'Headcount & auto-clear' },
+      { label: 'Kitchen KDS (Hold / Fire)', route: 'pos', tab: 'kds', requiredModule: 'hospitality-pos', hint: 'Live kitchen tickets' },
+      { label: 'Table Reservations & Waitlist', route: 'pos', tab: 'reservations', requiredModule: 'reservations-host', hint: '0% commission bookings' },
+      { label: 'Delivery (Lieferando / Wolt)', route: 'pos', tab: 'delivery', requiredModule: 'delivery-aggregators', hint: 'Auto-86 & direct /order' },
     ],
   },
   {
-    route: 'trust',
-    label: 'Labs, Edge & Modules',
+    route: 'banquet',
+    label: 'Banquet & Events',
     actions: [
-      { label: 'Science Lab OS (ELN · FAIR)', route: 'trust', tab: 'science', hint: 'Auto-sort .czi/.lif, LIMS & hooks' },
-      { label: 'Temp Access & Outage Diagnostics', route: 'trust', tab: 'diagnostics', hint: 'Sweeper→Tech leases & break-glass' },
-      { label: 'OTA & IWinter Patch Rollouts', route: 'trust', tab: 'ota', hint: 'ML-DSA-65 A/B updates & Canary rings' },
-      { label: 'Local CCTV & Wi-Fi Tuning', route: 'trust', tab: 'edge', hint: 'Frigate alerts, RF/eduroam presets' },
-      { label: 'Modules & 50 Signed Packs', route: 'trust', tab: 'modules', hint: 'Toggle Ring-1/Ring-2 packs' },
-      { label: 'Omarchy Workflows (*.toml)', route: 'trust', tab: 'workflows', hint: 'Custom user recipes' },
-      { label: 'AI, Services & Agent Notes', route: 'trust', tab: 'services', hint: 'BYO CLI & agent notes' },
-      { label: 'Security & 357 Lean Proofs', route: 'trust', tab: 'security', hint: 'ML-DSA-65 & Cedar RBAC' },
+      { label: 'Hall Gantt & BEO Quotes', route: 'banquet', requiredModule: 'banquet-events', hint: 'Overlap guard & DIN 5008' },
+      { label: 'Deals & Enquiries Pipeline', route: 'pipeline', requiredModule: 'inbox-crm', hint: 'Kanban conversion flow' },
+    ],
+  },
+  {
+    route: 'inbox',
+    label: 'Inbox & Guests',
+    requiredModule: 'inbox-crm',
+    actions: [
+      { label: 'Omnichannel & Calm Mail', route: 'inbox', hint: 'Screener · Feed · Paper Trail' },
+      { label: 'AI Support Desk', route: 'support', requiredModule: 'support-desk', hint: 'Widget & 6-digit OTP' },
+      { label: 'Contacts & Guests', route: 'contacts', hint: 'Unified directory' },
     ],
   },
   {
     route: 'accounting',
-    label: 'Accounting & Tax',
+    label: 'Accounting & Bank',
     actions: [
       { label: 'Ledger, Invoices & Bank', route: 'accounting', hint: 'SKR03/04/42 & CAMT.053' },
       { label: 'GoBD Document Vault', route: 'documents', hint: 'Auto-sort & OCR archive' },
     ],
   },
   {
-    route: 'banquet',
-    label: 'Banquet & Events',
-    requiredModule: 'banquet-events',
+    route: 'marketing',
+    label: 'Marketing & Social',
     actions: [
-      { label: 'Hall Gantt & BEO Quotes', route: 'banquet', hint: 'Overlap guard & DIN 5008' },
-      { label: 'Deals & Enquiries Pipeline', route: 'pipeline', hint: 'Kanban conversion flow' },
-    ],
-  },
-  {
-    route: 'inbox',
-    label: 'Calm Mail & Inbox',
-    requiredModule: 'inbox-crm',
-    actions: [
-      { label: 'Omnichannel & Calm Mail', route: 'inbox', hint: 'Screener · Feed · Paper Trail' },
-      { label: 'AI Support Desk', route: 'support', hint: 'Widget & 6-digit OTP' },
-      { label: 'Contacts & Guests', route: 'contacts', hint: 'Unified CRM spine' },
+      { label: 'Social Autopilot', route: 'marketing', tab: 'social', requiredModule: 'postiz-social-autopilot', hint: 'Schedule, approve & sync' },
+      { label: 'Web Presence & Reach Hub', route: 'marketing', tab: 'presence', requiredModule: 'reputation-reach', hint: 'All scraped places' },
+      { label: 'Sentiment Radar & Reviews', route: 'marketing', tab: 'reputation', requiredModule: 'reputation-reach', hint: 'DE/EN aspect heatmap' },
+      { label: 'Automations & Workflows', route: 'marketing', tab: 'workflows', requiredModule: 'omarchy-workflows', hint: 'Declarative workflows' },
+      { label: 'Cash ROAS & CAPI', route: 'marketing', tab: 'roas', requiredModule: 'growth-automation', hint: 'True posted cash ROAS' },
     ],
   },
   {
     route: 'team',
-    label: 'Team & Shifts',
-    requiredModule: 'team-hr-de',
+    label: 'Team & Operations',
     actions: [
-      { label: 'Shift Roster & ArbZG', route: 'team', hint: 'Timeclock & DATEV LODAS' },
-      { label: 'Projects & Sankalpas', route: 'projects', hint: 'Kanban & field ops' },
-      { label: 'Inventory & Recipes', route: 'inventory', hint: 'FIFO/AVCO & HACCP' },
+      { label: 'Shift Roster & ArbZG', route: 'team', requiredModule: 'team-hr-de', hint: 'Timeclock & DATEV LODAS' },
+      { label: 'Projects & Tasks', route: 'projects', requiredModule: 'projects-field', hint: 'Kanban & field ops' },
+      { label: 'Inventory & Recipes', route: 'inventory', requiredModule: 'inventory-mrp', hint: 'FIFO/AVCO & HACCP' },
+    ],
+  },
+  {
+    route: 'edge',
+    label: 'CCTV & Wi-Fi',
+    requiredModule: 'venue-edge-ops',
+    actions: [
+      { label: 'Local CCTV & Alerts', route: 'edge', hint: 'DSGVO Frigate rules & legal holds' },
+      { label: 'Multi-Venue Wi-Fi Tuning', route: 'edge', hint: 'RF, QoS & guest VLAN presets' },
+    ],
+  },
+  {
+    route: 'science',
+    label: 'Science Lab',
+    requiredModule: 'science-lab-ops',
+    actions: [
+      { label: 'ELN, Instruments & FAIR Sort', route: 'science', hint: 'SHA3-256 ELN, OpenIRIS & GefStoffV' },
+    ],
+  },
+  {
+    route: 'ngo',
+    label: 'NGO Hub',
+    actions: [
+      { label: 'Funds, Grants, ZPP & Chapters', route: 'ngo', hint: 'SKR42 & outreach workspace' },
+    ],
+  },
+  {
+    route: 'apps',
+    label: 'App Store',
+    actions: [
+      { label: 'Browse Apps & GitHub Plugins', route: 'apps', hint: 'Install, combine or connect plugin servers' },
+    ],
+  },
+  {
+    route: 'trust',
+    label: 'Settings',
+    actions: [
+      { label: 'Setup & Backups', route: 'trust', tab: 'setup', hint: 'Company, fiscal & encrypted backups' },
+      { label: 'AI & Connectors', route: 'trust', tab: 'services', hint: 'BYO CLI & agent notes' },
+      { label: 'Updates & Rollouts', route: 'trust', tab: 'ota', hint: 'Signed updates & rollbacks' },
+      { label: 'Temp Access & Diagnostics', route: 'trust', tab: 'diagnostics', hint: 'Leases & outage diagnostics' },
+      { label: 'Custom Workflows', route: 'trust', tab: 'workflows', requiredModule: 'omarchy-workflows', hint: 'Declarative *.toml recipes' },
+      { label: 'Security & Audit', route: 'trust', tab: 'security', hint: 'Passkeys, RBAC & ledger proofs' },
     ],
   },
 ];
@@ -135,7 +161,7 @@ function loadLocalUsage(storageKey: string): UsageState {
   } catch {
     // ignore storage errors
   }
-  return { counts: { overview: 5, marketing: 4, pos: 3, trust: 3, accounting: 2 }, pinned: [] };
+  return { counts: { overview: 5, pos: 4, banquet: 3, inbox: 3, accounting: 2 }, pinned: [] };
 }
 
 export function QuickSliceDock({
@@ -254,18 +280,14 @@ export function QuickSliceDock({
     const isAuditor = role === 'tax_advisor' || role === 'betriebspruefer';
     const trustTabOk = (tab?: string): boolean => {
       if (!tab) return true;
-      if (tab === 'modules' || tab === 'ota' || tab === 'services' || tab === 'setup' || tab === 'v4') return isUnscopedAdmin;
-      if (tab === 'workflows') return isUnscopedAdmin && (!enabled || enabled.includes('omarchy-workflows'));
-      if (tab === 'edge') return (!enabled || enabled.includes('venue-edge-ops')) && (isAdmin || role === 'technician');
-      if (tab === 'science') return (!enabled || enabled.includes('science-lab-ops')) && (isAdmin || role === 'lab_technician');
+      if (tab === 'ota' || tab === 'services' || tab === 'setup' || tab === 'v4') return isUnscopedAdmin;
+      if (tab === 'workflows') return isUnscopedAdmin && Boolean(enabled?.includes('omarchy-workflows'));
       if (tab === 'diagnostics') return isAdmin || role === 'cleaner' || role === 'technician' || role === 'lab_technician' || role === 'temp_worker';
       if (tab === 'security') return isAdmin || isAuditor || role === 'ai_agent';
       return isUnscopedAdmin;
     };
     return ALL_CATEGORIES.filter(
-      (c) =>
-        (!c.requiredModule || !enabled || enabled.includes(c.requiredModule)) &&
-        (!allowedRoutes || allowedRoutes.length === 0 || allowedRoutes.includes(c.route))
+      (c) => !c.requiredModule || !enabled || enabled.includes(c.requiredModule)
     )
       .map((c) => ({
         ...c,
@@ -277,7 +299,7 @@ export function QuickSliceDock({
         ),
       }))
       .filter((c) => c.actions.length > 0);
-  }, [enabled, allowedRoutes, activeRole, data?.session?.role]);
+  }, [enabled, allowedRoutes, activeRole, data?.session?.role, data?.session?.allowed_venues]);
 
   const ranked = useMemo(() => {
     return [...available].sort((a, b) => {

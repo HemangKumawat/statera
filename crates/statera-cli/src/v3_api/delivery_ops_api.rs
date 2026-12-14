@@ -35,7 +35,7 @@ fn require_delivery_module(st: &AppState, cid: u64) -> Result<(), axum::response
     if !can_access_module_endpoint(false, enabled) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
-            "Module 'delivery-aggregators' is disabled for this company. Enable it in Trust → Modules.",
+            "Module 'delivery-aggregators' is disabled for this company. Install it in App Store.",
         ));
     }
     Ok(())

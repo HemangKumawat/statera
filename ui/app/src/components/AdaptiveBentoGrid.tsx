@@ -127,7 +127,7 @@ export function AdaptiveBentoGrid({
   const [layouts, setLayouts] = useState<ResponsiveLayouts<ViewportTier>>(defaultLayouts);
   const [generatedBlocks, setGeneratedBlocks] = useState<AdaptiveSurfaceBlock[]>([]);
   const [locked, setLocked] = useState(false);
-  const effectiveLocked = (locked && !reorganiseMode) || syncLocked;
+  const effectiveLocked = !reorganiseMode || locked || syncLocked;
   const [scope, setScope] = useState<'user' | 'company'>('user');
   const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default'>('default');
   const saveTimerRef = useRef<number | null>(null);
@@ -336,6 +336,7 @@ export function AdaptiveBentoGrid({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {reorganiseMode && (
       <div className="bento-toolbar" data-testid="adaptive-bento-toolbar">
         <div className="bento-toolbar-group">
           <span className="badge badge-info" title="Live screen geometry & auto-snap column count">
@@ -343,9 +344,7 @@ export function AdaptiveBentoGrid({
             {viewport.width}×{viewport.height} · {viewport.aspectLabel} · {activeCols} cols
           </span>
           <span style={{ color: 'var(--ink-muted)' }}>
-            {reorganiseMode
-              ? 'Rearrange Mode ON — drag any card handle or tap arrows to snap-reorder & sync'
-              : 'Drag any header grip to snap modules around each other · resize bottom-right corner'}
+            Rearrange Mode ON — drag any card handle or tap arrows to snap-reorder &amp; sync
           </span>
         </div>
         <div className="bento-toolbar-group">
@@ -387,6 +386,7 @@ export function AdaptiveBentoGrid({
           </button>
         </div>
       </div>
+      )}
 
       <div ref={containerRef} className="bento-grid-wrap">
         {mounted && (

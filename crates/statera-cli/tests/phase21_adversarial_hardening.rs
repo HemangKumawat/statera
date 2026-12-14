@@ -25,6 +25,8 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
+        db.set_company_module(1, "venue-edge-ops", true, false).expect("enable edge");
+        db.set_company_module(1, "science-lab-ops", true, false).expect("enable science");
         db.upsert_auth_user("labtech@statera.demo", "Dr. Lab Tech", statera_core::banking::Role::LabTechnician, None, &[1])
             .expect("seed lab tech");
     }

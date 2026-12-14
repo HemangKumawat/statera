@@ -7,6 +7,7 @@ pub mod growth_ops;
 pub mod ledger_ops;
 pub mod oracle;
 pub mod ota_cli;
+pub mod plugin_store_url;
 pub mod workflow_cli;
 
 use std::fs;
