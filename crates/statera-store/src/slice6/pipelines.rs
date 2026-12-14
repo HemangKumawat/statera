@@ -28,6 +28,20 @@ impl StateraDb {
                 return self.get_crm_opportunity(to_u64(eid)?);
             }
         }
+        let contact_co: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM crm_contacts WHERE id = ?1",
+                params![to_i64(spec.contact_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if contact_co != Some(to_i64(spec.company_id)?) {
+            return Err(StoreError::Forbidden(format!(
+                "contact #{} does not belong to company #{}",
+                spec.contact_id, spec.company_id
+            )));
+        }
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
         let tx = self
@@ -156,6 +170,12 @@ impl StateraDb {
             return self.get_sales_order(existing_ord);
         }
         let contact = self.get_crm_contact(opp.contact_id)?;
+        if contact.company_id != opp.company_id {
+            return Err(StoreError::Forbidden(format!(
+                "contact #{} does not belong to company #{}",
+                opp.contact_id, opp.company_id
+            )));
+        }
         let unit_net = opp
             .monetary_value_minor
             .checked_div(qty.max(1))
@@ -170,6 +190,9 @@ impl StateraDb {
             unit_net_minor: unit_net,
             vat_rate_bps,
         })?;
+        if !contact.email_lower.is_empty() {
+            self.set_sales_order_buyer_email(opp.company_id, order.id, &contact.email_lower)?;
+        }
         let signer = self.audit_signer()?;
         let tx = self
             .conn_mut()

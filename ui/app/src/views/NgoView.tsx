@@ -59,8 +59,35 @@ const INIT_FORM = {
 };
 type FormState = typeof INIT_FORM;
 
-export function NgoView({ onNotify }: { onNotify: (msg: string, isError?: boolean) => void }) {
-  const [tab, setTab] = useState<NgoTab>('funds');
+const TAB_MODULE: Record<NgoTab, string> = {
+  funds: 'ngo-funds-grants',
+  courses: 'ngo-courses-zpp',
+  social: 'ngo-social-syndicator',
+  outreach: 'ngo-outreach-chapters',
+  ads: 'ngo-ads-studio',
+  watch: 'ngo-watch-knowledge',
+};
+
+export function NgoView({
+  enabledModules,
+  onNotify,
+}: {
+  enabledModules?: string[];
+  onNotify: (msg: string, isError?: boolean) => void;
+}) {
+  const isTabEnabled = useCallback(
+    (t: NgoTab) => !enabledModules || enabledModules.includes(TAB_MODULE[t]),
+    [enabledModules]
+  );
+  const [tab, setTab] = useState<NgoTab>(() =>
+    (['funds', 'courses', 'social', 'outreach', 'ads', 'watch'] as NgoTab[]).find((t) => isTabEnabled(t)) ?? 'funds'
+  );
+  useEffect(() => {
+    if (!isTabEnabled(tab)) {
+      const next = (['funds', 'courses', 'social', 'outreach', 'ads', 'watch'] as NgoTab[]).find((t) => isTabEnabled(t));
+      if (next) setTab(next);
+    }
+  }, [tab, isTabEnabled]);
   const [overview, setOverview] = useState<ngo.NgoOverview | null>(null);
   const [err, setErr] = useState('');
   const [tabBusy, setTabBusy] = useState(false);
@@ -119,13 +146,14 @@ export function NgoView({ onNotify }: { onNotify: (msg: string, isError?: boolea
   );
   const attN = Math.max(0, Number.parseInt(f.zppAtt, 10) || 0);
   const totN = Math.max(0, Number.parseInt(f.zppTot, 10) || 0);
-  const zppOk = totN > 0 && attN * 5 >= totN * 4;
+  const zppOk = totN > 0 && attN <= totN && attN * 5 >= totN * 4;
   const staleBanners = d.banners.filter((b) => b.freshness === 'stale_needs_swap');
-  const TABS: Array<[NgoTab, ReactNode, string]> = [
+  const ALL_TABS: Array<[NgoTab, ReactNode, string]> = [
     ['funds', <Coins size={14} key="f" />, 'Funds, Grants & Stipends'], ['courses', <GraduationCap size={14} key="c" />, 'Courses, ZPP & USC'],
     ['social', <Megaphone size={14} key="s" />, 'Event Broadcast & Banners'], ['outreach', <Building2 size={14} key="o" />, 'Chapters & Outreach CRM'],
     ['ads', <Lock size={14} key="a" />, 'Ad Grants & Media Gate'], ['watch', <ShieldCheck size={14} key="w" />, 'Quotes, AEO, Watch & Board'],
   ];
+  const TABS = ALL_TABS.filter(([id]) => isTabEnabled(id));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -311,7 +339,7 @@ export function NgoView({ onNotify }: { onNotify: (msg: string, isError?: boolea
             </div>
           )}
           <TableCard span="col-12" title={`Curated Community Groups & Anti-Spam Relay (${d.groups.length})`} right={d.drops.length > 0 ? <select className="select" style={{ width: 'auto', minWidth: 180 }} value={f.shareDropId} onChange={(e) => setF('shareDropId', Number(e.target.value))}>{d.drops.map((dr) => <option key={dr.id} value={dr.id}>Drop: {dr.event_title}</option>)}</select> : undefined} cols={['Group', 'City', 'Cooldown', 'Permission', 'Action']}>
-            {d.groups.map((g) => <tr key={g.id}><td><strong>{g.name}</strong> <B c="badge-neutral" v={g.platform} /></td><td>{g.city || 'Berlin'}</td><td className="num">{g.min_cooldown_days}d</td><td><B c={g.posting_permitted && g.active ? 'badge-ok' : 'badge-danger'} v={g.posting_permitted ? 'Permitted' : 'Blocked'} /></td><td><button type="button" className="btn btn-sm" disabled={!f.shareDropId} onClick={() => void runAction(async () => { await ngo.shareSocialGroup({ drop_id: f.shareDropId, group_id: g.id, days_since_last_share: g.min_cooldown_days }); return `Shared drop #${f.shareDropId} to ${g.name}`; })}><Share2 size={12} /> Share to Group</button></td></tr>)}
+            {d.groups.map((g) => <tr key={g.id}><td><strong>{g.name}</strong> <B c="badge-neutral" v={g.platform} /></td><td>{g.city || 'Berlin'}</td><td className="num">{g.min_cooldown_days}d</td><td><B c={g.posting_permitted && g.active ? 'badge-ok' : 'badge-danger'} v={g.posting_permitted ? 'Permitted' : 'Blocked'} /></td><td><button type="button" className="btn btn-sm" disabled={!f.shareDropId} onClick={() => void runAction(async () => { await ngo.shareSocialGroup({ drop_id: f.shareDropId, group_id: g.id }); return `Shared drop #${f.shareDropId} to ${g.name}`; })}><Share2 size={12} /> Share to Group</button></td></tr>)}
           </TableCard>
         </div>
       )}

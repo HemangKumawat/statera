@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FolderOpen, Globe, Plus, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
-import { postJson } from '../api';
+import { deleteJson, postJson } from '../api';
 
 export interface RegistryEntry {
   slug: string;
@@ -156,16 +156,13 @@ export function CartridgeStudioDrawer({
     if (!workspace || typeof id !== 'number') return;
     onBusyChange(`rec-del:${id}`);
     try {
-      const resp = await fetch(`/api/v3/modules/cartridges/${encodeURIComponent(workspace.slug)}/records/${id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-      });
-      if (!resp.ok) throw new Error(await resp.text());
-      const res = (await resp.json()) as { records?: Array<Record<string, unknown>> };
+      const res = await deleteJson<{ records?: Array<Record<string, unknown>> }>(
+        `/api/v3/modules/cartridges/${encodeURIComponent(workspace.slug)}/records/${id}`
+      );
       setWorkspace((prev) => (prev ? { ...prev, records: res.records ?? [] } : prev));
       onNotify(`Removed record #${id}`);
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
       onBusyChange(null);
     }

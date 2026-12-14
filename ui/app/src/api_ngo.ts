@@ -1,4 +1,11 @@
 /** Typed REST client (`credentials: 'same-origin'`) for Statera Deep NGO OS (`/api/v3/ngo/*`). */
+import { handle401 } from './api';
+import {
+  SyncOfflineError,
+  assertSyncWritable,
+  markSyncAlive,
+  verifyConnectionOrLock,
+} from './sync/syncGuard';
 
 export type NgoSphere = 'ideell' | 'vermoegensverwaltung' | 'zweckbetrieb' | 'wirtschaftlich';
 export type StipendKind = 'ehrenamt_26a' | 'uebungsleiter_26';
@@ -173,7 +180,20 @@ export function ngoOutcomeBadge(outcome: string): string {
 }
 
 async function ngoReq<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: 'same-origin', ...init });
+  const isWrite = Boolean(init?.method && init.method.toUpperCase() !== 'GET');
+  if (isWrite) assertSyncWritable();
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'same-origin', ...init });
+  } catch {
+    if (isWrite) {
+      void verifyConnectionOrLock();
+      throw new SyncOfflineError();
+    }
+    throw new Error('Network error reaching NGO API');
+  }
+  if (res.status === 401) handle401();
+  markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? data.reason ?? `NGO API error (${res.status})`));

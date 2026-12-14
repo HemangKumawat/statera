@@ -106,9 +106,14 @@ async fn phase15_voice_blackbox_ram_ring_adaptive_surfaces_and_pwa_sync() {
     let report_id = sub_j["id"].as_u64().expect("report id");
     assert!(sub_j["pre_server_log_count"].as_u64().unwrap_or(0) >= 1);
 
-    // Trigger post-click server activity -> captured purely in RAM by the 1-hour post watcher
+    // Trigger post-click server activity: Waiter's own request IS captured, while Owner's admin
+    // request MUST NOT leak into Waiter's post-click RAM watcher (Pass-8 D-P0-2 isolation).
     assert_eq!(
-        send_req(&app, Method::GET, "/api/v3/sync/status", &owner_hdr, None).await.0,
+        send_req(&app, Method::GET, "/api/v3/banks/drivers", &owner_hdr, None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_req(&app, Method::GET, "/api/v3/sync/status", &waiter_hdr, None).await.0,
         StatusCode::OK
     );
     // Attach post-click client RAM logs
@@ -135,13 +140,16 @@ async fn phase15_voice_blackbox_ram_ring_adaptive_surfaces_and_pwa_sync() {
     .await;
     assert_eq!(get_st, StatusCode::OK, "{get_body}");
     let get_j: Value = serde_json::from_str(&get_body).expect("detail json");
+    let post_srv = get_j["report"]["post_server_logs"]
+        .as_array()
+        .expect("post_server_logs");
     assert!(
-        get_j["report"]["post_server_logs"]
-            .as_array()
-            .expect("post_server_logs")
-            .iter()
-            .any(|e| e["path"] == "/api/v3/sync/status"),
-        "post-click 1h RAM watcher should capture subsequent requests: {get_body}"
+        post_srv.iter().any(|e| e["path"] == "/api/v3/sync/status"),
+        "post-click 1h RAM watcher should capture waiter's own subsequent requests: {get_body}"
+    );
+    assert!(
+        !post_srv.iter().any(|e| e["path"] == "/api/v3/banks/drivers"),
+        "post-click 1h RAM watcher MUST NOT leak Owner's requests into Waiter's report: {get_body}"
     );
     assert_eq!(
         get_j["report"]["post_client_logs"].as_array().expect("post_client_logs").len(),

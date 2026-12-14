@@ -1,7 +1,7 @@
 //! Hospitality multi-venue spaces, menu catalog, gift vouchers (`SKR03 1718`), and guest loyalty.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::hospitality::{
     DiningMode, VoucherRedeemOutcome, add_loyalty_points, can_issue_voucher, hospitality_vat_bps,
     redeem_voucher,
@@ -174,10 +174,12 @@ impl StateraDb {
         recipient_name: &str,
         amount_minor: MinorUnits,
     ) -> Result<GiftVoucherRow, StoreError> {
-        if !can_issue_voucher(amount_minor) {
-            return Err(StoreError::Integrity("voucher amount must be > 0".to_owned()));
+        if !can_issue_voucher(amount_minor) || amount_minor > 50_000_000 {
+            return Err(StoreError::Integrity("voucher amount must be between €0.01 and €500,000".to_owned()));
         }
         let clean_code = code.trim().to_ascii_uppercase();
+        let is_skr04 = self.company_is_skr04(company_id)?;
+        let (a_cash, a_vliab) = if is_skr04 { (1600_u64, 3272_u64) } else { (1000_u64, 1718_u64) };
         let draft = JournalMove {
             id: 0,
             company_id,
@@ -187,51 +189,41 @@ impl StateraDb {
             lines: vec![
                 JournalLine {
                     company_id,
-                    account_id: 1000,
+                    account_id: a_cash,
                     debit: amount_minor,
                     credit: 0,
                     label: format!("Gift Voucher Issued {clean_code} ({})", recipient_name.trim()),
                 },
                 JournalLine {
                     company_id,
-                    account_id: 1718,
+                    account_id: a_vliab,
                     debit: 0,
                     credit: amount_minor,
                     label: format!("Deferred Voucher Liability {clean_code}"),
                 },
             ],
         };
-        let post = self.post_journal_move(&format!("voucher.issue:{company_id}:{clean_code}"), &draft)?;
-        let now = Utc::now().to_rfc3339();
-        let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO gift_vouchers (company_id, code, recipient_name, initial_minor, balance_minor, issue_move_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
-            params![
-                to_i64(company_id)?,
-                clean_code,
-                recipient_name.trim(),
-                to_i64(amount_minor)?,
-                post.move_id.map(to_i64).transpose()?,
-                now
-            ],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        let audit = format!("voucher.issue|id={id}|code={clean_code}|amt={amount_minor}");
-        signer.append_tx(&tx, "voucher.issue", audit.as_bytes())?;
-        tx.commit()?;
-        Ok(GiftVoucherRow {
-            id,
-            company_id,
-            code: clean_code,
-            recipient_name: recipient_name.trim().to_owned(),
-            initial_minor: amount_minor,
-            balance_minor: amount_minor,
-            issue_move_id: post.move_id,
-            created_at: now,
+        self.run_atomic_tx("issue_gift_voucher", |db| {
+            let post = db.post_journal_move(&format!("voucher.issue:{company_id}:{clean_code}"), &draft)?;
+            let now = Utc::now().to_rfc3339();
+            let signer = db.audit_signer()?;
+            let tx = db.conn_mut().savepoint()?;
+            tx.execute(
+                "INSERT INTO gift_vouchers (company_id, code, recipient_name, initial_minor, balance_minor, issue_move_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                params![
+                    to_i64(company_id)?, clean_code, recipient_name.trim(),
+                    to_i64(amount_minor)?, post.move_id.map(to_i64).transpose()?, now
+                ],
+            )?;
+            let id = to_u64(tx.last_insert_rowid())?;
+            let audit = format!("voucher.issue|id={id}|code={clean_code}|amt={amount_minor}");
+            signer.append_tx(&tx, "voucher.issue", audit.as_bytes())?;
+            tx.commit()?;
+            Ok(GiftVoucherRow {
+                id, company_id, code: clean_code, recipient_name: recipient_name.trim().to_owned(),
+                initial_minor: amount_minor, balance_minor: amount_minor, issue_move_id: post.move_id, created_at: now,
+            })
         })
     }
 
@@ -246,86 +238,56 @@ impl StateraDb {
         venue_name: &str,
     ) -> Result<VoucherRedeemResult, StoreError> {
         let clean_code = code.trim().to_ascii_uppercase();
-        let row: Option<(i64, i64)> = self
-            .conn_ref()
-            .query_row(
-                "SELECT id, balance_minor FROM gift_vouchers WHERE company_id = ?1 AND code = ?2",
-                params![to_i64(company_id)?, clean_code],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((voucher_id_i, bal_i)) = row else {
-            return Err(StoreError::NotFound(format!("gift voucher {clean_code}")));
-        };
-        let bal = to_u64(bal_i)?;
-        let outcome = redeem_voucher(bal, redeem_minor);
-        let VoucherRedeemOutcome::Redeemed { new_balance } = outcome else {
-            return Ok(VoucherRedeemResult {
-                code: clean_code,
-                outcome,
-                remaining_minor: bal,
-                move_id: None,
-            });
-        };
+        self.run_atomic_tx("redeem_gift_voucher", |db| {
+            let row: Option<(i64, i64)> = db
+                .conn_ref()
+                .query_row(
+                    "SELECT id, balance_minor FROM gift_vouchers WHERE company_id = ?1 AND code = ?2",
+                    params![to_i64(company_id)?, clean_code],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((voucher_id_i, bal_i)) = row else {
+                return Err(StoreError::NotFound(format!("gift voucher {clean_code}")));
+            };
+            let bal = to_u64(bal_i)?;
+            let outcome = redeem_voucher(bal, redeem_minor);
+            let VoucherRedeemOutcome::Redeemed { new_balance } = outcome else {
+                return Ok(VoucherRedeemResult {
+                    code: clean_code, outcome, remaining_minor: bal, move_id: None,
+                });
+            };
 
-        let net_minor = (redeem_minor * 10_000) / 11_900;
-        let vat_minor = redeem_minor - net_minor;
-        let mut lines = vec![
-            JournalLine {
-                company_id,
-                account_id: 1718,
-                debit: redeem_minor,
-                credit: 0,
-                label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()),
-            },
-            JournalLine {
-                company_id,
-                account_id: 8400,
-                debit: 0,
-                credit: net_minor,
-                label: format!("Voucher Revenue 19% ({})", venue_name.trim()),
-            },
-        ];
-        if vat_minor > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 1776,
-                debit: 0,
-                credit: vat_minor,
-                label: format!("USt 19% Voucher {clean_code}"),
-            });
-        }
-        let draft = JournalMove {
-            id: 0,
-            company_id,
-            period_id,
-            state: MoveState::Draft,
-            reference: format!("REDEEM-{clean_code}-{new_balance}"),
-            lines,
-        };
-        let post = self.post_journal_move(
-            &format!("voucher.redeem:{company_id}:{clean_code}:{bal}->{new_balance}"),
-            &draft,
-        )?;
-        let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE gift_vouchers SET balance_minor = ?1 WHERE id = ?2",
-            params![to_i64(new_balance)?, voucher_id_i],
-        )?;
-        let audit = format!(
-            "voucher.redeem|code={clean_code}|amt={redeem_minor}|rem={new_balance}|venue={}",
-            venue_name.trim()
-        );
-        signer.append_tx(&tx, "voucher.redeem", audit.as_bytes())?;
-        tx.commit()?;
-        Ok(VoucherRedeemResult {
-            code: clean_code,
-            outcome,
-            remaining_minor: new_balance,
-            move_id: post.move_id,
+            let net_minor = u64::try_from((u128::from(redeem_minor) * 10_000) / 11_900)
+                .map_err(|_| StoreError::Integrity("voucher VAT calculation overflow".to_owned()))?;
+            let vat_minor = redeem_minor.saturating_sub(net_minor);
+            let ca = db.chart_accounts(company_id)?;
+            let mut lines = vec![
+                JournalLine { company_id, account_id: ca.voucher_liability, debit: redeem_minor, credit: 0, label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()) },
+                JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: net_minor, label: format!("Voucher Revenue 19% ({})", venue_name.trim()) },
+            ];
+            if vat_minor > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: vat_minor, label: format!("USt 19% Voucher {clean_code}") });
+            }
+            let draft = JournalMove {
+                id: 0, company_id, period_id, state: MoveState::Draft,
+                reference: format!("REDEEM-{clean_code}-{new_balance}"), lines,
+            };
+            let post = db.post_journal_move(
+                &format!("voucher.redeem:{company_id}:{clean_code}:{bal}->{new_balance}"), &draft,
+            )?;
+            let signer = db.audit_signer()?;
+            let tx = db.conn_mut().savepoint()?;
+            tx.execute(
+                "UPDATE gift_vouchers SET balance_minor = ?1 WHERE id = ?2",
+                params![to_i64(new_balance)?, voucher_id_i],
+            )?;
+            let audit = format!("voucher.redeem|code={clean_code}|amt={redeem_minor}|rem={new_balance}|venue={}", venue_name.trim());
+            signer.append_tx(&tx, "voucher.redeem", audit.as_bytes())?;
+            tx.commit()?;
+            Ok(VoucherRedeemResult {
+                code: clean_code, outcome, remaining_minor: new_balance, move_id: post.move_id,
+            })
         })
     }
 
@@ -369,12 +331,17 @@ impl StateraDb {
         stamps_earned: u64,
         points_earned: u64,
     ) -> Result<LoyaltyAccountRow, StoreError> {
-        let _ = self.get_crm_contact(contact_id)?;
+        let contact = self.get_crm_contact(contact_id)?;
+        if contact.company_id != company_id {
+            return Err(StoreError::Forbidden(format!(
+                "contact #{contact_id} belongs to another tenant"
+            )));
+        }
         let cur: Option<(i64, i64)> = self
             .conn_ref()
             .query_row(
-                "SELECT stamps, points FROM loyalty_accounts WHERE contact_id = ?1",
-                params![to_i64(contact_id)?],
+                "SELECT stamps, points FROM loyalty_accounts WHERE contact_id = ?1 AND company_id = ?2",
+                params![to_i64(contact_id)?, to_i64(company_id)?],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;

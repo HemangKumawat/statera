@@ -54,6 +54,14 @@ fi
 echo "==> Running statera doctor..."
 "${BIN_DIR}/statera" --db "${DB_PATH}" doctor
 
+ENV_FILE="${DATA_DIR}/statera.env"
+if [ ! -f "${ENV_FILE}" ]; then
+  WEBHOOK_SECRET="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  umask 0077
+  printf 'STATERA_WEBHOOK_SECRET=%s\n' "${WEBHOOK_SECRET}" > "${ENV_FILE}"
+  chmod 0600 "${ENV_FILE}"
+fi
+
 UNIT_DIR="${HOME}/.config/systemd/user"
 mkdir -p "${UNIT_DIR}"
 cat > "${UNIT_DIR}/statera.service" <<EOF
@@ -64,7 +72,8 @@ After=network-online.target
 [Service]
 Type=simple
 UMask=0077
-ExecStart=${BIN_DIR}/statera --db ${DB_PATH} serve --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}
+EnvironmentFile=${ENV_FILE}
+ExecStart="${BIN_DIR}/statera" --db "${DB_PATH}" serve --host 127.0.0.1 --port "${PORT}" --fiscal-mode "${FISCAL_MODE}"
 Restart=on-failure
 RestartSec=3
 

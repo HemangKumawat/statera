@@ -1,7 +1,7 @@
 //! Read-side overview & row types for Phase 20 (`v0.8.0`) `IWinter` PQC-signed OTA Engine.
 
 use chrono::{DateTime, Timelike, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::ota_update::{OtaChannel, ReleaseSeverity};
 
@@ -134,6 +134,10 @@ impl StateraDb {
             params![cid],
             |r| {
                 let ch_s: String = r.get(1)?;
+                let raw_seq: i64 = r.get(13)?;
+                let seq = u64::try_from(raw_seq).map_err(|_| {
+                    rusqlite::Error::IntegralValueOutOfRange(13, raw_seq)
+                })?;
                 Ok(OtaPolicyRow {
                     company_id: to_u64(r.get::<_, i64>(0)?).unwrap_or(company_id),
                     channel: OtaChannel::parse(&ch_s).unwrap_or(OtaChannel::SecurityOnly),
@@ -148,16 +152,46 @@ impl StateraDb {
                     release_feed_url: r.get(10)?,
                     pinned_pubkey_hex: r.get(11)?,
                     current_version: r.get(12)?,
-                    current_seq: to_u64(r.get::<_, i64>(13)?).unwrap_or(8),
+                    current_seq: seq,
                     active_slot: r.get(14)?,
                     updated_at: r.get(15)?,
                 })
             },
         );
-        if let Ok(row) = maybe {
-            return Ok(row);
+        // Host-wide TUF anti-rollback floor & active slot across ALL companies sharing this host binary.
+        let host_state: Option<(i64, String, String)> = self.conn.query_row(
+            "SELECT current_seq, current_version, active_slot FROM ota_policy ORDER BY current_seq DESC, updated_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let host_max_seq = host_state.as_ref().and_then(|(s, _, _)| u64::try_from(*s).ok()).unwrap_or(8);
+        match maybe {
+            Ok(mut row) => {
+                if host_max_seq > row.current_seq {
+                    row.current_seq = host_max_seq;
+                    if let Some((_, ver, slot)) = host_state {
+                        row.current_version = ver;
+                        row.active_slot = slot;
+                    }
+                }
+                return Ok(row);
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(e) => return Err(StoreError::from(e)),
         }
-        let pk = self.audit_signer().map(|s| s.keypair.public_key_hex.clone()).unwrap_or_default();
+        // Read public key directly from `audit_keys` so readonly `DbPool::read` connections work without 404.
+        let pk: String = self
+            .conn
+            .query_row(
+                "SELECT public_key_hex FROM audit_keys ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(StoreError::from)?;
+        let (cur_ver, cur_slot) = host_state.map_or_else(
+            || (env!("CARGO_PKG_VERSION").to_owned(), "slot_a".to_owned()),
+            |(_, v, s)| (v, s),
+        );
         Ok(OtaPolicyRow {
             company_id,
             channel: OtaChannel::SecurityOnly,
@@ -171,9 +205,9 @@ impl StateraDb {
             health_watchdog_sec: 60,
             release_feed_url: "https://github.com/HemangKumawat/statera/releases/latest/download/ota-manifest.json".to_owned(),
             pinned_pubkey_hex: pk,
-            current_version: env!("CARGO_PKG_VERSION").to_owned(),
-            current_seq: 8,
-            active_slot: "slot_a".to_owned(),
+            current_version: cur_ver,
+            current_seq: host_max_seq,
+            active_slot: cur_slot,
             updated_at: Utc::now().to_rfc3339(),
         })
     }
@@ -191,14 +225,28 @@ impl StateraDb {
             let sev_s: String = r.get(4)?;
             let cves_j: String = r.get(5)?;
             let up_j: String = r.get(6)?;
+            let channel = OtaChannel::parse(&ch_s).ok_or_else(|| {
+                let err = std::io::Error::new(std::io::ErrorKind::InvalidData, format!("corrupt ota channel '{ch_s}'"));
+                rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
+            })?;
+            let severity = ReleaseSeverity::parse(&sev_s).ok_or_else(|| {
+                let err = std::io::Error::new(std::io::ErrorKind::InvalidData, format!("corrupt ota severity '{sev_s}'"));
+                rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
+            })?;
+            let cves_fixed: Vec<String> = serde_json::from_str(&cves_j).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+            })?;
+            let upstream_patches: Vec<String> = serde_json::from_str(&up_j).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(e))
+            })?;
             Ok(OtaReleaseRow {
                 id: r.get(0)?,
                 version: r.get(1)?,
                 release_seq: to_u64(r.get::<_, i64>(2)?).unwrap_or(0),
-                channel: OtaChannel::parse(&ch_s).unwrap_or(OtaChannel::SecurityOnly),
-                severity: ReleaseSeverity::parse(&sev_s).unwrap_or(ReleaseSeverity::SecurityPatch),
-                cves_fixed: serde_json::from_str(&cves_j).unwrap_or_default(),
-                upstream_patches: serde_json::from_str(&up_j).unwrap_or_default(),
+                channel,
+                severity,
+                cves_fixed,
+                upstream_patches,
                 amd64_sha3_256: r.get(7)?,
                 arm64_sha3_256: r.get(8)?,
                 container_digest: r.get(9)?,
@@ -245,14 +293,15 @@ impl StateraDb {
             })
         })?.collect::<Result<Vec<_>, _>>()?;
 
+        // Host-global active-service guard across ALL legal entities running on this binary.
         let open_pos_checks: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM pos_tables WHERE company_id = ?1 AND status = 'occupied'",
-            params![cid],
+            "SELECT COUNT(*) FROM pos_tables WHERE status = 'occupied'",
+            [],
             |r| r.get(0),
-        ).unwrap_or(0);
+        )?;
         let canary_nodes: Vec<&OtaFleetNodeRow> = fleet_nodes.iter().filter(|n| n.rollout_ring == 1).collect();
-        let canary_ring_soaked = canary_nodes.is_empty()
-            || canary_nodes.iter().all(|n| n.canary_soak_passed && n.health_status == "healthy");
+        let canary_ring_soaked = !canary_nodes.is_empty()
+            && canary_nodes.iter().all(|n| n.canary_soak_passed && n.health_status == "healthy");
 
         Ok(OtaOverview {
             in_maintenance_window: is_in_maintenance_window(&policy.maintenance_window_start, &policy.maintenance_window_end),

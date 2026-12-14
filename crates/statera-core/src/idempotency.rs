@@ -50,7 +50,8 @@ pub fn summarize_de_invoice(lines: &[InvoiceLine]) -> DocumentTaxSummary {
         match l.rate_bps {
             1900 => net_19 = net_19.saturating_add(l.net_minor),
             700 => net_7 = net_7.saturating_add(l.net_minor),
-            _ => net_0 = net_0.saturating_add(l.net_minor),
+            0 => net_0 = net_0.saturating_add(l.net_minor),
+            _ => {}
         }
     }
     let vat_19 = bucket_vat(net_19, 1900);

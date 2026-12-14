@@ -60,57 +60,43 @@ impl StateraDb {
         unit_cost_minor: u64,
     ) -> Result<(), StoreError> {
         let period_id = current_period_id();
-        if qty_delta > 0 {
-            let q = to_u64(qty_delta)?;
-            let key = format!(
-                "stock-in:{company_id}:{product_id}:{}",
-                Utc::now().timestamp_nanos_opt().unwrap_or(0)
-            );
-            let _ = self.receive_fifo_layer(
-                &key,
-                company_id,
-                product_id,
-                q,
-                q.saturating_mul(unit_cost_minor),
-                period_id,
-            )?;
-            self.conn_ref().execute(
-                "INSERT INTO stock_quants (company_id, product_id, location_id, qty)
-                 VALUES (?1, ?2, 1, ?3)
-                 ON CONFLICT(company_id, product_id, location_id) DO UPDATE SET qty = qty + excluded.qty",
-                params![to_i64(company_id)?, to_i64(product_id)?, qty_delta],
-            )?;
-        } else if qty_delta < 0 {
-            let q = to_u64(qty_delta.saturating_neg())?;
-            let current_qty: i64 = self
-                .conn_ref()
-                .query_row(
-                    "SELECT qty FROM stock_quants WHERE company_id = ?1 AND product_id = ?2 AND location_id = 1",
-                    params![to_i64(company_id)?, to_i64(product_id)?],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0);
-            if current_qty < to_i64(q)? {
-                return Err(StoreError::Stock(StockError::InsufficientStock));
+        self.run_atomic_tx("adjust_stock_fifo", |db| {
+            if qty_delta > 0 {
+                let q = to_u64(qty_delta)?;
+                let key = format!("stock-in:{company_id}:{product_id}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+                let _ = db.receive_fifo_layer(&key, company_id, product_id, q, q.saturating_mul(unit_cost_minor), period_id)?;
+                db.conn_ref().execute(
+                    "INSERT INTO stock_quants (company_id, product_id, location_id, qty)
+                     VALUES (?1, ?2, 1, ?3)
+                     ON CONFLICT(company_id, product_id, location_id) DO UPDATE SET qty = qty + excluded.qty",
+                    params![to_i64(company_id)?, to_i64(product_id)?, qty_delta],
+                )?;
+            } else if qty_delta < 0 {
+                let q = to_u64(qty_delta.saturating_neg())?;
+                let current_qty: i64 = db
+                    .conn_ref()
+                    .query_row(
+                        "SELECT qty FROM stock_quants WHERE company_id = ?1 AND product_id = ?2 AND location_id = 1",
+                        params![to_i64(company_id)?, to_i64(product_id)?],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                if current_qty < to_i64(q)? {
+                    return Err(StoreError::Stock(StockError::InsufficientStock));
+                }
+                let key = format!("stock-out:{company_id}:{product_id}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+                let issued = db.issue_fifo_layer(&key, company_id, product_id, q, period_id)?;
+                if issued.outcome != ValOutcome::Applied {
+                    return Err(StoreError::Integrity(format!("FIFO issue rejected: {:?}", issued.outcome)));
+                }
+                db.conn_ref().execute(
+                    "UPDATE stock_quants SET qty = qty - ?1 WHERE company_id = ?2 AND product_id = ?3 AND location_id = 1",
+                    params![to_i64(q)?, to_i64(company_id)?, to_i64(product_id)?],
+                )?;
             }
-            let key = format!(
-                "stock-out:{company_id}:{product_id}:{}",
-                Utc::now().timestamp_nanos_opt().unwrap_or(0)
-            );
-            let issued = self.issue_fifo_layer(&key, company_id, product_id, q, period_id)?;
-            if issued.outcome != ValOutcome::Applied {
-                return Err(StoreError::Integrity(format!(
-                    "FIFO issue rejected: {:?}",
-                    issued.outcome
-                )));
-            }
-            self.conn_ref().execute(
-                "UPDATE stock_quants SET qty = qty - ?1 WHERE company_id = ?2 AND product_id = ?3 AND location_id = 1",
-                params![to_i64(q)?, to_i64(company_id)?, to_i64(product_id)?],
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[expect(clippy::too_many_arguments, reason = "purchase order fields map directly to table columns")]
@@ -250,7 +236,8 @@ impl StateraDb {
 
     pub fn list_app_users(&self) -> Result<Vec<AppUserRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, email, display_name, role, passkey_enabled, active FROM app_users ORDER BY id ASC",
+            "SELECT id, email, display_name, role, passkey_enabled, active, COALESCE(allowed_companies_json, '[1]')
+             FROM app_users ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -260,11 +247,14 @@ impl StateraDb {
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, e, dn, role, pk, act) = item?;
+            let (id, e, dn, role, pk, act, comps_json) = item?;
+            let allowed_companies: Vec<CompanyId> =
+                serde_json::from_str(&comps_json).unwrap_or_default();
             out.push(AppUserRow {
                 id: to_u64(id)?,
                 email: e,
@@ -272,6 +262,7 @@ impl StateraDb {
                 role,
                 passkey_enabled: pk != 0,
                 active: act != 0,
+                allowed_companies,
             });
         }
         Ok(out)

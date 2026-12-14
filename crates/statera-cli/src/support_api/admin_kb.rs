@@ -14,16 +14,15 @@ use statera_store::support_desk::UpdateWidgetConfigInput;
 use crate::egress::{EgressPolicy, pqc_client_for_url};
 use crate::support_api::crawler_assist::{crawl_public_url_to_text, try_ollama_embedding};
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 pub async fn api_v3_support_update_config(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     Json(b): Json<UpdateWidgetConfigInput>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk config") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_support_widget_config(cid, &b)) {
         Ok(cfg) => {
@@ -46,9 +45,8 @@ pub async fn api_v3_support_verify_domain(
     AuthCtx(session): AuthCtx,
     Json(b): Json<DomainVerifyBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk domain verify") { return resp; }
     let cid = session.active_company_id;
     let cfg = match st.pool.write(|db| db.ensure_support_widget_config(cid)) {
         Ok(c) => c,
@@ -106,7 +104,7 @@ pub async fn api_v3_support_verify_domain(
     match st.pool.write(|db| db.set_support_domain_verified(cid, verified)) {
         Ok(updated) => (
             StatusCode::OK,
-            Json(json!({ "ok": verified, "verified": verified, "detail": detail, "config": updated })),
+            Json(json!({ "ok": verified, "verified": verified, "error": if verified { "" } else { detail.as_str() }, "detail": detail, "config": updated })),
         )
             .into_response(),
         Err(e) => store_err_response(&e),
@@ -131,9 +129,8 @@ pub async fn api_v3_support_kb_faq(
     AuthCtx(session): AuthCtx,
     Json(b): Json<UpsertFaqBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk KB") { return resp; }
     if b.title.trim().is_empty() || b.body_text.trim().is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "title and body_text required");
     }
@@ -194,9 +191,8 @@ pub async fn api_v3_support_kb_crawl(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CrawlUrlBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk KB crawl") { return resp; }
     let (title, body_text) = match crawl_public_url_to_text(&b.url).await {
         Ok(v) => v,
         Err(reason) => return json_err(StatusCode::BAD_REQUEST, reason),
@@ -221,9 +217,8 @@ pub async fn api_v3_support_kb_sync_live(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk KB live sync") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.sync_live_business_data_to_kb(cid)) {
         Ok(out) => {
@@ -246,9 +241,8 @@ pub async fn api_v3_support_kb_search(
     AuthCtx(session): AuthCtx,
     Json(b): Json<KbSearchBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk KB search") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -264,9 +258,8 @@ pub async fn api_v3_support_kb_delete(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk KB delete") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.delete_support_kb_doc(cid, id)) {
         Ok(deleted) => (StatusCode::OK, Json(json!({ "ok": deleted }))).into_response(),
@@ -289,9 +282,8 @@ pub async fn api_v3_support_promote_unanswered(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<PromoteFaqBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk unanswered queue") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -310,9 +302,8 @@ pub async fn api_v3_support_dismiss_unanswered(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk unanswered queue") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.dismiss_unanswered_question(cid, id)) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),

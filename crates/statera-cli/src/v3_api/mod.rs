@@ -56,24 +56,56 @@ struct EventsQuery {
     since: u64,
 }
 
+fn event_allowed_for_session(role: Role, allowed_venues: &[String], ev: &crate::web::LiveEvent) -> bool {
+    let topic = ev.topic.as_str();
+    if topic.starts_with("support_session:") {
+        return false;
+    }
+    if topic == "blackbox" {
+        return matches!(role, Role::Owner | Role::Manager) && allowed_venues.is_empty();
+    }
+    let role_ok = match role {
+        Role::Owner | Role::Manager => true,
+        Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent => {
+            matches!(topic, "accounting")
+        }
+        Role::WaiterPos | Role::OrderTaker | Role::KitchenKds | Role::HostDesk => {
+            matches!(topic, "pos" | "kds" | "delivery" | "banquet" | "ui_surface")
+        }
+        Role::Cleaner | Role::Technician | Role::LabTechnician | Role::TempWorker => {
+            matches!(topic, "edge_ops" | "science" | "ui_surface")
+        }
+    };
+    if !role_ok {
+        return false;
+    }
+    if !allowed_venues.is_empty() && topic != "ui_surface" {
+        return ev
+            .venue_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|vn| allowed_venues.iter().any(|v| v.trim().eq_ignore_ascii_case(vn)));
+    }
+    true
+}
+
 async fn api_v3_events(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     Query(q): Query<EventsQuery>,
 ) -> impl IntoResponse {
-    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
-        && enforce_cedar(&session, Action::RingPos, false).is_err()
-        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
-        && enforce_cedar(&session, Action::ViewKds, false).is_err()
-        && enforce_cedar(&session, Action::BookTable, false).is_err()
-    {
-        return json_err(StatusCode::FORBIDDEN, "Live event stream requires workspace access");
+    if let Err(resp) = pwa_sync_api::require_any_workspace_role(&session) {
+        return resp;
     }
-    let (seq, events) = st.events_since_for(
+    let role = session.role;
+    let allowed_venues = session.allowed_venues;
+    let (seq, mut events) = st.events_since_for(
         q.since,
         session.active_company_id,
-        session.role == Role::Owner,
+        role == Role::Owner && allowed_venues.is_empty(),
     );
+    events.retain(|ev| event_allowed_for_session(role, &allowed_venues, ev));
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "seq": seq, "events": events })),
@@ -82,40 +114,44 @@ async fn api_v3_events(
 }
 
 /// Real-time Server-Sent Events stream (`GET /api/v3/stream`) replacing full-DB polling (`D16`),
-/// strictly tenant-filtered by `session.active_company_id` (open to `ReadLedger` & `RingPos` roles).
+/// strictly tenant-, role-, and venue-filtered.
 async fn api_v3_stream(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> axum::response::Response {
-    if enforce_cedar(&session, Action::ReadLedger, false).is_err()
-        && enforce_cedar(&session, Action::RingPos, false).is_err()
-        && enforce_cedar(&session, Action::TakeOrder, false).is_err()
-        && enforce_cedar(&session, Action::ViewKds, false).is_err()
-        && enforce_cedar(&session, Action::BookTable, false).is_err()
-    {
-        return json_err(StatusCode::FORBIDDEN, "Live SSE stream requires workspace access");
+    if let Err(resp) = pwa_sync_api::require_any_workspace_role(&session) {
+        return resp;
     }
     let cid = session.active_company_id;
-    let allow_global = session.role == Role::Owner;
-    let peer_guard = st.blackbox_ring.register_peer(cid, session.user_email, format!("{:?}", session.role), "workspace".to_owned());
+    let role = session.role;
+    let allowed_venues = session.allowed_venues;
+    let allow_global = role == Role::Owner && allowed_venues.is_empty();
+    let peer_guard = st.blackbox_ring.register_peer(cid, session.user_email, format!("{role:?}"), "workspace".to_owned());
     let rx = st.tx_live.subscribe();
-    let stream = stream::unfold((rx, peer_guard), move |(mut rx, guard)| async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let allowed = match ev.company_id {
-                        Some(c) => c == cid,
-                        None => allow_global,
-                    };
-                    if !allowed {
-                        continue;
+    let stream = stream::unfold((rx, peer_guard), move |(mut rx, guard)| {
+        let allowed_venues = allowed_venues.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let allowed = match ev.company_id {
+                            Some(c) => c == cid,
+                            None => allow_global,
+                        };
+                        if !allowed || !event_allowed_for_session(role, &allowed_venues, &ev) {
+                            continue;
+                        }
+                        let payload = serde_json::to_string(&ev).unwrap_or_default();
+                        let sse_ev = Event::default().event(ev.topic).data(payload);
+                        return Some((Ok::<Event, Infallible>(sse_ev), (rx, guard)));
                     }
-                    let payload = serde_json::to_string(&ev).unwrap_or_default();
-                    let sse_ev = Event::default().event(ev.topic).data(payload);
-                    return Some((Ok::<Event, Infallible>(sse_ev), (rx, guard)));
+                    Err(RecvError::Lagged(skipped)) => {
+                        let payload = json!({ "topic": "reconnect", "summary": format!("stream lagged ({skipped} skipped); resync") }).to_string();
+                        let sse_ev = Event::default().event("reconnect").data(payload);
+                        return Some((Ok::<Event, Infallible>(sse_ev), (rx, guard)));
+                    }
+                    Err(RecvError::Closed) => return None,
                 }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return None,
             }
         }
     });
@@ -157,41 +193,51 @@ async fn api_v3_workspace(
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
-    // GoBD Z1 Betriebsprüfer isolation: external tax auditors are restricted strictly to fiscal records.
-    if session.role == statera_core::banking::Role::Betriebspruefer
+    let restricted_pii = matches!(
+        session.role,
+        Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent
+    );
+    if restricted_pii
         && matches!(
             section.as_str(),
-            "contacts"
-                | "opportunities"
-                | "banquet_bookings"
-                | "inbox"
-                | "pos_tables"
-                | "employees"
-                | "shifts"
-                | "tasks"
+            "contacts" | "opportunities" | "banquet_bookings" | "inbox" | "pos_tables" | "employees" | "shifts" | "tasks"
         )
     {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "GoBD Z1 Betriebspruefer scope excludes non-fiscal CRM/inbox/HR records",
-        );
+        return json_err(StatusCode::FORBIDDEN, "External fiscal / AI agent scope excludes non-fiscal CRM/inbox/HR/floor PII records");
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && !matches!(section.as_str(), "banquet_bookings" | "pos_tables" | "employees" | "shifts" | "tasks")
+    {
+        return json_err(StatusCode::FORBIDDEN, format!("Venue-scoped staff cannot query company-wide workspace section '{section}'"));
+    }
+    let allowed_venues = session.allowed_venues;
+    let vok = |vn: &str| {
+        allowed_venues.is_empty()
+            || (!vn.trim().is_empty() && allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(vn.trim())))
+    };
     let res = st.pool.read(|db| match section.as_str() {
         "contacts" => Ok(Some(paginate(db.list_crm_contacts(cid)?, q.offset, q.limit))),
         "opportunities" => Ok(Some(paginate(db.list_crm_opportunities(cid)?, q.offset, q.limit))),
         "orders" => Ok(Some(paginate(db.list_sales_orders(cid)?, q.offset, q.limit))),
         "vendor_bills" => Ok(Some(paginate(db.list_vendor_bills(cid)?, q.offset, q.limit))),
-        "banquet_bookings" => Ok(Some(paginate(db.list_banquet_bookings(cid)?, q.offset, q.limit))),
-        "documents" => Ok(Some(paginate(db.list_doc_vault(cid)?, q.offset, q.limit))),
+        "banquet_bookings" => Ok(Some(paginate(db.list_banquet_bookings(cid)?.into_iter().filter(|b| vok(&b.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
+        "documents" => Ok(Some(paginate(
+            db.list_doc_vault(cid)?
+                .into_iter()
+                .filter(|d| !restricted_pii || !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"))
+                .collect::<Vec<_>>(),
+            q.offset,
+            q.limit,
+        ))),
         "bank_transactions" => Ok(Some(paginate(db.list_bank_transactions(cid)?, q.offset, q.limit))),
         "journal_moves" => Ok(Some(paginate(db.list_journal_moves_detailed(cid)?, q.offset, q.limit))),
         "inbox" => Ok(Some(paginate(db.list_inbox_messages(cid, 500)?, q.offset, q.limit))),
-        "pos_tables" => Ok(Some(paginate(db.list_pos_tables(cid)?, q.offset, q.limit))),
+        "pos_tables" => Ok(Some(paginate(db.list_pos_tables(cid)?.into_iter().filter(|t| vok(&t.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
         "stock_levels" => Ok(Some(paginate(db.list_stock_levels(cid)?, q.offset, q.limit))),
-        "employees" => Ok(Some(paginate(db.list_staff_employees(cid)?, q.offset, q.limit))),
-        "shifts" => Ok(Some(paginate(db.list_staff_shifts(cid)?, q.offset, q.limit))),
-        "tasks" => Ok(Some(paginate(db.list_project_tasks(cid)?, q.offset, q.limit))),
+        "employees" => Ok(Some(paginate(db.list_staff_employees(cid)?.into_iter().filter(|e| vok(&e.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
+        "shifts" => Ok(Some(paginate(db.list_staff_shifts(cid)?.into_iter().filter(|s| vok(&s.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
+        "tasks" => Ok(Some(paginate(db.list_project_tasks(cid)?.into_iter().filter(|t| vok(&t.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
         _ => Ok(None),
     });
     match res {
@@ -207,6 +253,9 @@ async fn api_v3_consolidated_tb(
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "HGB consolidated trial balance") {
         return resp;
     }
     let allowed = session.allowed_companies;
@@ -317,158 +366,56 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
             "/api/v2/banquet/bookings/{id}/beo.pdf",
             get(banquet_docs::api_v3_banquet_beo_pdf),
         )
-        .route(
-            "/api/v2/banquet/bookings/{id}/quote.pdf",
-            get(banquet_docs::api_v3_banquet_quote_pdf),
-        )
-        .route(
-            "/api/v2/banquet/calendar.ics",
-            get(banquet_docs::api_v3_banquet_ics_all),
-        )
-        .route(
-            "/api/v2/banquet/bookings/{id}/ics",
-            get(banquet_docs::api_v3_banquet_ics_one),
-        )
+        .route("/api/v2/banquet/bookings/{id}/quote.pdf", get(banquet_docs::api_v3_banquet_quote_pdf))
+        .route("/api/v2/banquet/calendar.ics", get(banquet_docs::api_v3_banquet_ics_all))
+        .route("/api/v2/banquet/bookings/{id}/ics", get(banquet_docs::api_v3_banquet_ics_one))
         .route("/api/v2/docs/{id}/edit", post(banquet_docs::api_v3_edit_doc))
-        .route(
-            "/api/v2/docs/{id}/to-vendor-bill",
-            post(banquet_docs::api_v3_doc_to_vendor_bill),
-        )
-        .route(
-            "/api/v2/export/gobd-bundle.json",
-            get(banquet_docs::api_v3_gobd_bundle),
-        )
-        .route(
-            "/api/v2/pos/tables/{id}/fire-kds",
-            post(pos_sign::api_v3_fire_kds),
-        )
-        .route(
-            "/api/v2/pos/kds/{id}/status",
-            post(pos_sign::api_v3_kds_status),
-        )
-        .route(
-            "/api/v2/pos/tables/{id}/transfer",
-            post(pos_sign::api_v3_transfer_table),
-        )
-        .route(
-            "/api/v2/pos/tables/{id}/checkout-items",
-            post(pos_sign::api_v3_checkout_table_items),
-        )
-        .route(
-            "/api/v2/pos/reservations/{id}/seat",
-            post(pos_booking::api_v3_seat_table_reservation),
-        )
-        .route(
-            "/api/v2/pos/reservations/{id}/cancel",
-            post(pos_booking::api_v3_cancel_table_reservation),
-        )
-        .route(
-            "/api/v2/menu/{id}/availability",
-            post(modules_api::api_v3_menu_availability),
-        )
-        .route(
-            "/api/v2/pos/tables/{id}/void-item",
-            post(modules_api::api_v3_void_table_item),
-        )
+        .route("/api/v2/docs/{id}/to-vendor-bill", post(banquet_docs::api_v3_doc_to_vendor_bill))
+        .route("/api/v2/export/gobd-bundle.json", get(banquet_docs::api_v3_gobd_bundle))
+        .route("/api/v2/pos/tables/{id}/fire-kds", post(pos_sign::api_v3_fire_kds))
+        .route("/api/v2/pos/kds/{id}/status", post(pos_sign::api_v3_kds_status))
+        .route("/api/v2/pos/tables/{id}/transfer", post(pos_sign::api_v3_transfer_table))
+        .route("/api/v2/pos/tables/{id}/checkout-items", post(pos_sign::api_v3_checkout_table_items))
+        .route("/api/v2/pos/reservations/{id}/seat", post(pos_booking::api_v3_seat_table_reservation))
+        .route("/api/v2/pos/reservations/{id}/cancel", post(pos_booking::api_v3_cancel_table_reservation))
+        .route("/api/v2/menu/{id}/availability", post(modules_api::api_v3_menu_availability))
+        .route("/api/v2/pos/tables/{id}/void-item", post(modules_api::api_v3_void_table_item))
         .route("/api/v3/ops/live-pulse", get(modules_api::api_v3_ops_live_pulse))
         .route("/api/v3/modules", get(modules_api::api_v3_list_modules))
-        .route(
-            "/api/v3/modules/{id}/toggle",
-            post(modules_api::api_v3_toggle_module),
-        )
-        .route(
-            "/api/v3/modules/profile/{slug}",
-            post(modules_api::api_v3_apply_profile),
-        )
+        .route("/api/v3/modules/{id}/toggle", post(modules_api::api_v3_toggle_module))
+        .route("/api/v3/modules/profile/{slug}", post(modules_api::api_v3_apply_profile))
         .route("/api/v3/modules/cartridges/install", post(modules_api::api_v3_install_cartridge))
         .route("/api/v3/modules/cartridges/install-url", post(modules_api::api_v3_install_cartridge_url))
         .route("/api/v3/modules/registry", get(modules_api::api_v3_cartridge_registry))
         .route("/api/v3/modules/cartridges/{slug}/remove", post(modules_api::api_v3_remove_cartridge))
         .route("/api/v3/banks/drivers", get(bank_drivers_api::api_v3_list_bank_drivers))
         .route("/api/v3/banks/detect-iban", get(bank_drivers_api::api_v3_detect_iban))
-        .route(
-            "/api/v3/banks/drivers/install",
-            post(bank_drivers_api::api_v3_install_bank_driver),
-        )
-        .route(
-            "/api/v3/banks/drivers/{slug}/remove",
-            post(bank_drivers_api::api_v3_remove_bank_driver),
-        )
+        .route("/api/v3/banks/drivers/install", post(bank_drivers_api::api_v3_install_bank_driver))
+        .route("/api/v3/banks/drivers/{slug}/remove", post(bank_drivers_api::api_v3_remove_bank_driver))
         .route("/api/v3/banks/connect", post(bank_drivers_api::api_v3_connect_bank_account))
         .route("/api/v3/connectors/services", get(connectors_api::api_v3_list_services))
-        .route(
-            "/api/v3/connectors/services/install",
-            post(connectors_api::api_v3_install_service),
-        )
-        .route(
-            "/api/v3/connectors/services/{slug}/remove",
-            post(connectors_api::api_v3_remove_service),
-        )
+        .route("/api/v3/connectors/services/install", post(connectors_api::api_v3_install_service))
+        .route("/api/v3/connectors/services/{slug}/remove", post(connectors_api::api_v3_remove_service))
         .route("/api/v3/ai/assist", post(connectors_api::api_v3_ai_assist))
         .route("/api/v3/agent/doctor", get(connectors_api::api_v3_agent_doctor))
-        .route(
-            "/api/v3/agent/notes",
-            get(connectors_api::api_v3_list_agent_notes).post(connectors_api::api_v3_create_agent_note),
-        )
-        .route(
-            "/api/v3/agent/notes/{id}/resolve",
-            post(connectors_api::api_v3_resolve_agent_note),
-        )
+        .route("/api/v3/agent/notes", get(connectors_api::api_v3_list_agent_notes).post(connectors_api::api_v3_create_agent_note))
+        .route("/api/v3/agent/notes/{id}/resolve", post(connectors_api::api_v3_resolve_agent_note))
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
-        .route(
-            "/api/v2/sign/templates",
-            post(pos_sign::api_v3_upsert_sign_template),
-        )
-        .route(
-            "/api/v2/sign/requests/{id}/countersign",
-            post(pos_sign::api_v3_countersign),
-        )
-        .route(
-            "/api/v2/sign/requests/{id}/certificate.pdf",
-            get(pos_sign::api_v3_sign_certificate_pdf),
-        )
-        .route(
-            "/api/v2/workflows/{id}/steps",
-            post(campaigns_inv::api_v3_update_workflow_steps),
-        )
-        .route(
-            "/api/v3/workflows/{id}/enroll",
-            post(campaigns_inv::api_v3_enroll_workflow_dag),
-        )
-        .route(
-            "/api/v3/workflows/enrollments",
-            get(campaigns_inv::api_v3_list_workflow_enrollments),
-        )
-        .route(
-            "/api/v3/workflows/timers/process",
-            post(campaigns_inv::api_v3_process_workflow_timers),
-        )
-        .route(
-            "/api/v2/projects/tasks",
-            post(campaigns_inv::api_v3_create_project_task),
-        )
-        .route(
-            "/api/v2/projects/tasks/{id}/stage",
-            post(campaigns_inv::api_v3_move_project_task),
-        )
-        .route(
-            "/api/v2/campaigns",
-            post(campaigns_inv::api_v3_create_campaign),
-        )
+        .route("/api/v2/sign/templates", post(pos_sign::api_v3_upsert_sign_template))
+        .route("/api/v2/sign/requests/{id}/countersign", post(pos_sign::api_v3_countersign))
+        .route("/api/v2/sign/requests/{id}/certificate.pdf", get(pos_sign::api_v3_sign_certificate_pdf))
+        .route("/api/v2/workflows/{id}/steps", post(campaigns_inv::api_v3_update_workflow_steps))
+        .route("/api/v3/workflows/{id}/enroll", post(campaigns_inv::api_v3_enroll_workflow_dag))
+        .route("/api/v3/workflows/enrollments", get(campaigns_inv::api_v3_list_workflow_enrollments))
+        .route("/api/v3/workflows/timers/process", post(campaigns_inv::api_v3_process_workflow_timers))
+        .route("/api/v2/projects/tasks", post(campaigns_inv::api_v3_create_project_task))
+        .route("/api/v2/projects/tasks/{id}/stage", post(campaigns_inv::api_v3_move_project_task))
+        .route("/api/v2/campaigns", post(campaigns_inv::api_v3_create_campaign))
         .route("/api/v2/forms", post(campaigns_inv::api_v3_upsert_form))
-        .route(
-            "/api/v2/inventory/products",
-            post(team_admin::api_v3_create_product),
-        )
-        .route(
-            "/api/v2/inventory/adjust",
-            post(team_admin::api_v3_adjust_stock),
-        )
+        .route("/api/v2/inventory/products", post(team_admin::api_v3_create_product))
+        .route("/api/v2/inventory/adjust", post(team_admin::api_v3_adjust_stock))
         .route("/api/v2/inventory/po", post(team_admin::api_v3_create_po))
-        .route(
-            "/api/v2/team/shifts/{id}/delete",
-            post(team_admin::api_v3_delete_shift),
-        )
+        .route("/api/v2/team/shifts/{id}/delete", post(team_admin::api_v3_delete_shift))
         .route("/api/v2/team/shifts/{id}/claim", post(team_admin::api_v3_claim_shift))
         .route("/api/v2/team/payroll.csv", get(team_admin::api_v3_payroll_csv))
         .route("/api/v2/users", post(team_admin::api_v3_upsert_user))

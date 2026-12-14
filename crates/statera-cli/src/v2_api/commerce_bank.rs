@@ -7,15 +7,15 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, SepaBatchOutcome};
 use statera_pqc::sha3_256_hex;
-use statera_store::german::render_xrechnung_ubl_extended;
+use statera_store::german::{render_xrechnung_ubl_extended, validate_xrechnung_br_de};
 use statera_store::slice2::current_period_id;
 use statera_store::slice34::NewSalesOrder;
 use statera_store::slice8::SepaBatchRequest;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 /// Deterministic payload hash bound to server-minted `approve_sepa` step-up tokens.
 pub fn sepa_batch_payload_hash(
@@ -59,9 +59,8 @@ pub async fn api_v2_create_order(
     AuthCtx(session): AuthCtx,
     Json(b): Json<OrderCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_sales_order(&NewSalesOrder {
@@ -88,9 +87,8 @@ pub async fn api_v2_confirm_order(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company sales orders") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -109,9 +107,8 @@ pub async fn api_v2_invoice_order(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company invoicing") { return resp; }
     let cid = session.active_company_id;
     let period = current_period_id();
     match st.pool.write(|db| {
@@ -132,15 +129,17 @@ pub async fn api_v2_order_xrechnung(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "XRechnung invoices") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
         .read(|db| crate::fiscal_api::build_order_invoice_extended(db, cid, id))
     {
         Ok(Some(ext)) => {
+            if let Err(msg) = validate_xrechnung_br_de(&ext) {
+                return json_err(StatusCode::BAD_REQUEST, msg);
+            }
             let xml = render_xrechnung_ubl_extended(&ext);
             (
                 StatusCode::OK,
@@ -162,13 +161,9 @@ pub async fn api_v2_order_xrechnung(
 
 #[derive(Debug, Deserialize)]
 pub struct CamtImportBody {
-    #[serde(default = "default_iban")]
+    #[serde(default)]
     pub bank_account: String,
     pub camt_xml: String,
-}
-
-fn default_iban() -> String {
-    "DE89370400440532013000".to_owned()
 }
 
 pub async fn api_v2_import_camt(
@@ -176,15 +171,24 @@ pub async fn api_v2_import_camt(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CamtImportBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "CAMT.053 bank statement import") { return resp; }
     let cid = session.active_company_id;
     let period = current_period_id();
-    match st
-        .pool
-        .write(|db| db.import_camt053_bank_statement(cid, period, &b.bank_account, &b.camt_xml))
-    {
+    match st.pool.write(|db| {
+        let acct = if b.bank_account.trim().is_empty() {
+            let iban = db.get_company(cid)?.iban;
+            if iban.trim().is_empty() {
+                return Err(statera_store::db::StoreError::Integrity(
+                    "bank_account IBAN required (configure company IBAN or pass bank_account)".to_owned(),
+                ));
+            }
+            iban
+        } else {
+            b.bank_account.trim().to_owned()
+        };
+        db.import_camt053_bank_statement(cid, period, &acct, &b.camt_xml)
+    }) {
         Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -201,9 +205,8 @@ pub async fn api_v2_reconcile_tx(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ReconcileBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "bank reconciliation") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -236,17 +239,19 @@ pub async fn api_v2_sepa_batch(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SepaBatchBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_venue_scoped(&session, "SEPA pain.001 batches") { return resp; }
     let cid = session.active_company_id;
     let payload_hash = sepa_batch_payload_hash(cid, &b.msg_id, &b.creditor_iban, b.amount_minor);
 
     // D7: Consume ONLY a valid server-minted step-up token bound to `(user_email, "approve_sepa", payload_hash)`.
     let stepup_verified = match b.stepup_token.as_deref() {
-        Some(tok) if !tok.trim().is_empty() => st
+        Some(tok) if !tok.trim().is_empty() => match st
             .pool
-            .write(|db| {
-                db.consume_stepup_token(tok, &session.user_email, "approve_sepa", &payload_hash)
-            })
-            .unwrap_or(false),
+            .write(|db| db.consume_stepup_token(tok, &session.user_email, "approve_sepa", &payload_hash))
+        {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        },
         _ => false,
     };
 
@@ -257,15 +262,14 @@ pub async fn api_v2_sepa_batch(
     let period = current_period_id();
     let exec_date = Utc::now().format("%Y-%m-%d").to_string();
     let res = st.pool.write(|db| {
-        let comp = db.get_company(cid).ok();
-        let debtor = comp
-            .as_ref()
-            .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-        let debtor_iban = comp
-            .as_ref()
-            .map(|c| c.iban.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_iban);
+        let comp = db.get_company(cid)?;
+        let debtor = comp.name;
+        let debtor_iban = comp.iban.trim().to_owned();
+        if debtor_iban.is_empty() {
+            return Err(statera_store::db::StoreError::Integrity(
+                "company IBAN must be configured before SEPA pain.001 export".to_owned(),
+            ));
+        }
         db.create_sepa_pain001_batch(
             cid,
             period,
@@ -284,10 +288,20 @@ pub async fn api_v2_sepa_batch(
         )
     });
     match res {
-        Ok(row) => {
+        Ok(row) if row.outcome == SepaBatchOutcome::Admitted => {
             st.emit_for(cid, "accounting", &format!("SEPA batch {} ({:?})", row.msg_id, row.outcome));
             (StatusCode::OK, Json(json!({ "ok": true, "batch": row }))).into_response()
         }
+        Ok(row) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "batch_id": row.id,
+                "outcome": row.outcome,
+                "error": format!("SEPA batch not approved ({:?})", row.outcome),
+            })),
+        )
+            .into_response(),
         Err(e) => store_err_response(&e),
     }
 }

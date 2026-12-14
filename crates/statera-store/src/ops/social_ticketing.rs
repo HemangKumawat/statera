@@ -2,15 +2,13 @@
 //! `published_approved = false` gate) + 0%-Fee Event Ticketing (`/events/:slug`, balanced GL + QR).
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
-use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::{CompanyId, MinorUnits};
 use statera_pqc::sha3_256_hex;
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
-use crate::slice2::current_period_id;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaAssetRow {
@@ -335,8 +333,9 @@ impl StateraDb {
             .map_err(StoreError::from)
     }
 
-    /// 0%-Fee Event Ticket Checkout: reserves capacity, settles via Stripe/Mollie/GiroCode payment
-    /// reference, posts a guaranteed-balanced `SKR03` GL move, and emits a unique QR ticket code.
+    /// 0%-Fee Event Ticket Reservation (fail-closed public checkout): atomically reserves capacity
+    /// inside `TransactionBehavior::Immediate` with status `pending_payment` and posts NO premature
+    /// GL revenue until payment capture is confirmed (eliminates anonymous GL pollution & oversell race).
     pub fn checkout_event_ticket(
         &mut self,
         slug: &str,
@@ -349,10 +348,10 @@ impl StateraDb {
         let Some(ev) = self.get_event_by_slug(slug)? else {
             return Err(StoreError::NotFound(format!("event {slug}")));
         };
-        let q = qty.max(1);
-        if ev.sold_count.saturating_add(q) > ev.capacity {
-            return Err(StoreError::Integrity("event capacity exhausted".to_owned()));
+        if qty == 0 || qty > 20 {
+            return Err(StoreError::Integrity("ticket quantity must be between 1 and 20 per order".to_owned()));
         }
+        let q = qty;
         let line_net_total = ev.price_minor.saturating_mul(q);
         let summary = summarize_de_invoice(&[InvoiceLine {
             description: format!("Ticket {} x{q}", ev.title),
@@ -365,55 +364,25 @@ impl StateraDb {
             format!("tkt|{}|{}|{}|{now}", ev.slug, buyer_email.trim(), payment_ref).as_bytes(),
         );
         let ticket_code = format!("TKT-{}-{}", ev.id, code_hash[..12].to_ascii_uppercase());
-        let cash_acct = if payment_method.eq_ignore_ascii_case("girocode") { 1200 } else { 1360 };
-        let mut lines = vec![JournalLine {
-            company_id: ev.company_id,
-            account_id: cash_acct,
-            debit: gross_minor,
-            credit: 0,
-            label: format!("Event Ticket {ticket_code} ({})", ev.title),
-        }];
-        if summary.net_19 > 0 {
-            lines.push(JournalLine { company_id: ev.company_id, account_id: 8400, debit: 0, credit: summary.net_19, label: "Ticket Revenue 19%".to_owned() });
-        }
-        if summary.vat_19 > 0 {
-            lines.push(JournalLine { company_id: ev.company_id, account_id: 1776, debit: 0, credit: summary.vat_19, label: "USt 19%".to_owned() });
-        }
-        if summary.net_7 > 0 {
-            lines.push(JournalLine { company_id: ev.company_id, account_id: 8300, debit: 0, credit: summary.net_7, label: "Ticket Revenue 7%".to_owned() });
-        }
-        if summary.vat_7 > 0 {
-            lines.push(JournalLine { company_id: ev.company_id, account_id: 1771, debit: 0, credit: summary.vat_7, label: "USt 7%".to_owned() });
-        }
-        if summary.net_0 > 0 {
-            lines.push(JournalLine { company_id: ev.company_id, account_id: 8100, debit: 0, credit: summary.net_0, label: "Ticket Revenue 0%".to_owned() });
-        }
-        let posted = self.post_journal_move(
-            &format!("tkt:{ticket_code}"),
-            &JournalMove {
-                id: 0,
-                company_id: ev.company_id,
-                period_id: current_period_id(),
-                state: MoveState::Draft,
-                reference: ticket_code.clone(),
-                lines,
-            },
-        )?;
-        self.conn_ref().execute(
-            "INSERT INTO event_tickets
-             (company_id, event_id, ticket_code, buyer_name, buyer_email, qty, gross_minor, payment_method, payment_ref, status, gl_move_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'paid', ?10, ?11)",
-            params![
-                to_i64(ev.company_id)?, to_i64(ev.id)?, ticket_code, buyer_name.trim(), buyer_email.trim(),
-                to_i64(q)?, to_i64(gross_minor)?, payment_method, payment_ref,
-                posted.move_id.map(to_i64).transpose()?, now
-            ],
-        )?;
-        let id = to_u64(self.conn_ref().last_insert_rowid())?;
-        self.conn_ref().execute(
-            "UPDATE events SET sold_count = sold_count + ?1 WHERE id = ?2",
+        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE events SET sold_count = sold_count + ?1 WHERE id = ?2 AND sold_count + ?1 <= capacity",
             params![to_i64(q)?, to_i64(ev.id)?],
         )?;
+        if updated == 0 {
+            return Err(StoreError::Integrity("event capacity exhausted".to_owned()));
+        }
+        tx.execute(
+            "INSERT INTO event_tickets
+             (company_id, event_id, ticket_code, buyer_name, buyer_email, qty, gross_minor, payment_method, payment_ref, status, gl_move_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending_payment', NULL, ?10)",
+            params![
+                to_i64(ev.company_id)?, to_i64(ev.id)?, ticket_code, buyer_name.trim(), buyer_email.trim(),
+                to_i64(q)?, to_i64(gross_minor)?, payment_method, payment_ref, now
+            ],
+        )?;
+        let id = to_u64(tx.last_insert_rowid())?;
+        tx.commit()?;
         Ok(EventTicketRow {
             id,
             company_id: ev.company_id,
@@ -425,8 +394,8 @@ impl StateraDb {
             gross_minor,
             payment_method: payment_method.to_owned(),
             payment_ref: payment_ref.to_owned(),
-            status: "paid".to_owned(),
-            gl_move_id: posted.move_id,
+            status: "pending_payment".to_owned(),
+            gl_move_id: None,
             checked_in_at: None,
             created_at: now,
         })

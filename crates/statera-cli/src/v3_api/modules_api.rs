@@ -11,20 +11,23 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_core::cartridge_registry::{
     BUNDLED_REGISTRY_TOML, DEFAULT_REGISTRY_URL, parse_registry_toml, search_registry,
 };
 use statera_core::modules::VERTICAL_PROFILES;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_external_fiscal, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 pub async fn api_v3_list_modules(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = deny_external_fiscal(&session, "Ring-1 module configuration") {
         return resp;
     }
     let cid = session.active_company_id;
@@ -55,8 +58,8 @@ pub async fn api_v3_toggle_module(
     AxumPath(module_id): AxumPath<String>,
     Json(b): Json<ModuleToggleBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may toggle Ring-1 modules");
     }
     let cid = session.active_company_id;
     match st
@@ -82,8 +85,8 @@ pub async fn api_v3_apply_profile(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may switch vertical profiles");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.apply_vertical_profile(cid, &slug)) {
@@ -111,18 +114,14 @@ pub async fn api_v3_install_cartridge(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InstallCartridgeBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install Ring-2 cartridges");
     }
+    // Catalog install never accepts arbitrary inline manifest/model overrides (use signed /upload for custom packs).
+    let _ = (&b.name, &b.model_name, &b.manifest_text);
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        let cart = db.install_cartridge(
-            cid,
-            &b.slug,
-            b.name.as_deref(),
-            b.model_name.as_deref(),
-            b.manifest_text.as_deref(),
-        )?;
+        let cart = db.install_cartridge(cid, &b.slug, None, None, None)?;
         let overview = db.list_company_modules(cid)?;
         Ok((cart, overview))
     }) {
@@ -143,8 +142,8 @@ pub async fn api_v3_remove_cartridge(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may remove Ring-2 cartridges");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
@@ -171,6 +170,9 @@ pub async fn api_v3_cartridge_registry(
     Query(q): Query<RegistryQuery>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+        return resp;
+    }
+    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge registry") {
         return resp;
     }
     let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
@@ -201,19 +203,20 @@ pub async fn api_v3_install_cartridge_url(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InstallCartridgeUrlBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install remote Ring-2 cartridges");
     }
     let (resolved, raw, parsed, sig_ok) = match crate::cli::workflow_cli::fetch_cartridge_manifest_from_url(&b.url).await {
         Ok(tuple) => tuple,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };
+    if !sig_ok {
+        return json_err(StatusCode::FORBIDDEN, "Remote Ring-2 cartridge manifests require a valid pinned ML-DSA-65 signature");
+    }
     let cid = session.active_company_id;
+    let prof_opt = b.apply_profile.then_some(parsed.profile.as_deref()).flatten();
     match st.pool.write(|db| {
-        let cart = db.install_cartridge(cid, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-        if b.apply_profile && let Some(ref prof) = parsed.profile {
-            let _ = db.apply_vertical_profile(cid, prof);
-        }
+        let cart = db.apply_profile_and_install_cartridge(cid, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
         let overview = db.list_company_modules(cid)?;
         Ok((cart, overview))
     }) {
@@ -245,14 +248,23 @@ pub async fn api_v3_menu_availability(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(items) = st.pool.read(|db| db.list_menu_items(cid))
-        && let Some(m) = items.into_iter().find(|x| x.id == id)
-        && !m.venue_name.is_empty()
-        && m.venue_name != "ALL"
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &m.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let items = match st.pool.read(|db| db.list_menu_items(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(m) = items.into_iter().find(|x| x.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if m.venue_name.trim().is_empty() || m.venue_name.trim().eq_ignore_ascii_case("ALL") {
+            return crate::web::auth::json_err(
+                StatusCode::FORBIDDEN,
+                "venue-scoped staff cannot globally Auto-86 company-wide menu items",
+            );
+        }
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &m.venue_name) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -290,12 +302,17 @@ pub async fn api_v3_void_table_item(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
-        && let Some(t) = tbls.into_iter().find(|x| x.id == table_id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &t.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(t) = tbls.into_iter().find(|x| x.id == table_id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &t.venue_name) {
+            return resp;
+        }
     }
     let actor = session.user_email;
     match st.pool.write(|db| {
@@ -326,7 +343,13 @@ pub async fn api_v3_ops_live_pulse(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+        return resp;
+    }
+    if let Err(resp) = deny_external_fiscal(&session, "live operational labor & floor pulse") {
+        return resp;
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "company-wide live operational pulse") {
         return resp;
     }
     let cid = session.active_company_id;

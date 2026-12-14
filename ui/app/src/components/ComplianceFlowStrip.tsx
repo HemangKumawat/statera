@@ -24,6 +24,7 @@ interface Props {
  * 2) 3-Band Assurance Reactive Card (`PROMPT`) surfaced right where edge cases appear (1-click act or log to `statera doctor`).
  */
 export function ComplianceFlowStrip({ data, onNavigate }: Props) {
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
   const [noteLogged, setNoteLogged] = useState<string | null>(null);
   const [ruleLearned, setRuleLearned] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,7 +35,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
   const banksConnected = (data.bank_rails ?? []).length;
   const ledgerOk = data.verification?.ok === true;
 
-  const nodes: {
+  const allNodes: {
     label: string;
     detail: string;
     status: 'verified' | 'prompt';
@@ -70,6 +71,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
       Icon: ShieldCheck,
     },
   ];
+  const nodes = allNodes.filter((n) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(n.route));
 
   const activeRules = (data.learned_rules ?? []).filter((r) => !r.quarantined);
   const firstMissing = missingReceipts[0];
@@ -215,20 +217,24 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
             <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('documents')}>
               Match in GoBD Vault
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy || !!ruleLearned || alreadyLearned}
-              onClick={() => void promoteVendorRule()}
-            >
-              <Sparkles size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
-            </button>
+            {canMutate && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || !!ruleLearned || alreadyLearned}
+                onClick={() => void promoteVendorRule()}
+              >
+                <Sparkles size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
+              </button>
+            )}
             <button type="button" className="btn btn-sm" onClick={() => onNavigate('accounting')}>
               Open Bank Ledger
             </button>
-            <button type="button" className="btn btn-sm" disabled={busy || !!noteLogged} onClick={() => void logReactiveNote()}>
-              <Wrench size={12} /> {noteLogged ? 'Queued' : 'Queue for Agent'}
-            </button>
+            {canMutate && (
+              <button type="button" className="btn btn-sm" disabled={busy || !!noteLogged} onClick={() => void logReactiveNote()}>
+                <Wrench size={12} /> {noteLogged ? 'Queued' : 'Queue for Agent'}
+              </button>
+            )}
           </div>
         </div>
       )}

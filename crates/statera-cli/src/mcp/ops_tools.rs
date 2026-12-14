@@ -24,6 +24,9 @@ fn err_text(msg: impl Into<String>) -> Value {
 }
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
+    if cap.revoked {
+        return Err(err_text("AgentGate: capability revoked"));
+    }
     let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
@@ -69,6 +72,10 @@ pub fn build_live_agent_manifest(
         "installed_cartridges": installed_cartridges,
         "registry_pack_count": parse_registry_toml(BUNDLED_REGISTRY_TOML).len(),
         "http_surfaces": filter_http_surfaces(&enabled_ids),
+        "mcp_tools": crate::mcp::all_tool_definitions()
+            .into_iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str).map(|n| json!({ "name": n })))
+            .collect::<Vec<_>>(),
         "json2_models": JSON2_MODELS_CATALOG,
         "cli_commands": CLI_COMMAND_CATALOG,
         "mcp": {
@@ -100,7 +107,7 @@ pub(crate) fn extra_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_query",
-            "description": "Universal /json/2/ search_read or read_group across ALL 21 core models (pos.table, pos.menu_item, zenchef.reservation, delivery.order, banquet.booking, team.shift, bank.transaction, doc.file, omarchy.workflow, agent.note, ...) AND any installed Ring-2 x_* extra cartridge.",
+            "description": "Universal /json/2/ search_read or read_group across ALL 22 core models (pos.table, pos.menu_item, zenchef.reservation, delivery.order, banquet.booking, team.shift, bank.transaction, doc.file, omarchy.workflow, agent.note, ...) AND any installed Ring-2 x_* extra cartridge.",
             "inputSchema": {
                 "type": "object",
                 "required": ["model"],
@@ -134,7 +141,7 @@ pub(crate) fn extra_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_modules",
-            "description": "Manage Ring-1 modules, 1-click vertical profiles, and all 28 signed Ring-2 cartridges (search registry, install, upload_toml, remove).",
+            "description": "Manage Ring-1 modules, 1-click vertical profiles, and all 50 signed Ring-2 cartridges (search registry, install, upload_toml, remove).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -146,7 +153,8 @@ pub(crate) fn extra_tool_definitions() -> Vec<Value> {
                     "query": { "type": "string" },
                     "enabled": { "type": "boolean" },
                     "cascade": { "type": "boolean", "default": false },
-                    "manifest_toml": { "type": "string" }
+                    "manifest_toml": { "type": "string" },
+                    "signature_hex": { "type": "string", "description": "Mandatory pinned ML-DSA-65 detached signature hex for upload_toml verification" }
                 }
             }
         }),
@@ -196,14 +204,28 @@ pub(crate) fn mcp_resources_list() -> Value {
 }
 
 pub(crate) fn mcp_resources_read(db: &StateraDb, cap: &AgentCapability, uri: &str) -> Value {
-    let cid = cap.allowed_companies.first().copied().unwrap_or(1);
     let (mime, text) = match uri {
         "statera://skills/statera" => ("text/markdown", RUNTIME_SKILL_MAIN.to_owned()),
-        "statera://manifest" => (
-            "application/json",
-            serde_json::to_string_pretty(&build_live_agent_manifest(db, cid, cap)).unwrap_or_default(),
-        ),
+        "statera://manifest" => {
+            let Some(cid) = cap.allowed_companies.first().copied() else {
+                return json!({ "isError": true, "error": "agent capability has no authorized companies" });
+            };
+            (
+                "application/json",
+                serde_json::to_string_pretty(&build_live_agent_manifest(db, cid, cap)).unwrap_or_default(),
+            )
+        }
         "statera://doctor" => {
+            let Some(cid) = cap.allowed_companies.first().copied() else {
+                return json!({ "isError": true, "error": "agent capability has no authorized companies" });
+            };
+            match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+                Ok(Some(r)) if !matches!(r, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) => {
+                    return json!({ "isError": true, "error": "Forbidden: statera://doctor requires Owner or Manager role" });
+                }
+                Err(e) => return json!({ "isError": true, "error": e }),
+                _ => {}
+            }
             let doc = db.run_statera_doctor(cid).map_or_else(|e| json!({ "error": e.to_string() }), |r| json!(r));
             ("application/json", serde_json::to_string_pretty(&doc).unwrap_or_default())
         }
@@ -236,7 +258,13 @@ pub(crate) fn handle_extra_tool_call(
     }
     let out = match name {
         "statera_doctor" => match check_company(cap, args) {
-            Ok(cid) => db.run_statera_doctor(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+            Ok(cid) => match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+                Ok(Some(r)) if !matches!(r, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) => {
+                    err_text("Forbidden: statera_doctor requires Owner or Manager role")
+                }
+                Err(e) => err_text(e),
+                _ => db.run_statera_doctor(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+            },
             Err(e) => e,
         },
         "statera_capabilities" => match check_company(cap, args) {
@@ -247,8 +275,22 @@ pub(crate) fn handle_extra_tool_call(
             Ok(cid) => {
                 let model = args.get("model").and_then(Value::as_str).unwrap_or("");
                 let method = args.get("method").and_then(Value::as_str).unwrap_or("search_read");
+                let caller_role = match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+                    Ok(r) => r,
+                    Err(e) => return Some(err_text(e)),
+                };
+                let lacks_pii = caller_role.is_some_and(|r| {
+                    statera_core::banking::eval_role_policy(r, statera_core::banking::Action::ExportPii, false)
+                        != statera_core::banking::PolicyDecision::Allow
+                });
+                if crate::json2::is_restricted_model(model) && lacks_pii {
+                    return Some(err_text(format!("Forbidden: role lacks ExportPii/workflow scope for model '{model}'")));
+                }
                 match load_model_records(db, cid, model) {
-                    Ok(Some(rows)) => {
+                    Ok(Some(mut rows)) => {
+                        if lacks_pii && model == "doc.file" {
+                            rows.retain(|r| !matches!(r.get("category").and_then(Value::as_str), Some("payroll_hr" | "contract_lease")));
+                        }
                         let res = if method == "read_group" {
                             execute_read_group(rows, args)
                         } else {
@@ -264,6 +306,16 @@ pub(crate) fn handle_extra_tool_call(
         },
         "statera_mutate_custom" => match check_company(cap, args) {
             Ok(cid) => {
+                match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+                    Ok(Some(r))
+                        if statera_core::banking::eval_role_policy(r, statera_core::banking::Action::MutateLedger, false)
+                            != statera_core::banking::PolicyDecision::Allow =>
+                    {
+                        return Some(err_text("Forbidden: statera_mutate_custom requires MutateLedger permission"));
+                    }
+                    Err(e) => return Some(err_text(e)),
+                    _ => {}
+                }
                 if cap.allow_live_commit {
                     let model = args.get("model").and_then(Value::as_str).unwrap_or("");
                     let method = args.get("method").and_then(Value::as_str).unwrap_or("");
@@ -307,6 +359,13 @@ fn handle_modules_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value) 
     if !cap.allow_live_commit {
         return err_text("AgentGate: deny_commit_disabled");
     }
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r)) if r != statera_core::banking::Role::Owner => {
+            return err_text("Forbidden: Ring-1/Ring-2 module and cartridge mutations require Owner role");
+        }
+        Err(e) => return err_text(e),
+        _ => {}
+    }
     match action {
         "toggle" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -319,11 +378,27 @@ fn handle_modules_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value) 
             db.apply_vertical_profile(cid, slug).map_or_else(|e| err_text(e.to_string()), |o| ok_text(&o))
         }
         "install" => {
-            let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
-            db.install_cartridge(cid, slug, None, None, None).map_or_else(|e| err_text(e.to_string()), |c| ok_text(&c))
+            let slug = args.get("slug").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+            let in_catalog = statera_core::modules::find_builtin_cartridge(&slug).is_some()
+                || statera_core::cartridge_registry::find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &slug).is_some();
+            if !in_catalog {
+                return err_text("Unknown cartridge slug — custom cartridges require signed upload_toml with valid ML-DSA-65 signature_hex");
+            }
+            db.install_cartridge(cid, &slug, None, None, None).map_or_else(|e| err_text(e.to_string()), |c| ok_text(&c))
         }
         "upload_toml" => {
             let raw = args.get("manifest_toml").and_then(Value::as_str).unwrap_or("");
+            if raw.len() > 65_536 {
+                return err_text("manifest_toml exceeds 64 KiB limit");
+            }
+            let sig = args.get("signature_hex").and_then(Value::as_str).unwrap_or("").trim();
+            // Autonomous MCP cartridge uploads ALWAYS require a valid pinned ML-DSA-65 signature.
+            if sig.is_empty() {
+                return err_text("ML-DSA-65 signature_hex is mandatory for MCP cartridge uploads");
+            }
+            if !statera_pqc::verify_pinned_release(raw.as_bytes(), sig).unwrap_or(false) {
+                return err_text("ML-DSA-65 cartridge signature verification failed");
+            }
             match parse_and_validate_cartridge_manifest(raw) {
                 Ok(p) => db.install_cartridge(cid, &p.slug, Some(&p.name), Some(&p.provides_model), Some(raw))
                     .map_or_else(|e| err_text(e.to_string()), |c| ok_text(&json!({ "cartridge": c, "fields": p.fields }))),
@@ -343,13 +418,32 @@ fn handle_workflows_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value
         Ok(c) => c,
         Err(e) => return e,
     };
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r))
+            if !matches!(
+                r,
+                statera_core::banking::Role::Owner | statera_core::banking::Role::Manager
+            ) =>
+        {
+            return err_text("Forbidden: Omarchy workflows require Owner or Manager role");
+        }
+        Err(e) => return err_text(e),
+        _ => {}
+    }
+    if !db.is_module_enabled(cid, "omarchy-workflows").unwrap_or(false) {
+        return err_text("Module 'omarchy-workflows' is disabled for this company");
+    }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
     match action {
         "list" => db.list_omarchy_workflows(cid).map_or_else(|e| err_text(e.to_string()), |w| ok_text(&w)),
-        "dry_run" => db
-            .run_omarchy_workflow(cid, slug, &json!({ "source": "mcp_dry_run" }), true, 0)
-            .map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+        "dry_run" => {
+            if !cap.allow_live_commit {
+                return err_text("AgentGate: deny_commit_disabled (dry_run persists workflow run audit rows)");
+            }
+            db.run_omarchy_workflow(cid, slug, &json!({ "source": "mcp_dry_run" }), true, 0)
+                .map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r))
+        }
         "toggle" => {
             if !cap.allow_live_commit {
                 return err_text("AgentGate: deny_commit_disabled");
@@ -367,6 +461,13 @@ fn handle_notes_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value) ->
         Ok(c) => c,
         Err(e) => return e,
     };
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r)) if !matches!(r, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) => {
+            return err_text("Forbidden: statera_notes requires Owner or Manager role");
+        }
+        Err(e) => return err_text(e),
+        _ => {}
+    }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     match action {
         "list" => db.list_agent_notes(cid).map_or_else(|e| err_text(e.to_string()), |n| ok_text(&n)),

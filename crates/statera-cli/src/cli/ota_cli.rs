@@ -31,6 +31,8 @@ pub enum OtaCliAction {
         #[arg(long)]
         binary: PathBuf,
         #[arg(long)]
+        arm64_binary: Option<PathBuf>,
+        #[arg(long)]
         keyfile: PathBuf,
         #[arg(long, default_value = "")]
         container_digest: String,
@@ -81,6 +83,7 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
             seq,
             severity,
             binary,
+            arm64_binary,
             keyfile,
             container_digest,
             cves,
@@ -88,7 +91,11 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
         } => {
             let sev = ReleaseSeverity::parse(&severity).ok_or("invalid --severity")?;
             let bin_bytes = fs::read(&binary)?;
-            let bin_sha = sha3_256_hex(&bin_bytes);
+            let amd64_sha = sha3_256_hex(&bin_bytes);
+            let arm64_sha = match arm64_binary {
+                Some(ref p) => sha3_256_hex(&fs::read(p)?),
+                None => amd64_sha.clone(),
+            };
             let (_key_id, kp) = load_audit_keypair_file(&keyfile)?;
             let now = Utc::now();
             let expires = (now + Duration::days(14)).to_rfc3339();
@@ -96,8 +103,8 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
                 &version,
                 seq,
                 sev,
-                &bin_sha,
-                &bin_sha,
+                &amd64_sha,
+                &arm64_sha,
                 &container_digest,
                 true,
                 &expires,
@@ -109,8 +116,8 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
                 severity: sev.as_str().to_owned(),
                 cves_fixed: cves.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(),
                 upstream_patches: vec![],
-                amd64_sha3_256: bin_sha.clone(),
-                arm64_sha3_256: bin_sha,
+                amd64_sha3_256: amd64_sha,
+                arm64_sha3_256: arm64_sha,
                 container_digest,
                 schema_reversible: true,
                 published_utc: now.to_rfc3339(),
@@ -144,26 +151,30 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
                 m.schema_reversible,
                 &m.expires_utc,
             );
-            let pk = pubkey.unwrap_or_else(|| {
-                if m.pubkey_ml_dsa_65_hex.is_empty() {
-                    PINNED_RELEASE_PUBKEY_HEX.trim().to_owned()
-                } else {
-                    m.pubkey_ml_dsa_65_hex.clone()
-                }
-            });
+            // Never trust a self-supplied public key inside the untrusted manifest JSON;
+            // default strictly to Statera's compile-time pinned release ML-DSA-65 pubkey.
+            let pk = pubkey.unwrap_or_else(|| PINNED_RELEASE_PUBKEY_HEX.trim().to_owned());
             let sig_ok = verify_detached_in(
                 SigDomain::OtaRelease,
                 pk.trim(),
                 payload.as_bytes(),
                 m.ml_dsa_65_sig_hex.trim(),
             )?;
+            let not_expired_ok = chrono::DateTime::parse_from_rfc3339(m.expires_utc.trim())
+                .is_ok_and(|dt| dt.timestamp() > Utc::now().timestamp());
+            let valid_hex64 = |h: &str| {
+                let t = h.trim();
+                t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())
+            };
             let digest_ok = if let Some(bin_path) = binary {
-                verify_binary_sha3(&bin_path, &m.amd64_sha3_256, &m.arm64_sha3_256)?
+                valid_hex64(&m.amd64_sha3_256)
+                    && valid_hex64(&m.arm64_sha3_256)
+                    && verify_binary_sha3(&bin_path, &m.amd64_sha3_256, &m.arm64_sha3_256)?
             } else {
-                true
+                valid_hex64(&m.amd64_sha3_256) && valid_hex64(&m.arm64_sha3_256)
             };
             let anti_rollback_ok = m.release_seq > min_seq;
-            let ok = sig_ok && digest_ok && anti_rollback_ok;
+            let ok = sig_ok && not_expired_ok && digest_ok && anti_rollback_ok;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -171,6 +182,7 @@ pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error
                     "version": m.version,
                     "release_seq": m.release_seq,
                     "sig_verified_ml_dsa_65": sig_ok,
+                    "not_expired_ok": not_expired_ok,
                     "binary_sha3_256_ok": digest_ok,
                     "anti_rollback_ok": anti_rollback_ok,
                 }))?

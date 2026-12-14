@@ -13,7 +13,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_core::cartridge_registry::{
     BUNDLED_REGISTRY_TOML, find_registry_entry, parse_and_validate_cartridge_manifest,
     parse_registry_toml, render_cartridge_manifest_toml,
@@ -21,7 +21,7 @@ use statera_core::cartridge_registry::{
 use statera_pqc::verify_pinned_release;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_external_fiscal, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
@@ -58,8 +58,8 @@ pub async fn api_v3_upload_cartridge_toml(
     AuthCtx(session): AuthCtx,
     Json(b): Json<UploadCartridgeBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may upload Ring-2 cartridges");
     }
     if b.manifest_toml.trim().is_empty() || b.manifest_toml.len() > MAX_MANIFEST_BYTES {
         return json_err(
@@ -83,18 +83,23 @@ pub async fn api_v3_upload_cartridge_toml(
         }
         None => false,
     };
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd && !sig_ok {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Production DeProd cartridge uploads require a valid pinned ML-DSA-65 signature_hex",
+        );
+    }
     let cid = session.active_company_id;
+    let prof_opt = b.apply_profile.then_some(parsed.profile.as_deref()).flatten();
     match st.pool.write(|db| {
-        let cart = db.install_cartridge(
+        let cart = db.apply_profile_and_install_cartridge(
             cid,
+            prof_opt,
             &parsed.slug,
             Some(&parsed.name),
             Some(&parsed.provides_model),
             Some(&b.manifest_toml),
         )?;
-        if b.apply_profile && let Some(ref prof) = parsed.profile {
-            let _ = db.apply_vertical_profile(cid, prof);
-        }
         let overview = db.list_company_modules(cid)?;
         Ok((cart, overview))
     }) {
@@ -126,9 +131,11 @@ pub async fn api_v3_download_cartridge_toml(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
+    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge x_* records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge x_* records") { return resp; }
     let clean = slug.trim().to_ascii_lowercase();
     let bundled = parse_registry_toml(BUNDLED_REGISTRY_TOML);
     let toml_body = if let Some(entry) = find_registry_entry(&bundled, &clean) {
@@ -172,9 +179,11 @@ pub async fn api_v3_list_cartridge_records(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
+    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge x_* records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge x_* records") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| {
         let (name, model, fields) = db.cartridge_workspace_schema(cid, &slug)?;
@@ -204,9 +213,8 @@ pub async fn api_v3_create_cartridge_record(
     AxumPath(slug): AxumPath<String>,
     Json(payload): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge records") { return resp; }
     if !payload.is_object() {
         return json_err(StatusCode::BAD_REQUEST, "Cartridge record body must be a JSON object");
     }
@@ -242,9 +250,8 @@ pub async fn api_v3_delete_cartridge_record(
     AuthCtx(session): AuthCtx,
     AxumPath((slug, id)): AxumPath<(String, u64)>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge records") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         let (_, model, _) = db.cartridge_workspace_schema(cid, &slug)?;

@@ -118,6 +118,11 @@ pub(super) fn guard_ngo_read(
     session: &AuthenticatedSession,
     module_id: &str,
 ) -> Result<u64, Response> {
+    crate::web::auth::deny_external_fiscal(session, "NGO operational modules")?;
+    crate::web::auth::deny_venue_scoped(session, "NGO operational modules")?;
+    if session.role == statera_core::banking::Role::AiAgent {
+        return Err(json_err(StatusCode::FORBIDDEN, "NGO member & ZPP participant PII is excluded from AI agent scope"));
+    }
     enforce_cedar(session, Action::ReadLedger, false)?;
     let cid = session.active_company_id;
     require_ngo_module(st, cid, module_id)?;
@@ -129,6 +134,7 @@ pub(super) fn guard_ngo_write(
     session: &AuthenticatedSession,
     module_id: &str,
 ) -> Result<u64, Response> {
+    crate::web::auth::deny_venue_scoped(session, "NGO operational mutations")?;
     enforce_cedar(session, Action::MutateLedger, false)?;
     let cid = session.active_company_id;
     require_ngo_module(st, cid, module_id)?;
@@ -190,6 +196,15 @@ pub(super) fn run_ngo_read_result<T: Serialize>(
 }
 
 async fn api_ngo_overview(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = crate::web::auth::deny_external_fiscal(&session, "NGO operational modules") {
+        return resp;
+    }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "NGO operational modules") {
+        return resp;
+    }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "NGO member & ZPP participant PII is excluded from AI agent scope");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }

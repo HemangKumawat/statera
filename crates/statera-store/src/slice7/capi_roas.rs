@@ -19,9 +19,18 @@ impl StateraDb {
         req: &CapiDispatchRequest,
     ) -> Result<CapiOutboxRow, StoreError> {
         let contact = self.get_crm_contact(req.contact_id)?;
+        if contact.company_id != req.company_id {
+            return Err(StoreError::Forbidden(format!(
+                "contact #{} does not belong to company #{}",
+                req.contact_id, req.company_id
+            )));
+        }
+        // Check the LATEST consent decision per channel (append-only ledger: revocations append granted=0).
         let consent_count: i64 = self.conn_ref().query_row(
-            "SELECT COUNT(*) FROM crm_consent
-             WHERE contact_id = ?1 AND basis = 'consent' AND granted = 1",
+            "SELECT COUNT(*) FROM crm_consent c
+             WHERE c.contact_id = ?1 AND c.basis = 'consent' AND c.granted = 1
+               AND c.id = (SELECT MAX(c2.id) FROM crm_consent c2
+                           WHERE c2.contact_id = c.contact_id AND c2.channel = c.channel)",
             params![to_i64(req.contact_id)?],
             |r| r.get(0),
         )?;

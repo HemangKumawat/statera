@@ -22,48 +22,23 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmarchyWorkflowRow {
-    pub id: u64,
-    pub company_id: CompanyId,
-    pub slug: String,
-    pub name: String,
-    pub version: String,
-    pub author: String,
-    pub category: String,
-    pub trigger_event: String,
-    pub required_module: String,
-    pub enabled: bool,
-    pub description: String,
-    pub source_origin: String,
-    pub toml_source: String,
-    pub spec: OmarchyWorkflowSpec,
-    pub spec_sha3_hex: String,
-    pub run_count: u64,
-    pub last_run_at: String,
-    pub created_at: String,
-    pub updated_at: String,
+    pub id: u64, pub company_id: CompanyId, pub slug: String, pub name: String, pub version: String,
+    pub author: String, pub category: String, pub trigger_event: String, pub required_module: String,
+    pub enabled: bool, pub description: String, pub source_origin: String, pub toml_source: String,
+    pub spec: OmarchyWorkflowSpec, pub spec_sha3_hex: String, pub run_count: u64,
+    pub last_run_at: String, pub created_at: String, pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutedActionLog {
-    pub kind: String,
-    pub target: String,
-    pub rendered: String,
-    pub status: String,
+    pub kind: String, pub target: String, pub rendered: String, pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmarchyWorkflowRunRow {
-    pub id: u64,
-    pub company_id: CompanyId,
-    pub workflow_id: u64,
-    pub workflow_slug: String,
-    pub trigger_event: String,
-    pub dry_run: bool,
-    pub outcome: String,
-    pub conditions_matched: bool,
-    pub actions_executed: Vec<ExecutedActionLog>,
-    pub event_payload_json: String,
-    pub created_at: String,
+    pub id: u64, pub company_id: CompanyId, pub workflow_id: u64, pub workflow_slug: String,
+    pub trigger_event: String, pub dry_run: bool, pub outcome: String, pub conditions_matched: bool,
+    pub actions_executed: Vec<ExecutedActionLog>, pub event_payload_json: String, pub created_at: String,
 }
 
 fn workflow_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OmarchyWorkflowRow> {
@@ -244,13 +219,22 @@ impl StateraDb {
             .filter(|p| p.extension().is_some_and(|ext| ext == "toml" || ext == "json"))
             .collect();
         entries.sort();
-        for path in entries {
-            let raw = std::fs::read_to_string(&path)
-                .map_err(|e| StoreError::Integrity(format!("read {} failed: {e}", path.display())))?;
-            let origin = format!("file:{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("recipe.toml"));
-            let row = self.upsert_omarchy_workflow_toml(company_id, &raw, &origin)?;
-            loaded.push(row);
+        self.conn_ref().execute_batch("SAVEPOINT load_omarchy_workflows_dir")?;
+        let res: Result<(), StoreError> = (|| {
+            for path in entries {
+                let raw = std::fs::read_to_string(&path)
+                    .map_err(|e| StoreError::Integrity(format!("read {} failed: {e}", path.display())))?;
+                let origin = format!("file:{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("recipe.toml"));
+                let row = self.upsert_omarchy_workflow_toml(company_id, &raw, &origin)?;
+                loaded.push(row);
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT load_omarchy_workflows_dir; RELEASE SAVEPOINT load_omarchy_workflows_dir");
+            return Err(e);
         }
+        self.conn_ref().execute_batch("RELEASE SAVEPOINT load_omarchy_workflows_dir")?;
         Ok(loaded)
     }
 
@@ -268,7 +252,7 @@ impl StateraDb {
         let req_mod_en = omarchy_mod_en && self.is_module_enabled(company_id, &wf.required_module)?;
         let all_safe = wf.spec.actions.iter().all(|a| is_safe_workflow_action(&a.kind));
         let url_safe = wf.spec.actions.iter().all(|a| {
-            !a.kind.eq_ignore_ascii_case("emit_webhook")
+            !a.kind.trim().eq_ignore_ascii_case("emit_webhook")
                 || (!a.target.trim().is_empty() && validate_custom_delivery_endpoint(&a.target).is_ok())
         });
         let admit = evaluate_omarchy_workflow(
@@ -288,9 +272,11 @@ impl StateraDb {
         } else {
             match admit {
                 WorkflowAdmitOutcome::Execute => {
+                    let mut err_count = 0usize;
                     for act in &wf.spec.actions {
                         let rendered = render_workflow_template(&act.template, event);
                         let status = self.apply_safe_workflow_action(company_id, &wf.slug, &act.kind, &act.target, &rendered, event);
+                        if status.contains("_err:") { err_count += 1; }
                         executed.push(ExecutedActionLog {
                             kind: act.kind.clone(),
                             target: act.target.clone(),
@@ -299,11 +285,17 @@ impl StateraDb {
                         });
                     }
                     let now = Utc::now().to_rfc3339();
-                    let _ = self.conn_ref().execute(
+                    self.conn_ref().execute(
                         "UPDATE omarchy_workflows SET run_count = run_count + 1, last_run_at = ?1 WHERE id = ?2",
                         params![now, to_i64(wf.id)?],
-                    );
-                    "executed".to_owned()
+                    )?;
+                    if err_count > 0 && err_count == executed.len() {
+                        "failed".to_owned()
+                    } else if err_count > 0 {
+                        "partial_error".to_owned()
+                    } else {
+                        "executed".to_owned()
+                    }
                 }
                 WorkflowAdmitOutcome::DryRunOnly => {
                     for act in &wf.spec.actions {
@@ -359,18 +351,28 @@ impl StateraDb {
 
     fn apply_workflow_contact_tag(&mut self, company_id: CompanyId, tag: &str, event: &Value) -> String {
         let clean = tag.trim();
-        let cid = event["contact_id"].as_u64().or_else(|| {
+        let cid = if let Some(id) = event["contact_id"].as_u64() {
+            id
+        } else {
             let email = event["guest_email"].as_str().or_else(|| event["customer_email"].as_str()).or_else(|| event["email"].as_str()).unwrap_or("").trim();
-            let name = event["guest_name"].as_str().or_else(|| event["customer_name"].as_str()).unwrap_or("Workflow Contact").trim();
-            if email.is_empty() && name.is_empty() { return None; }
-            self.upsert_crm_contact(company_id, name, email, "", "omarchy-workflow", None).ok().map(|c| c.id)
-        });
-        let Some(cid) = cid else { return format!("tag_skipped_no_contact:{clean}"); };
-        let existing: String = self.conn_ref().query_row("SELECT tags_json FROM crm_contacts WHERE company_id = ?1 AND id = ?2", params![to_i64(company_id).unwrap_or(1), to_i64(cid).unwrap_or(0)], |r| r.get(0)).unwrap_or_else(|_| "[]".to_owned());
-        let mut tags: Vec<String> = serde_json::from_str(&existing).unwrap_or_default();
+            if email.is_empty() { return format!("tag_skipped_no_contact:{clean}"); }
+            let raw_name = event["guest_name"].as_str().or_else(|| event["customer_name"].as_str()).unwrap_or("").trim();
+            let name = if raw_name.is_empty() { "Workflow Contact" } else { raw_name };
+            match self.find_or_create_public_crm_contact(company_id, name, email, "", "omarchy-workflow") {
+                Ok((c, _)) => c.id,
+                Err(e) => return format!("tag_err:{e}"),
+            }
+        };
+        let Ok(co_i) = to_i64(company_id) else { return "tag_err:company_id_overflow".to_owned(); };
+        let Ok(cid_i) = to_i64(cid) else { return "tag_err:contact_id_overflow".to_owned(); };
+        let existing: String = match self.conn_ref().query_row("SELECT tags_json FROM crm_contacts WHERE company_id = ?1 AND id = ?2", params![co_i, cid_i], |r| r.get(0)) {
+            Ok(s) => s,
+            Err(e) => return format!("tag_err:{e}"),
+        };
+        let Ok(mut tags) = serde_json::from_str::<Vec<String>>(&existing) else { return "tag_err:corrupt_tags_json".to_owned(); };
         if !clean.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) { tags.push(clean.to_owned()); }
-        let serialized = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_owned());
-        match self.conn_ref().execute("UPDATE crm_contacts SET tags_json = ?1 WHERE company_id = ?2 AND id = ?3", params![serialized, to_i64(company_id).unwrap_or(1), to_i64(cid).unwrap_or(0)]) {
+        let Ok(serialized) = serde_json::to_string(&tags) else { return "tag_err:serialize".to_owned(); };
+        match self.conn_ref().execute("UPDATE crm_contacts SET tags_json = ?1 WHERE company_id = ?2 AND id = ?3", params![serialized, co_i, cid_i]) {
             Ok(_) => format!("contact_tagged:#{cid}:{clean}"),
             Err(e) => format!("tag_err:{e}"),
         }
@@ -380,8 +382,10 @@ impl StateraDb {
         match kind.trim().to_ascii_lowercase().as_str() {
             "pause_delivery" => {
                 let mins = rendered.trim().parse::<u64>().unwrap_or(30).clamp(5, 180);
-                let _ = self.pause_delivery_channels(company_id, None, mins, &format!("Workflow {slug}"));
-                format!("paused_delivery_{mins}m")
+                match self.pause_delivery_channels(company_id, None, mins, &format!("Workflow {slug}")) {
+                    Ok(_) => format!("paused_delivery_{mins}m"),
+                    Err(e) => format!("pause_delivery_err:{e}"),
+                }
             }
             "emit_webhook" => {
                 let payload = json!({ "workflow": slug, "target": target, "body": rendered, "event": event });
@@ -423,59 +427,47 @@ impl StateraDb {
     }
 
     /// Fire all enabled Omarchy workflows subscribed to `trigger_event` for `company_id`.
-    pub fn fire_omarchy_workflows_for_event(
-        &mut self,
-        company_id: CompanyId,
-        trigger_event: &str,
-        event: &Value,
-    ) -> Result<Vec<OmarchyWorkflowRunRow>, StoreError> {
-        if !self.is_module_enabled(company_id, "omarchy-workflows")? {
-            return Ok(Vec::new());
-        }
-        let slugs: Vec<String> = self
-            .list_omarchy_workflows(company_id)?
-            .into_iter()
-            .filter(|w| w.enabled && w.trigger_event == trigger_event)
-            .map(|w| w.slug)
-            .collect();
+    pub fn fire_omarchy_workflows_for_event(&mut self, company_id: CompanyId, trigger_event: &str, event: &Value) -> Result<Vec<OmarchyWorkflowRunRow>, StoreError> {
+        if !self.is_module_enabled(company_id, "omarchy-workflows")? { return Ok(Vec::new()); }
+        let slugs: Vec<String> = self.list_omarchy_workflows(company_id)?.into_iter()
+            .filter(|w| w.enabled && w.trigger_event == trigger_event).map(|w| w.slug).collect();
         let mut runs = Vec::new();
         for slug in slugs {
-            if let Ok(run) = self.run_omarchy_workflow(company_id, &slug, event, false, 0) {
-                runs.push(run);
+            match self.run_omarchy_workflow(company_id, &slug, event, false, 0) {
+                Ok(run) => runs.push(run),
+                Err(e) => {
+                    eprintln!("[statera][workflow] company={company_id} event={trigger_event} slug={slug} failed: {e}");
+                    let now = Utc::now().to_rfc3339();
+                    let ev_json = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned());
+                    let err_log = serde_json::to_string(&vec![ExecutedActionLog {
+                        kind: "dispatch_error".to_owned(), target: slug.clone(), rendered: e.to_string(), status: format!("workflow_err:{e}"),
+                    }]).unwrap_or_else(|_| "[]".to_owned());
+                    let _ = self.conn_ref().execute(
+                        "INSERT INTO omarchy_workflow_runs (company_id, workflow_id, workflow_slug, trigger_event, dry_run, outcome, conditions_matched, actions_executed_json, event_payload_json, created_at)
+                         VALUES (?1, 0, ?2, ?3, 0, 'failed', 0, ?4, ?5, ?6)",
+                        params![to_i64(company_id).unwrap_or(0), slug, trigger_event, err_log, ev_json, now],
+                    );
+                }
             }
         }
         Ok(runs)
     }
 
-    pub fn list_omarchy_workflow_runs(
-        &self,
-        company_id: CompanyId,
-        limit: usize,
-    ) -> Result<Vec<OmarchyWorkflowRunRow>, StoreError> {
+    pub fn list_omarchy_workflow_runs(&self, company_id: CompanyId, limit: usize) -> Result<Vec<OmarchyWorkflowRunRow>, StoreError> {
         let lim = u64::try_from(limit).unwrap_or(30);
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, company_id, workflow_id, workflow_slug, trigger_event, dry_run,
-                    outcome, conditions_matched, actions_executed_json, event_payload_json, created_at
+            "SELECT id, company_id, workflow_id, workflow_slug, trigger_event, dry_run, outcome, conditions_matched, actions_executed_json, event_payload_json, created_at
              FROM omarchy_workflow_runs WHERE company_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt
-            .query_map(params![to_i64(company_id)?, to_i64(lim)?], |r| {
-                let exec_j: String = r.get(8)?;
-                Ok(OmarchyWorkflowRunRow {
-                    id: u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
-                    company_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
-                    workflow_id: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
-                    workflow_slug: r.get(3)?,
-                    trigger_event: r.get(4)?,
-                    dry_run: r.get::<_, i64>(5)? != 0,
-                    outcome: r.get(6)?,
-                    conditions_matched: r.get::<_, i64>(7)? != 0,
-                    actions_executed: serde_json::from_str(&exec_j).unwrap_or_default(),
-                    event_payload_json: r.get(9)?,
-                    created_at: r.get(10)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt.query_map(params![to_i64(company_id)?, to_i64(lim)?], |r| {
+            let exec_j: String = r.get(8)?;
+            Ok(OmarchyWorkflowRunRow {
+                id: u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0), company_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                workflow_id: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0), workflow_slug: r.get(3)?, trigger_event: r.get(4)?,
+                dry_run: r.get::<_, i64>(5)? != 0, outcome: r.get(6)?, conditions_matched: r.get::<_, i64>(7)? != 0,
+                actions_executed: serde_json::from_str(&exec_j).unwrap_or_default(), event_payload_json: r.get(9)?, created_at: r.get(10)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 

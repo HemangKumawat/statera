@@ -13,7 +13,7 @@ use statera_core::banking::{Action, render_qr_svg};
 use statera_store::ops::{NewPublicEvent, SignageItem};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct CmsSiteBody {
@@ -38,9 +38,8 @@ pub async fn api_v3_upsert_cms_site(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CmsSiteBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CMS websites") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_venue_cms_site(
@@ -64,9 +63,8 @@ pub async fn api_v3_publish_cms_site(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CMS release publish") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.publish_venue_cms_release(cid, &slug)) {
         Ok((lint, Some(release))) => {
@@ -97,9 +95,8 @@ pub async fn api_v3_upsert_signage(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SignageBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company digital signage") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_signage_screen(cid, &b.venue_slug, &b.screen_slug, &b.title, &b.items_json, &b.allergen_legend)
@@ -219,9 +216,8 @@ pub async fn api_v3_ingest_media(
     AuthCtx(session): AuthCtx,
     Json(b): Json<MediaIngestBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company media vault") { return resp; }
     let Ok(bytes) = STANDARD.decode(b.content_b64.trim()) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid base64 content_b64");
     };
@@ -241,9 +237,8 @@ pub async fn api_v3_approve_media(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company media approval") { return resp; }
     let cid = session.active_company_id;
     let email = session.user_email;
     match st.pool.write(|db| db.approve_media_asset(cid, id, &email)) {
@@ -269,9 +264,8 @@ pub async fn api_v3_create_social_post(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SocialPostBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company social planner") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_social_post(cid, &b.channel, &b.venue_name, &b.caption, b.media_asset_id, &b.scheduled_at)
@@ -286,9 +280,8 @@ pub async fn api_v3_publish_social_post(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company social publish") { return resp; }
     let cid = session.active_company_id;
     let email = session.user_email;
     match st.pool.write(|db| db.publish_social_post(cid, id, &email)) {
@@ -302,9 +295,8 @@ pub async fn api_v3_upsert_event(
     AuthCtx(session): AuthCtx,
     Json(b): Json<NewPublicEvent>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company public event ticketing") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.upsert_public_event(cid, &b)) {
         Ok(ev) => (StatusCode::OK, Json(json!({ "ok": true, "event": ev }))).into_response(),
@@ -360,7 +352,7 @@ pub async fn public_event_page(
                  buyer_name:document.getElementById('n').value,buyer_email:document.getElementById('e').value,\
                  qty:Number(document.getElementById('q').value)||1,payment_method:'sepa_instant',payment_ref:'DEMO'}})\
                  }});const d=await r.json();out.style.display='block';\
-                 if(d.ok){{out.textContent='';const st=document.createElement('strong');st.textContent='Ticket bestätigt: '+String(d.ticket&&d.ticket.ticket_code||'');out.appendChild(st);out.appendChild(document.createElement('br'));const img=document.createElement('img');img.alt='Ticket QR';img.width=180;img.height=180;const q=String(d.qr_url||'');if(q.startsWith('/')||q.startsWith('https://'))img.src=q;out.appendChild(img);}}\
+                 if(d.ok){{out.textContent='';const st=document.createElement('strong');const lbl=d.ticket&&d.ticket.status==='paid'?'Ticket bestätigt: ':'Reservierung vorgemerkt (Zahlung ausstehend): ';st.textContent=lbl+String(d.ticket&&d.ticket.ticket_code||'');out.appendChild(st);out.appendChild(document.createElement('br'));const img=document.createElement('img');img.alt='Ticket QR';img.width=180;img.height=180;const q=String(d.qr_url||'');if(q.startsWith('/')||q.startsWith('https://'))img.src=q;out.appendChild(img);}}\
                  else{{out.textContent='Fehler: '+(d.error||r.status);}}}});</script>\
                  </main></body></html>"
             );

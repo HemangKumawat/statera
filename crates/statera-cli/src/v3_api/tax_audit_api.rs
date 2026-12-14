@@ -33,15 +33,20 @@ pub fn signed_export_response(
 ) -> Response {
     let bytes: Vec<u8> = body.into();
     let sha3 = sha3_256_hex(&bytes);
-    let (sig, key_fp) = st
-        .pool
-        .write(|db| {
-            let kp = db.active_audit_keypair().ok();
-            let s = kp.as_ref().and_then(|k| sign_detached_in(SigDomain::Export, k, &bytes).ok());
-            let fp = kp.as_ref().map(|k| sha3_256_hex(k.public_key_hex.as_bytes()));
-            Ok((s, fp))
-        })
-        .unwrap_or((None, None));
+    let (sig, key_fp) = match st.pool.write(|db| {
+        let kp = db.active_audit_keypair()?;
+        let s = sign_detached_in(SigDomain::Export, &kp, &bytes)?;
+        let fp = sha3_256_hex(kp.public_key_hex.as_bytes());
+        Ok((s, fp))
+    }) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("ML-DSA-65 statutory export signing failed (fail-closed): {e}"),
+            );
+        }
+    };
     let mut resp = Response::new(axum::body::Body::from(bytes));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
@@ -52,14 +57,10 @@ pub fn signed_export_response(
     if let Ok(v) = HeaderValue::from_str(&sha3) {
         h.insert("x-statera-sha3-256", v);
     }
-    if let Some(s) = sig
-        && let Ok(v) = HeaderValue::from_str(&s)
-    {
+    if let Ok(v) = HeaderValue::from_str(&sig) {
         h.insert("x-statera-ml-dsa-65-signature", v);
     }
-    if let Some(fp) = key_fp
-        && let Ok(v) = HeaderValue::from_str(&fp)
-    {
+    if let Ok(v) = HeaderValue::from_str(&key_fp) {
         h.insert("x-statera-ml-dsa-65-key-fp", v);
     }
     resp
@@ -81,6 +82,9 @@ pub async fn api_v3_tax_audit_readiness(
             "Pre-audit Betriebsprüfungs-Simulator is confidential owner/advisor work product",
         );
     }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company-wide tax pre-audit readiness") {
+        return resp;
+    }
     let cid = session.active_company_id;
     let year = q
         .year
@@ -99,7 +103,7 @@ pub async fn api_v3_tax_verfahrensdoku_html(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> Response {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -119,7 +123,7 @@ pub async fn api_v3_tax_verfahrensdoku_md(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> Response {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -156,7 +160,7 @@ pub async fn api_v3_tax_export_gdpdu_index_xml(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> Response {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
     let cid = session.active_company_id;

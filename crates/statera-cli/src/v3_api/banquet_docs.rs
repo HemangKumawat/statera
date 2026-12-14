@@ -15,8 +15,10 @@ use statera_store::slice9::banquet_rooms_conflict;
 use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
 
 fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> Result<(), axum::response::Response> {
-    deny_betriebspruefer(session, "banquet BEO and calendar feeds")?;
-    if eval_role_policy(session.role, Action::ReadLedger, false) == PolicyDecision::Allow
+    if session.role == statera_core::banking::Role::AiAgent {
+        return Err(json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest PII & feeds"));
+    }
+    if eval_role_policy(session.role, Action::ExportPii, false) == PolicyDecision::Allow
         || eval_role_policy(session.role, Action::BookTable, false) == PolicyDecision::Allow
         || eval_role_policy(session.role, Action::ViewKds, false) == PolicyDecision::Allow
     {
@@ -26,7 +28,7 @@ fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> 
 }
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, deny_betriebspruefer, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v3_edit_banquet(
     State(st): State<AppState>,
@@ -34,6 +36,9 @@ pub async fn api_v3_edit_banquet(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<UpdateBookingFields>,
 ) -> impl IntoResponse {
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest bookings");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -41,12 +46,17 @@ pub async fn api_v3_edit_banquet(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
-        && let Some(orig) = list.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &orig.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(orig) = list.into_iter().find(|x| x.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = enforce_venue_access(&session, &orig.venue_name) {
+            return resp;
+        }
     }
     match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
         Ok(booking) => {
@@ -155,10 +165,7 @@ pub async fn api_v3_banquet_quote_pdf(
     AxumPath(id): AxumPath<u64>,
     Query(q): Query<BanquetQuoteQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    if let Err(resp) = deny_betriebspruefer(&session, "banquet commercial quotes") {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -181,7 +188,7 @@ pub async fn api_v3_banquet_quote_pdf(
     let food_net = food_unit.saturating_mul(guests);
     let hall_net = q.hall_minor.unwrap_or(180_000);
     let (seller_name, seller_vat, seller_iban, seller_city) = comp.map_or_else(
-        || ("Statera Gastro GmbH".to_owned(), "DE000000000".to_owned(), "DE89370400440532013000".to_owned(), "Berlin".to_owned()),
+        || ("Statera Company".to_owned(), String::new(), String::new(), String::new()),
         |c| (c.name, c.vat_id, c.iban, c.city),
     );
     let spec = DeInvoiceSpec {
@@ -263,12 +270,17 @@ pub async fn api_v3_banquet_ics_one(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
-        && let Some(bk) = list.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &bk.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(bk) = list.into_iter().find(|x| x.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
+            return resp;
+        }
     }
     match st.pool.read(|db| db.render_banquet_ics(cid, Some(id))) {
         Ok(ics) => (
@@ -298,7 +310,8 @@ pub async fn api_v3_public_slots(
     State(st): State<AppState>,
     Query(q): Query<PublicSlotsQuery>,
 ) -> impl IntoResponse {
-    let cid = q.company_id.unwrap_or(1);
+    let _ = q.company_id;
+    let cid = 1_u64;
     let date = if q.date.trim().is_empty() {
         statera_store::slice9::berlin_today_and_hhmm().0
     } else {
@@ -356,9 +369,8 @@ pub async fn api_v3_edit_doc(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<UpdateDocMeta>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault metadata") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_doc_metadata(cid, id, &b)) {
         Ok(()) => {
@@ -374,9 +386,8 @@ pub async fn api_v3_doc_to_vendor_bill(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "document-to-vendor-bill conversion") { return resp; }
     let cid = session.active_company_id;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let due = (Utc::now() + chrono::Duration::days(14))

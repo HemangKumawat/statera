@@ -68,15 +68,19 @@ pub fn handle_ledger(
             rate_bps,
             xml_out,
         } => {
-            let seller = db.company_name(1)?;
+            let comp = db.get_company(1)?;
+            let seller_vat = comp.vat_id.trim();
+            if seller_vat.is_empty() {
+                return Err("company VAT ID must be configured before posting a German XRechnung invoice".into());
+            }
             let spec = DeInvoiceSpec {
-                invoice_number: number,
+                invoice_number: number.clone(),
                 issue_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
-                seller_name: seller,
-                seller_vat_id: "DE123456789".to_owned(),
+                seller_name: comp.name,
+                seller_vat_id: seller_vat.to_owned(),
                 buyer_name: buyer,
                 buyer_vat_id: buyer_vat,
-                buyer_reference: "LEITWEG-DEFAULT".to_owned(),
+                buyer_reference: number,
                 lines: vec![InvoiceLine {
                     description,
                     net_minor,
@@ -123,7 +127,7 @@ pub fn handle_ledger(
         }
         LedgerAction::Camt053Import { file, period } => {
             let xml = fs::read_to_string(&file)?;
-            let entries = parse_camt053_entries(&xml);
+            let entries = parse_camt053_entries(&xml)?;
             let (committed, duplicates) = db.import_camt053_entries(1, period, &entries)?;
             println!(
                 "{}",

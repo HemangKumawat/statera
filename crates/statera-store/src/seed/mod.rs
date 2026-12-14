@@ -383,10 +383,10 @@ impl StateraDb {
         let camt_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
   <BkToCstmrStmt><Stmt>
-    <Ntry><Amt Ccy="EUR">17612.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-06</Dt></BookgDt><AcctSvcrRef>TX-BECKER-01</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Anzahlung Hochzeit Becker INV-DEAL-1</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
-    <Ntry><Amt Ccy="EUR">3808.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-07</Dt></BookgDt><AcctSvcrRef>TX-NORDSTERN-02</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Anzahlung Nordstern Robotics Jahresauftakt</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
-    <Ntry><Amt Ccy="EUR">1420.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-12-07</Dt></BookgDt><AcctSvcrRef>TX-METRO-03</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Metro Cash Carry Einkauf RE-4481 Seeblick</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
-    <Ntry><Amt Ccy="EUR">2201.50</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-08</Dt></BookgDt><AcctSvcrRef>TX-SPREE-04</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Spree MedTech Anzahlung Weihnachtsessen</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Sts>BOOK</Sts><Amt Ccy="EUR">17612.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-06</Dt></BookgDt><AcctSvcrRef>TX-BECKER-01</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Anzahlung Hochzeit Becker INV-DEAL-1</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Sts>BOOK</Sts><Amt Ccy="EUR">3808.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-07</Dt></BookgDt><AcctSvcrRef>TX-NORDSTERN-02</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Anzahlung Nordstern Robotics Jahresauftakt</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Sts>BOOK</Sts><Amt Ccy="EUR">1420.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-12-07</Dt></BookgDt><AcctSvcrRef>TX-METRO-03</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Metro Cash Carry Einkauf RE-4481 Seeblick</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+    <Ntry><Sts>BOOK</Sts><Amt Ccy="EUR">2201.50</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-08</Dt></BookgDt><AcctSvcrRef>TX-SPREE-04</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>Spree MedTech Anzahlung Weihnachtsessen</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
   </Stmt></BkToCstmrStmt>
 </Document>"#;
         let _ = self.import_camt053_bank_statement(1, period_id, "DE89370400440532013000", camt_xml);

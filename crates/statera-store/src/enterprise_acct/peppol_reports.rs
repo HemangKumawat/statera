@@ -393,11 +393,15 @@ impl StateraDb {
         Ok(total_disc)
     }
 
-    /// Declarative BWA / `GuV` / Bilanz financial report engine summing live `journal_lines` by SKR03 ranges.
+    /// Declarative BWA / `GuV` / Bilanz financial report engine summing live posted `journal_lines` (chart-aware `SKR03`/`SKR04`/`SKR42`).
     pub fn run_declarative_report(&self, company_id: CompanyId, report_kind: &str) -> Result<Vec<ReportLine>, StoreError> {
+        let is_skr04 = self.company_is_skr04(company_id)?;
         let mut stmt = self.conn.prepare(
-            "SELECT account_id, COALESCE(SUM(debit_minor), 0), COALESCE(SUM(credit_minor), 0)
-             FROM journal_lines WHERE company_id = ?1 GROUP BY account_id",
+            "SELECT l.account_id, COALESCE(SUM(l.debit_minor), 0), COALESCE(SUM(l.credit_minor), 0)
+             FROM journal_lines l
+             JOIN journal_moves m ON m.id = l.move_id
+             WHERE m.company_id = ?1 AND m.state = 'posted'
+             GROUP BY l.account_id",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
@@ -405,13 +409,24 @@ impl StateraDb {
         let (mut assets, mut liab_eq, mut rev, mut exp) = (0_i64, 0_i64, 0_i64, 0_i64);
         for row in rows {
             let (acct, deb, cred) = row?;
-            match acct {
-                0..=799 | 1000..=1599 | 3980 => assets = assets.saturating_add(deb - cred),
-                800..=999 | 1600..=1999 => liab_eq = liab_eq.saturating_add(cred - deb),
-                2600..=2799 | 8000..=8999 => rev = rev.saturating_add(cred - deb),
-                _ => exp = exp.saturating_add(deb - cred),
+            if is_skr04 {
+                match acct {
+                    1..=1999 | 10000..=69999 => assets = assets.saturating_add(deb - cred),
+                    2000..=3999 | 70000..=99999 => liab_eq = liab_eq.saturating_add(cred - deb),
+                    4000..=4999 => rev = rev.saturating_add(cred - deb),
+                    5000..=7999 => exp = exp.saturating_add(deb - cred),
+                    _ => {}
+                }
+            } else {
+                match acct {
+                    1..=599 | 1000..=1599 | 1800..=1999 | 3960..=3989 | 10000..=69999 => assets = assets.saturating_add(deb - cred),
+                    600..=999 | 1600..=1799 | 70000..=99999 => liab_eq = liab_eq.saturating_add(cred - deb),
+                    2600..=2799 | 8000..=8999 => rev = rev.saturating_add(cred - deb),
+                    _ => exp = exp.saturating_add(deb - cred),
+                }
             }
         }
+        let rev_label = if is_skr04 { "Gesamtleistung (SKR04/42 4xxx)" } else { "Gesamtleistung (SKR03 8xxx)" };
         Ok(match report_kind {
             "bilanz" => vec![
                 ReportLine { section: "Aktiva".to_owned(), label: "Vermoegensgegenstaende & Bank".to_owned(), balance_minor: assets },
@@ -419,7 +434,7 @@ impl StateraDb {
                 ReportLine { section: "Ergebnis".to_owned(), label: "Jahresueberschuss / -fehlbetrag".to_owned(), balance_minor: rev - exp },
             ],
             _ => vec![
-                ReportLine { section: "Umsatzerloese".to_owned(), label: "Gesamtleistung (SKR03 8xxx)".to_owned(), balance_minor: rev },
+                ReportLine { section: "Umsatzerloese".to_owned(), label: rev_label.to_owned(), balance_minor: rev },
                 ReportLine { section: "Aufwendungen".to_owned(), label: "Wareneinsatz & Betriebskosten".to_owned(), balance_minor: exp },
                 ReportLine { section: "Betriebsergebnis".to_owned(), label: "EBITDA / Vorlaeufiges Ergebnis".to_owned(), balance_minor: rev - exp },
             ],

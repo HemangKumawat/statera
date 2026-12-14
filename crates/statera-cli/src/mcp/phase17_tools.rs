@@ -39,13 +39,11 @@ pub(crate) fn phase17_tool_definitions() -> Vec<Value> {
                     "company_id": { "type": "integer", "default": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "upsert_channel", "draft_post", "approve_post", "publish_post", "sync_comment_to_sentiment", "upsert_complaint"],
+                        "enum": ["overview", "upsert_channel", "draft_post", "publish_post", "sync_comment_to_sentiment", "upsert_complaint"],
                         "default": "overview"
                     },
                     "venue": { "type": "string" },
                     "post_id": { "type": "integer" },
-                    "content_fingerprint": { "type": "string" },
-                    "approver": { "type": "string" },
                     "payload": { "type": "object" }
                 }
             }
@@ -85,9 +83,26 @@ pub(crate) fn handle_phase17_tool_call(
         return Some(err_text(format!("company {cid} not authorized for agent {}", cap.agent_id)));
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
+    let is_read_only = matches!(action, "overview" | "wifi_evidence_pack");
+    if !is_read_only && !cap.allow_live_commit {
+        return Some(err_text("AgentGate: deny_commit_disabled"));
+    }
     let payload = args.get("payload").cloned().unwrap_or_else(|| args.clone());
 
     if name == "statera_social_autopilot" {
+        match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+            Ok(Some(r))
+                if statera_core::banking::eval_role_policy(
+                    r,
+                    statera_core::banking::Action::ExportPii,
+                    false,
+                ) != statera_core::banking::PolicyDecision::Allow =>
+            {
+                return Some(err_text("Forbidden: Social Autopilot & complaints require ExportPii role"));
+            }
+            Err(e) => return Some(err_text(e)),
+            _ => {}
+        }
         if !db.is_module_enabled(cid, "postiz-social-autopilot").unwrap_or(false) {
             return Some(err_text("Module 'postiz-social-autopilot' is disabled for this company"));
         }
@@ -110,15 +125,9 @@ pub(crate) fn handle_phase17_tool_call(
                 ),
                 Err(e) => err_text(format!("invalid post payload: {e}")),
             },
-            "approve_post" => {
-                let post_id = args.get("post_id").and_then(Value::as_i64).unwrap_or(0);
-                let fp = args.get("content_fingerprint").and_then(Value::as_str).unwrap_or("");
-                let approver = args.get("approver").and_then(Value::as_str).unwrap_or(&cap.agent_id);
-                db.approve_social_post(cid, post_id, fp, approver).map_or_else(
-                    |e| err_text(e.to_string()),
-                    |status| ok_text(&json!({ "post_id": post_id, "status": status })),
-                )
-            }
+            "approve_post" => err_text(
+                "Human approval required: social posts must be approved by an authenticated human operator in the UI or REST API (MCP agents cannot self-approve drafts)",
+            ),
             "publish_post" => {
                 let post_id = args.get("post_id").and_then(Value::as_i64).unwrap_or(0);
                 let url = payload.get("external_post_url").and_then(Value::as_str).unwrap_or("");
@@ -148,6 +157,20 @@ pub(crate) fn handle_phase17_tool_call(
     }
 
     // statera_edge_ops
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r))
+            if !matches!(
+                r,
+                statera_core::banking::Role::Owner
+                    | statera_core::banking::Role::Manager
+                    | statera_core::banking::Role::Technician
+            ) =>
+        {
+            return Some(err_text("Forbidden: Edge Ops CCTV/Wi-Fi requires Owner, Manager, or Technician role"));
+        }
+        Err(e) => return Some(err_text(e)),
+        _ => {}
+    }
     if !db.is_module_enabled(cid, "venue-edge-ops").unwrap_or(false) {
         return Some(err_text("Module 'venue-edge-ops' is disabled for this company"));
     }
@@ -170,9 +193,13 @@ pub(crate) fn handle_phase17_tool_call(
             Err(e) => err_text(format!("invalid camera event payload: {e}")),
         },
         "log_camera_viewing" => match serde_json::from_value::<LogCameraViewingInput>(payload) {
-            Ok(inp) => db
-                .log_edge_camera_viewing(cid, &inp)
-                .map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "viewing_log_id": id }))),
+            Ok(mut inp) => {
+                // Unforgeable DSGVO audit identity: stamp authenticated caller, never caller JSON.
+                let caller = cap.agent_id.strip_prefix("http-mcp:").unwrap_or(&cap.agent_id);
+                caller.clone_into(&mut inp.viewer_email);
+                db.log_edge_camera_viewing(cid, &inp)
+                    .map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "viewing_log_id": id })))
+            }
             Err(e) => err_text(format!("invalid viewing log payload: {e}")),
         },
         "upsert_wifi_node" => match serde_json::from_value::<UpsertWifiNodeInput>(payload) {

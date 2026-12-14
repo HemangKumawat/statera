@@ -15,6 +15,7 @@ use super::{NewProduct, NewSalesOrder, OrderActionResult, OrderRow, ProductRow};
 
 impl StateraDb {
     pub fn create_product(&mut self, spec: &NewProduct<'_>) -> Result<ProductRow, StoreError> {
+        crate::db::ledger::validate_de_vat_rate_bps(spec.vat_rate_bps)?;
         self.conn_ref().execute(
             "INSERT INTO products (company_id, sku, barcode_gs1, name, unit_price_minor, vat_rate_bps, standard_cost_minor)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -77,6 +78,9 @@ impl StateraDb {
 
     /// Create a draft quotation calculating exact EN 16931 document gross total.
     pub fn create_sales_order(&mut self, spec: &NewSalesOrder<'_>) -> Result<OrderRow, StoreError> {
+        if !matches!(spec.vat_rate_bps, 0 | 700 | 1900) {
+            return Err(StoreError::Integrity(format!("unsupported German VAT rate {} bps (allowed: 0, 700, 1900)", spec.vat_rate_bps)));
+        }
         let net_total = spec.unit_net_minor.saturating_mul(spec.qty);
         let summary = summarize_de_invoice(&[InvoiceLine {
             description: spec.reference.to_owned(),
@@ -103,6 +107,21 @@ impl StateraDb {
         )?;
         let id = to_u64(self.conn_ref().last_insert_rowid())?;
         self.get_sales_order(id)
+    }
+
+    /// Bind an explicit verified/known buyer email to a sales order for OTP-gated customer lookup.
+    pub fn set_sales_order_buyer_email(
+        &self,
+        company_id: CompanyId,
+        order_id: u64,
+        buyer_email: &str,
+    ) -> Result<(), StoreError> {
+        let email = buyer_email.trim().to_ascii_lowercase();
+        self.conn_ref().execute(
+            "UPDATE sales_orders SET buyer_email = ?1 WHERE company_id = ?2 AND id = ?3",
+            params![email, to_i64(company_id)?, to_i64(order_id)?],
+        )?;
+        Ok(())
     }
 
     pub fn get_sales_order(&self, order_id: u64) -> Result<OrderRow, StoreError> {
@@ -258,24 +277,18 @@ impl StateraDb {
             });
         }
         let idem_key = format!("order:deliver:{order_id}");
-        let stock_res = self.execute_stock_move(
-            &idem_key,
-            row.company_id,
-            row.product_id,
-            src_loc,
-            dest_loc,
-            row.qty,
-        )?;
-        self.conn_ref().execute(
-            "UPDATE sales_orders SET delivered = 1 WHERE id = ?1",
-            params![to_i64(order_id)?],
-        )?;
-        Ok(OrderActionResult {
-            order_id,
-            outcome: OrderOutcome::Transitioned,
-            state: next.state,
-            linked_move_id: stock_res.move_id,
-            xrechnung_xml: None,
+        self.run_atomic_tx("deliver_sales_order", |db| {
+            let stock_res = db.execute_stock_move(
+                &idem_key, row.company_id, row.product_id, src_loc, dest_loc, row.qty,
+            )?;
+            db.conn_ref().execute(
+                "UPDATE sales_orders SET delivered = 1 WHERE id = ?1",
+                params![to_i64(order_id)?],
+            )?;
+            Ok(OrderActionResult {
+                order_id, outcome: OrderOutcome::Transitioned, state: next.state,
+                linked_move_id: stock_res.move_id, xrechnung_xml: None,
+            })
         })
     }
 
@@ -360,19 +373,18 @@ impl StateraDb {
             lines,
         };
         let idem_key = format!("order:invoice:{order_id}");
-        let (post_res, xml) = self.post_de_invoice(&idem_key, row.company_id, period_id, &spec)?;
-        if let Some(mid) = post_res.move_id {
-            self.conn_ref().execute(
-                "UPDATE sales_orders SET invoiced = 1, invoice_move_id = ?1 WHERE id = ?2",
-                params![to_i64(mid)?, to_i64(order_id)?],
-            )?;
-        }
-        Ok(OrderActionResult {
-            order_id,
-            outcome: OrderOutcome::Transitioned,
-            state: next.state,
-            linked_move_id: post_res.move_id,
-            xrechnung_xml: Some(xml),
+        self.run_atomic_tx("invoice_sales_order", |db| {
+            let (post_res, xml) = db.post_de_invoice(&idem_key, row.company_id, period_id, &spec)?;
+            if let Some(mid) = post_res.move_id {
+                db.conn_ref().execute(
+                    "UPDATE sales_orders SET invoiced = 1, invoice_move_id = ?1 WHERE id = ?2",
+                    params![to_i64(mid)?, to_i64(order_id)?],
+                )?;
+            }
+            Ok(OrderActionResult {
+                order_id, outcome: OrderOutcome::Transitioned, state: next.state,
+                linked_move_id: post_res.move_id, xrechnung_xml: Some(xml),
+            })
         })
     }
 }

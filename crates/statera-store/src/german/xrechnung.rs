@@ -41,20 +41,20 @@ impl DeInvoiceExtended {
         Self {
             base,
             due_date,
-            seller_street: "Musterstrasse 1".to_owned(),
-            seller_city: "Berlin".to_owned(),
-            seller_postal_code: "10115".to_owned(),
+            seller_street: String::new(),
+            seller_city: String::new(),
+            seller_postal_code: String::new(),
             seller_country: "DE".to_owned(),
             seller_contact_name: "Buchhaltung".to_owned(),
-            seller_contact_phone: "+49 30 123456".to_owned(),
-            seller_contact_email: "billing@example.de".to_owned(),
-            seller_iban: "DE89370400440532013000".to_owned(),
-            seller_bic: "COBADEFFXXX".to_owned(),
-            buyer_street: "Kundenstrasse 10".to_owned(),
-            buyer_city: "Berlin".to_owned(),
-            buyer_postal_code: "10117".to_owned(),
+            seller_contact_phone: String::new(),
+            seller_contact_email: String::new(),
+            seller_iban: String::new(),
+            seller_bic: String::new(),
+            buyer_street: String::new(),
+            buyer_city: String::new(),
+            buyer_postal_code: String::new(),
             buyer_country: "DE".to_owned(),
-            buyer_email: "ap@buyer-example.de".to_owned(),
+            buyer_email: String::new(),
             payment_terms_note: "Zahlbar innerhalb von 14 Tagen ohne Abzug.".to_owned(),
         }
     }
@@ -94,18 +94,29 @@ fn render_ubl_tax_subtotals(lines: &[InvoiceLine]) -> String {
     xml
 }
 
+/// Validate mandatory German `KoSIT XRechnung 3.0.2` (`EN 16931` + `BR-DE-*`) fields before export.
+pub fn validate_xrechnung_br_de(ext: &DeInvoiceExtended) -> Result<(), String> {
+    if ext.base.invoice_number.trim().is_empty() { return Err("XRechnung BT-1 invoice_number required".to_owned()); }
+    if ext.base.buyer_reference.trim().is_empty() { return Err("XRechnung BR-DE-15 BuyerReference (BT-10) required".to_owned()); }
+    if ext.base.seller_vat_id.trim().is_empty() { return Err("XRechnung BT-31 seller VAT ID required".to_owned()); }
+    if ext.seller_contact_email.trim().is_empty() { return Err("XRechnung BR-DE-2/BT-34 seller email required".to_owned()); }
+    if ext.seller_city.trim().is_empty() { return Err("XRechnung BR-DE-3 seller city required".to_owned()); }
+    if ext.seller_iban.trim().is_empty() { return Err("XRechnung BR-DE-23-a seller IBAN required".to_owned()); }
+    Ok(())
+}
+
 /// Render a full `KoSIT`-compliant `XRechnung 3.0.2` (`UBL 2.1`) XML e-invoice passing all
-/// `EN 16931` + `BR-DE-*` rules (including `BG-5`, `BG-6`, `BG-8`, `BG-16`, `BT-10`, `BT-20`, `BT-34`, `BT-49`).
+/// `EN 16931` + `BR-DE-*` rules (omitting empty optional tags rather than emitting blank elements).
 pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
     let spec = &ext.base;
     let s = summarize_de_invoice(&spec.lines);
     let net_total = s.net_19 + s.net_7 + s.net_0;
     let vat_total = s.vat_19 + s.vat_7;
-    let buyer_ref = non_empty(&spec.buyer_reference, "LEITWEG-04011000-12345-03");
-    let seller_vat = non_empty(&spec.seller_vat_id, "DE123456789");
-    let seller_email = non_empty(&ext.seller_contact_email, "billing@example.de");
-    let buyer_email = non_empty(&ext.buyer_email, "ap@buyer-example.de");
-    let iban = non_empty(&ext.seller_iban, "DE89370400440532013000").replace(' ', "");
+    let buyer_ref = non_empty(spec.buyer_reference.trim(), spec.invoice_number.trim());
+    let seller_vat = spec.seller_vat_id.trim();
+    let seller_email = ext.seller_contact_email.trim();
+    let buyer_email = ext.buyer_email.trim();
+    let iban = ext.seller_iban.trim().replace(' ', "");
 
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -122,20 +133,46 @@ pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
     let _ = writeln!(xml, "  <cbc:BuyerReference>{}</cbc:BuyerReference>", xml_escape(buyer_ref));
 
     // BG-4 Seller + BG-5 PostalAddress + BG-6 Contact + BT-34 EndpointID
+    let seller_street_xml = if ext.seller_street.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n        <cbc:StreetName>{}</cbc:StreetName>", xml_escape(ext.seller_street.trim()))
+    };
+    let seller_postal_xml = if ext.seller_postal_code.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n        <cbc:PostalZone>{}</cbc:PostalZone>", xml_escape(ext.seller_postal_code.trim()))
+    };
+    let seller_phone_xml = if ext.seller_contact_phone.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n        <cbc:Telephone>{}</cbc:Telephone>", xml_escape(ext.seller_contact_phone.trim()))
+    };
+    let seller_ep_xml = if seller_email.is_empty() { String::new() } else { format!("\n      <cbc:EndpointID schemeID=\"EM\">{}</cbc:EndpointID>", xml_escape(seller_email)) };
+    let seller_city_xml = if ext.seller_city.trim().is_empty() { String::new() } else { format!("\n        <cbc:CityName>{}</cbc:CityName>", xml_escape(ext.seller_city.trim())) };
+    let seller_mail_xml = if seller_email.is_empty() { String::new() } else { format!("\n        <cbc:ElectronicMail>{}</cbc:ElectronicMail>", xml_escape(seller_email)) };
+    let seller_tax_xml = if seller_vat.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n      <cac:PartyTaxScheme>\n        <cbc:CompanyID>{}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>",
+            xml_escape(seller_vat)
+        )
+    };
     let _ = writeln!(
         xml,
-        "  <cac:AccountingSupplierParty>\n    <cac:Party>\n      <cbc:EndpointID schemeID=\"EM\">{}</cbc:EndpointID>\n      <cac:PartyName><cbc:Name>{}</cbc:Name></cac:PartyName>\n      <cac:PostalAddress>\n        <cbc:StreetName>{}</cbc:StreetName>\n        <cbc:CityName>{}</cbc:CityName>\n        <cbc:PostalZone>{}</cbc:PostalZone>\n        <cac:Country><cbc:IdentificationCode>{}</cbc:IdentificationCode></cac:Country>\n      </cac:PostalAddress>\n      <cac:PartyTaxScheme>\n        <cbc:CompanyID>{}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n      <cac:PartyLegalEntity>\n        <cbc:RegistrationName>{}</cbc:RegistrationName>\n      </cac:PartyLegalEntity>\n      <cac:Contact>\n        <cbc:Name>{}</cbc:Name>\n        <cbc:Telephone>{}</cbc:Telephone>\n        <cbc:ElectronicMail>{}</cbc:ElectronicMail>\n      </cac:Contact>\n    </cac:Party>\n  </cac:AccountingSupplierParty>",
-        xml_escape(seller_email),
+        "  <cac:AccountingSupplierParty>\n    <cac:Party>{}\n      <cac:PartyName><cbc:Name>{}</cbc:Name></cac:PartyName>\n      <cac:PostalAddress>{}{}{}\n        <cac:Country><cbc:IdentificationCode>{}</cbc:IdentificationCode></cac:Country>\n      </cac:PostalAddress>{}\n      <cac:PartyLegalEntity>\n        <cbc:RegistrationName>{}</cbc:RegistrationName>\n      </cac:PartyLegalEntity>\n      <cac:Contact>\n        <cbc:Name>{}</cbc:Name>{}{}\n      </cac:Contact>\n    </cac:Party>\n  </cac:AccountingSupplierParty>",
+        seller_ep_xml,
         xml_escape(&spec.seller_name),
-        xml_escape(non_empty(&ext.seller_street, "Musterstrasse 1")),
-        xml_escape(non_empty(&ext.seller_city, "Berlin")),
-        xml_escape(non_empty(&ext.seller_postal_code, "10115")),
+        seller_street_xml,
+        seller_city_xml,
+        seller_postal_xml,
         xml_escape(non_empty(&ext.seller_country, "DE")),
-        xml_escape(seller_vat),
+        seller_tax_xml,
         xml_escape(&spec.seller_name),
-        xml_escape(non_empty(&ext.seller_contact_name, "Buchhaltung")),
-        xml_escape(non_empty(&ext.seller_contact_phone, "+49 30 123456")),
-        xml_escape(seller_email),
+        xml_escape(non_empty(&ext.seller_contact_name, &spec.seller_name)),
+        seller_phone_xml,
+        seller_mail_xml,
     );
 
     // BG-7 Buyer + BG-8 PostalAddress + BT-49 EndpointID
@@ -147,26 +184,32 @@ pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
             xml_escape(spec.buyer_vat_id.trim())
         )
     };
+    let buyer_ep_xml = if buyer_email.is_empty() { String::new() } else { format!("\n      <cbc:EndpointID schemeID=\"EM\">{}</cbc:EndpointID>", xml_escape(buyer_email)) };
+    let buyer_city_xml = if ext.buyer_city.trim().is_empty() { String::new() } else { format!("\n        <cbc:CityName>{}</cbc:CityName>", xml_escape(ext.buyer_city.trim())) };
+    let buyer_street_xml = if ext.buyer_street.trim().is_empty() { String::new() } else { format!("\n        <cbc:StreetName>{}</cbc:StreetName>", xml_escape(ext.buyer_street.trim())) };
+    let buyer_postal_xml = if ext.buyer_postal_code.trim().is_empty() { String::new() } else { format!("\n        <cbc:PostalZone>{}</cbc:PostalZone>", xml_escape(ext.buyer_postal_code.trim())) };
     let _ = writeln!(
         xml,
-        "  <cac:AccountingCustomerParty>\n    <cac:Party>\n      <cbc:EndpointID schemeID=\"EM\">{}</cbc:EndpointID>\n      <cac:PartyName><cbc:Name>{}</cbc:Name></cac:PartyName>\n      <cac:PostalAddress>\n        <cbc:StreetName>{}</cbc:StreetName>\n        <cbc:CityName>{}</cbc:CityName>\n        <cbc:PostalZone>{}</cbc:PostalZone>\n        <cac:Country><cbc:IdentificationCode>{}</cbc:IdentificationCode></cac:Country>\n      </cac:PostalAddress>{}\n      <cac:PartyLegalEntity>\n        <cbc:RegistrationName>{}</cbc:RegistrationName>\n      </cac:PartyLegalEntity>\n    </cac:Party>\n  </cac:AccountingCustomerParty>",
-        xml_escape(buyer_email),
+        "  <cac:AccountingCustomerParty>\n    <cac:Party>{}\n      <cac:PartyName><cbc:Name>{}</cbc:Name></cac:PartyName>\n      <cac:PostalAddress>{}{}{}\n        <cac:Country><cbc:IdentificationCode>{}</cbc:IdentificationCode></cac:Country>\n      </cac:PostalAddress>{}\n      <cac:PartyLegalEntity>\n        <cbc:RegistrationName>{}</cbc:RegistrationName>\n      </cac:PartyLegalEntity>\n    </cac:Party>\n  </cac:AccountingCustomerParty>",
+        buyer_ep_xml,
         xml_escape(&spec.buyer_name),
-        xml_escape(non_empty(&ext.buyer_street, "Kundenstrasse 10")),
-        xml_escape(non_empty(&ext.buyer_city, "Berlin")),
-        xml_escape(non_empty(&ext.buyer_postal_code, "10117")),
+        buyer_street_xml,
+        buyer_city_xml,
+        buyer_postal_xml,
         xml_escape(non_empty(&ext.buyer_country, "DE")),
         buyer_tax_block,
         xml_escape(&spec.buyer_name),
     );
 
-    // BG-16 PaymentMeans (SEPA Credit Transfer code 58) + BT-20 PaymentTerms
-    let _ = writeln!(
-        xml,
-        "  <cac:PaymentMeans>\n    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>\n    <cac:PayeeFinancialAccount>\n      <cbc:ID>{}</cbc:ID>\n      <cbc:Name>{}</cbc:Name>\n    </cac:PayeeFinancialAccount>\n  </cac:PaymentMeans>",
-        xml_escape(&iban),
-        xml_escape(&spec.seller_name),
-    );
+    // BG-16 PaymentMeans (SEPA Credit Transfer code 58) — omit PayeeFinancialAccount if IBAN empty
+    if !iban.is_empty() {
+        let _ = writeln!(
+            xml,
+            "  <cac:PaymentMeans>\n    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>\n    <cac:PayeeFinancialAccount>\n      <cbc:ID>{}</cbc:ID>\n      <cbc:Name>{}</cbc:Name>\n    </cac:PayeeFinancialAccount>\n  </cac:PaymentMeans>",
+            xml_escape(&iban),
+            xml_escape(&spec.seller_name),
+        );
+    }
     let _ = writeln!(
         xml,
         "  <cac:PaymentTerms><cbc:Note>{}</cbc:Note></cac:PaymentTerms>",
@@ -221,8 +264,8 @@ pub fn render_facturx_cii_xml(ext: &DeInvoiceExtended) -> String {
     let vat_total = s.vat_19 + s.vat_7;
     let issue_102 = spec.issue_date.replace('-', "");
     let due_102 = non_empty(&ext.due_date, &spec.issue_date).replace('-', "");
-    let seller_vat = non_empty(&spec.seller_vat_id, "DE123456789");
-    let iban = non_empty(&ext.seller_iban, "DE89370400440532013000").replace(' ', "");
+    let seller_vat = spec.seller_vat_id.trim();
+    let iban = ext.seller_iban.trim().replace(' ', "");
 
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -249,27 +292,48 @@ pub fn render_facturx_cii_xml(ext: &DeInvoiceExtended) -> String {
             format_eur(line.net_minor),
         );
     }
-    let _ = writeln!(
-        xml,
-        "    <ram:ApplicableHeaderTradeAgreement>\n      <ram:BuyerReference>{}</ram:BuyerReference>\n      <ram:SellerTradeParty>\n        <ram:Name>{}</ram:Name>\n        <ram:PostalTradeAddress><ram:PostcodeCode>{}</ram:PostcodeCode><ram:LineOne>{}</ram:LineOne><ram:CityName>{}</ram:CityName><ram:CountryID>{}</ram:CountryID></ram:PostalTradeAddress>\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID=\"VA\">{}</ram:ID></ram:SpecifiedTaxRegistration>\n      </ram:SellerTradeParty>\n      <ram:BuyerTradeParty>\n        <ram:Name>{}</ram:Name>\n        <ram:PostalTradeAddress><ram:PostcodeCode>{}</ram:PostcodeCode><ram:LineOne>{}</ram:LineOne><ram:CityName>{}</ram:CityName><ram:CountryID>{}</ram:CountryID></ram:PostalTradeAddress>\n      </ram:BuyerTradeParty>\n    </ram:ApplicableHeaderTradeAgreement>",
-        xml_escape(non_empty(&spec.buyer_reference, "REF-1")),
-        xml_escape(&spec.seller_name),
-        xml_escape(non_empty(&ext.seller_postal_code, "10115")),
-        xml_escape(non_empty(&ext.seller_street, "Musterstrasse 1")),
-        xml_escape(non_empty(&ext.seller_city, "Berlin")),
+    let buyer_ref_cii = non_empty(&spec.buyer_reference, &spec.invoice_number);
+    let opt_tag = |tag: &str, val: &str| {
+        if val.trim().is_empty() { String::new() } else { format!("<{tag}>{}</{tag}>", xml_escape(val.trim())) }
+    };
+    let seller_cii_addr = format!(
+        "{}{}{}<ram:CountryID>{}</ram:CountryID>",
+        opt_tag("ram:PostcodeCode", &ext.seller_postal_code),
+        opt_tag("ram:LineOne", &ext.seller_street),
+        opt_tag("ram:CityName", &ext.seller_city),
         xml_escape(non_empty(&ext.seller_country, "DE")),
-        xml_escape(seller_vat),
-        xml_escape(&spec.buyer_name),
-        xml_escape(non_empty(&ext.buyer_postal_code, "10117")),
-        xml_escape(non_empty(&ext.buyer_street, "Kundenstrasse 10")),
-        xml_escape(non_empty(&ext.buyer_city, "Berlin")),
+    );
+    let seller_cii_tax = if seller_vat.is_empty() {
+        String::new()
+    } else {
+        format!("\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID=\"VA\">{}</ram:ID></ram:SpecifiedTaxRegistration>", xml_escape(seller_vat))
+    };
+    let buyer_cii_addr = format!(
+        "{}{}{}<ram:CountryID>{}</ram:CountryID>",
+        opt_tag("ram:PostcodeCode", &ext.buyer_postal_code),
+        opt_tag("ram:LineOne", &ext.buyer_street),
+        opt_tag("ram:CityName", &ext.buyer_city),
         xml_escape(non_empty(&ext.buyer_country, "DE")),
     );
-    xml.push_str("    <ram:ApplicableHeaderTradeDelivery/>\n");
     let _ = writeln!(
         xml,
-        "    <ram:ApplicableHeaderTradeSettlement>\n      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>\n      <ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode><ram:PayeePartyCreditorFinancialAccount><ram:IBANID>{}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount></ram:SpecifiedTradeSettlementPaymentMeans>",
-        xml_escape(&iban),
+        "    <ram:ApplicableHeaderTradeAgreement>\n      <ram:BuyerReference>{}</ram:BuyerReference>\n      <ram:SellerTradeParty>\n        <ram:Name>{}</ram:Name>\n        <ram:PostalTradeAddress>{seller_cii_addr}</ram:PostalTradeAddress>{seller_cii_tax}\n      </ram:SellerTradeParty>\n      <ram:BuyerTradeParty>\n        <ram:Name>{}</ram:Name>\n        <ram:PostalTradeAddress>{buyer_cii_addr}</ram:PostalTradeAddress>\n      </ram:BuyerTradeParty>\n    </ram:ApplicableHeaderTradeAgreement>",
+        xml_escape(buyer_ref_cii),
+        xml_escape(&spec.seller_name),
+        xml_escape(&spec.buyer_name),
+    );
+    xml.push_str("    <ram:ApplicableHeaderTradeDelivery/>\n");
+    let cii_pay_means = if iban.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n      <ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode><ram:PayeePartyCreditorFinancialAccount><ram:IBANID>{}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount></ram:SpecifiedTradeSettlementPaymentMeans>",
+            xml_escape(&iban),
+        )
+    };
+    let _ = writeln!(
+        xml,
+        "    <ram:ApplicableHeaderTradeSettlement>\n      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>{cii_pay_means}",
     );
     for (basis, tax, cat, pct) in [
         (s.net_19, s.vat_19, "S", "19.00"),

@@ -104,57 +104,30 @@ pub const fn can_access_module_endpoint(is_ring0: bool, module_enabled: bool) ->
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowCondition {
-    pub field: String,
-    pub op: String,
-    pub value: String,
-}
+pub struct WorkflowCondition { pub field: String, pub op: String, pub value: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowActionSpec {
-    pub kind: String,
-    pub target: String,
-    pub template: String,
-}
+pub struct WorkflowActionSpec { pub kind: String, pub target: String, pub template: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OmarchyWorkflowSpec {
-    pub slug: String,
-    pub name: String,
-    #[serde(default = "default_version")]
-    pub version: String,
-    #[serde(default = "default_author")]
-    pub author: String,
-    #[serde(default = "default_category")]
-    pub category: String,
+    pub slug: String, pub name: String,
+    #[serde(default = "default_version")] pub version: String,
+    #[serde(default = "default_author")] pub author: String,
+    #[serde(default = "default_category")] pub category: String,
     pub trigger: String,
-    #[serde(default = "default_core_module")]
-    pub required_module: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub conditions: Vec<WorkflowCondition>,
-    #[serde(default)]
-    pub actions: Vec<WorkflowActionSpec>,
+    #[serde(default = "default_core_module")] pub required_module: String,
+    #[serde(default = "default_true")] pub enabled: bool,
+    #[serde(default)] pub description: String,
+    #[serde(default)] pub conditions: Vec<WorkflowCondition>,
+    #[serde(default)] pub actions: Vec<WorkflowActionSpec>,
 }
 
-fn default_version() -> String {
-    "1.0.0".to_owned()
-}
-fn default_author() -> String {
-    "Custom Business Overlay".to_owned()
-}
-fn default_category() -> String {
-    "custom".to_owned()
-}
-fn default_core_module() -> String {
-    "core-ledger".to_owned()
-}
-const fn default_true() -> bool {
-    true
-}
+fn default_version() -> String { "1.0.0".to_owned() }
+fn default_author() -> String { "Custom Business Overlay".to_owned() }
+fn default_category() -> String { "custom".to_owned() }
+fn default_core_module() -> String { "core-ledger".to_owned() }
+const fn default_true() -> bool { true }
 
 /// Validate an Omarchy workflow spec against the Lean-proved safety envelope.
 pub fn validate_omarchy_workflow(spec: &OmarchyWorkflowSpec) -> Result<(), String> {
@@ -178,6 +151,23 @@ pub fn validate_omarchy_workflow(spec: &OmarchyWorkflowSpec) -> Result<(), Strin
     if spec.actions.len() > MAX_WORKFLOW_ACTIONS {
         return Err(format!("Workflow exceeds maximum of {MAX_WORKFLOW_ACTIONS} actions"));
     }
+    for cond in &spec.conditions {
+        if cond.field.trim().is_empty() {
+            return Err("Workflow condition field must not be empty".to_owned());
+        }
+        match cond.op.trim().to_ascii_lowercase().as_str() {
+            "eq" | "==" | "neq" | "!=" | "contains" => {}
+            "gte" | ">=" | "lte" | "<=" | "gt" | ">" | "lt" | "<" => {
+                if parse_num(&cond.value).is_none() {
+                    return Err(format!(
+                        "Numeric workflow condition '{}' requires a finite number (got '{}')",
+                        cond.op, cond.value
+                    ));
+                }
+            }
+            other => return Err(format!("Unsupported workflow condition operator '{other}'")),
+        }
+    }
     for act in &spec.actions {
         if !is_safe_workflow_action(&act.kind) {
             return Err(format!(
@@ -185,7 +175,7 @@ pub fn validate_omarchy_workflow(spec: &OmarchyWorkflowSpec) -> Result<(), Strin
                 act.kind
             ));
         }
-        if act.kind.eq_ignore_ascii_case("emit_webhook") {
+        if act.kind.trim().eq_ignore_ascii_case("emit_webhook") {
             if act.target.trim().is_empty() {
                 return Err("emit_webhook action requires an https:// target URL".to_owned());
             }
@@ -258,8 +248,8 @@ fn value_as_string(v: Option<&Value>) -> String {
     }
 }
 
-fn parse_num(s: &str) -> Option<i64> {
-    s.trim().parse::<i64>().ok()
+fn parse_num(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// Zero-dependency Omarchy `workflow.toml` (or JSON) parser.
@@ -292,6 +282,9 @@ pub fn parse_omarchy_workflow_toml(raw: &str) -> Result<OmarchyWorkflowSpec, Str
             active_block = TomlSection::Act;
             continue;
         }
+        if line.starts_with('[') {
+            return Err(format!("Unsupported TOML section header '{line}' (only [[conditions]] and [[actions]] are permitted)"));
+        }
         let Some((k, v_raw)) = line.split_once('=') else { continue; };
         let key = k.trim();
         let val = unquote_toml_val(v_raw.trim());
@@ -323,9 +316,27 @@ pub fn parse_omarchy_workflow_toml(raw: &str) -> Result<OmarchyWorkflowSpec, Str
 fn unquote_toml_val(s: &str) -> String {
     let trimmed = s.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') | None => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
     } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         trimmed[1..trimmed.len() - 1].to_owned()
     } else {
@@ -334,7 +345,21 @@ fn unquote_toml_val(s: &str) -> String {
 }
 
 fn quote_toml(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Export any workflow into clean, git-committable Omarchy `workflow.toml` format.
@@ -373,14 +398,9 @@ pub fn render_omarchy_workflow_toml(spec: &OmarchyWorkflowSpec) -> String {
 pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
     vec![
         OmarchyWorkflowSpec {
-            slug: "vip-delivery-direct-flyer".to_owned(),
-            name: "VIP Delivery -> Direct €0 Bag Flyer & Kitchen Alert".to_owned(),
-            version: "1.0.0".to_owned(),
-            author: "Statera Hospitality".to_owned(),
-            category: "hospitality".to_owned(),
-            trigger: "delivery.order.received".to_owned(),
-            required_module: "delivery-aggregators".to_owned(),
-            enabled: true,
+            slug: "vip-delivery-direct-flyer".to_owned(), name: "VIP Delivery -> Direct €0 Bag Flyer & Kitchen Alert".to_owned(),
+            version: "1.0.0".to_owned(), author: "Statera Hospitality".to_owned(), category: "hospitality".to_owned(),
+            trigger: "delivery.order.received".to_owned(), required_module: "delivery-aggregators".to_owned(), enabled: true,
             description: "Flags high-value Lieferando/Wolt/Uber Eats orders (€40+) so staff slip a Direct /order €0 QR voucher into the bag.".to_owned(),
             conditions: vec![
                 WorkflowCondition { field: "gross_total_minor".to_owned(), op: "gte".to_owned(), value: "4000".to_owned() },
@@ -392,27 +412,17 @@ pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
             ],
         },
         OmarchyWorkflowSpec {
-            slug: "auto-86-floor-alert".to_owned(),
-            name: "Auto-86 Dish -> Floor Staff Broadcast".to_owned(),
-            version: "1.0.0".to_owned(),
-            author: "Statera Hospitality".to_owned(),
-            category: "hospitality".to_owned(),
-            trigger: "menu.item.86d".to_owned(),
-            required_module: "hospitality-pos".to_owned(),
-            enabled: true,
+            slug: "auto-86-floor-alert".to_owned(), name: "Auto-86 Dish -> Floor Staff Broadcast".to_owned(),
+            version: "1.0.0".to_owned(), author: "Statera Hospitality".to_owned(), category: "hospitality".to_owned(),
+            trigger: "menu.item.86d".to_owned(), required_module: "hospitality-pos".to_owned(), enabled: true,
             description: "Broadcasts instant floor alert whenever kitchen marks a dish sold out (86).".to_owned(),
             conditions: vec![WorkflowCondition { field: "sold_out".to_owned(), op: "eq".to_owned(), value: "true".to_owned() }],
             actions: vec![WorkflowActionSpec { kind: "notify_staff".to_owned(), target: "floor".to_owned(), template: "86 ALERT: {{item_name}} is SOLD OUT across POS, /order, Lieferando, Wolt & Uber Eats.".to_owned() }],
         },
         OmarchyWorkflowSpec {
-            slug: "large-table-vip-prep".to_owned(),
-            name: "Large Group Booking (8+) -> Chef & Host Alert".to_owned(),
-            version: "1.0.0".to_owned(),
-            author: "Statera Hospitality".to_owned(),
-            category: "hospitality".to_owned(),
-            trigger: "reservation.created".to_owned(),
-            required_module: "reservations-host".to_owned(),
-            enabled: true,
+            slug: "large-table-vip-prep".to_owned(), name: "Large Group Booking (8+) -> Chef & Host Alert".to_owned(),
+            version: "1.0.0".to_owned(), author: "Statera Hospitality".to_owned(), category: "hospitality".to_owned(),
+            trigger: "reservation.created".to_owned(), required_module: "reservations-host".to_owned(), enabled: true,
             description: "Notifies Chef & Host Desk whenever a group of 8+ guests books via /book.".to_owned(),
             conditions: vec![WorkflowCondition { field: "party_size".to_owned(), op: "gte".to_owned(), value: "8".to_owned() }],
             actions: vec![
@@ -421,27 +431,17 @@ pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
             ],
         },
         OmarchyWorkflowSpec {
-            slug: "trades-esign-auto-project".to_owned(),
-            name: "Trades: E-Signed Quote -> Auto Field Checklist".to_owned(),
-            version: "1.0.0".to_owned(),
-            author: "Statera Trades".to_owned(),
-            category: "services-trades".to_owned(),
-            trigger: "esign.completed".to_owned(),
-            required_module: "projects-field".to_owned(),
-            enabled: false,
+            slug: "trades-esign-auto-project".to_owned(), name: "Trades: E-Signed Quote -> Auto Field Checklist".to_owned(),
+            version: "1.0.0".to_owned(), author: "Statera Trades".to_owned(), category: "services-trades".to_owned(),
+            trigger: "esign.completed".to_owned(), required_module: "projects-field".to_owned(), enabled: false,
             description: "Turns a countersigned customer quote straight into an actionable field-service dispatch task.".to_owned(),
             conditions: vec![],
             actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "field-dispatch".to_owned(), template: "Schedule on-site installation for {{signer_name}} (doc #{{doc_id}})".to_owned() }],
         },
         OmarchyWorkflowSpec {
-            slug: "agency-deal-won-onboarding".to_owned(),
-            name: "Agency: High-Value Deal Won -> Onboarding & Webhook".to_owned(),
-            version: "1.0.0".to_owned(),
-            author: "Statera Agency".to_owned(),
-            category: "agency-crm".to_owned(),
-            trigger: "deal.stage.won".to_owned(),
-            required_module: "inbox-crm".to_owned(),
-            enabled: false,
+            slug: "agency-deal-won-onboarding".to_owned(), name: "Agency: High-Value Deal Won -> Onboarding & Webhook".to_owned(),
+            version: "1.0.0".to_owned(), author: "Statera Agency".to_owned(), category: "agency-crm".to_owned(),
+            trigger: "deal.stage.won".to_owned(), required_module: "inbox-crm".to_owned(), enabled: false,
             description: "Creates client onboarding task when a €2,500+ agency retainer closes.".to_owned(),
             conditions: vec![WorkflowCondition { field: "value_minor".to_owned(), op: "gte".to_owned(), value: "250000".to_owned() }],
             actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "client-onboarding".to_owned(), template: "Kickoff onboarding for {{deal_title}}".to_owned() }],

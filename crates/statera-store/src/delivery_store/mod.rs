@@ -155,10 +155,13 @@ const fn default_prep() -> u64 {
 }
 
 pub(crate) fn mask_secret(s: &str) -> String {
-    if s.len() <= 6 {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 6 {
         "••••••".to_owned()
     } else {
-        format!("{}••••{}", &s[..3], &s[s.len() - 3..])
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 3..].iter().collect();
+        format!("{head}••••{tail}")
     }
 }
 
@@ -220,11 +223,12 @@ impl StateraDb {
         };
         let regime = if plat == DeliveryPlatform::DirectWebshop {
             CommissionTaxRegime::DirectZero
+        } else if let Some(raw_r) = req.commission_tax_regime.as_deref().filter(|s| !s.trim().is_empty()) {
+            CommissionTaxRegime::parse_str_strict(raw_r).ok_or_else(|| {
+                StoreError::Integrity(format!("Unknown commission_tax_regime '{raw_r}'"))
+            })?
         } else {
-            req.commission_tax_regime.as_deref().map_or_else(
-                || driver.map_or(CommissionTaxRegime::EuReverseCharge13b, |d| d.tax_regime),
-                CommissionTaxRegime::parse_str,
-            )
+            driver.map_or(CommissionTaxRegime::EuReverseCharge13b, |d| d.tax_regime)
         };
         let markup_bps = req
             .menu_markup_bps
@@ -240,6 +244,20 @@ impl StateraDb {
         } else {
             req.external_store_id.trim().to_owned()
         };
+        let foreign_owner: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM delivery_channels WHERE platform = ?1 AND external_store_id = ?2 AND company_id != ?3 LIMIT 1",
+                params![plat.as_str(), store_id, to_i64(company_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if foreign_owner.is_some() {
+            return Err(StoreError::Conflict(format!(
+                "external_store_id '{store_id}' on '{}' is already registered to another tenant",
+                plat.as_str()
+            )));
+        }
         let venue = if req.venue_name.trim().is_empty() {
             "Seeblick Pavillon".to_owned()
         } else {

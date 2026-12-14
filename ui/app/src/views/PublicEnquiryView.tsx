@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, FileInput, Send } from 'lucide-react';
 import type { CustomForm } from '../types';
-import { postJson } from '../api';
+
+async function postPublicJson(url: string, body: unknown): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+}
 
 interface Props {
   slug?: string;
@@ -9,6 +20,7 @@ interface Props {
 
 export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   const [customForm, setCustomForm] = useState<CustomForm | null>(null);
+  const [formLoaded, setFormLoaded] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
   const [venueRooms, setVenueRooms] = useState<Array<{ venue_name: string; room_name: string; capacity_seated: number }>>([]);
@@ -51,28 +63,36 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   }, [isCustomSlug]);
 
   useEffect(() => {
-    if (!isCustomSlug) return;
+    if (!isCustomSlug) {
+      setFormLoaded(true);
+      return;
+    }
+    setFormLoaded(false);
     void fetch(`/api/v2/public/forms/${encodeURIComponent(slug)}`)
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : { ok: false }))
       .then((d: { ok?: boolean; form?: CustomForm }) => {
-        if (d.ok && d.form) setCustomForm(d.form);
+        setCustomForm(d.ok && d.form ? d.form : null);
       })
-      .catch(() => setCustomForm(null));
+      .catch(() => setCustomForm(null))
+      .finally(() => setFormLoaded(true));
   }, [slug, isCustomSlug]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (isCustomSlug && (!formLoaded || !customForm)) {
+      return;
+    }
     try {
       if (isCustomSlug && customForm) {
-        await postJson(`/api/v2/public/forms/${encodeURIComponent(slug)}/submit`, {
+        await postPublicJson(`/api/v2/public/forms/${encodeURIComponent(slug)}/submit`, {
           name: name.trim(),
           email: email.trim(),
           phone: phone.trim(),
           answers,
         });
       } else {
-        await postJson('/api/v2/public/enquiry', {
+        await postPublicJson('/api/v2/public/enquiry', {
           name,
           email,
           phone,
@@ -91,10 +111,35 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
     }
   };
 
+  if (isCustomSlug && !formLoaded) {
+    return (
+      <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
+        <div className="skeleton" style={{ height: 260 }} />
+      </main>
+    );
+  }
+
+  if (isCustomSlug && !customForm) {
+    return (
+      <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
+        <div className="card card-pad" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+          <h1 style={{ margin: 0, fontSize: 18 }}>404 — Form Not Found</h1>
+          <p style={{ margin: 0, color: 'var(--ink-muted)', fontSize: 13 }}>
+            No published form exists for <code>/forms/{slug}</code>.
+          </p>
+          <a className="btn btn-primary btn-sm" href="/">Back to Statera</a>
+        </div>
+      </main>
+    );
+  }
+
   if (isCustomSlug && customForm) {
     let fields: { label: string; type?: string; required?: boolean }[] = [];
     try {
-      fields = JSON.parse(customForm.fields_json) as { label: string; type?: string; required?: boolean }[];
+      const parsed: unknown = JSON.parse(customForm.fields_json);
+      fields = Array.isArray(parsed)
+        ? (parsed as { label: string; type?: string; required?: boolean }[])
+        : [];
     } catch {
       fields = [];
     }

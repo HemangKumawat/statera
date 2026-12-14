@@ -114,6 +114,7 @@ fn build_differential_cases() -> Vec<(String, String)> {
                     allowed_models: vec!["m".to_owned()],
                     max_auto_commit_minor: 50_000,
                     allow_live_commit: true,
+                    effective_role: None,
                 },
                 &AgentAction {
                     company_id: 1,
@@ -429,7 +430,7 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let build_dir = proof_dir.join(".build");
-    if !build_dir.join("Ledger.olean").is_file() {
+    if !build_dir.join("Ledger.olean").is_file() || !build_dir.join("OracleCore.olean").is_file() {
         let check_sh = proof_dir.join("check.sh");
         if check_sh.is_file() {
             let status = Command::new("bash")

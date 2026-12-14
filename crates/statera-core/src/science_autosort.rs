@@ -176,6 +176,24 @@ fn sanitize_token(raw: &str) -> String {
     if trimmed.is_empty() { "unknown".to_owned() } else { trimmed.to_owned() }
 }
 
+/// Strictly sanitize an incoming raw instrument filename into a single safe path segment
+/// (forbids `/`, `\`, NUL, `..`, leading dots, and anything outside `[A-Za-z0-9._-]`).
+fn sanitize_filename(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.trim().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    while out.contains("..") {
+        out = out.replace("..", "_");
+    }
+    let trimmed = out.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() { "unnamed_file".to_owned() } else { trimmed.to_owned() }
+}
+
 fn extract_bracket_tag(haystack: &str, prefix: &str) -> Option<String> {
     let needle = format!("[{prefix}:");
     let start = haystack.find(&needle)? + needle.len();
@@ -226,7 +244,9 @@ pub fn classify_and_autosort_dataset(req: &AutoSortRequest) -> AutoSortDecision 
     let comp = sanitize_token(&req.company_slug);
     let inst = sanitize_token(&req.instrument_code);
     let op = sanitize_token(&req.operator_short);
-    let ym = req.acq_utc_iso.get(0..7).unwrap_or("2026-12");
+    let safe_filename = sanitize_filename(&req.original_filename);
+    let ym_raw: String = req.acq_utc_iso.chars().take(7).collect();
+    let ym = if ym_raw.len() == 7 { sanitize_token(&ym_raw) } else { "2026-12".to_owned() };
     let ts_compact: String = req
         .acq_utc_iso
         .chars()
@@ -257,7 +277,7 @@ pub fn classify_and_autosort_dataset(req: &AutoSortRequest) -> AutoSortDecision 
             resolved_project: project,
             resolved_sample: sample,
             resolved_eln: tag_eln,
-            canonical_rel_path: format!("/{comp}/_quarantine/{inst}/{}", req.original_filename.trim()),
+            canonical_rel_path: format!("/{comp}/_quarantine/{inst}/{safe_filename}"),
             derived_zarr_path: String::new(),
             ingest_state: "quarantined".to_owned(),
             quarantine_reason: "No [G:<grant>] token or matching active booking window; operator 24h triage required".to_owned(),
@@ -279,7 +299,7 @@ pub fn classify_and_autosort_dataset(req: &AutoSortRequest) -> AutoSortDecision 
         resolved_project: project,
         resolved_sample: sample,
         resolved_eln: tag_eln,
-        canonical_rel_path: format!("{run_dir}/raw/{}", req.original_filename.trim()),
+        canonical_rel_path: format!("{run_dir}/raw/{safe_filename}"),
         derived_zarr_path: derived,
         ingest_state: if fmt == "ome_zarr" { "zarr_converted" } else { "sorted" }.to_owned(),
         quarantine_reason: String::new(),

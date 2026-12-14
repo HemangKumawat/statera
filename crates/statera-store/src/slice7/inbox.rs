@@ -22,6 +22,9 @@ impl StateraDb {
         external_ref: &str,
     ) -> Result<InboxMessageRow, StoreError> {
         let contact = self.get_crm_contact(contact_id)?;
+        if contact.company_id != company_id {
+            return Err(StoreError::NotFound(format!("contact {contact_id}")));
+        }
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
         let tx = self
@@ -59,7 +62,8 @@ impl StateraDb {
         signer.append_tx(&tx, "crm.inbox.inbound", audit.as_bytes())?;
         let _ = tx.execute(
             "UPDATE outbox_jobs SET status = 'cancelled_answered', last_error = 'retired: inbound reply received'
-             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('pending', 'retrying')",
+             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('pending', 'retrying')
+               AND thread_key NOT LIKE 'doi:%'",
             params![to_i64(company_id)?, to_i64(contact_id)?],
         )?;
         let _ = tx.execute(
@@ -95,6 +99,9 @@ impl StateraDb {
         body: &str,
     ) -> Result<InboxReplyResult, StoreError> {
         let contact = self.get_crm_contact(contact_id)?;
+        if contact.company_id != company_id {
+            return Err(StoreError::NotFound(format!("contact {contact_id}")));
+        }
         let (global_dnd, ch_dnd) = self.get_six_channel_dnd(contact_id, channel)?;
         if !can_send_inbox_reply(global_dnd, ch_dnd) {
             return Ok(InboxReplyResult {

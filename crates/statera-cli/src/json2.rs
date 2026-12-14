@@ -14,6 +14,33 @@ use statera_store::db::StoreError;
 
 use crate::web::AppState;
 
+/// Canonical PII, HR, operational, workflow, and Ring-2 `x_*` model classifier shared across
+/// `/json/2/` and HTTP MCP (`statera_query`) so external fiscal roles, `AiAgent`, and `readonly`
+/// tokens cannot bypass PII walls.
+pub(crate) fn is_restricted_model(model: &str) -> bool {
+    model.starts_with("x_")
+        || matches!(
+            model,
+            "crm.contact"
+                | "res.partner"
+                | "crm.lead"
+                | "crm.opportunity"
+                | "inbox.message"
+                | "hr.employee"
+                | "team.shift"
+                | "staff.shift"
+                | "zenchef.reservation"
+                | "delivery.order"
+                | "banquet.booking"
+                | "pos.table"
+                | "rental.reservation"
+                | "subscription.contract"
+                | "fleet.vehicle"
+                | "omarchy.workflow"
+                | "agent.note"
+        )
+}
+
 fn json2_error(status: StatusCode, name: &str, message: &str) -> axum::response::Response {
     (
         status,
@@ -73,14 +100,14 @@ pub async fn json2_dispatch(
     let bearer = extract_bearer(&headers);
     let auth_info = bearer.and_then(|tok| {
         st.pool
-            .read(|db| db.verify_bearer_token(tok))
+            .read(|db| db.verify_bearer_token_scoped(tok))
             .ok()
             .flatten()
     });
     let token_valid = auth_info.is_some();
     let token_readonly = auth_info
         .as_ref()
-        .is_some_and(|(_, role, _)| role.eq_ignore_ascii_case("readonly"));
+        .is_some_and(|(_, role, _, _)| role.eq_ignore_ascii_case("readonly"));
     let mutates = is_mutating_method(&method);
 
     match check_json2_auth(token_valid, token_readonly, mutates) {
@@ -101,46 +128,58 @@ pub async fn json2_dispatch(
         Json2AuthDecision::Allow => {}
     }
 
-    let Some((email, role, company_id)) = auth_info else {
+    let Some((email, role, company_id, allowed_venues)) = auth_info else {
         return json2_error(
             StatusCode::UNAUTHORIZED,
             "werkzeug.exceptions.Unauthorized",
             "Invalid apikey",
         );
     };
-    if role.eq_ignore_ascii_case("betriebspruefer")
-        && !matches!(
-            model.as_str(),
-            "account.move" | "sale.order" | "pos.session" | "product.product" | "res.users"
-        )
+    let parsed_role = Role::parse(&role);
+    let is_fiscal_model = matches!(
+        model.as_str(),
+        "account.move" | "sale.order" | "pos.session" | "product.product" | "res.users" | "bank.transaction" | "doc.file"
+    );
+    let is_pii_or_ops_model = is_restricted_model(model.as_str());
+    let mut strip_restricted_docs = token_readonly;
+    if parsed_role == Some(Role::Betriebspruefer)
+        && !matches!(model.as_str(), "account.move" | "sale.order" | "pos.session" | "product.product" | "res.users")
     {
-        return json2_error(
-            StatusCode::FORBIDDEN,
-            "statera.auth.GoBdZ1ScopeDenied",
-            "GoBD Z1 Betriebsprüfer scope is restricted to ledger and fiscal models",
-        );
+        return json2_error(StatusCode::FORBIDDEN, "statera.auth.GoBdZ1ScopeDenied", "GoBD Z1 Betriebsprüfer scope is restricted to ledger and fiscal models");
     }
-    if !token_readonly {
-        let Some(parsed_role) = Role::parse(&role) else {
-            return json2_error(
-                StatusCode::FORBIDDEN,
-                "statera.auth.UnknownRole",
-                "API token carries an unrecognised role",
-            );
+    if parsed_role == Some(Role::TaxAdvisor) && !is_fiscal_model {
+        return json2_error(StatusCode::FORBIDDEN, "statera.auth.TaxAdvisorScopeDenied", "TaxAdvisor scope is restricted to fiscal and ledger models");
+    }
+    if token_readonly {
+        if !matches!(method.as_str(), "search" | "search_read" | "read" | "read_group" | "context_get") {
+            return json2_error(StatusCode::FORBIDDEN, "statera.auth.ReadonlyScopeDenied", "Read-only bearer token cannot invoke mutating /json/2/ method");
+        }
+        if is_pii_or_ops_model {
+            return json2_error(StatusCode::FORBIDDEN, "statera.auth.ReadonlyPiiDenied", "Read-only bearer token cannot export CRM, HR, guest PII, or custom x_* records");
+        }
+    } else {
+        let Some(pr) = parsed_role else {
+            return json2_error(StatusCode::FORBIDDEN, "statera.auth.UnknownRole", "API token carries an unrecognised role");
         };
+        if eval_role_policy(pr, Action::ExportPii, false) != PolicyDecision::Allow {
+            strip_restricted_docs = true;
+        }
         let req_action = match (model.as_str(), method.as_str()) {
             (_, "search" | "search_read" | "read" | "read_group" | "context_get") => {
-                Action::ReadLedger
+                if is_pii_or_ops_model { Action::ExportPii } else { Action::ReadLedger }
             }
-            ("res.partner" | "crm.lead", _) => Action::EditCrm,
+            ("res.partner" | "crm.lead" | "crm.contact" | "crm.opportunity", _) => Action::EditCrm,
             _ => Action::MutateLedger,
         };
-        if eval_role_policy(parsed_role, req_action, false) != PolicyDecision::Allow {
-            return json2_error(
-                StatusCode::FORBIDDEN,
-                "statera.auth.CedarDenied",
-                "API token role is not permitted for this /json/2/ operation",
-            );
+        if eval_role_policy(pr, req_action, false) != PolicyDecision::Allow {
+            return json2_error(StatusCode::FORBIDDEN, "statera.auth.CedarDenied", "API token role is not permitted for this /json/2/ operation");
+        }
+    }
+    if !allowed_venues.is_empty() {
+        let is_read = matches!(method.as_str(), "search" | "search_read" | "read" | "read_group" | "context_get");
+        let venue_filterable = matches!(model.as_str(), "pos.table" | "pos.menu_item" | "zenchef.reservation" | "delivery.order" | "banquet.booking" | "team.shift" | "res.users");
+        if !is_read || !venue_filterable {
+            return json2_error(StatusCode::FORBIDDEN, "statera.auth.VenueScopeDenied", "Venue-scoped token cannot access company-wide /json/2/ models or mutations");
         }
     }
 
@@ -185,7 +224,28 @@ pub async fn json2_dispatch(
         }
         (m, "search" | "search_read" | "read" | "read_group") => {
             match st.pool.read(|db| crate::json2_ops::load_model_records(db, company_id, m)) {
-                Ok(Some(rows)) => match method.as_str() {
+                Ok(Some(mut raw_rows)) => {
+                    if strip_restricted_docs && m == "doc.file" {
+                        raw_rows.retain(|r| !matches!(r.get("category").and_then(Value::as_str), Some("payroll_hr" | "contract_lease")));
+                    }
+                    let rows: Vec<Value> = if allowed_venues.is_empty()
+                        || !matches!(m, "pos.table" | "pos.menu_item" | "zenchef.reservation" | "delivery.order" | "banquet.booking" | "team.shift")
+                    {
+                        raw_rows
+                    } else {
+                        raw_rows
+                            .into_iter()
+                            .filter(|r| {
+                                r.get("venue_name")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|vn| {
+                                        !vn.trim().is_empty()
+                                            && allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(vn.trim()))
+                                    })
+                            })
+                            .collect()
+                    };
+                    match method.as_str() {
                     "read_group" => {
                         let grouped = crate::json2_ops::execute_read_group(rows, &body);
                         (StatusCode::OK, Json(json!(grouped))).into_response()
@@ -198,11 +258,26 @@ pub async fn json2_dispatch(
                             .collect();
                         (StatusCode::OK, Json(json!(ids))).into_response()
                     }
+                    "read" => {
+                        let id_set: Option<Vec<u64>> = body.get("ids").and_then(Value::as_array).map(|a| {
+                            a.iter().filter_map(Value::as_u64).collect()
+                        });
+                        let scoped = match id_set {
+                            Some(ids) => rows
+                                .into_iter()
+                                .filter(|r| r.get("id").and_then(Value::as_u64).is_some_and(|i| ids.contains(&i)))
+                                .collect(),
+                            None => rows,
+                        };
+                        let filtered = crate::json2_ops::filter_and_project_records(scoped, &body);
+                        (StatusCode::OK, Json(json!(filtered))).into_response()
+                    }
                     _ => {
                         let filtered = crate::json2_ops::filter_and_project_records(rows, &body);
                         (StatusCode::OK, Json(json!(filtered))).into_response()
                     }
-                },
+                }
+                }
                 Ok(None) => json2_error(
                     StatusCode::NOT_FOUND,
                     "statera.api.ModelNotFound",

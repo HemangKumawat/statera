@@ -16,7 +16,7 @@ use statera_core::banking::{Action, Role};
 
 use crate::mcp::{build_live_agent_manifest, handle_mcp_jsonrpc};
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_external_fiscal, enforce_cedar, json_err, store_err_response};
 
 pub fn agent_native_routes() -> Router<AppState> {
     Router::new()
@@ -50,6 +50,7 @@ fn capability_for_session(session: &statera_store::auth::AuthenticatedSession) -
         ],
         max_auto_commit_minor: 50_000,
         allow_live_commit: can_mutate,
+        effective_role: Some(session.role),
     }
 }
 
@@ -61,6 +62,16 @@ pub async fn api_v1_agent_manifest(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
+    }
+    if let Err(resp) = deny_external_fiscal(&session, "agent capability manifest & x_* schemas") {
+        return resp;
+    }
+    // Fail-closed: venue-scoped managers cannot bypass venue walls through company-wide MCP tools.
+    if !session.allowed_venues.is_empty() {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Venue-scoped staff must use venue-scoped REST endpoints rather than company-wide HTTP MCP",
+        );
     }
     let cap = capability_for_session(&session);
     let cid = session.active_company_id;
@@ -78,12 +89,50 @@ pub async fn api_v3_remote_mcp(
     AuthCtx(session): AuthCtx,
     Json(req): Json<Value>,
 ) -> impl IntoResponse {
+    if matches!(
+        session.role,
+        Role::Betriebspruefer | Role::TaxAdvisor
+    ) {
+        return crate::web::auth::json_err(
+            StatusCode::FORBIDDEN,
+            "External fiscal roles (Betriebsprüfer / TaxAdvisor) cannot invoke operational MCP tools",
+        );
+    }
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
+    if let Err(resp) = deny_external_fiscal(&session, "agent capability manifest & x_* schemas") {
+        return resp;
+    }
+    // Fail-closed: venue-scoped managers cannot bypass venue walls through company-wide MCP tools.
+    if !session.allowed_venues.is_empty() {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Venue-scoped staff must use venue-scoped REST endpoints rather than company-wide HTTP MCP",
+        );
+    }
+    let cid = session.active_company_id;
     let cap = capability_for_session(&session);
+    let is_surface_mut = req.get("method").and_then(Value::as_str) == Some("tools/call")
+        && req
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            == Some("statera_adaptive_surface")
+        && matches!(
+            req.get("params")
+                .and_then(|p| p.get("arguments"))
+                .and_then(|a| a.get("action"))
+                .and_then(Value::as_str),
+            Some("save" | "reset")
+        );
     match st.pool.write(|db| Ok(handle_mcp_jsonrpc(db, &cap, &req))) {
-        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Ok(resp) => {
+            if is_surface_mut {
+                st.emit_for(cid, "ui_surface", "Updated adaptive surface via MCP");
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }

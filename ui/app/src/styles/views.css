@@ -51,7 +51,7 @@
 }
 
 .inbox-pane + .inbox-pane {
-  border-left: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
 }
 
 .kanban-board {
@@ -183,7 +183,7 @@
   width: min(560px, 100vw);
   height: 100vh;
   background: var(--surface);
-  border-left: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -214,7 +214,7 @@
 .toast {
   position: fixed;
   bottom: 20px;
-  right: 20px;
+  inset-inline-end: 20px;
   z-index: 90;
   background: var(--ink);
   color: var(--surface);
@@ -261,13 +261,14 @@
   .mobile-menu-btn { display: inline-flex; }
   .sidebar {
     position: fixed;
-    left: 0;
+    inset-inline-start: 0;
     top: 0;
     transform: translateX(-100%);
     transition: transform var(--dur-move) var(--ease-enter);
     width: 268px;
   }
-  .sidebar.open { transform: translateX(0); }
+  [dir='rtl'] .sidebar { transform: translateX(100%); }
+  .sidebar.open, [dir='rtl'] .sidebar.open { transform: translateX(0); }
   .col-8, .col-7, .col-6, .col-5, .col-4, .col-3 { grid-column: span 12; }
   .workspace { padding: 16px; }
   .topbar { padding: 0 14px; }

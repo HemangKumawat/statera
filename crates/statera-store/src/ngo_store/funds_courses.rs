@@ -362,6 +362,12 @@ impl StateraDb {
         let all_fields = !zpp_course_id.trim().is_empty() && !input.participant_name.trim().is_empty()
             && !input.participant_dob.trim().is_empty() && !input.participant_address.trim().is_empty()
             && !input.insurer_name.trim().is_empty() && !input.paid_receipt_ref.trim().is_empty();
+        if input.total_units == 0 || input.attended_units > input.total_units {
+            return Err(StoreError::Integrity(format!(
+                "§ 20 SGB V ZPP block: invalid attendance {}/{} (must satisfy 0 <= attended <= total and total > 0)",
+                input.attended_units, input.total_units
+            )));
+        }
         match eval_zpp_packet(course_certified, all_fields, input.paid_fee_cents, input.attended_units, input.total_units) {
             ZppPacketOutcome::Issue => {}
             ZppPacketOutcome::DenyNotCertified => return Err(StoreError::Integrity("§ 20 SGB V ZPP block: course is not ZPP-certified".to_owned())),

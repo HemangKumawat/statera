@@ -10,20 +10,23 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::slice34::NewSalesOrder;
 use statera_store::slice8::DocIngestRequest;
 use statera_store::slice9::NewBanquetBooking;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v2_create_banquet(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     Json(b): Json<NewBanquetBooking>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest bookings");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -51,16 +54,24 @@ pub async fn api_v2_transition_banquet(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<BanquetStateBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest bookings");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(list) = st.pool.read(|db| db.list_banquet_bookings(cid))
-        && let Some(orig) = list.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &orig.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(orig) = list.into_iter().find(|x| x.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = enforce_venue_access(&session, &orig.venue_name) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -85,12 +96,22 @@ pub async fn api_v2_search_docs(
     AuthCtx(session): AuthCtx,
     Query(q): Query<DocSearchQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
     let cid = session.active_company_id;
+    let strip_non_fiscal_pii = matches!(
+        session.role,
+        statera_core::banking::Role::Betriebspruefer
+            | statera_core::banking::Role::TaxAdvisor
+            | statera_core::banking::Role::AiAgent
+    );
     match st.pool.read(|db| db.search_doc_vault(cid, &q.q)) {
-        Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "documents": rows }))).into_response(),
+        Ok(mut rows) => {
+            if strip_non_fiscal_pii {
+                rows.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"));
+            }
+            (StatusCode::OK, Json(json!({ "ok": true, "documents": rows }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -111,9 +132,8 @@ pub async fn api_v2_upload_doc(
     Query(q): Query<DocUploadQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault upload") { return resp; }
     if body.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Uploaded file is empty");
     }
@@ -163,12 +183,20 @@ pub async fn api_v2_get_doc(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
     let cid = session.active_company_id;
+    let strip_non_fiscal_pii = matches!(
+        session.role,
+        statera_core::banking::Role::Betriebspruefer
+            | statera_core::banking::Role::TaxAdvisor
+            | statera_core::banking::Role::AiAgent
+    );
     match st.pool.read(|db| db.get_doc_with_text(cid, id)) {
         Ok(Some((doc, extracted_text))) => {
+            if strip_non_fiscal_pii && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease") {
+                return json_err(StatusCode::FORBIDDEN, "Document category excluded from external fiscal / AI agent scope");
+            }
             let file_path = vault_dir_for_db(&st.db_path).join(&doc.canonical_rel_path);
             let has_binary = file_path.is_file();
             (
@@ -192,13 +220,21 @@ pub async fn api_v2_serve_doc_file(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault binary download") { return resp; }
     let cid = session.active_company_id;
     let Ok(Some((doc, extracted_text))) = st.pool.read(|db| db.get_doc_with_text(cid, id)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if matches!(
+        session.role,
+        statera_core::banking::Role::Betriebspruefer
+            | statera_core::banking::Role::TaxAdvisor
+            | statera_core::banking::Role::AiAgent
+    ) && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease")
+    {
+        return json_err(StatusCode::FORBIDDEN, "Document category excluded from external fiscal / AI agent scope");
+    }
     let vault_root = vault_dir_for_db(&st.db_path);
     let file_path = vault_root.join(&doc.canonical_rel_path);
     let ext = Path::new(&doc.canonical_filename)
@@ -235,9 +271,8 @@ pub async fn api_v2_doc_to_order(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "document-to-order conversion") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let Some((doc, _)) = db.get_doc_with_text(cid, id)? else {

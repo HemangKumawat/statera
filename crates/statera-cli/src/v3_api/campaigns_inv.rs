@@ -8,11 +8,11 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::attribution::SixChannel;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::slice6::NewOpportunity;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct WorkflowStepsBody {
@@ -30,9 +30,8 @@ pub async fn api_v3_update_workflow_steps(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<WorkflowStepsBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company workflow steps") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.update_workflow_rule_steps(
@@ -89,7 +88,13 @@ pub async fn api_v3_create_project_task(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ProjectTaskBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from workspace project tasks");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
+        return resp;
+    }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
         return resp;
     }
     let cid = session.active_company_id;
@@ -130,10 +135,25 @@ pub async fn api_v3_move_project_task(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TaskStageBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from workspace project tasks");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty() {
+        let tasks = match st.pool.read(|db| db.list_project_tasks(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(t) = tasks.into_iter().find(|x| x.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = enforce_venue_access(&session, &t.venue_name) {
+            return resp;
+        }
+    }
     match st
         .pool
         .write(|db| db.move_project_task(cid, id, b.stage.trim()))
@@ -169,9 +189,8 @@ pub async fn api_v3_create_campaign(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CampaignBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company marketing campaigns") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_and_send_campaign(cid, &b.name, &b.channel, &b.segment, &b.subject, &b.body)
@@ -204,9 +223,8 @@ pub async fn api_v3_upsert_form(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CustomFormBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company hosted forms") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_custom_form(cid, &b.slug, &b.title, &b.description, &b.fields_json)
@@ -256,38 +274,35 @@ pub async fn api_v3_public_submit_form(
             .get_custom_form_by_slug(&slug)?
             .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("form {slug}")))?;
         let form_cid = form.company_id;
-        let _ = db.increment_form_submissions(&slug);
-        let contact = db
-            .upsert_crm_contact(form_cid, &name, b.email.trim(), b.phone.trim(), &format!("form:{slug}"), None)
-            .ok();
-        if let Some(ref c) = contact {
-            let _ = db.ingest_inbox_message(
-                form_cid,
-                c.id,
-                SixChannel::Email,
-                "inbound",
-                &format!("Form /{slug} submission: {}", b.answers),
-                &format!("form-{slug}"),
-            );
-            let _ = db.create_crm_opportunity(&NewOpportunity {
-                company_id: form_cid,
-                contact_id: c.id,
-                pipeline_name: "Events & Banquets",
-                stage_name: "Anfrage",
-                title: &format!("Form [{slug}] — {name}"),
-                monetary_value_minor: 250_000,
-                vendor_id: None,
-            });
-            let _ = db.fire_event_workflows(form_cid, "banquet_enquiry", Some(c.id));
-        }
-        Ok((form_cid, contact))
+        db.increment_form_submissions(&slug)?;
+        let contact = db.find_or_insert_public_crm_contact(form_cid, &name, b.email.trim(), b.phone.trim(), &format!("form:{slug}"), None)?;
+        db.ingest_inbox_message(
+            form_cid,
+            contact.id,
+            SixChannel::Email,
+            "inbound",
+            &format!("Form /{slug} submission: {}", b.answers),
+            &format!("form-{slug}"),
+        )?;
+        db.create_crm_opportunity(&NewOpportunity {
+            company_id: form_cid,
+            contact_id: contact.id,
+            pipeline_name: "Events & Banquets",
+            stage_name: "Anfrage",
+            title: &format!("Form [{slug}] — {name}"),
+            monetary_value_minor: 250_000,
+            vendor_id: None,
+        })?;
+        let _ = db.fire_event_workflows(form_cid, "banquet_enquiry", Some(contact.id));
+        Ok(form_cid)
     });
     match res {
-        Ok((form_cid, contact)) => {
+        Ok(form_cid) => {
             st.emit_for(form_cid, "marketing", &format!("New submission on /forms/{slug} from {name}"));
+            // Never return existing CRM contact PII on an unauthenticated public form submission.
             (
                 StatusCode::OK,
-                Json(json!({ "ok": true, "slug": slug, "contact": contact })),
+                Json(json!({ "ok": true, "slug": slug, "submitted": true })),
             )
                 .into_response()
         }
@@ -300,8 +315,6 @@ pub struct EnrollDagBody {
     pub contact_id: u64,
     #[serde(default = "default_vars")]
     pub vars_json: String,
-    #[serde(default)]
-    pub quiet_override: Option<bool>,
 }
 
 fn default_vars() -> String {
@@ -314,12 +327,11 @@ pub async fn api_v3_enroll_workflow_dag(
     AxumPath(rule_id): AxumPath<u64>,
     Json(b): Json<EnrollDagBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company workflow DAG enrollments") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        db.enroll_workflow_dag(cid, rule_id, b.contact_id, &b.vars_json, b.quiet_override)
+        db.enroll_workflow_dag(cid, rule_id, b.contact_id, &b.vars_json, None)
     }) {
         Ok(enrollment) => {
             st.emit_for(cid, 
@@ -336,12 +348,8 @@ pub async fn api_v3_list_workflow_enrollments(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "CRM workflow enrollments") {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "CRM workflow enrollments") { return resp; }
     match st
         .pool
         .read(|db| db.list_workflow_enrollments(session.active_company_id))
@@ -357,10 +365,13 @@ pub async fn api_v3_process_workflow_timers(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
-    match st.pool.write(|db| db.process_due_workflow_timers(100, Some(false))) {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company workflow timers") { return resp; }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.process_due_workflow_timers_scoped(Some(cid), 100, None))
+    {
         Ok(resumed) => {
             (StatusCode::OK, Json(json!({ "ok": true, "resumed": resumed }))).into_response()
         }

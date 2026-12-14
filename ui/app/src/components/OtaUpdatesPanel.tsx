@@ -87,11 +87,12 @@ interface OtaOverviewRes {
 }
 
 interface Props {
+  isOwner?: boolean;
   reorganiseMode?: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function OtaUpdatesPanel({ reorganiseMode = false, onNotify }: Props) {
+export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNotify }: Props) {
   const [data, setData] = useState<OtaOverviewRes['ota'] | null>(null);
   const [loading, setLoading] = useState(true);
   const [runnerScript, setRunnerScript] = useState<string | null>(null);
@@ -208,38 +209,44 @@ export function OtaUpdatesPanel({ reorganiseMode = false, onNotify }: Props) {
             </button>
           </div>
 
-          <form onSubmit={(e) => void savePolicy(e)} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8, alignItems: 'end' }}>
-            <div>
-              <label className="field-label">Update Channel</label>
-              <select className="select" value={channel} onChange={(e) => setChannel(e.target.value as OtaPolicy['channel'])}>
-                <option value="security_only">Security Patches Only (Recommended)</option>
-                <option value="stable">Stable (Security + Features)</option>
-                <option value="canary">Canary (Ring 1 Early Soak)</option>
-              </select>
-            </div>
-            <div>
-              <label className="field-label">Maintenance Window (UTC)</label>
-              <div style={{ display: 'flex', gap: 4 }}>
-                <input className="input mono" value={winStart} onChange={(e) => setWinStart(e.target.value)} />
-                <input className="input mono" value={winEnd} onChange={(e) => setWinEnd(e.target.value)} />
+          {isOwner ? (
+            <form onSubmit={(e) => void savePolicy(e)} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8, alignItems: 'end' }}>
+              <div>
+                <label className="field-label">Update Channel</label>
+                <select className="select" value={channel} onChange={(e) => setChannel(e.target.value as OtaPolicy['channel'])}>
+                  <option value="security_only">Security Patches Only (Recommended)</option>
+                  <option value="stable">Stable (Security + Features)</option>
+                  <option value="canary">Canary (Ring 1 Early Soak)</option>
+                </select>
               </div>
+              <div>
+                <label className="field-label">Maintenance Window (UTC)</label>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <input className="input mono" value={winStart} onChange={(e) => setWinStart(e.target.value)} />
+                  <input className="input mono" value={winEnd} onChange={(e) => setWinEnd(e.target.value)} />
+                </div>
+              </div>
+              <div>
+                <label className="field-label">Freeze / Hold Reason</label>
+                <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} placeholder="e.g. Wedding weekend / exam week" />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />
+                  {hold ? <Lock size={12} /> : <Unlock size={12} />} Freeze All Unattended Updates
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={autoKev} onChange={(e) => setAutoKev(e.target.checked)} />
+                  Auto-Apply CISA KEV Emergencies Immediately
+                </label>
+              </div>
+              <button type="submit" className="btn btn-primary btn-sm"><RefreshCw size={12} /> Save OTA Policy</button>
+            </form>
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+              Channel: <strong>{channel}</strong> · Window: <span className="mono">{winStart}–{winEnd} UTC</span> · Hold: <strong>{hold ? 'ON' : 'OFF'}</strong> (Owner role required to mutate OTA policy or apply/rollback slots)
             </div>
-            <div>
-              <label className="field-label">Freeze / Hold Reason</label>
-              <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} placeholder="e.g. Wedding weekend / exam week" />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-                <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />
-                {hold ? <Lock size={12} /> : <Unlock size={12} />} Freeze All Unattended Updates
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-                <input type="checkbox" checked={autoKev} onChange={(e) => setAutoKev(e.target.checked)} />
-                Auto-Apply CISA KEV Emergencies Immediately
-              </label>
-            </div>
-            <button type="submit" className="btn btn-primary btn-sm"><RefreshCw size={12} /> Save OTA Policy</button>
-          </form>
+          )}
 
           {lastEval && (
             <div className="mono" style={{ fontSize: 11.5, padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
@@ -275,15 +282,19 @@ export function OtaUpdatesPanel({ reorganiseMode = false, onNotify }: Props) {
                   <button type="button" className="btn btn-sm" onClick={() => void evaluateRelease(r.id)}>
                     <CheckCircle2 size={11} /> Evaluate Gate
                   </button>
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => void applyRelease(r.id, true, false)}>
-                    <Play size={11} /> Backup &amp; Atomic Apply
-                  </button>
-                  <button type="button" className="btn btn-sm" onClick={() => void applyRelease(r.id, true, true)} title="Test 60s health watchdog automatic A/B rollback">
-                    <ShieldAlert size={11} /> Test Auto-Rollback
-                  </button>
-                  <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void rollbackRelease(r.id)}>
-                    <RotateCcw size={11} /> Rollback
-                  </button>
+                  {isOwner && (
+                    <>
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => void applyRelease(r.id, true, false)}>
+                        <Play size={11} /> Backup &amp; Atomic Apply
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => void applyRelease(r.id, true, true)} title="Test 60s health watchdog automatic A/B rollback">
+                        <ShieldAlert size={11} /> Test Auto-Rollback
+                      </button>
+                      <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void rollbackRelease(r.id)}>
+                        <RotateCcw size={11} /> Rollback
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
               {r.cves_fixed.length > 0 && (

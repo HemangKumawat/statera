@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS tse_transactions (
     signature_counter INTEGER NOT NULL,
     log_time_start TEXT NOT NULL,
     log_time_end TEXT NOT NULL,
-    serial_number TEXT NOT NULL
+    serial_number TEXT NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0
 );
 ";

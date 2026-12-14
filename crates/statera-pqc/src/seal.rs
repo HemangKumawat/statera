@@ -116,6 +116,7 @@ pub fn generate_pq_seal_keypair() -> Result<PqSealKeypair, PqcError> {
 pub fn load_or_create_pq_seal_keypair_0600(path: &Path) -> Result<PqSealKeypair, PqcError> {
     match fs::read(path) {
         Ok(raw) => {
+            let raw = Zeroizing::new(raw);
             let _ = enforce_file_0600(path);
             serde_json::from_slice(&raw)
                 .map_err(|e| PqcError::Keygen(format!("parse PQ seal keyfile failed: {e}")))

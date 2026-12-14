@@ -1,6 +1,6 @@
 //! Read-side overview for the opt-in `science-lab-ops` module.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::science_autosort::check_trgs510_conflicts;
 
@@ -201,16 +201,7 @@ impl StateraDb {
              FROM sci_dataset_runs WHERE company_id = ?1 ORDER BY id DESC LIMIT 60",
         )?;
         let dataset_runs: Vec<SciDatasetRunRow> = ds
-            .query_map(params![cid], |r| {
-                Ok(SciDatasetRunRow {
-                    id: r.get(0)?, run_uid: r.get(1)?, grant_ref: r.get(2)?, project_slug: r.get(3)?,
-                    instrument_ref: r.get(4)?, sample_uid: r.get(5)?, source_format: r.get(6)?,
-                    original_filename: r.get(7)?, canonical_rel_path: r.get(8)?,
-                    derived_zarr_path: r.get(9)?, size_bytes: r.get(10)?,
-                    sha3_256_manifest: r.get(11)?, ingest_state: r.get(12)?,
-                    quarantine_reason: r.get(13)?, retention_until: r.get(14)?, created_at: r.get(15)?,
-                })
-            })?
+            .query_map(params![cid], map_dataset_run_row)?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut hs = self.conn.prepare(
@@ -227,10 +218,10 @@ impl StateraDb {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Compute live TRGS 510 co-storage conflicts grouped by work_area
+        // Compute live TRGS 510 co-storage conflicts grouped by work_area (active in_stock lots only)
         let mut trgs510_warnings = Vec::new();
         let mut by_area: std::collections::BTreeMap<&str, Vec<String>> = std::collections::BTreeMap::new();
-        for c in &chemicals {
+        for c in chemicals.iter().filter(|c| c.status == "in_stock") {
             let classes = by_area.entry(c.work_area.as_str()).or_default();
             for w in check_trgs510_conflicts(&c.trgs510_storage_class, classes) {
                 let msg = format!("[{}] {w}", c.work_area);
@@ -243,7 +234,7 @@ impl StateraDb {
 
         let signed_eln_count = experiments.iter().filter(|e| e.status == "signed_locked").count();
         let quarantined_runs_count = dataset_runs.iter().filter(|d| d.ingest_state == "quarantined").count();
-        let total_billable_cents = bookings.iter().map(|b| b.total_cents).sum();
+        let total_billable_cents = bookings.iter().map(|b| b.total_cents).fold(0_i64, i64::saturating_add);
 
         Ok(ScienceLabOverview {
             experiments,
@@ -258,4 +249,35 @@ impl StateraDb {
             total_billable_cents,
         })
     }
+
+    pub fn get_sci_dataset_run(
+        &self,
+        company_id: u64,
+        id: i64,
+    ) -> Result<Option<SciDatasetRunRow>, StoreError> {
+        let cid = to_i64(company_id)?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, run_uid, grant_ref, project_slug, instrument_ref, sample_uid, source_format,
+                        original_filename, canonical_rel_path, derived_zarr_path, size_bytes,
+                        sha3_256_manifest, ingest_state, quarantine_reason, retention_until, created_at
+                 FROM sci_dataset_runs WHERE company_id = ?1 AND id = ?2",
+                params![cid, id],
+                map_dataset_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+}
+
+fn map_dataset_run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SciDatasetRunRow> {
+    Ok(SciDatasetRunRow {
+        id: r.get(0)?, run_uid: r.get(1)?, grant_ref: r.get(2)?, project_slug: r.get(3)?,
+        instrument_ref: r.get(4)?, sample_uid: r.get(5)?, source_format: r.get(6)?,
+        original_filename: r.get(7)?, canonical_rel_path: r.get(8)?,
+        derived_zarr_path: r.get(9)?, size_bytes: r.get(10)?,
+        sha3_256_manifest: r.get(11)?, ingest_state: r.get(12)?,
+        quarantine_reason: r.get(13)?, retention_until: r.get(14)?, created_at: r.get(15)?,
+    })
 }

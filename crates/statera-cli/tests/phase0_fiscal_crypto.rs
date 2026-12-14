@@ -99,13 +99,20 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
             .expect("owner");
         let tables = db.list_pos_tables(1).expect("tables");
         let tid = tables[0].id;
+        let t_venue = tables[0].venue_name.clone();
+        let mid = db
+            .list_menu_items(1)
+            .expect("menu")
+            .into_iter()
+            .find(|m| m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case("ALL") || m.venue_name.eq_ignore_ascii_case(&t_venue))
+            .map_or(0, |m| m.id);
         db.save_pos_table_check(
             1,
             tid,
             2,
             "",
             &[PosCheckItem {
-                menu_item_id: 1,
+                menu_item_id: mid,
                 name: "Test Dish".to_owned(),
                 qty: 1,
                 unit_minor: 1900,

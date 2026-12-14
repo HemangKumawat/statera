@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS sales_orders (
     company_id INTEGER NOT NULL,
     reference TEXT NOT NULL UNIQUE,
     buyer_name TEXT NOT NULL,
+    buyer_email TEXT NOT NULL DEFAULT '',
     buyer_vat TEXT NOT NULL DEFAULT '',
     product_id INTEGER NOT NULL,
     qty INTEGER NOT NULL CHECK (qty > 0),

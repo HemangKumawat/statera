@@ -13,7 +13,7 @@ import {
   type ViewportProfile,
   type ViewportTier,
 } from '../layout/useViewportProfile';
-import { isSyncWriteLocked } from '../sync/syncGuard';
+import { isSyncWriteLocked, verifyConnectionOrLock } from '../sync/syncGuard';
 
 export interface BentoTileSpec {
   id: string;
@@ -144,8 +144,8 @@ export function AdaptiveBentoGrid({
           surface?: { surface?: StoredSurfacePayload } | null;
         };
         const payload = body.surface?.surface;
-        if (payload?.layouts) {
-          setLayouts({ ...defaultLayouts, ...payload.layouts });
+        if (payload && (payload.layouts || Array.isArray(payload.blocks))) {
+          setLayouts(payload.layouts ? { ...defaultLayouts, ...payload.layouts } : defaultLayouts);
           setGeneratedBlocks(Array.isArray(payload.blocks) ? payload.blocks : []);
           setSyncState('synced');
           window.setTimeout(() => {
@@ -181,6 +181,12 @@ export function AdaptiveBentoGrid({
     void loadRemoteSurface();
   }, [loadRemoteSurface, syncTick]);
 
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
   const persistLayouts = useCallback(
     (nextLayouts: ResponsiveLayouts<ViewportTier>) => {
       if (isSyncWriteLocked()) return;
@@ -192,6 +198,10 @@ export function AdaptiveBentoGrid({
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       setSyncState('saving');
       saveTimerRef.current = window.setTimeout(() => {
+        if (isSyncWriteLocked()) {
+          setSyncState('default');
+          return;
+        }
         void (async () => {
           try {
             const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}`, {
@@ -208,8 +218,10 @@ export function AdaptiveBentoGrid({
               }),
             });
             setSyncState(res.ok ? 'synced' : 'default');
+            if (!res.ok && res.status >= 500) void verifyConnectionOrLock();
           } catch {
             setSyncState('default');
+            void verifyConnectionOrLock();
           }
         })();
       }, 450);
@@ -236,13 +248,14 @@ export function AdaptiveBentoGrid({
     setGeneratedBlocks([]);
     setSyncState('default');
     try {
-      await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
+      const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
         method: 'DELETE',
         credentials: 'same-origin',
       });
+      if (!res.ok) throw new Error(`Reset failed (${res.status})`);
       onNotify?.('Layout snapped back to adaptive default and synced');
-    } catch {
-      onNotify?.('Layout reset locally');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Layout reset failed to sync', true);
     } finally {
       window.setTimeout(() => {
         hydratingRef.current = false;

@@ -214,6 +214,34 @@ pub(crate) fn find_banquet_room_conflict(
     Ok(None)
 }
 
+/// Strictly parse and normalize banquet timestamps to canonical Europe/Berlin `YYYY-MM-DDTHH:MM`
+/// so RFC3339 and naive Berlin local bookings compare in one consistent wall-clock domain.
+pub(crate) fn canonicalize_banquet_ts(raw: &str) -> Result<String, StoreError> {
+    let s = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(super::pos_floor::utc_to_berlin(dt.with_timezone(&Utc))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string());
+    }
+    let b = s.as_bytes();
+    let valid_base = b.len() >= 16
+        && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15].iter().all(|&i| b[i].is_ascii_digit());
+    if valid_base {
+        if b.len() == 16 && chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok() {
+            return Ok(s.to_owned());
+        }
+        if b.len() == 19 && b[16] == b':' && b[17].is_ascii_digit() && b[18].is_ascii_digit()
+            && chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").is_ok()
+        {
+            return Ok(s[..16].to_owned());
+        }
+    }
+    Err(StoreError::Integrity(format!(
+        "banquet timestamp '{s}' must be canonical YYYY-MM-DDTHH:MM or RFC3339"
+    )))
+}
+
 impl StateraDb {
     /// Create a banquet booking enforcing **cross-entity shared-room & combinable-hall** half-open overlap guard (`D2`).
     pub fn create_banquet_booking(
@@ -222,10 +250,9 @@ impl StateraDb {
         spec: &NewBanquetBooking,
     ) -> Result<BanquetBookingRow, StoreError> {
         let state = normalize_banquet_state(&spec.state)?;
-        if spec.occ_from.trim().is_empty()
-            || spec.occ_until.trim().is_empty()
-            || spec.occ_until <= spec.occ_from
-        {
+        let occ_from = canonicalize_banquet_ts(&spec.occ_from)?;
+        let occ_until = canonicalize_banquet_ts(&spec.occ_until)?;
+        if occ_until <= occ_from {
             return Err(StoreError::Integrity(
                 "Invalid occupancy window: end time must be strictly after start time".to_owned(),
             ));
@@ -242,8 +269,8 @@ impl StateraDb {
                 None,
                 &spec.venue_name,
                 &spec.room_name,
-                &spec.occ_from,
-                &spec.occ_until,
+                &occ_from,
+                &occ_until,
             )?
         {
             return Err(StoreError::Conflict(format!(
@@ -252,16 +279,16 @@ impl StateraDb {
             )));
         }
         let event_start = if spec.event_start.trim().is_empty() {
-            spec.occ_from.clone()
+            occ_from.clone()
         } else {
-            spec.event_start.clone()
+            canonicalize_banquet_ts(&spec.event_start)?
         };
         let event_end = if spec.event_end.trim().is_empty() {
-            spec.occ_until.clone()
+            occ_until.clone()
         } else {
-            spec.event_end.clone()
+            canonicalize_banquet_ts(&spec.event_end)?
         };
-        if event_end <= event_start || event_start < spec.occ_from || event_end > spec.occ_until {
+        if event_end <= event_start || event_start < occ_from || event_end > occ_until {
             return Err(StoreError::Integrity(
                 "Guest event window must have event_start < event_end and stay inside setup/teardown occupancy".to_owned(),
             ));
@@ -288,8 +315,8 @@ impl StateraDb {
                 spec.contact_name,
                 event_type,
                 to_i64(spec.guests)?,
-                spec.occ_from,
-                spec.occ_until,
+                occ_from,
+                occ_until,
                 event_start,
                 event_end,
                 state,
@@ -301,7 +328,7 @@ impl StateraDb {
         let id = to_u64(tx.last_insert_rowid())?;
         let audit = format!(
             "banquet.create|id={id}|co={company_id}|room={}/{}|{}..{}|state={state}",
-            spec.venue_name, spec.room_name, spec.occ_from, spec.occ_until
+            spec.venue_name, spec.room_name, occ_from, occ_until
         );
         signer.append_tx(&tx, "banquet.create", audit.as_bytes())?;
         tx.commit()?;
@@ -316,8 +343,8 @@ impl StateraDb {
             contact_name: spec.contact_name.clone(),
             event_type: event_type.to_owned(),
             guests: spec.guests,
-            occ_from: spec.occ_from.clone(),
-            occ_until: spec.occ_until.clone(),
+            occ_from,
+            occ_until,
             event_start,
             event_end,
             state: state.to_owned(),

@@ -16,9 +16,21 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorizedCb = fn;
 }
 
-function handle401(): never {
+export function handle401(): never {
   onUnauthorizedCb?.();
   throw new UnauthorizedError();
+}
+
+function extractApiError(data: Record<string, unknown>, fallback: string): string {
+  if (typeof data.error === 'string' && data.error.trim()) return data.error;
+  if (typeof data.detail === 'string' && data.detail.trim()) return data.detail;
+  if (typeof data.reason === 'string' && data.reason.trim()) return data.reason;
+  const resObj = data.result;
+  if (resObj && typeof resObj === 'object' && 'reason' in resObj) {
+    const r = (resObj as Record<string, unknown>).reason;
+    if (typeof r === 'string' && r.trim()) return r;
+  }
+  return fallback;
 }
 
 function broadcastChange(): void {
@@ -109,14 +121,20 @@ export function subscribeLiveStream(
     'accounting',
     'pos',
     'kds',
+    'delivery',
     'sign',
+    'workflow',
     'workflows',
     'projects',
     'marketing',
+    'social_autopilot',
+    'edge_ops',
+    'ngo',
     'inventory',
     'team',
     'security',
     'approvals',
+    'transports',
     'ui_surface',
     'blackbox',
   ];
@@ -167,7 +185,7 @@ export async function postJson<T = Record<string, unknown>>(
   markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
-    throw new Error(String(data.error ?? `Request failed (${res.status})`));
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
   }
   broadcastChange();
   return data as T;
@@ -179,7 +197,7 @@ export async function getJson<T = Record<string, unknown>>(url: string): Promise
   markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
-    throw new Error(String(data.error ?? `Request failed (${res.status})`));
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
   }
   return data as T;
 }
@@ -205,7 +223,56 @@ export async function putJson<T = Record<string, unknown>>(
   markSyncAlive();
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
-    throw new Error(String(data.error ?? `Request failed (${res.status})`));
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
+  }
+  broadcastChange();
+  return data as T;
+}
+
+export async function patchJson<T = Record<string, unknown>>(
+  url: string,
+  body: Record<string, unknown> = {}
+): Promise<T> {
+  assertSyncWritable();
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
+  if (res.status === 401) handle401();
+  markSyncAlive();
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
+  }
+  broadcastChange();
+  return data as T;
+}
+
+export async function deleteJson<T = Record<string, unknown>>(url: string): Promise<T> {
+  assertSyncWritable();
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
+  if (res.status === 401) handle401();
+  markSyncAlive();
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
   }
   broadcastChange();
   return data as T;

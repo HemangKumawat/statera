@@ -17,7 +17,7 @@ use statera_core::pos::SessionState;
 use statera_store::slice2::current_period_id;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -39,6 +39,7 @@ pub async fn api_v3_list_pos_receipts(
     {
         return json_err(StatusCode::FORBIDDEN, "POS receipts require ledger or cashier POS access");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "company-wide POS receipt log") { return resp; }
     match st
         .pool
         .read(|db| db.list_recent_pos_receipts(session.active_company_id, 25))
@@ -60,6 +61,7 @@ pub async fn api_v3_print_pos_receipt(
     {
         return json_err(StatusCode::FORBIDDEN, "Receipt printing requires ledger or cashier POS access");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "company-wide POS receipt print") { return resp; }
     let cid = session.active_company_id;
     let target_id = if id_str == "latest" {
         None
@@ -193,37 +195,44 @@ pub async fn api_v3_pos_z_close(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ZCloseBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "POS Z-report close") { return resp; }
     let cid = session.active_company_id;
     let period = current_period_id();
     let outcome = st.pool.write(|db| {
-        let sessions = db.list_pos_sessions(cid)?;
-        let target = if let Some(sid) = b.session_id {
-            sessions.into_iter().find(|s| s.id == sid)
-        } else {
-            sessions
-                .into_iter()
-                .rev()
-                .find(|s| s.state == SessionState::Opened)
-        };
-        let Some(open_s) = target else {
-            return Err(statera_store::db::StoreError::NotFound(
-                "no open POS session to close".to_owned(),
-            ));
-        };
-        let expected_drawer = open_s.opening_cash_minor.saturating_add(open_s.cash_sales_minor);
-        let variance_minor =
-            db.record_z_drawer_count(cid, open_s.id, expected_drawer, b.counted_cash_minor, &b.note)?;
-        let close_res = db.close_pos_session(open_s.id, period)?;
-        let next_session_id = if b.reopen_next_shift {
-            let next_float = b.next_opening_cash_minor.unwrap_or(open_s.opening_cash_minor);
-            Some(db.open_pos_session(cid, next_float)?.id)
-        } else {
-            None
-        };
-        Ok((close_res, expected_drawer, variance_minor, next_session_id))
+        db.run_atomic_tx("pos_z_close", |db| {
+            let sessions = db.list_pos_sessions(cid)?;
+            let target = if let Some(sid) = b.session_id {
+                sessions.into_iter().find(|s| s.id == sid)
+            } else {
+                sessions
+                    .into_iter()
+                    .rev()
+                    .find(|s| s.state == SessionState::Opened)
+            };
+            let Some(open_s) = target else {
+                return Err(statera_store::db::StoreError::NotFound(
+                    "no open POS session to close".to_owned(),
+                ));
+            };
+            if open_s.state != SessionState::Opened {
+                return Err(statera_store::db::StoreError::Conflict(format!(
+                    "POS session #{} is already closed",
+                    open_s.id
+                )));
+            }
+            let expected_drawer = open_s.opening_cash_minor.saturating_add(open_s.cash_sales_minor);
+            let variance_minor =
+                db.record_z_drawer_count(cid, open_s.id, expected_drawer, b.counted_cash_minor, &b.note)?;
+            let close_res = db.close_pos_session(open_s.id, period)?;
+            let next_session_id = if b.reopen_next_shift {
+                let next_float = b.next_opening_cash_minor.unwrap_or(open_s.opening_cash_minor);
+                Some(db.open_pos_session(cid, next_float)?.id)
+            } else {
+                None
+            };
+            Ok((close_res, expected_drawer, variance_minor, next_session_id))
+        })
     });
     match outcome {
         Ok((res, expected_drawer, variance_minor, next_sid)) => {
@@ -263,9 +272,8 @@ pub async fn api_v3_print_z_report(
     AuthCtx(session): AuthCtx,
     AxumPath(session_id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "POS Z-report print") { return resp; }
     let cid = session.active_company_id;
     let data = st.pool.read(|db| {
         let comp = db.get_company(cid)?;

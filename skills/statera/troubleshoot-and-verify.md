@@ -12,12 +12,12 @@ When verifying any UI change or live Statera screen, capture console errors and 
 ```bash
 statera agent look "http://127.0.0.1:18432/?mode=pro&view=trust" --out /tmp/statera-look.png
 ```
-Exits non-zero if the page logs any console error or uncaught JS exception.
+Captures a full-page headless Chromium screenshot for visual layout inspection without opening a visible window.
 
 ## 3. Lanyon Spec-to-Proof+Rust Verification (Source Maintainers)
 ```bash
 python3 scripts/lanyon_synth.py --check    # Must report 0 spec<->proof<->Rust drift
-bash proof/check.sh                        # Kernel-checks all 43 Lean 4 modules (311 theorems, 0 sorryAx) + Oracle
+bash proof/check.sh                        # Kernel-checks all 46 Lean 4 modules (357 theorems, 0 sorryAx) + Oracle
 ```
 
 ## 4. Closing the Loop

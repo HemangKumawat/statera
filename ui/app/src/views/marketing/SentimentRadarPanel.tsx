@@ -150,8 +150,8 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
     }
   };
 
-  const saveDraft = async (id: number, status: 'approved' | 'posted') => {
-    const text = (drafts[id] ?? '').trim();
+  const saveDraft = async (id: number, status: 'approved' | 'posted', fallbackDraft = '') => {
+    const text = (drafts[id] ?? fallbackDraft).trim();
     if (!text) {
       onNotify('Enter a reply draft first', true);
       return;
@@ -311,7 +311,11 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <span className="badge badge-info">{r.platform.replace('_', ' ')}</span>
                 <strong>{r.author_name}</strong>
-                <span className="badge badge-warn num">{(r.rating_tenths / 10).toFixed(1)} ★</span>
+                {r.rating_tenths > 0 ? (
+                  <span className="badge badge-warn num">{(r.rating_tenths / 10).toFixed(1)} ★</span>
+                ) : (
+                  <span className="badge badge-neutral">Unrated</span>
+                )}
                 {r.venue_name && <span className="badge">{r.venue_name}</span>}
                 <span className={`badge ${r.sentiment_label === 'positive' ? 'badge-ok' : r.sentiment_label === 'negative' ? 'badge-danger' : 'badge-warn'}`}>
                   {r.sentiment_label} ({r.overall_score > 0 ? '+' : ''}{r.overall_score})
@@ -343,7 +347,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
                   value={drafts[r.id] ?? r.reply_draft}
                   onChange={(e) => setDrafts((d) => ({ ...d, [r.id]: e.target.value }))}
                 />
-                <button type="button" className="btn btn-sm" onClick={() => void saveDraft(r.id, 'approved')}>
+                <button type="button" className="btn btn-sm" onClick={() => void saveDraft(r.id, 'approved', r.reply_draft)}>
                   <Check size={12} /> Approve Draft
                 </button>
                 <span className="badge">{r.reply_status}</span>

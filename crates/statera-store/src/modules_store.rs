@@ -23,39 +23,22 @@ use crate::db::{StateraDb, StoreError, to_i64};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanyModuleState {
-    pub id: String,
-    pub name: String,
-    pub ring: ModuleRing,
-    pub category: String,
-    pub summary: String,
-    pub routes: Vec<String>,
-    pub depends_on: Vec<String>,
-    pub enabled: bool,
-    pub locked: bool,
+    pub id: String, pub name: String, pub ring: ModuleRing, pub category: String, pub summary: String,
+    pub routes: Vec<String>, pub depends_on: Vec<String>, pub enabled: bool, pub locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledCartridgeRow {
-    pub slug: String,
-    pub name: String,
-    pub version: String,
-    pub summary: String,
-    pub provides_model: String,
-    pub required_module: String,
-    pub installed: bool,
-    pub manifest_sha3_hex: String,
-    pub installed_at: String,
+    pub slug: String, pub name: String, pub version: String, pub summary: String,
+    pub provides_model: String, pub required_module: String, pub installed: bool,
+    pub manifest_sha3_hex: String, pub installed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleOverview {
-    pub company_id: CompanyId,
-    pub active_profile: Option<String>,
-    pub route_labels: BTreeMap<String, String>,
-    pub modules: Vec<CompanyModuleState>,
-    pub cartridges: Vec<InstalledCartridgeRow>,
-    pub enabled_ids: Vec<String>,
-    pub allowed_routes: Vec<String>,
+    pub company_id: CompanyId, pub active_profile: Option<String>,
+    pub route_labels: BTreeMap<String, String>, pub modules: Vec<CompanyModuleState>,
+    pub cartridges: Vec<InstalledCartridgeRow>, pub enabled_ids: Vec<String>, pub allowed_routes: Vec<String>,
 }
 
 impl StateraDb {
@@ -156,6 +139,10 @@ impl StateraDb {
             let tx = self
                 .conn_mut()
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'",
+                params![to_i64(company_id)?],
+            )?;
             for dep in deps {
                 tx.execute(
                     "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
@@ -195,6 +182,10 @@ impl StateraDb {
             let tx = self
                 .conn_mut()
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'",
+                params![to_i64(company_id)?],
+            )?;
             for mid in to_disable {
                 tx.execute(
                     "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
@@ -222,34 +213,40 @@ impl StateraDb {
             )));
         };
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for spec in MODULE_CATALOG {
-            let on = spec.ring == ModuleRing::Ring0Core || profile.enabled_modules.contains(&spec.id);
-            tx.execute(
-                "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
-                params![to_i64(company_id)?, spec.id, i64::from(on), now],
+        // Atomic across company_modules, chart preset seeding, and recommended cartridges via SQLite SAVEPOINT.
+        self.conn_ref().execute_batch("SAVEPOINT apply_vertical_profile")?;
+        let apply_res: Result<(), StoreError> = (|| {
+            for spec in MODULE_CATALOG {
+                let on = spec.ring == ModuleRing::Ring0Core || profile.enabled_modules.contains(&spec.id);
+                self.conn_ref().execute(
+                    "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(company_id, module_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+                    params![to_i64(company_id)?, spec.id, i64::from(on), now],
+                )?;
+            }
+            self.conn_ref().execute(
+                "DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'",
+                params![to_i64(company_id)?],
             )?;
+            self.conn_ref().execute(
+                "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
+                 VALUES (?1, ?2, 1, ?3)",
+                params![to_i64(company_id)?, format!("profile:{}", profile.slug), now],
+            )?;
+            if !profile.default_chart_preset.is_empty() && profile.default_chart_preset != "de_skr03" {
+                self.seed_chart_preset(company_id, profile.default_chart_preset)?;
+            }
+            for cart in profile.recommended_cartridges {
+                self.install_cartridge(company_id, cart, None, None, None)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = apply_res {
+            let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT apply_vertical_profile; RELEASE SAVEPOINT apply_vertical_profile");
+            return Err(e);
         }
-        tx.execute(
-            "DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'",
-            params![to_i64(company_id)?],
-        )?;
-        tx.execute(
-            "INSERT INTO company_modules (company_id, module_id, enabled, updated_at)
-             VALUES (?1, ?2, 1, ?3)",
-            params![to_i64(company_id)?, format!("profile:{}", profile.slug), now],
-        )?;
-        tx.commit()?;
-        if !profile.default_chart_preset.is_empty() && profile.default_chart_preset != "de_skr03" {
-            let _ = self.seed_chart_preset(company_id, profile.default_chart_preset);
-        }
-        for cart in profile.recommended_cartridges {
-            let _ = self.install_cartridge(company_id, cart, None, None, None);
-        }
+        self.conn_ref().execute_batch("RELEASE SAVEPOINT apply_vertical_profile")?;
         self.list_company_modules(company_id)
     }
 
@@ -329,25 +326,29 @@ impl StateraDb {
         if clean_slug.is_empty() || !clean_slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(StoreError::Integrity("Cartridge slug must contain only [a-z0-9-_]".to_owned()));
         }
-        let parsed_manifest = manifest_text.and_then(|raw| parse_and_validate_cartridge_manifest(raw).ok());
+        let parsed_manifest = match manifest_text {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(parse_and_validate_cartridge_manifest(raw).map_err(StoreError::Forbidden)?)
+            }
+            _ => None,
+        };
         let reg_entry = find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &clean_slug);
+        let is_official = find_builtin_cartridge(&clean_slug).is_some() || reg_entry.is_some();
         let (name, version, summary, provides_model, required_module) = if let Some(b) = find_builtin_cartridge(&clean_slug) {
             (b.name.to_owned(), b.version.to_owned(), b.summary.to_owned(), b.provides_model.to_owned(), b.required_module.to_owned())
         } else if let Some(ref r) = reg_entry {
+            // Official bundled registry cartridges cannot be shadowed by caller-supplied name/model/objects.
             (
-                custom_name.filter(|s| !s.trim().is_empty()).map_or_else(|| r.name.clone(), |s| s.trim().to_owned()),
-                parsed_manifest.as_ref().map_or_else(|| "0.4.0".to_owned(), |m| m.version.clone()),
+                r.name.clone(),
+                "0.4.0".to_owned(),
                 format!("[{}] {}", r.source_suite, r.summary),
-                custom_model.filter(|s| !s.trim().is_empty()).map_or_else(|| r.provides_model.clone(), str::to_owned),
+                r.provides_model.clone(),
                 r.required_module.clone(),
             )
-        } else {
+        } else if parsed_manifest.is_some() {
             let model = custom_model
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
-            if !model.starts_with("x_") {
-                return Err(StoreError::Forbidden("Ring-2 cartridges may only register namespaced x_* custom models".to_owned()));
-            }
             (
                 custom_name.unwrap_or(&clean_slug).trim().to_owned(),
                 parsed_manifest.as_ref().map_or_else(|| "0.4.0".to_owned(), |m| m.version.clone()),
@@ -355,27 +356,58 @@ impl StateraDb {
                 model,
                 "core-ledger".to_owned(),
             )
+        } else {
+            return Err(StoreError::Forbidden(format!(
+                "Unknown cartridge '{clean_slug}': install a built-in/registry cartridge or upload a signed manifest.toml"
+            )));
         };
-        let fields = parsed_manifest
-            .as_ref()
-            .map(|m| m.fields.clone())
-            .or_else(|| reg_entry.as_ref().map(|r| r.fields.clone()))
-            .unwrap_or_else(default_cartridge_fields);
+        let provides_model = provides_model.trim().to_owned();
+        if !provides_model.starts_with("x_")
+            || !provides_model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Ring-2 cartridges may only register namespaced x_* custom models with [A-Za-z0-9_.] (got '{provides_model}')"
+            )));
+        }
+        let fields = if is_official {
+            reg_entry.as_ref().map_or_else(default_cartridge_fields, |r| r.fields.clone())
+        } else {
+            parsed_manifest.as_ref().map_or_else(default_cartridge_fields, |m| m.fields.clone())
+        };
         if !self.is_module_enabled(company_id, &required_module)? {
             return Err(StoreError::Conflict(format!("Cartridge '{clean_slug}' requires module '{required_module}' to be enabled first")));
         }
         let now = Utc::now().to_rfc3339();
         let sha = sha3_256_hex(manifest_text.unwrap_or(&format!("{clean_slug}|{version}|{provides_model}")).as_bytes());
-        self.conn_ref().execute(
-            "INSERT INTO installed_cartridges (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
-             ON CONFLICT(company_id, slug) DO UPDATE SET
-               name = excluded.name, version = excluded.version, provides_model = excluded.provides_model,
-               manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
-            params![to_i64(company_id)?, clean_slug, name, version, provides_model, sha, now],
-        )?;
         let ns_prefix = provides_model.split('.').next().unwrap_or("x_ext").to_owned();
-        let _ = self.upsert_custom_object(company_id, &ns_prefix, &provides_model, &name, &fields);
+        self.conn_ref().execute_batch("SAVEPOINT install_cartridge")?;
+        let ins_res: Result<(), StoreError> = (|| {
+            self.upsert_custom_object(company_id, &ns_prefix, &provides_model, &name, &fields)?;
+            if !is_official && let Some(ref pm) = parsed_manifest {
+                for extra in &pm.custom_objects {
+                    if extra != &provides_model {
+                        let pfx = extra.split('.').next().unwrap_or("x_ext");
+                        self.upsert_custom_object(company_id, pfx, extra, &name, &fields)?;
+                    }
+                }
+            }
+            self.conn_ref().execute(
+                "INSERT INTO installed_cartridges (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
+                 ON CONFLICT(company_id, slug) DO UPDATE SET
+                   name = excluded.name, version = excluded.version, provides_model = excluded.provides_model,
+                   manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
+                params![to_i64(company_id)?, clean_slug, name, version, provides_model, sha, now],
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = ins_res {
+            let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT install_cartridge; RELEASE SAVEPOINT install_cartridge");
+            return Err(e);
+        }
+        self.conn_ref().execute_batch("RELEASE SAVEPOINT install_cartridge")?;
         Ok(InstalledCartridgeRow {
             slug: clean_slug, name, version, summary, provides_model, required_module,
             installed: true, manifest_sha3_hex: sha, installed_at: now,
@@ -395,73 +427,53 @@ impl StateraDb {
     }
 
     /// Resolve an installed cartridge's live `x_*` schema (`(name, model, fields)`) for the dynamic workspace.
-    pub fn cartridge_workspace_schema(
-        &self,
-        company_id: CompanyId,
-        slug: &str,
-    ) -> Result<(String, String, Vec<String>), StoreError> {
+    pub fn cartridge_workspace_schema(&self, company_id: CompanyId, slug: &str) -> Result<(String, String, Vec<String>), StoreError> {
         let clean = slug.trim().to_ascii_lowercase();
-        let row: Option<(String, String)> = self
-            .conn_ref()
-            .query_row(
-                "SELECT name, provides_model FROM installed_cartridges
-                 WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'",
-                params![to_i64(company_id)?, clean],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let row: Option<(String, String)> = self.conn_ref().query_row(
+            "SELECT name, provides_model FROM installed_cartridges WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'",
+            params![to_i64(company_id)?, clean], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
         let (name, model) = row.ok_or_else(|| StoreError::NotFound(format!("installed cartridge '{clean}'")))?;
-        let fields_json: Option<String> = self
-            .conn_ref()
-            .query_row(
-                "SELECT fields_json FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
-                params![to_i64(company_id)?, model],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let fields = fields_json
-            .and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(default_cartridge_fields);
+        let fields_json: Option<String> = self.conn_ref().query_row(
+            "SELECT fields_json FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
+            params![to_i64(company_id)?, model], |r| r.get(0),
+        ).optional()?;
+        let fields = fields_json.and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok()).filter(|v| !v.is_empty()).unwrap_or_else(default_cartridge_fields);
         Ok((name, model, fields))
+    }
+
+    /// Atomically apply an optional vertical profile AND install a Ring-2 cartridge under a single SQLite SAVEPOINT.
+    pub fn apply_profile_and_install_cartridge(
+        &mut self, company_id: CompanyId, profile_slug: Option<&str>, slug: &str, name: Option<&str>, model: Option<&str>, manifest_text: Option<&str>,
+    ) -> Result<InstalledCartridgeRow, StoreError> {
+        self.conn_ref().execute_batch("SAVEPOINT apply_profile_install_cartridge")?;
+        let res = (|| {
+            if let Some(prof) = profile_slug { self.apply_vertical_profile(company_id, prof)?; }
+            self.install_cartridge(company_id, slug, name, model, manifest_text)
+        })();
+        match res {
+            Ok(row) => { self.conn_ref().execute_batch("RELEASE SAVEPOINT apply_profile_install_cartridge")?; Ok(row) }
+            Err(e) => { let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT apply_profile_install_cartridge; RELEASE SAVEPOINT apply_profile_install_cartridge"); Err(e) }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::db::{StateraDb, StoreError};
-
     #[test]
     fn dhh_omarchy_module_toggles_profiles_and_cartridge_install_remove() {
         let mut db = StateraDb::open_in_memory().expect("db");
         db.init_company("ModTest GmbH", "DE", "skr03", "DE123456789").expect("init");
-
-        // Ring-0 cannot be disabled
-        assert!(matches!(
-            db.set_company_module(1, "core-ledger", false, false),
-            Err(StoreError::Forbidden(_))
-        ));
-        // Dependency guard blocks disabling inbox-crm while growth-automation is enabled
-        assert!(matches!(
-            db.set_company_module(1, "inbox-crm", false, false),
-            Err(StoreError::Conflict(_))
-        ));
-        // Profile switch to agency-crm cleanly disables hospitality-pos & banquet-events
+        assert!(matches!(db.set_company_module(1, "core-ledger", false, false), Err(StoreError::Forbidden(_))));
+        assert!(matches!(db.set_company_module(1, "inbox-crm", false, false), Err(StoreError::Conflict(_))));
         let agency = db.apply_vertical_profile(1, "agency-crm").expect("agency");
-        assert!(!agency.enabled_ids.iter().any(|m| m == "hospitality-pos"));
-        assert!(agency.enabled_ids.iter().any(|m| m == "growth-automation"));
-        assert!(!agency.allowed_routes.iter().any(|r| r == "pos"));
-        assert!(agency.allowed_routes.iter().any(|r| r == "marketing"));
-
-        // Cartridge install requires dependency module
-        assert!(matches!(
-            db.install_cartridge(1, "haccp-temp-log", None, None, None),
-            Err(StoreError::Conflict(_))
-        ));
+        assert!(!agency.enabled_ids.iter().any(|m| m == "hospitality-pos") && agency.enabled_ids.iter().any(|m| m == "growth-automation"));
+        assert!(!agency.allowed_routes.iter().any(|r| r == "pos") && agency.allowed_routes.iter().any(|r| r == "marketing"));
+        assert!(matches!(db.install_cartridge(1, "haccp-temp-log", None, None, None), Err(StoreError::Conflict(_))));
         let fleet = db.install_cartridge(1, "fleet-vehicles", None, None, None).expect("fleet");
         assert!(fleet.installed);
         db.remove_cartridge(1, "fleet-vehicles").expect("remove");
-        let after = db.list_cartridges_status(1).expect("list");
-        assert!(!after.iter().find(|c| c.slug == "fleet-vehicles").expect("f").installed);
+        assert!(!db.list_cartridges_status(1).expect("list").iter().find(|c| c.slug == "fleet-vehicles").expect("f").installed);
     }
 }

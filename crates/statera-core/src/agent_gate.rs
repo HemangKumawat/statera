@@ -30,6 +30,8 @@ pub struct AgentCapability {
     pub allowed_models: Vec<String>,
     pub max_auto_commit_minor: MinorUnits,
     pub allow_live_commit: bool,
+    #[serde(default)]
+    pub effective_role: Option<crate::banking::Role>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +119,7 @@ mod tests {
             allowed_models: vec!["ledger.move".to_owned(), "stock.move".to_owned()],
             max_auto_commit_minor: 50_000,
             allow_live_commit: true,
+            effective_role: None,
         }
     }
 

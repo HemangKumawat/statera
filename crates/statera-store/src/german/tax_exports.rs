@@ -93,6 +93,7 @@ pub fn render_hgb_ebilanz_xbrl(snap: &TaxCockpitSnapshot, year: u32) -> String {
            <xbrli:period><xbrli:startDate>{year}-01-01</xbrli:startDate><xbrli:endDate>{year}-12-31</xbrli:endDate></xbrli:period></xbrli:context>\n\
            <xbrli:unit id=\"EUR\"><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unit>\n\
            <de-gaap-ci:bs.ass.fixAss contextRef=\"FY{year}_INST\" unitRef=\"EUR\" decimals=\"2\">{fa}</de-gaap-ci:bs.ass.fixAss>\n\
+           <de-gaap-ci:bs.ass.currAss.receiv contextRef=\"FY{year}_INST\" unitRef=\"EUR\" decimals=\"2\">{inv_rec}</de-gaap-ci:bs.ass.currAss.receiv>\n\
            <de-gaap-ci:bs.ass.currAss.cashEquiv contextRef=\"FY{year}_INST\" unitRef=\"EUR\" decimals=\"2\">{cash}</de-gaap-ci:bs.ass.currAss.cashEquiv>\n\
            <de-gaap-ci:bs.ass contextRef=\"FY{year}_INST\" unitRef=\"EUR\" decimals=\"2\">{akt}</de-gaap-ci:bs.ass>\n\
            <de-gaap-ci:bs.eqLiab.equity contextRef=\"FY{year}_INST\" unitRef=\"EUR\" decimals=\"2\">{eq}</de-gaap-ci:bs.eqLiab.equity>\n\
@@ -102,6 +103,7 @@ pub fn render_hgb_ebilanz_xbrl(snap: &TaxCockpitSnapshot, year: u32) -> String {
          </xbrli:xbrl>\n",
         name = xml_esc(&snap.company_name),
         fa = format_eur_dot(snap.bilanz.fixed_assets_minor),
+        inv_rec = format_eur_dot(snap.bilanz.inventory_receivables_minor),
         cash = format_eur_dot(snap.bilanz.cash_and_bank_minor),
         akt = format_eur_dot(snap.bilanz.total_aktiva_minor),
         eq = format_eur_dot(snap.bilanz.equity_and_profit_minor),
@@ -179,6 +181,48 @@ impl StateraDb {
         })
     }
 
+    /// Atomically claim a staged tax filing (`awaiting_confirm` -> `submitting`) BEFORE live `ERiC`
+    /// transmission so concurrent requests can never double-submit to Finanzamt.
+    pub fn claim_tax_filing_for_submission(
+        &mut self,
+        company_id: CompanyId,
+        filing_id: u64,
+    ) -> Result<(String, String), StoreError> {
+        let ver = self.verify_company(company_id)?;
+        if !ver.ok {
+            return Err(StoreError::Integrity(
+                "Blocked by Lean 4 gate: ledger must verify ok before submission".to_owned(),
+            ));
+        }
+        let changed = self.conn_ref().execute(
+            "UPDATE tax_filings SET status = 'submitting'
+             WHERE company_id = ?1 AND id = ?2 AND status = 'awaiting_confirm'",
+            params![to_i64(company_id)?, to_i64(filing_id)?],
+        )?;
+        if changed == 0 {
+            let f = self.get_tax_filing_by_id(company_id, filing_id)?;
+            return Err(StoreError::Conflict(format!(
+                "tax filing #{filing_id} cannot be submitted (status={})",
+                f.status
+            )));
+        }
+        self.get_tax_filing_xml(company_id, filing_id)
+    }
+
+    /// Release or flag a claimed `submitting` filing (`awaiting_confirm` on pre-send reject; `submission_uncertain` on network error).
+    pub fn set_tax_filing_claim_status(
+        &mut self,
+        company_id: CompanyId,
+        filing_id: u64,
+        next_status: &str,
+    ) -> Result<(), StoreError> {
+        self.conn_ref().execute(
+            "UPDATE tax_filings SET status = ?1 WHERE company_id = ?2 AND id = ?3 AND status = 'submitting'",
+            params![next_status, to_i64(company_id)?, to_i64(filing_id)?],
+        )?;
+        Ok(())
+    }
+
     /// Finalize Step 2 (Explicit Owner Confirm) mirroring `GermanTaxFiling.lean::elsterCanTransmit`.
     pub fn mark_tax_filing_submitted(
         &mut self,
@@ -187,7 +231,7 @@ impl StateraDb {
         eric_mode: &str,
         transfer_ticket: &str,
     ) -> Result<TaxFilingRow, StoreError> {
-        let ver = self.verify_all()?;
+        let ver = self.verify_company(company_id)?;
         let clean_ticket = transfer_ticket.trim();
         if !elster_can_transmit(!clean_ticket.is_empty(), true, ver.ok) {
             return Err(StoreError::Integrity(
@@ -204,7 +248,7 @@ impl StateraDb {
         let tx = self.conn_mut().transaction()?;
         let changed = tx.execute(
             "UPDATE tax_filings SET status = ?1, eric_mode = ?2, transfer_ticket = ?3, submitted_at = ?4
-             WHERE company_id = ?5 AND id = ?6 AND status = 'awaiting_confirm'",
+             WHERE company_id = ?5 AND id = ?6 AND status IN ('awaiting_confirm', 'submitting')",
             params![
                 target_status,
                 eric_mode,

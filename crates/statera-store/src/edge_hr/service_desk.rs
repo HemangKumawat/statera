@@ -61,7 +61,7 @@ impl StateraDb {
         period_days: u64,
     ) -> Result<ProratedSubscriptionInvoice, StoreError> {
         let billed = prorate_minor(kind, full_minor, remaining_days, period_days);
-        let mv = self.post_journal_move(&(format!("SUB-PRORATE-{sub_ref}")), &JournalMove {
+        let mv = self.post_journal_move(&format!("C{company_id}:SUB-PRORATE-{sub_ref}"), &JournalMove {
             id: 0,
             company_id,
             period_id: current_period_id(),
@@ -96,7 +96,7 @@ impl StateraDb {
             net_minor: net,
             rate_bps: 1900,
         }]);
-        let mv = self.post_journal_move(&(format!("FS-INV-{project_name}")), &JournalMove {
+        let mv = self.post_journal_move(&format!("C{company_id}:FS-INV-{project_name}"), &JournalMove {
             id: 0,
             company_id,
             period_id: current_period_id(),
@@ -202,7 +202,7 @@ impl StateraDb {
         })
     }
 
-    /// Submit and post an Employee Expense Claim (`4660` expense + `1576`/`1571` input VAT vs `1600` payable).
+    /// Submit and post an Employee Expense Claim atomically (chart-aware `SKR03`/`SKR04`/`SKR42`).
     pub fn post_expense_claim(
         &mut self,
         company_id: CompanyId,
@@ -211,58 +211,58 @@ impl StateraDb {
         net_minor: MinorUnits,
         vat_rate_bps: u64,
     ) -> Result<ExpensePostResult, StoreError> {
-        for (id, nm, kd) in [
-            (4660_u64, "Reisekosten / Spesen", "expense"),
-            (1576_u64, "Vorsteuer 19%", "asset"),
-            (1571_u64, "Vorsteuer 7%", "asset"),
-            (1600_u64, "Verbindlichkeiten Mitarbeiter", "liability"),
-        ] {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, ?3, ?3, ?4)",
-                params![to_i64(company_id)?, to_i64(id)?, nm, kd],
+        crate::db::ledger::validate_de_vat_rate_bps(vat_rate_bps)?;
+        self.run_atomic_tx("post_expense_claim", |db| {
+            let ca = db.chart_accounts(company_id)?;
+            for (id, nm, kd) in [
+                (ca.travel_expense, "Reisekosten / Spesen", "expense"),
+                (ca.input_vat19, "Vorsteuer 19%", "asset"),
+                (ca.input_vat7, "Vorsteuer 7%", "asset"),
+                (ca.ap, "Verbindlichkeiten Mitarbeiter", "liability"),
+            ] {
+                db.conn.execute(
+                    "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, ?3, ?3, ?4)",
+                    params![to_i64(company_id)?, to_i64(id)?, nm, kd],
+                )?;
+            }
+            let sum = summarize_de_invoice(&[InvoiceLine {
+                description: description.to_owned(),
+                net_minor,
+                rate_bps: vat_rate_bps,
+            }]);
+            let vat = sum.vat_19.saturating_add(sum.vat_7);
+            let vat_acct = if vat_rate_bps == 700 { ca.input_vat7 } else { ca.input_vat19 };
+            let mut lines = vec![
+                JournalLine { company_id, account_id: ca.travel_expense, debit: net_minor, credit: 0, label: format!("Expense {employee_name}: {description}") },
+                JournalLine { company_id, account_id: ca.ap, debit: 0, credit: sum.gross_total, label: format!("Reimburse {employee_name}") },
+            ];
+            if vat > 0 {
+                lines.push(JournalLine { company_id, account_id: vat_acct, debit: vat, credit: 0, label: format!("Input VAT {description}") });
+            }
+            let claim_nonce = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+            let idem_key = format!("C{company_id}:EXP-{employee_name}-{claim_nonce}");
+            let mv = db.post_journal_move(&idem_key, &JournalMove {
+                id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
+                reference: format!("EXP-{employee_name}"), lines,
+            })?;
+            if mv.outcome == statera_core::idempotency::ApplyOutcome::DuplicateNoop {
+                return Err(StoreError::Conflict(format!("duplicate expense claim idempotency key '{idem_key}'")));
+            }
+            db.conn.execute(
+                "INSERT INTO expense_claims (company_id, employee_name, description, net_minor, vat_rate_bps, status, gl_move_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'posted', ?6, ?7)",
+                params![
+                    to_i64(company_id)?, employee_name, description, to_i64(net_minor)?,
+                    to_i64(vat_rate_bps)?, to_i64(mv.move_id.unwrap_or(0))?, Utc::now().to_rfc3339(),
+                ],
             )?;
-        }
-        let sum = summarize_de_invoice(&[InvoiceLine {
-            description: description.to_owned(),
-            net_minor,
-            rate_bps: vat_rate_bps,
-        }]);
-        let vat = sum.vat_19.saturating_add(sum.vat_7);
-        let vat_acct = if vat_rate_bps == 700 { 1571 } else { 1576 };
-        let mut lines = vec![
-            JournalLine { company_id, account_id: 4660, debit: net_minor, credit: 0, label: format!("Expense {employee_name}: {description}") },
-            JournalLine { company_id, account_id: 1600, debit: 0, credit: sum.gross_total, label: format!("Reimburse {employee_name}") },
-        ];
-        if vat > 0 {
-            lines.push(JournalLine { company_id, account_id: vat_acct, debit: vat, credit: 0, label: format!("Input VAT {description}") });
-        }
-        let mv = self.post_journal_move(&(format!("EXP-{employee_name}")), &JournalMove {
-            id: 0,
-            company_id,
-            period_id: current_period_id(),
-            state: MoveState::Draft,
-            reference: format!("EXP-{employee_name}"),
-            lines,
-        })?;
-        self.conn.execute(
-            "INSERT INTO expense_claims (company_id, employee_name, description, net_minor, vat_rate_bps, status, gl_move_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'posted', ?6, ?7)",
-            params![
-                to_i64(company_id)?,
-                employee_name,
-                description,
-                to_i64(net_minor)?,
-                to_i64(vat_rate_bps)?,
-                to_i64(mv.move_id.unwrap_or(0))?,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(ExpensePostResult {
-            claim_id: to_u64(self.conn.last_insert_rowid())?,
-            net_minor,
-            vat_minor: vat,
-            gross_minor: sum.gross_total,
-            gl_move_id: mv.move_id.unwrap_or(0),
+            Ok(ExpensePostResult {
+                claim_id: to_u64(db.conn.last_insert_rowid())?,
+                net_minor,
+                vat_minor: vat,
+                gross_minor: sum.gross_total,
+                gl_move_id: mv.move_id.unwrap_or(0),
+            })
         })
     }
 }

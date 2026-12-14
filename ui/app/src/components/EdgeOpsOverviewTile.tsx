@@ -18,14 +18,34 @@ interface Props {
 
 export function EdgeOpsOverviewTile({ venue, onOpenEdgeOps }: Props) {
   const [ov, setOv] = useState<EdgeSummary | null>(null);
+  const [err, setErr] = useState('');
 
   useEffect(() => {
+    let active = true;
     const q = venue && venue !== 'ALL' ? `?venue=${encodeURIComponent(venue)}` : '';
     getJson<{ overview: EdgeSummary }>(`/api/v3/edge/overview${q}`)
-      .then((res) => setOv(res.overview))
-      .catch(() => {});
+      .then((res) => {
+        if (active) {
+          setOv(res.overview);
+          setErr('');
+        }
+      })
+      .catch((e) => {
+        if (active) setErr(e instanceof Error ? e.message : String(e));
+      });
+    return () => { active = false; };
   }, [venue]);
 
+  if (err && !ov) {
+    return (
+      <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <span>Edge Ops telemetry unavailable: {err}</span>
+        <button type="button" className="btn btn-sm" onClick={onOpenEdgeOps} style={{ alignSelf: 'flex-start' }}>
+          Open CCTV &amp; Wi-Fi Monitor <ArrowRight size={12} />
+        </button>
+      </div>
+    );
+  }
   if (!ov) return <div className="skeleton" style={{ height: 140 }} />;
 
   return (

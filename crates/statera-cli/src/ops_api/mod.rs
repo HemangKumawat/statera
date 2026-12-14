@@ -17,16 +17,15 @@ use statera_core::banking::Action;
 use statera_store::ops::HulyImportItem;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v3_get_ink(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     AxumPath(scope): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company ink canvas annotations") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.get_ink_annotation(cid, &scope)) {
         Ok(ann) => (StatusCode::OK, Json(json!({ "ok": true, "annotation": ann }))).into_response(),
@@ -45,9 +44,8 @@ pub async fn api_v3_save_ink(
     AxumPath(scope): AxumPath<String>,
     Json(b): Json<SaveInkBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company ink canvas annotations") { return resp; }
     let cid = session.active_company_id;
     let email = session.user_email;
     match st
@@ -82,9 +80,8 @@ pub async fn api_v3_list_decisions(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company management decisions") { return resp; }
     match st.pool.read(|db| db.list_decision_cards(session.active_company_id)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "decisions": rows }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -96,9 +93,8 @@ pub async fn api_v3_upsert_decision(
     AuthCtx(session): AuthCtx,
     Json(b): Json<DecisionBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company management decisions") { return resp; }
     let cid = session.active_company_id;
     let email = session.user_email;
     match st.pool.write(|db| {
@@ -130,9 +126,8 @@ pub async fn api_v3_import_huly(
     AuthCtx(session): AuthCtx,
     Json(b): Json<HulyImportBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company Huly decision imports") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_huly_decisions(cid, &b.items)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "imported": rows.len(), "decisions": rows }))).into_response(),
@@ -158,8 +153,12 @@ pub async fn api_v3_upsert_sop(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SopBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if !session.allowed_venues.is_empty() {
+        if b.venue_name.trim().is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "venue-scoped staff must specify an allowed venue_name for SOP checklists");
+        }
+        if let Err(resp) = enforce_venue_access(&session, &b.venue_name) { return resp; }
     }
     let cid = session.active_company_id;
     match st
@@ -194,9 +193,8 @@ pub async fn api_v3_mail_triage(
     AuthCtx(session): AuthCtx,
     Json(b): Json<MailTriageBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company mail triage") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_mail_triage_item(

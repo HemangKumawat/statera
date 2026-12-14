@@ -21,23 +21,25 @@ use statera_core::banking::Action;
 use crate::support_api::crawler_assist::run_human_agent_assist;
 use crate::support_api::public_widget::widget_vault_dir;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, store_err_response};
 
 /// `GET /api/v3/support/overview` — full `SupportDesk` workspace payload.
 pub async fn api_v3_support_overview(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk overview") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let cfg = db.ensure_support_widget_config(cid)?;
         let metrics = db.support_deflection_metrics(cid)?;
         let kb_docs = db.list_support_kb_docs(cid)?;
         let unanswered = db.list_unanswered_questions(cid)?;
-        let sessions = db.list_support_sessions(cid, 40)?;
+        let mut sessions = db.list_support_sessions(cid, 40)?;
+        for s in &mut sessions {
+            "[REDACTED]".clone_into(&mut s.session_token);
+        }
         let tickets = db.list_support_tickets(cid)?;
         Ok((cfg, metrics, kb_docs, unanswered, sessions, tickets))
     });
@@ -83,9 +85,8 @@ pub async fn api_v3_support_create_ticket(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CreateTicketBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk tickets") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_support_ticket(
@@ -121,9 +122,8 @@ pub async fn api_v3_support_ticket_replies(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk ticket replies") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_support_ticket_replies(cid, id)) {
         Ok(replies) => (StatusCode::OK, Json(json!({ "ok": true, "replies": replies }))).into_response(),
@@ -137,9 +137,8 @@ pub async fn api_v3_support_reply_ticket(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TicketReplyBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk ticket replies") { return resp; }
     let cid = session.active_company_id;
     let role = if b.internal_note { "internal_note" } else { "agent" };
     match st
@@ -164,9 +163,8 @@ pub async fn api_v3_support_ticket_status(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TicketStatusBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk ticket status") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -189,9 +187,8 @@ pub async fn api_v3_support_session_reply(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<SessionReplyBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk session reply") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let sess = db.set_support_session_takeover(cid, id, true)?;
@@ -226,12 +223,14 @@ pub async fn api_v3_support_session_takeover(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<TakeoverBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk session takeover") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.set_support_session_takeover(cid, id, b.human_takeover)) {
-        Ok(sess) => (StatusCode::OK, Json(json!({ "ok": true, "session": sess }))).into_response(),
+        Ok(mut sess) => {
+            "[REDACTED]".clone_into(&mut sess.session_token);
+            (StatusCode::OK, Json(json!({ "ok": true, "session": sess }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -241,9 +240,8 @@ pub async fn api_v3_support_session_messages(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk session messages") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_support_messages(cid, id)) {
         Ok(messages) => (StatusCode::OK, Json(json!({ "ok": true, "messages": messages }))).into_response(),
@@ -273,9 +271,8 @@ pub async fn api_v3_support_assist(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AgentAssistBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SupportDesk agent assist") { return resp; }
     let cid = session.active_company_id;
     let vault_dir = widget_vault_dir(&st);
     let out = run_human_agent_assist(

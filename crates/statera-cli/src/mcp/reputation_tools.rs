@@ -15,6 +15,9 @@ fn err_text(msg: impl Into<String>) -> Value {
 }
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
+    if cap.revoked {
+        return Err(err_text("AgentGate: capability revoked"));
+    }
     let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
@@ -75,6 +78,9 @@ pub(crate) fn handle_reputation_tool(
 }
 
 fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value {
+    if cap.revoked {
+        return err_text("AgentGate: capability revoked");
+    }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
     if action == "aspects_catalog" {
         let preset = args.get("preset").and_then(Value::as_str).unwrap_or("hospitality");
@@ -84,6 +90,16 @@ fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value 
         Ok(c) => c,
         Err(e) => return e,
     };
+    if !db.is_module_enabled(cid, "reputation-reach").unwrap_or(false) {
+        return err_text("Module 'reputation-reach' is disabled for this company");
+    }
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r)) if statera_core::banking::eval_role_policy(r, statera_core::banking::Action::ExportPii, false) != statera_core::banking::PolicyDecision::Allow => {
+            return err_text("Forbidden: statera_sentiment requires ExportPii permission");
+        }
+        Err(e) => return err_text(e),
+        _ => {}
+    }
     match action {
         "overview" => {
             let venue = args.get("venue").and_then(Value::as_str);
@@ -119,7 +135,8 @@ fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value 
                 return err_text("review_id required");
             };
             let draft = args.get("reply_draft").and_then(Value::as_str).unwrap_or("");
-            let status = args.get("reply_status").and_then(Value::as_str).unwrap_or("pending");
+            // Agents may only stage drafts as `pending`; human operators approve/post via UI.
+            let status = "pending";
             match db.save_review_reply_draft(cid, rid, draft, status) {
                 Ok(true) => ok_text(&json!({ "ok": true, "review_id": rid, "reply_status": status })),
                 Ok(false) => err_text("review not found"),
@@ -135,6 +152,16 @@ fn call_web_presence(db: &mut StateraDb, cap: &AgentCapability, args: &Value) ->
         Ok(c) => c,
         Err(e) => return e,
     };
+    if !db.is_module_enabled(cid, "reputation-reach").unwrap_or(false) {
+        return err_text("Module 'reputation-reach' is disabled for this company");
+    }
+    match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(Some(r)) if statera_core::banking::eval_role_policy(r, statera_core::banking::Action::ExportPii, false) != statera_core::banking::PolicyDecision::Allow => {
+            return err_text("Forbidden: statera_sentiment requires ExportPii permission");
+        }
+        Err(e) => return err_text(e),
+        _ => {}
+    }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
     match action {
         "overview" => {

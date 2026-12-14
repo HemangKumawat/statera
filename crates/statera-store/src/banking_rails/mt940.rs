@@ -5,20 +5,7 @@ use statera_core::MinorUnits;
 use crate::german::Camt053Entry;
 
 fn parse_mt940_amount(s: &str) -> Option<MinorUnits> {
-    let cleaned = s.trim().replace(',', ".");
-    if let Some((w, f)) = cleaned.split_once('.') {
-        let whole: u64 = w.parse().ok()?;
-        let frac_str = match f.len() {
-            0 => "00".to_owned(),
-            1 => format!("{f}0"),
-            _ => f[..2].to_owned(),
-        };
-        let frac: u64 = frac_str.parse().ok()?;
-        whole.checked_mul(100)?.checked_add(frac)
-    } else {
-        let whole: u64 = cleaned.parse().ok()?;
-        whole.checked_mul(100)
-    }
+    crate::german::sepa_camt::parse_decimal_minor(s)
 }
 
 fn clean_mt940_86(raw: &str) -> String {
@@ -28,9 +15,10 @@ fn clean_mt940_86(raw: &str) -> String {
     }
     let mut parts: Vec<String> = Vec::new();
     for seg in trimmed.split('?').skip(1) {
-        if seg.len() >= 2 {
-            let tag = &seg[..2];
-            let val = seg[2..].trim();
+        if let (Some(tag), Some(val_raw)) = (seg.get(..2), seg.get(2..))
+            && tag.bytes().all(|b| b.is_ascii_digit())
+        {
+            let val = val_raw.trim();
             if !val.is_empty()
                 && (tag == "00"
                     || ("20"..="29").contains(&tag)
@@ -50,19 +38,41 @@ fn clean_mt940_86(raw: &str) -> String {
 }
 
 /// Parse a SWIFT `MT940` statement into normalized [`Camt053Entry`] records ready for
-/// Statera's Lean-proved idempotent bank statement importer.
-pub fn parse_mt940_entries(mt940: &str) -> Vec<Camt053Entry> {
+/// Statera's Lean-proved idempotent bank statement importer (UTF-8 safe, fail-closed on non-MT940 input).
+pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
     let mut entries: Vec<Camt053Entry> = Vec::new();
     let mut current: Option<Camt053Entry> = None;
     let mut in_86 = false;
     let mut raw_86 = String::new();
+    let mut saw_mt940_tag = false;
 
-    let flush = |cur: &mut Option<Camt053Entry>,
-                 buf86: &mut String,
-                 out: &mut Vec<Camt053Entry>| {
+    let mut seen_fp_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut flush = |cur: &mut Option<Camt053Entry>,
+                     buf86: &mut String,
+                     out: &mut Vec<Camt053Entry>| {
         if let Some(mut e) = cur.take() {
             if !buf86.is_empty() {
                 e.remittance_info = clean_mt940_86(buf86);
+            }
+            let raw_ref = e.bank_tx_id.trim();
+            let upper = raw_ref.to_ascii_uppercase();
+            let is_placeholder = raw_ref.is_empty()
+                || upper == "NONREF"
+                || upper == "NOTPROVIDED"
+                || upper.ends_with("NONREF")
+                || upper.starts_with("NTRF") && upper.len() <= 10;
+            if is_placeholder {
+                let fp_key = format!(
+                    "{}|{}|{}|{}",
+                    e.booking_date,
+                    if e.is_credit { "C" } else { "D" },
+                    e.amount_minor,
+                    e.remittance_info.trim()
+                );
+                let occ = seen_fp_counts.entry(fp_key.clone()).or_insert(0);
+                *occ += 1;
+                let digest = statera_pqc::sha3_256_hex(format!("{fp_key}|#{occ}").as_bytes());
+                e.bank_tx_id = format!("mt940-fp-{}", &digest[..24]);
             }
             if e.amount_minor > 0 {
                 out.push(e);
@@ -73,23 +83,42 @@ pub fn parse_mt940_entries(mt940: &str) -> Vec<Camt053Entry> {
 
     for raw_line in mt940.lines() {
         let line = raw_line.trim_end_matches('\r');
+        if line.starts_with(":20:") || line.starts_with(":60F:") || line.starts_with(":60M:") || line.starts_with(":62F:") || line.starts_with(":62M:") || line.starts_with(":61:") {
+            saw_mt940_tag = true;
+        }
+        if let Some(bal) = line
+            .strip_prefix(":60F:")
+            .or_else(|| line.strip_prefix(":60M:"))
+            .or_else(|| line.strip_prefix(":62F:"))
+            .or_else(|| line.strip_prefix(":62M:"))
+        {
+            let Some(ccy) = bal.get(7..10) else {
+                return Err(format!("malformed MT940 balance line missing ISO currency: {line}"));
+            };
+            if !ccy.eq_ignore_ascii_case("EUR") {
+                return Err(format!("non-EUR MT940 currency '{ccy}' rejected (EUR ledger requires explicit FX conversion)"));
+            }
+        }
         if let Some(rest) = line.strip_prefix(":61:") {
             flush(&mut current, &mut raw_86, &mut entries);
             in_86 = false;
-            if rest.len() < 10 {
-                continue;
+            let (Some(yy), Some(mm), Some(dd)) = (rest.get(0..2), rest.get(2..4), rest.get(4..6)) else {
+                return Err("malformed MT940 :61: line (date prefix too short)".to_owned());
+            };
+            if !yy.bytes().all(|b| b.is_ascii_digit()) || !mm.bytes().all(|b| b.is_ascii_digit()) || !dd.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("malformed MT940 :61: value date (expected YYMMDD digits)".to_owned());
             }
-            let yy = &rest[0..2];
-            let mm = &rest[2..4];
-            let dd = &rest[4..6];
             let booking_date = format!("20{yy}-{mm}-{dd}");
 
-            // Skip optional 4-digit entry date (MMDD)
-            let mut pos = 6usize;
-            if rest.len() >= 10 && rest[6..10].chars().all(|c| c.is_ascii_digit()) {
-                pos = 10;
-            }
-            let tail = &rest[pos..];
+            // Skip optional 4-digit entry date (MMDD) safely on UTF-8 char boundaries
+            let pos = if rest.get(6..10).is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) {
+                10
+            } else {
+                6
+            };
+            let Some(tail) = rest.get(pos..) else {
+                return Err("malformed MT940 :61: truncated after date".to_owned());
+            };
             let (is_credit, after_dc) = if let Some(s) = tail.strip_prefix("RC") {
                 (false, s)
             } else if let Some(s) = tail.strip_prefix("RD") {
@@ -99,22 +128,21 @@ pub fn parse_mt940_entries(mt940: &str) -> Vec<Camt053Entry> {
             } else if let Some(s) = tail.strip_prefix('D') {
                 (false, s)
             } else {
-                continue;
+                return Err("malformed MT940 :61: missing C/D/RC/RD debit/credit indicator".to_owned());
             };
             // Optional single funds-code letter before amount digits
             let amt_start = after_dc
                 .bytes()
                 .position(|b| b.is_ascii_digit())
-                .unwrap_or(0);
+                .ok_or_else(|| "malformed MT940 :61: missing amount digits".to_owned())?;
             let after_funds = &after_dc[amt_start..];
             let amt_end = after_funds
                 .bytes()
                 .position(|b| !b.is_ascii_digit() && b != b',' && b != b'.')
                 .unwrap_or(after_funds.len());
             let amt_str = &after_funds[..amt_end];
-            let Some(amount_minor) = parse_mt940_amount(amt_str) else {
-                continue;
-            };
+            let amount_minor = parse_mt940_amount(amt_str)
+                .ok_or_else(|| format!("malformed MT940 :61: amount '{amt_str}'"))?;
             let ref_tail = &after_funds[amt_end..];
             let bank_tx_id = ref_tail
                 .split_once("//")
@@ -154,5 +182,8 @@ pub fn parse_mt940_entries(mt940: &str) -> Vec<Camt053Entry> {
         }
     }
     flush(&mut current, &mut raw_86, &mut entries);
-    entries
+    if !mt940.trim().is_empty() && !saw_mt940_tag {
+        return Err("input is not a valid SWIFT MT940 statement (missing :20:/:61:/:60F:/:62F: tags)".to_owned());
+    }
+    Ok(entries)
 }

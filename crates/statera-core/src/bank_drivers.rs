@@ -424,6 +424,20 @@ pub fn builtin_german_bank_drivers() -> Vec<BankDriverManifest> {
             &["pushTAN", "chipTAN", "photoTAN", "EBICS A006"],
             "Works with any German bank: enter your FinTS 3.0 URL, EBICS 3.0 H005 Bankparameterblatt URL, PSD2, or CAMT.053/MT940.",
         ),
+        drv(
+            "de-aqbanking-hibiscus-bridge",
+            "AqBanking / Hibiscus Ring-3 FinTS Bridge (All German Banks)",
+            "tier1_verified",
+            "ALL-DE",
+            &["10040000", "10050000", "37040044", "12030000"],
+            "aqbanking_bridge",
+            &["aqbanking_bridge", "fints_3_hbci", "ebics_3", "file_import"],
+            "http://127.0.0.1:18490",
+            "",
+            "",
+            &["photoTAN", "pushTAN", "chipTAN", "BestSign"],
+            "Ring-3 local sidecar (deploy/bridges/aqbanking_bridge.py) wrapping AqBanking/Hibiscus over HMAC-signed JSON.",
+        ),
     ]
 }
 

@@ -24,6 +24,9 @@ impl StateraDb {
         salvage_minor: MinorUnits,
         periods_total: u64,
     ) -> Result<FixedAssetRow, StoreError> {
+        if periods_total == 0 || periods_total > 1200 {
+            return Err(StoreError::Integrity("periods_total must be between 1 and 1200".to_owned()));
+        }
         let base = acquisition_minor.saturating_sub(salvage_minor);
         let schedule = straight_line_schedule(base, periods_total);
         let sched_json = serde_json::to_string(&schedule)?;
@@ -127,6 +130,7 @@ impl StateraDb {
                 move_id: None,
             });
         };
+        let ca = self.chart_accounts(asset.company_id)?;
         let step_num = asset.periods_posted + 1;
         let idem_key = format!("asset:{asset_id}:step:{step_num}");
         let draft = JournalMove {
@@ -138,7 +142,7 @@ impl StateraDb {
             lines: vec![
                 JournalLine {
                     company_id: asset.company_id,
-                    account_id: 4830,
+                    account_id: ca.depreciation,
                     debit: amt,
                     credit: 0,
                     label: format!(
@@ -148,7 +152,7 @@ impl StateraDb {
                 },
                 JournalLine {
                     company_id: asset.company_id,
-                    account_id: 200,
+                    account_id: ca.fixed_asset,
                     debit: 0,
                     credit: amt,
                     label: format!(
@@ -158,21 +162,21 @@ impl StateraDb {
                 },
             ],
         };
-        let PostResult {
-            move_id, outcome, ..
-        } = self.post_journal_move(&idem_key, &draft)?;
-        if outcome == ApplyOutcome::Committed {
-            self.conn_ref().execute(
-                "UPDATE fixed_assets SET periods_posted = periods_posted + 1 WHERE id = ?1",
-                params![to_i64(asset_id)?],
-            )?;
-        }
-        Ok(DepreciationRunResult {
-            asset_id,
-            period_index: step_num,
-            amount_minor: amt,
-            outcome,
-            move_id,
+        self.run_atomic_tx("asset_depreciation", |db| {
+            let PostResult { move_id, outcome, .. } = db.post_journal_move(&idem_key, &draft)?;
+            if outcome == ApplyOutcome::Committed {
+                db.conn_ref().execute(
+                    "UPDATE fixed_assets SET periods_posted = periods_posted + 1 WHERE id = ?1",
+                    params![to_i64(asset_id)?],
+                )?;
+            }
+            Ok(DepreciationRunResult {
+                asset_id,
+                period_index: step_num,
+                amount_minor: amt,
+                outcome,
+                move_id,
+            })
         })
     }
 
@@ -209,12 +213,13 @@ impl StateraDb {
     }
 
     fn gl_stock_account_net_debit(&self, company_id: CompanyId) -> Result<u64, StoreError> {
+        let stock_acc = self.chart_accounts(company_id)?.stock;
         let (deb, cred): (i64, i64) = self.conn_ref().query_row(
             "SELECT COALESCE(SUM(l.debit_minor), 0), COALESCE(SUM(l.credit_minor), 0)
              FROM journal_lines l
              JOIN journal_moves m ON m.id = l.move_id
-             WHERE m.company_id = ?1 AND m.state = 'posted' AND l.account_id = 3980",
-            params![to_i64(company_id)?],
+             WHERE m.company_id = ?1 AND m.state = 'posted' AND l.account_id = ?2",
+            params![to_i64(company_id)?, to_i64(stock_acc)?],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         to_u64((deb - cred).max(0))
@@ -240,6 +245,7 @@ impl StateraDb {
             return Ok((self.fifo_valuation_summary(company_id, product_id)?, outcome));
         }
 
+        let ca = self.chart_accounts(company_id)?;
         let draft = JournalMove {
             id: 0,
             company_id,
@@ -249,39 +255,36 @@ impl StateraDb {
             lines: vec![
                 JournalLine {
                     company_id,
-                    account_id: 3980,
+                    account_id: ca.stock,
                     debit: val_minor,
                     credit: 0,
                     label: format!("Stock Receipt Product #{product_id} (qty {qty})"),
                 },
                 JournalLine {
                     company_id,
-                    account_id: 1600,
+                    account_id: ca.ap,
                     debit: 0,
                     credit: val_minor,
                     label: format!("GRNI / AP Receipt Product #{product_id}"),
                 },
             ],
         };
-        let post_res = self.post_journal_move(idempotency_key, &draft)?;
-        if post_res.outcome == ApplyOutcome::Committed {
-            let now = Utc::now().to_rfc3339();
-            self.conn_ref().execute(
-                "INSERT INTO stock_valuation_layers (company_id, product_id, rem_qty, rem_val_minor, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    to_i64(company_id)?,
-                    to_i64(product_id)?,
-                    to_i64(qty)?,
-                    to_i64(val_minor)?,
-                    now
-                ],
-            )?;
-        }
-        Ok((
-            self.fifo_valuation_summary(company_id, product_id)?,
-            ValOutcome::Applied,
-        ))
+        let cid_i = to_i64(company_id)?;
+        let pid_i = to_i64(product_id)?;
+        let qty_i = to_i64(qty)?;
+        let val_i = to_i64(val_minor)?;
+        self.run_atomic_tx("receive_fifo_layer", |db| {
+            let post_res = db.post_journal_move(idempotency_key, &draft)?;
+            if post_res.outcome == ApplyOutcome::Committed {
+                let now = Utc::now().to_rfc3339();
+                db.conn_ref().execute(
+                    "INSERT INTO stock_valuation_layers (company_id, product_id, rem_qty, rem_val_minor, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![cid_i, pid_i, qty_i, val_i, now],
+                )?;
+            }
+            Ok((db.fifo_valuation_summary(company_id, product_id)?, ValOutcome::Applied))
+        })
     }
 
     pub fn issue_fifo_layer(
@@ -308,6 +311,7 @@ impl StateraDb {
                 move_id: None,
             });
         }
+        let ca = self.chart_accounts(company_id)?;
         let draft = JournalMove {
             id: 0,
             company_id,
@@ -317,51 +321,45 @@ impl StateraDb {
             lines: vec![
                 JournalLine {
                     company_id,
-                    account_id: 3000,
+                    account_id: ca.cogs_fifo,
                     debit: take_val,
                     credit: 0,
                     label: format!("COGS FIFO Issue Product #{product_id} (qty {take_qty})"),
                 },
                 JournalLine {
                     company_id,
-                    account_id: 3980,
+                    account_id: ca.stock,
                     debit: 0,
                     credit: take_val,
                     label: format!("Stock Valuation Issue Product #{product_id}"),
                 },
             ],
         };
-        let post_res = self.post_journal_move(idempotency_key, &draft)?;
-        if post_res.outcome == ApplyOutcome::Committed
-            && let Some(head) = layers.first()
-        {
-            if next
-                .layers
-                .first()
-                .is_some_and(|l| l.layer_id == head.layer_id)
+        self.run_atomic_tx("issue_fifo_layer", |db| {
+            let post_res = db.post_journal_move(idempotency_key, &draft)?;
+            if post_res.outcome == ApplyOutcome::Committed
+                && let Some(head) = layers.first()
             {
-                let upd = &next.layers[0];
-                self.conn_ref().execute(
-                    "UPDATE stock_valuation_layers SET rem_qty = ?1, rem_val_minor = ?2 WHERE id = ?3",
-                    params![
-                        to_i64(upd.rem_qty)?,
-                        to_i64(upd.rem_val_minor)?,
-                        to_i64(head.layer_id)?
-                    ],
-                )?;
-            } else {
-                self.conn_ref().execute(
-                    "UPDATE stock_valuation_layers SET rem_qty = 0, rem_val_minor = 0 WHERE id = ?1",
-                    params![to_i64(head.layer_id)?],
-                )?;
+                if next.layers.first().is_some_and(|l| l.layer_id == head.layer_id) {
+                    let upd = &next.layers[0];
+                    db.conn_ref().execute(
+                        "UPDATE stock_valuation_layers SET rem_qty = ?1, rem_val_minor = ?2 WHERE id = ?3",
+                        params![to_i64(upd.rem_qty)?, to_i64(upd.rem_val_minor)?, to_i64(head.layer_id)?],
+                    )?;
+                } else {
+                    db.conn_ref().execute(
+                        "UPDATE stock_valuation_layers SET rem_qty = 0, rem_val_minor = 0 WHERE id = ?1",
+                        params![to_i64(head.layer_id)?],
+                    )?;
+                }
             }
-        }
-        Ok(FifoIssueResult {
-            product_id,
-            taken_qty: take_qty,
-            cogs_minor: take_val,
-            outcome: ValOutcome::Applied,
-            move_id: post_res.move_id,
+            Ok(FifoIssueResult {
+                product_id,
+                taken_qty: take_qty,
+                cogs_minor: take_val,
+                outcome: ValOutcome::Applied,
+                move_id: post_res.move_id,
+            })
         })
     }
 
@@ -372,7 +370,7 @@ impl StateraDb {
     ) -> Result<FifoSummary, StoreError> {
         let layers = self.load_fifo_layers(company_id, product_id)?;
         let sum_layers = sum_layer_val(&layers);
-        let total_qty = layers.iter().map(|l| l.rem_qty).sum();
+        let total_qty = layers.iter().map(|l| l.rem_qty).fold(0_u64, u64::saturating_add);
         let all_layers_val: i64 = self.conn_ref().query_row(
             "SELECT COALESCE(SUM(rem_val_minor), 0) FROM stock_valuation_layers WHERE company_id = ?1 AND rem_qty > 0",
             params![to_i64(company_id)?],

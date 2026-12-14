@@ -90,14 +90,21 @@ interface Props {
 
 export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotify }: Props) {
   const [ov, setOv] = useState<OverviewRes | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [section, setSection] = useState<'orders' | 'channels' | 'sync'>('orders');
   const [platFilter, setPlatFilter] = useState('ALL');
 
   const load = useCallback(async () => {
-    const qs = new URLSearchParams();
-    if (selectedVenue !== 'ALL') qs.set('venue', selectedVenue);
-    const res = await fetch(`/api/v3/delivery/overview?${qs.toString()}`, { credentials: 'same-origin' });
-    if (res.ok) setOv((await res.json()) as OverviewRes);
+    try {
+      const qs = new URLSearchParams();
+      if (selectedVenue !== 'ALL') qs.set('venue', selectedVenue);
+      const res = await fetch(`/api/v3/delivery/overview?${qs.toString()}`, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`Delivery API unavailable (${res.status})`);
+      setOv((await res.json()) as OverviewRes);
+      setLoadErr('');
+    } catch (e) {
+      setLoadErr(e instanceof Error ? e.message : String(e));
+    }
   }, [selectedVenue]);
 
   useEffect(() => {
@@ -114,6 +121,14 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
     }
   };
 
+  if (loadErr && !ov) {
+    return (
+      <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <span><strong>Delivery Hub error:</strong> {loadErr}</span>
+        <button type="button" className="btn btn-sm" onClick={() => void load()}><RefreshCw size={12} /> Retry</button>
+      </div>
+    );
+  }
   if (!ov) {
     return (
       <div className="kpi-grid">

@@ -12,7 +12,7 @@ pub use overview::{
 };
 
 use chrono::{Duration, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use statera_core::banking::Role;
@@ -85,7 +85,7 @@ impl StateraDb {
         let is_temp = role == Role::TempWorker;
         let mut stmt = self.conn.prepare(
             "SELECT revoked, valid_from_utc, valid_until_utc
-             FROM staff_access_leases WHERE user_email = ?1 ORDER BY id DESC LIMIT 5",
+             FROM staff_access_leases WHERE user_email = ?1 ORDER BY id DESC",
         )?;
         let rows: Vec<(i32, String, String)> = stmt
             .query_map(params![email_norm], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -117,6 +117,59 @@ impl StateraDb {
         }
         let role = Role::parse(&inp.role)
             .ok_or_else(|| StoreError::Integrity(format!("unknown staff role '{}'", inp.role)))?;
+        if !matches!(
+            role,
+            Role::Cleaner
+                | Role::Technician
+                | Role::LabTechnician
+                | Role::TempWorker
+                | Role::WaiterPos
+                | Role::OrderTaker
+                | Role::KitchenKds
+                | Role::HostDesk
+        ) {
+            return Err(StoreError::Forbidden(format!(
+                "role '{}' cannot be provisioned via a staff access lease",
+                role.as_str()
+            )));
+        }
+        if !actor_email.is_empty() && email.eq_ignore_ascii_case(actor_email.trim()) {
+            return Err(StoreError::Forbidden(
+                "cannot modify your own account via staff access lease".to_owned(),
+            ));
+        }
+        let existing: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT role, allowed_companies_json FROM app_users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((ex_role_s, ex_comps_json)) = existing {
+            let ex_role = Role::parse(&ex_role_s);
+            if matches!(
+                ex_role,
+                Some(
+                    Role::Owner
+                        | Role::Manager
+                        | Role::TaxAdvisor
+                        | Role::Betriebspruefer
+                        | Role::AiAgent
+                )
+            ) {
+                return Err(StoreError::Forbidden(format!(
+                    "cannot overwrite privileged account '{email}' ({ex_role_s}) via staff lease"
+                )));
+            }
+            let ex_comps: Vec<u64> = serde_json::from_str(&ex_comps_json)
+                .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
+            if ex_comps.is_empty() || ex_comps.iter().any(|&c| c != company_id) {
+                return Err(StoreError::Forbidden(format!(
+                    "account '{email}' belongs to another legal entity"
+                )));
+            }
+        }
         let now = Utc::now();
         let dur_hrs = inp.duration_hours.clamp(1, 24 * 365);
         let valid_from = now.to_rfc3339();
@@ -179,7 +232,34 @@ impl StateraDb {
             "UPDATE auth_sessions SET revoked = 1 WHERE user_email = ?1",
             params![email],
         )?;
+        self.conn.execute(
+            "UPDATE auth_tokens SET revoked = 1 WHERE user_email = ?1",
+            params![email],
+        )?;
         Ok(email)
+    }
+
+    pub fn get_staff_lease_target(
+        &self,
+        company_id: u64,
+        lease_id: i64,
+    ) -> Result<(String, Vec<String>), StoreError> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT l.user_email, COALESCE(u.allowed_venues_json, '[]')
+                 FROM staff_access_leases l
+                 LEFT JOIN app_users u ON LOWER(u.email) = LOWER(l.user_email)
+                 WHERE l.id = ?1 AND l.company_id = ?2",
+                params![lease_id, to_i64(company_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((email, v_json)) = row else {
+            return Err(StoreError::NotFound(format!("staff lease #{lease_id}")));
+        };
+        let venues: Vec<String> = serde_json::from_str(&v_json).unwrap_or_default();
+        Ok((email, venues))
     }
 
     pub fn grant_diagnostic_access(
@@ -321,30 +401,30 @@ impl StateraDb {
         let cid = to_i64(company_id)?;
         match scope {
             DiagnosticScope::DiagNetworkWifi => {
-                let nodes: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_wifi_nodes WHERE company_id = ?1", params![cid], |r| r.get(0)).unwrap_or(0);
-                let online: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_wifi_nodes WHERE company_id = ?1 AND status = 'online'", params![cid], |r| r.get(0)).unwrap_or(0);
+                let nodes: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_wifi_nodes WHERE company_id = ?1", params![cid], |r| r.get(0))?;
+                let online: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_wifi_nodes WHERE company_id = ?1 AND status = 'online'", params![cid], |r| r.get(0))?;
                 Ok(json!({ "wifi_nodes_total": nodes, "wifi_nodes_online": online, "credentials_redacted": true }))
             }
             DiagnosticScope::DiagCctvHealth => {
-                let cams: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_cameras WHERE company_id = ?1", params![cid], |r| r.get(0)).unwrap_or(0);
-                let rules: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_camera_alert_rules WHERE company_id = ?1 AND enabled = 1", params![cid], |r| r.get(0)).unwrap_or(0);
+                let cams: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_cameras WHERE company_id = ?1", params![cid], |r| r.get(0))?;
+                let rules: i64 = self.conn.query_row("SELECT COUNT(*) FROM edge_camera_alert_rules WHERE company_id = ?1 AND enabled = 1", params![cid], |r| r.get(0))?;
                 Ok(json!({ "cameras_registered": cams, "active_alert_rules": rules, "raw_video_frames": "FORBIDDEN_DSGVO_DSK_OH_5_3" }))
             }
             DiagnosticScope::DiagPosTsePrinters => {
-                let open_out: i64 = self.conn.query_row("SELECT COUNT(*) FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open' AND system_key IN ('tse_fiscal','pos_printer','ec_terminal')", params![cid], |r| r.get(0)).unwrap_or(0);
+                let open_out: i64 = self.conn.query_row("SELECT COUNT(*) FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open' AND system_key IN ('tse_fiscal','pos_printer','ec_terminal')", params![cid], |r| r.get(0))?;
                 Ok(json!({ "open_pos_hardware_outages": open_out, "sqlite_wal_local_queue": "operational", "revenue_and_guest_pii": "REDACTED" }))
             }
             DiagnosticScope::DiagLabInstruments => {
-                let runs: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1", params![cid], |r| r.get(0)).unwrap_or(0);
-                let quar: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1 AND ingest_state = 'quarantined'", params![cid], |r| r.get(0)).unwrap_or(0);
+                let runs: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1", params![cid], |r| r.get(0))?;
+                let quar: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1 AND ingest_state = 'quarantined'", params![cid], |r| r.get(0))?;
                 Ok(json!({ "dataset_runs_tracked": runs, "quarantined_ingest_files": quar, "eln_and_raw_files": "REDACTED" }))
             }
             DiagnosticScope::DiagExternalBridges => {
-                let open_ext: i64 = self.conn.query_row("SELECT COUNT(*) FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open'", params![cid], |r| r.get(0)).unwrap_or(0);
+                let open_ext: i64 = self.conn.query_row("SELECT COUNT(*) FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open'", params![cid], |r| r.get(0))?;
                 Ok(json!({ "open_external_outages": open_ext, "local_first_fallback_ready": true, "api_keys_redacted": true }))
             }
             DiagnosticScope::DiagBlackboxLogs => {
-                let inc: i64 = self.conn.query_row("SELECT COUNT(*) FROM blackbox_incidents WHERE company_id = ?1", params![cid], |r| r.get(0)).unwrap_or(0);
+                let inc: i64 = self.conn.query_row("SELECT COUNT(*) FROM blackbox_reports WHERE company_id = ?1", params![cid], |r| r.get(0))?;
                 Ok(json!({ "redacted_ram_blackbox_bundles": inc, "pii_stripped": true }))
             }
         }

@@ -10,6 +10,45 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use super::CrmContactRow;
 
 impl StateraDb {
+    /// Unauthenticated public-intake contact lookup/creation: matches existing contact by email/phone
+    /// WITHOUT overwriting its name or metadata, preventing anonymous CRM tampering.
+    /// Returns `(contact, is_new)`.
+    pub fn find_or_create_public_crm_contact(
+        &mut self,
+        company_id: CompanyId,
+        name: &str,
+        email: &str,
+        phone_e164: &str,
+        source_utm: &str,
+    ) -> Result<(CrmContactRow, bool), StoreError> {
+        let email_lower = email.trim().to_ascii_lowercase();
+        let phone = phone_e164.trim();
+        let existing_id: Option<i64> = if !email_lower.is_empty() {
+            self.conn_ref()
+                .query_row(
+                    "SELECT id FROM crm_contacts WHERE company_id = ?1 AND email_lower = ?2 LIMIT 1",
+                    params![to_i64(company_id)?, email_lower],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else if !phone.is_empty() {
+            self.conn_ref()
+                .query_row(
+                    "SELECT id FROM crm_contacts WHERE company_id = ?1 AND phone_e164 = ?2 LIMIT 1",
+                    params![to_i64(company_id)?, phone],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        if let Some(eid) = existing_id {
+            return Ok((self.get_crm_contact(to_u64(eid)?)?, false));
+        }
+        let created = self.upsert_crm_contact(company_id, name, email, phone_e164, source_utm, None)?;
+        Ok((created, true))
+    }
+
     pub fn upsert_crm_contact(
         &mut self,
         company_id: CompanyId,
@@ -52,9 +91,7 @@ impl StateraDb {
 
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "INSERT INTO crm_contacts (company_id, name, email_lower, phone_e164, source_utm, vendor_id, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -73,6 +110,44 @@ impl StateraDb {
         signer.append_tx(&tx, "crm.contact.create", payload.as_bytes())?;
         tx.commit()?;
         self.get_crm_contact(id)
+    }
+
+    /// Public self-service contact lookup/create: links to an existing `(company_id, email_lower)`
+    /// or `(company_id, phone_e164)` contact WITHOUT overwriting its stored `name` or `source_utm`.
+    pub fn find_or_insert_public_crm_contact(
+        &mut self,
+        company_id: CompanyId,
+        name: &str,
+        email: &str,
+        phone_e164: &str,
+        source_utm: &str,
+        vendor_id: Option<&str>,
+    ) -> Result<CrmContactRow, StoreError> {
+        let email_lower = email.trim().to_ascii_lowercase();
+        let phone = phone_e164.trim();
+        let existing_id: Option<i64> = if !email_lower.is_empty() {
+            self.conn_ref()
+                .query_row(
+                    "SELECT id FROM crm_contacts WHERE company_id = ?1 AND email_lower = ?2 LIMIT 1",
+                    params![to_i64(company_id)?, email_lower],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+        } else if !phone.is_empty() {
+            self.conn_ref()
+                .query_row(
+                    "SELECT id FROM crm_contacts WHERE company_id = ?1 AND phone_e164 = ?2 LIMIT 1",
+                    params![to_i64(company_id)?, phone],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        if let Some(eid) = existing_id {
+            return self.get_crm_contact(to_u64(eid)?);
+        }
+        self.upsert_crm_contact(company_id, name, &email_lower, phone, source_utm, vendor_id)
     }
 
     pub fn get_crm_contact(&self, contact_id: u64) -> Result<CrmContactRow, StoreError> {
@@ -156,9 +231,7 @@ impl StateraDb {
         let basis_str = format!("{basis:?}").to_ascii_lowercase();
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "INSERT INTO crm_consent (company_id, contact_id, channel, basis, granted, evidence, recorded_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -189,9 +262,7 @@ impl StateraDb {
     ) -> Result<CrmContactRow, StoreError> {
         let _ = self.get_crm_contact(contact_id)?;
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "UPDATE crm_contacts SET global_dnd = ?1, email_dnd = ?2, sms_dnd = ?3, whatsapp_dnd = ?4 WHERE id = ?5",
             params![

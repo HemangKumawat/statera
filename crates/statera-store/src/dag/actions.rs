@@ -1,10 +1,13 @@
 //! Typed Wave 1.2 DAG node executor performing real SQLite mutations & durable outbox enqueues.
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use statera_core::attribution::AdDestination;
-use statera_core::growth::OppStatus;
+use statera_core::delivery::validate_custom_delivery_endpoint;
+use statera_core::growth::{
+    Channel, OppStatus, SendDecision, SendPolicyInput, SendPurpose, evaluate_send_intent,
+};
 use statera_pqc::sha3_256_hex;
 
 use crate::dag::{DagNode, NodeStepOutcome, WorkflowEnrollmentRow};
@@ -31,12 +34,9 @@ fn eval_branch_condition(field: &str, op: &str, target: &str, actual: &str) -> b
 
 impl StateraDb {
     fn has_any_active_consent(&self, contact_id: u64) -> Result<bool, StoreError> {
-        let cnt: i64 = self.conn_ref().query_row(
-            "SELECT COUNT(*) FROM crm_consent WHERE contact_id = ?1 AND revoked_at IS NULL",
-            params![to_i64(contact_id)?],
-            |r| r.get(0),
-        )?;
-        Ok(cnt > 0)
+        Ok(self.has_explicit_consent(contact_id, Channel::Email)?
+            || self.has_explicit_consent(contact_id, Channel::Whatsapp)?
+            || self.has_explicit_consent(contact_id, Channel::Sms)?)
     }
 
     fn load_contact_meta_fields(&self, contact_id: u64) -> Result<(u32, String, String), StoreError> {
@@ -79,8 +79,16 @@ impl StateraDb {
                 Ok(NodeStepOutcome::Advance(node.next.clone()))
             }
             "wait" | "drip" => {
-                let secs = i64::try_from(node.seconds).unwrap_or(0);
-                let wake = (Utc::now() + Duration::seconds(secs)).to_rfc3339();
+                const MAX_DAG_WAIT_SECS: i64 = 365 * 86_400;
+                let secs = i64::try_from(node.seconds)
+                    .unwrap_or(MAX_DAG_WAIT_SECS)
+                    .clamp(0, MAX_DAG_WAIT_SECS);
+                let delta = chrono::TimeDelta::try_seconds(secs)
+                    .ok_or_else(|| StoreError::Integrity("DAG wait delay out of range".to_owned()))?;
+                let wake = Utc::now()
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| StoreError::Integrity("DAG wake_at timestamp overflow".to_owned()))?
+                    .to_rfc3339();
                 let next_after = node.next.clone().unwrap_or_else(|| "done".to_owned());
                 self.conn_ref().execute(
                     "INSERT INTO workflow_timers (enrollment_id, company_id, wake_at, fired, created_at)
@@ -153,10 +161,33 @@ impl StateraDb {
                 Ok(NodeStepOutcome::Advance(node.next.clone()))
             }
             "email" | "whatsapp" | "sms" | "webhook" => {
+                if node.kind == "webhook" {
+                    validate_custom_delivery_endpoint(&node.url).map_err(StoreError::Integrity)?;
+                } else {
+                    let (ch, ch_dnd) = match node.kind.as_str() {
+                        "email" => (Channel::Email, contact.email_dnd),
+                        "whatsapp" => (Channel::Whatsapp, contact.whatsapp_dnd),
+                        _ => (Channel::Sms, contact.sms_dnd),
+                    };
+                    let has_consent = self.has_explicit_consent(enr.contact_id, ch)?;
+                    let quiet = quiet_override.unwrap_or_else(|| is_berlin_quiet_window(Utc::now()));
+                    let dec = evaluate_send_intent(SendPolicyInput {
+                        global_dnd: contact.global_dnd,
+                        channel_dnd: ch_dnd,
+                        purpose: SendPurpose::Promo,
+                        has_explicit_consent: has_consent,
+                        in_quiet_window: quiet,
+                        has_known_carrier_price: true,
+                    });
+                    if dec != SendDecision::AllowSend {
+                        trace.push(format!("[{}] BLOCKED by UWG/DND/Quiet gate: {dec:?}", node.id));
+                        return Ok(NodeStepOutcome::StopWithStatus("cancelled_dnd"));
+                    }
+                }
                 let dest = match node.kind.as_str() {
                     "email" => contact.email_lower.clone(),
                     "whatsapp" | "sms" => contact.phone_e164.clone(),
-                    _ => node.url.clone(),
+                    _ => node.url.trim().to_owned(),
                 };
                 let body_txt = if node.body.is_empty() {
                     node.label.clone()
@@ -210,10 +241,10 @@ impl StateraDb {
             }
             "score" => {
                 let cur = i64::from(lead_score);
-                let next_sc = (cur + node.delta).clamp(0, 100);
+                let next_sc = cur.saturating_add(node.delta).clamp(0, 100);
                 self.conn_ref().execute(
-                    "UPDATE crm_contacts SET lead_score = ?1 WHERE id = ?2",
-                    params![next_sc, to_i64(enr.contact_id)?],
+                    "UPDATE crm_contacts SET lead_score = ?1 WHERE id = ?2 AND company_id = ?3",
+                    params![next_sc, to_i64(enr.contact_id)?, to_i64(enr.company_id)?],
                 )?;
                 trace.push(format!("[{}] lead_score -> {next_sc}", node.id));
                 Ok(NodeStepOutcome::Advance(node.next.clone()))
@@ -269,10 +300,32 @@ impl StateraDb {
                     unit_net_minor: amt,
                     vat_rate_bps: 1900,
                 })?;
+                if !contact.email_lower.is_empty() {
+                    self.set_sales_order_buyer_email(enr.company_id, ord.id, &contact.email_lower)?;
+                }
                 trace.push(format!("[{}] created quote {}", node.id, ord.reference));
                 Ok(NodeStepOutcome::Advance(node.next.clone()))
             }
             "capi" => {
+                // Verify real posted/invoiced revenue exists in SQLite whenever amount_minor > 0.
+                // Match strictly on non-empty buyer_email so blank emails or shared names never falsely attest revenue.
+                let source_posted = if node.amount_minor > 0 {
+                    let email_key = contact.email_lower.trim().to_ascii_lowercase();
+                    if email_key.is_empty() {
+                        false
+                    } else {
+                        let posted_cnt: i64 = self.conn_ref().query_row(
+                            "SELECT COUNT(*) FROM sales_orders
+                             WHERE company_id = ?1 AND invoiced = 1 AND gross_total_minor >= ?2
+                               AND LOWER(TRIM(buyer_email)) = ?3",
+                            params![to_i64(enr.company_id)?, to_i64(node.amount_minor)?, email_key],
+                            |r| r.get(0),
+                        )?;
+                        posted_cnt > 0
+                    }
+                } else {
+                    true
+                };
                 let _ = self.queue_capi_conversion(&CapiDispatchRequest {
                     company_id: enr.company_id,
                     contact_id: enr.contact_id,
@@ -285,7 +338,7 @@ impl StateraDb {
                     event_id: format!("wf-{}-{}", enr.id, enr.step_count),
                     source_doc: format!("wf-{}", enr.id),
                     requires_posted_revenue: node.amount_minor > 0,
-                    source_posted: true,
+                    source_posted,
                     revenue_minor: node.amount_minor,
                 })?;
                 trace.push(format!("[{}] queued DSGVO-gated CAPI event", node.id));

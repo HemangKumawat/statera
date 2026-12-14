@@ -63,8 +63,11 @@ fn generate_6_digit_otp() -> Result<String, StoreError> {
 }
 
 fn hash_otp(company_id: CompanyId, session_id: u64, email_lower: &str, code: &str) -> String {
-    let pre = format!("statera.otp/1|{company_id}|{session_id}|{email_lower}|{code}");
-    sha3_256_hex(pre.as_bytes())
+    sha3_256_hex(format!("statera.otp/1|{company_id}|{session_id}|{email_lower}|{code}").as_bytes())
+}
+
+fn otp_fail(decision: OtpDecision, attempts_remaining: u32) -> OtpVerifyOutcome {
+    OtpVerifyOutcome { verified: false, decision, verified_email: String::new(), attempts_remaining }
 }
 
 impl StateraDb {
@@ -87,9 +90,21 @@ impl StateraDb {
         let _ = self
             .get_support_session(company_id, session_id)?
             .ok_or_else(|| StoreError::NotFound(format!("support session #{session_id}")))?;
+        // Per-session & per-email OTP rate limit (max 3 challenges per 15 min) prevents attempt reset brute-force.
+        let now_secs = Utc::now().timestamp();
+        let cutoff = (Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
+        let recent_cnt: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM support_otp_challenges WHERE company_id = ?1 AND (session_id = ?2 OR email_lower = ?3) AND created_at >= ?4",
+            params![to_i64(company_id)?, to_i64(session_id)?, email_norm, cutoff],
+            |r| r.get(0),
+        )?;
+        if recent_cnt >= 3 {
+            return Err(StoreError::Forbidden(
+                "OTP rate limit reached (max 3 codes per 15 minutes); please wait before requesting another code".to_owned(),
+            ));
+        }
         let code = generate_6_digit_otp()?;
         let hash = hash_otp(company_id, session_id, &email_norm, &code);
-        let now_secs = Utc::now().timestamp();
         let expires = now_secs + DEFAULT_OTP_TTL_SECS;
         let ch = if channel.eq_ignore_ascii_case("whatsapp") {
             "whatsapp"
@@ -125,7 +140,7 @@ impl StateraDb {
             "body": format!("Ihr Statera 6-stelliger Bestätigungscode lautet: {code} (10 Minuten gültig).")
         })
         .to_string();
-        let _ = self.enqueue_outbox_job(&NewOutboxJob {
+        self.enqueue_outbox_job(&NewOutboxJob {
             company_id,
             idempotency_key: &format!("support-otp:{company_id}:{session_id}:{challenge_id}"),
             channel: ch,
@@ -135,7 +150,7 @@ impl StateraDb {
             subject: "Ihr 6-stelliger Bestätigungscode (Statera Support)",
             payload_json: &payload,
             max_attempts: 2,
-        });
+        })?;
         Ok(OtpChallengeResult {
             challenge_id,
             email_lower: email_norm,
@@ -154,101 +169,59 @@ impl StateraDb {
     ) -> Result<OtpVerifyOutcome, StoreError> {
         let digits: String = code.chars().filter(char::is_ascii_digit).collect();
         if digits.len() != 6 {
-            return Ok(OtpVerifyOutcome {
-                verified: false,
-                decision: OtpDecision::DenyNeedsOtp,
-                verified_email: String::new(),
-                attempts_remaining: 0,
-            });
+            return Ok(otp_fail(OtpDecision::DenyNeedsOtp, 0));
         }
-        let row: Option<(i64, String, String, i64, i64, i64)> = self
-            .conn
+        let now_secs = Utc::now().timestamp();
+        let signer = self.audit_signer()?;
+        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(i64, String, String, i64, i64, i64)> = tx
             .query_row(
                 "SELECT id, email_lower, code_hash_hex, attempts, max_attempts, expires_at_secs
                  FROM support_otp_challenges
-                 WHERE company_id = ?1 AND session_id = ?2
+                 WHERE company_id = ?1 AND session_id = ?2 AND verified = 0
                  ORDER BY id DESC LIMIT 1",
                 params![to_i64(company_id)?, to_i64(session_id)?],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
         let Some((chal_id, email_lower, expected_hash, attempts_i, max_att_i, exp_secs)) = row else {
-            return Ok(OtpVerifyOutcome {
-                verified: false,
-                decision: OtpDecision::DenyNeedsOtp,
-                verified_email: String::new(),
-                attempts_remaining: 0,
-            });
+            return Ok(otp_fail(OtpDecision::DenyNeedsOtp, 0));
         };
-        let now_secs = Utc::now().timestamp();
         let attempts = u32::try_from(attempts_i.max(0)).unwrap_or(DEFAULT_MAX_OTP_ATTEMPTS);
         let max_attempts = u32::try_from(max_att_i.max(1)).unwrap_or(DEFAULT_MAX_OTP_ATTEMPTS);
         if attempts >= max_attempts {
-            return Ok(OtpVerifyOutcome {
-                verified: false,
-                decision: OtpDecision::DenyAttemptsExhausted,
-                verified_email: String::new(),
-                attempts_remaining: 0,
-            });
+            return Ok(otp_fail(OtpDecision::DenyAttemptsExhausted, 0));
         }
         if now_secs > exp_secs {
-            return Ok(OtpVerifyOutcome {
-                verified: false,
-                decision: OtpDecision::DenyExpired,
-                verified_email: String::new(),
-                attempts_remaining: 0,
-            });
+            return Ok(otp_fail(OtpDecision::DenyExpired, 0));
         }
         let candidate_hash = hash_otp(company_id, session_id, &email_lower, &digits);
         let matched = constant_time_eq(expected_hash.as_bytes(), candidate_hash.as_bytes());
-        let next_attempts = attempts.saturating_add(1);
-        self.conn.execute(
+        let changed = tx.execute(
             "UPDATE support_otp_challenges
-             SET attempts = ?1, verified = CASE WHEN ?2 = 1 THEN 1 ELSE verified END
-             WHERE id = ?3",
-            params![i64::from(next_attempts), i64::from(matched), chal_id],
+             SET attempts = attempts + 1, verified = CASE WHEN ?1 = 1 THEN 1 ELSE verified END
+             WHERE id = ?2 AND verified = 0 AND attempts < max_attempts",
+            params![i64::from(matched), chal_id],
         )?;
+        if changed == 0 {
+            return Ok(otp_fail(OtpDecision::DenyAttemptsExhausted, 0));
+        }
+        let next_attempts = attempts.saturating_add(1);
+        let rem = max_attempts.saturating_sub(next_attempts);
         if matched {
-            let valid_until = now_secs + 3600;
-            let signer = self.audit_signer()?;
-            let tx = self
-                .conn_mut()
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
                 "UPDATE support_sessions
                  SET otp_verified_email = ?1, otp_verified_until = ?2, visitor_email = ?1, updated_at = ?3
                  WHERE company_id = ?4 AND id = ?5",
-                params![
-                    email_lower,
-                    valid_until,
-                    Utc::now().to_rfc3339(),
-                    to_i64(company_id)?,
-                    to_i64(session_id)?,
-                ],
+                params![email_lower, now_secs + 3600, Utc::now().to_rfc3339(), to_i64(company_id)?, to_i64(session_id)?],
             )?;
-            signer.append_tx(
-                &tx,
-                "support.otp.verified",
-                format!("company={company_id}|session={session_id}|email={email_lower}").as_bytes(),
-            )?;
+            signer.append_tx(&tx, "support.otp.verified", format!("company={company_id}|session={session_id}|email={email_lower}").as_bytes())?;
             tx.commit()?;
-            return Ok(OtpVerifyOutcome {
-                verified: true,
-                decision: OtpDecision::Allow,
-                verified_email: email_lower,
-                attempts_remaining: max_attempts.saturating_sub(next_attempts),
-            });
+            return Ok(OtpVerifyOutcome { verified: true, decision: OtpDecision::Allow, verified_email: email_lower, attempts_remaining: rem });
         }
-        Ok(OtpVerifyOutcome {
-            verified: false,
-            decision: if next_attempts >= max_attempts {
-                OtpDecision::DenyAttemptsExhausted
-            } else {
-                OtpDecision::DenyNeedsOtp
-            },
-            verified_email: String::new(),
-            attempts_remaining: max_attempts.saturating_sub(next_attempts),
-        })
+        tx.commit()?;
+        let dec = if next_attempts >= max_attempts { OtpDecision::DenyAttemptsExhausted } else { OtpDecision::DenyNeedsOtp };
+        Ok(otp_fail(dec, rem))
     }
 
     /// Check Lean-proved `evaluate_otp_gate` for a sensitive visitor operation on `session_id`.
@@ -323,36 +296,60 @@ impl StateraDb {
                 "OTP verification required ({dec:?})"
             )));
         }
-        if new_date.trim().is_empty() || new_end_time.trim() <= new_start_time.trim() {
+        let d_clean = new_date.trim();
+        let s_clean = new_start_time.trim();
+        let e_clean = new_end_time.trim();
+        let valid_hhmm = |t: &str| -> Option<u32> {
+            let b = t.as_bytes();
+            if b.len() != 5 || b[2] != b':' || !b[0].is_ascii_digit() || !b[1].is_ascii_digit() || !b[3].is_ascii_digit() || !b[4].is_ascii_digit() {
+                return None;
+            }
+            let h = u32::from((b[0] - b'0') * 10 + (b[1] - b'0'));
+            let m = u32::from((b[3] - b'0') * 10 + (b[4] - b'0'));
+            (h < 24 && m < 60).then_some(h * 60 + m)
+        };
+        let valid_date = |d: &str| -> bool {
+            let b = d.as_bytes();
+            b.len() == 10 && b[4] == b'-' && b[7] == b'-'
+                && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+                && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()
+        };
+        let (Some(sm), Some(em)) = (valid_hhmm(s_clean), valid_hhmm(e_clean)) else {
+            return Err(StoreError::Integrity("start_time and end_time must be zero-padded HH:MM".to_owned()));
+        };
+        if !valid_date(d_clean) || em <= sm {
             return Err(StoreError::Integrity(
-                "Valid new_date and start_time < end_time required".to_owned(),
+                "Valid canonical YYYY-MM-DD new_date and start_time < end_time required".to_owned(),
             ));
         }
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<ExistingRes> = tx
+        let existing: Option<(ExistingRes, String)> = tx
             .query_row(
-                "SELECT table_id, venue_name, table_label, guest_name, guest_email, guest_phone, party_size, notes, created_at
+                "SELECT table_id, venue_name, table_label, guest_name, guest_email, guest_phone, party_size, notes, created_at, COALESCE(combined_table_ids_json, '[]')
                  FROM pos_table_reservations
-                 WHERE company_id = ?1 AND id = ?2 AND status IN ('booked','seated')",
+                 WHERE company_id = ?1 AND id = ?2 AND status = 'booked'",
                 params![to_i64(company_id)?, to_i64(reservation_id)?],
                 |r| {
-                    Ok(ExistingRes {
-                        tid: r.get(0)?,
-                        vn: r.get(1)?,
-                        tl: r.get(2)?,
-                        gn: r.get(3)?,
-                        ge: r.get(4)?,
-                        gp: r.get(5)?,
-                        old_ps: r.get(6)?,
-                        notes: r.get(7)?,
-                        ca: r.get(8)?,
-                    })
+                    Ok((
+                        ExistingRes {
+                            tid: r.get(0)?,
+                            vn: r.get(1)?,
+                            tl: r.get(2)?,
+                            gn: r.get(3)?,
+                            ge: r.get(4)?,
+                            gp: r.get(5)?,
+                            old_ps: r.get(6)?,
+                            notes: r.get(7)?,
+                            ca: r.get(8)?,
+                        },
+                        r.get::<_, String>(9)?,
+                    ))
                 },
             )
             .optional()?;
-        let Some(ExistingRes { tid, vn, tl, gn, ge, gp, old_ps, notes, ca }) = existing else {
+        let Some((ExistingRes { tid, vn, tl, gn, ge, gp, old_ps, notes, ca }, own_comb_json)) = existing else {
             return Err(StoreError::NotFound(format!(
                 "active reservation #{reservation_id}"
             )));
@@ -362,36 +359,51 @@ impl StateraDb {
                 "Reservation does not belong to OTP-verified email".to_owned(),
             ));
         }
+        let tid_u64 = to_u64(tid)?;
+        let mut own_tids: Vec<u64> = serde_json::from_str(&own_comb_json).unwrap_or_default();
+        if !own_tids.contains(&tid_u64) {
+            own_tids.push(tid_u64);
+        }
         let party = new_party_size.unwrap_or(to_u64(old_ps)?).max(1);
-        let seats: i64 = tx.query_row(
-            "SELECT seats FROM pos_tables WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, tid],
-            |r| r.get(0),
-        )?;
-        if party > to_u64(seats)? {
+        let mut total_seats = 0_u64;
+        for &ot in &own_tids {
+            let s: i64 = tx.query_row(
+                "SELECT seats FROM pos_tables WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(ot)?],
+                |r| r.get(0),
+            )?;
+            total_seats = total_seats.saturating_add(to_u64(s)?);
+        }
+        if party > total_seats {
             return Err(StoreError::Conflict(format!(
-                "Party size {party} exceeds table '{tl}' capacity ({seats} seats)"
+                "Party size {party} exceeds table '{tl}' capacity ({total_seats} seats)"
             )));
         }
-        let conflict: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM pos_table_reservations
-                 WHERE company_id = ?1 AND table_id = ?2 AND res_date = ?3 AND id != ?4
-                   AND status IN ('booked','seated')
-                   AND start_time < ?6 AND end_time > ?5
-                 LIMIT 1",
+        let mut ov_stmt = tx.prepare(
+            "SELECT table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+             WHERE company_id = ?1 AND res_date = ?2 AND id != ?3
+               AND status IN ('booked','seated')
+               AND start_time < ?5 AND end_time > ?4",
+        )?;
+        let overlap_rows = ov_stmt
+            .query_map(
                 params![
                     to_i64(company_id)?,
-                    tid,
                     new_date.trim(),
                     to_i64(reservation_id)?,
                     new_start_time.trim(),
                     new_end_time.trim(),
                 ],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if conflict.is_some() {
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(ov_stmt);
+        let has_conflict = overlap_rows.iter().any(|(other_tid, comb_json)| {
+            let other_u = u64::try_from(*other_tid).unwrap_or(0);
+            let other_comb: Vec<u64> = serde_json::from_str(comb_json).unwrap_or_default();
+            own_tids.iter().any(|t| *t == other_u || other_comb.contains(t))
+        });
+        if has_conflict {
             return Err(StoreError::Conflict(format!(
                 "Table '{tl}' already has a booking overlapping {}-{} on {}",
                 new_start_time.trim(),
@@ -428,11 +440,13 @@ impl StateraDb {
             end_time: new_end_time.trim().to_owned(),
             status: "booked".to_owned(),
             notes,
+            dietary_tags: String::new(),
             created_at: ca,
         })
     }
 
-    /// OTP-gated lookup of recent orders/invoices for the verified visitor.
+    /// OTP-gated lookup of recent orders/invoices strictly bound to the verified email (`sales_orders.buyer_email`).
+    /// Never matches by caller-controlled `visitor_name` or CRM display names (prevents cross-customer PII exfiltration).
     pub fn list_verified_visitor_orders(
         &self,
         company_id: CompanyId,
@@ -445,34 +459,38 @@ impl StateraDb {
                 "OTP verification required ({dec:?})"
             )));
         }
-        let contact_name: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT name FROM crm_contacts WHERE company_id = ?1 AND email_lower = ?2 LIMIT 1",
-                params![to_i64(company_id)?, email],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let orders = self.list_sales_orders(company_id)?;
-        let needle =
-            contact_name.unwrap_or_else(|| email.split('@').next().unwrap_or("").to_owned());
-        Ok(orders
-            .into_iter()
-            .filter(|o| {
-                !needle.is_empty()
-                    && o.buyer_name
-                        .to_ascii_lowercase()
-                        .contains(&needle.to_ascii_lowercase())
-            })
-            .take(5)
-            .map(|o| VisitorOrderSummary {
-                id: o.id,
-                reference: o.reference,
-                buyer_name: o.buyer_name,
-                gross_total_minor: o.gross_total_minor,
-                state: format!("{:?}", o.state).to_ascii_lowercase(),
-                invoiced: o.invoiced,
-            })
-            .collect())
+        let verified = email.trim().to_ascii_lowercase();
+        if verified.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, reference, buyer_name, gross_total_minor, state, invoiced
+             FROM sales_orders
+             WHERE company_id = ?1 AND LOWER(TRIM(buyer_email)) = ?2
+             ORDER BY id DESC LIMIT 5",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?, verified], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, reference, buyer_name, gross, state, inv) = item?;
+            out.push(VisitorOrderSummary {
+                id: to_u64(id)?,
+                reference,
+                buyer_name,
+                gross_total_minor: to_u64(gross)?,
+                state: state.to_ascii_lowercase(),
+                invoiced: inv != 0,
+            });
+        }
+        Ok(out)
     }
 }

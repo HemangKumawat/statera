@@ -275,7 +275,7 @@ fn phase3_exit_gate_2_offline_edge_pos_25_checks_partition_and_replay() {
         });
     }
 
-    let (payload, sig_hex) = db.sign_edge_pos_batch(&receipts).expect("ml-dsa-65 sign");
+    let (payload, sig_hex) = db.sign_edge_pos_batch(cid, &receipts).expect("ml-dsa-65 sign");
     // Tampered signature must be rejected with 0 rows committed
     assert!(db.sync_edge_pos_batch(cid, &payload, "deadbeef").is_err());
 

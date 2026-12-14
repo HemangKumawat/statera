@@ -212,4 +212,43 @@ impl StateraDb {
             facility_tasks,
         })
     }
+
+    /// Direct SQL lookup for an external outage incident's venue (never capped by overview `LIMIT`).
+    pub fn get_external_outage_venue(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT venue_name FROM external_outage_incidents WHERE id = ?1 AND company_id = ?2",
+                params![id, to_i64(company_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("outage incident #{id}")))
+    }
+
+    /// Direct SQL lookup for a facility task's venue (never capped by overview `LIMIT`).
+    pub fn get_facility_task_venue(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT venue_name FROM facility_tasks WHERE id = ?1 AND company_id = ?2",
+                params![id, to_i64(company_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("facility task #{id}")))
+    }
+
+    /// Direct SQL lookup for a diagnostic grant's grantee email (for manager/venue scope enforcement).
+    pub fn get_diagnostic_grant_grantee(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT grantee_email FROM diagnostic_access_grants WHERE id = ?1 AND company_id = ?2",
+                params![id, to_i64(company_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("diagnostic grant #{id}")))
+    }
 }

@@ -115,17 +115,22 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ch_row: Option<(String, String, String, String, i64)> = tx
+        let ch_row: Option<(String, String, String, String, i64, String)> = tx
             .query_row(
-                "SELECT user_email, action, payload_hash, expires_at, consumed
+                "SELECT user_email, action, payload_hash, expires_at, consumed, COALESCE(purpose, 'stepup')
                  FROM webauthn_challenges WHERE challenge_b64url = ?1",
                 params![proof.challenge_b64url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
-        let Some((user_email, action, payload_hash, exp, consumed)) = ch_row else {
+        let Some((user_email, action, payload_hash, exp, consumed, purpose)) = ch_row else {
             return Err(StoreError::Forbidden("unknown WebAuthn challenge".to_owned()));
         };
+        if purpose != "stepup" {
+            return Err(StoreError::Forbidden(
+                "WebAuthn challenge is not valid for step-up authorization".to_owned(),
+            ));
+        }
         if let Some(sess_user) = expected_session_user
             && !user_email.eq_ignore_ascii_case(sess_user)
         {
@@ -141,7 +146,7 @@ impl StateraDb {
         let cred_row: Option<(i64, String, String, String, i64)> = tx
             .query_row(
                 "SELECT id, user_email, public_key_hex, alg, sign_count
-                 FROM passkey_credentials WHERE credential_id = ?1",
+                 FROM passkey_credentials WHERE credential_id = ?1 AND revoked = 0",
                 params![proof.credential_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -233,16 +238,15 @@ impl StateraDb {
         let now = Utc::now();
         let unix_secs = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
         let step_map = TOTP_LAST_STEPS.get_or_init(|| Mutex::new(HashMap::new()));
-        let last_step = step_map
+        let mut guard = step_map
             .lock()
-            .ok()
-            .and_then(|g| g.get(&email_norm).copied());
+            .map_err(|_| StoreError::Integrity("TOTP replay guard unavailable".to_owned()))?;
+        let last_step = guard.get(&email_norm).copied();
         let Some(matched_step) = verify_totp_sha1_step(&secret_bytes, totp_code, unix_secs, 1, last_step) else {
             return Err(StoreError::Forbidden("invalid or replayed TOTP code".to_owned()));
         };
-        if let Ok(mut g) = step_map.lock() {
-            g.insert(email_norm.clone(), matched_step);
-        }
+        guard.insert(email_norm.clone(), matched_step);
+        drop(guard);
         let raw_stepup = random_token_hex(32)?;
         let token_hash = sha3_256_hex(raw_stepup.as_bytes());
         let expires = (now + Duration::minutes(5)).to_rfc3339();
@@ -293,6 +297,65 @@ impl StateraDb {
             expected_user_email.is_empty() || em.eq_ignore_ascii_case(expected_user_email);
         let matches_payload = expected_payload_hash.is_empty() || ph == expected_payload_hash;
         if consumed != 0 || exp <= now_s || !matches_user || act != expected_action || !matches_payload
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE stepup_tokens SET consumed = 1 WHERE token_sha3_hex = ?1",
+            params![token_hash],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Consume a step-up co-sign token strictly scoped to a company + authorized approver role
+    /// (`Owner` / `Manager`) — prevents cross-user, cross-tenant, and low-role step-up bypasses.
+    pub fn consume_stepup_token_for_company(
+        &mut self,
+        raw_token: &str,
+        expected_user_email: &str,
+        company_id: u64,
+        expected_action: &str,
+        expected_payload_hash: &str,
+    ) -> Result<bool, StoreError> {
+        if raw_token.trim().is_empty() || expected_payload_hash.trim().is_empty() {
+            return Ok(false);
+        }
+        let token_hash = sha3_256_hex(raw_token.trim().as_bytes());
+        let now_s = Utc::now().to_rfc3339();
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, String, String, String, i64)> = tx
+            .query_row(
+                "SELECT user_email, action, payload_hash, expires_at, consumed
+                 FROM stepup_tokens WHERE token_sha3_hex = ?1",
+                params![token_hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let Some((em, act, ph, exp, consumed)) = row else {
+            return Ok(false);
+        };
+        let matches_user =
+            expected_user_email.is_empty() || em.eq_ignore_ascii_case(expected_user_email);
+        if consumed != 0 || exp <= now_s || !matches_user || act != expected_action || ph != expected_payload_hash {
+            return Ok(false);
+        }
+        let approver: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT role, active, allowed_companies_json FROM app_users WHERE LOWER(email) = LOWER(?1)",
+                params![em],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((role_s, active, comps_json)) = approver else {
+            return Ok(false);
+        };
+        let comps: Vec<u64> = serde_json::from_str(&comps_json).unwrap_or_default();
+        if active == 0
+            || !matches!(Role::parse(&role_s), Some(Role::Owner | Role::Manager))
+            || !comps.contains(&company_id)
         {
             return Ok(false);
         }

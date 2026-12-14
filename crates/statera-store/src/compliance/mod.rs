@@ -261,7 +261,7 @@ impl StateraDb {
         &self,
         company_id: CompanyId,
     ) -> Result<Vec<ComplianceCard>, StoreError> {
-        let ver = self.verify_all()?;
+        let ver = self.verify_company(company_id)?;
         let regs = self.list_fiscal_registers(company_id)?;
         let contracts = self.list_contract_entries(company_id)?;
         let leases = self.list_property_leases(company_id, None)?;

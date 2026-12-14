@@ -35,7 +35,7 @@ pub enum Commands {
         country: String,
         #[arg(long, default_value = "hospitality")]
         preset: String,
-        #[arg(long, default_value = "DE000000000")]
+        #[arg(long, default_value = "")]
         vat_id: String,
     },
     /// Double-entry accounting commands
@@ -362,7 +362,7 @@ pub enum LedgerAction {
         number: String,
         #[arg(long)]
         buyer: String,
-        #[arg(long, default_value = "DE999999999")]
+        #[arg(long, default_value = "")]
         buyer_vat: String,
         #[arg(long)]
         description: String,
@@ -449,7 +449,7 @@ pub enum OrderAction {
         reference: String,
         #[arg(long)]
         buyer: String,
-        #[arg(long, default_value = "DE999999999")]
+        #[arg(long, default_value = "")]
         buyer_vat: String,
         #[arg(long)]
         product_id: u64,

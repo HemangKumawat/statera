@@ -39,7 +39,7 @@ pub fn phase20_ota_routes() -> Router<AppState> {
 
 fn require_ops_role(role: Role, write: bool) -> Result<(), axum::response::Response> {
     let ok = if write {
-        matches!(role, Role::Owner | Role::Manager)
+        role == Role::Owner
     } else {
         matches!(role, Role::Owner | Role::Manager | Role::Technician | Role::LabTechnician)
     };
@@ -48,13 +48,14 @@ fn require_ops_role(role: Role, write: bool) -> Result<(), axum::response::Respo
     } else {
         Err(json_err(
             StatusCode::FORBIDDEN,
-            "OTA patch management requires Owner or Manager (read-only for Technician)",
+            "OTA patch mutations require Owner role (read-only for Manager/Technician)",
         ))
     }
 }
 
 async fn api_ota_overview(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(r) = require_ops_role(session.role, false) { return r; }
+    if let Err(r) = crate::web::auth::deny_venue_scoped(&session, "host OTA overview") { return r; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.ota_overview(cid)) {
         Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "ota": ov }))).into_response(),
@@ -67,7 +68,9 @@ async fn api_ota_update_policy(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpdateOtaPolicyInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_ops_role(session.role, true) { return r; }
+    if let Err(r) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) {
+        return r;
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.upsert_ota_policy(cid, &inp)) {
         Ok(pol) => {
@@ -81,9 +84,14 @@ async fn api_ota_update_policy(
 async fn api_ota_stage_release(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
-    Json(inp): Json<StageOtaReleaseInput>,
+    Json(mut inp): Json<StageOtaReleaseInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_ops_role(session.role, true) { return r; }
+    if let Err(r) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) {
+        return r;
+    }
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        inp.sign_with_local_key = false;
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.stage_ota_release(cid, &inp)) {
         Ok((id, sig_ok)) => (StatusCode::CREATED, Json(json!({ "ok": true, "release_id": id, "sig_verified": sig_ok }))).into_response(),
@@ -95,12 +103,11 @@ async fn api_ota_stage_release(
 struct EvalApplyBody {
     #[serde(default)]
     owner_override: bool,
-    #[serde(default = "def_true")]
+    #[serde(default)]
     pre_backup_verified: bool,
     #[serde(default)]
     simulate_health_failure: bool,
 }
-const fn def_true() -> bool { true }
 
 async fn api_ota_evaluate_release(
     State(st): State<AppState>,
@@ -109,6 +116,7 @@ async fn api_ota_evaluate_release(
     Json(b): Json<EvalApplyBody>,
 ) -> impl IntoResponse {
     if let Err(r) = require_ops_role(session.role, false) { return r; }
+    if let Err(r) = crate::web::auth::deny_venue_scoped(&session, "host OTA gate evaluation") { return r; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.evaluate_ota_release(cid, id, b.pre_backup_verified, b.owner_override)) {
         Ok(ev) => (StatusCode::OK, Json(json!({ "ok": true, "evaluation": ev }))).into_response(),
@@ -122,7 +130,9 @@ async fn api_ota_apply_release(
     AxumPath(id): AxumPath<i64>,
     Json(b): Json<EvalApplyBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_ops_role(session.role, true) { return r; }
+    if let Err(r) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) {
+        return r;
+    }
     let cid = session.active_company_id;
     let actor = session.user_email;
     match st.pool.write(|db| db.apply_ota_release(cid, id, &actor, b.owner_override, b.simulate_health_failure)) {
@@ -146,7 +156,9 @@ async fn api_ota_rollback_release(
     AxumPath(id): AxumPath<i64>,
     Json(b): Json<RollbackBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_ops_role(session.role, true) { return r; }
+    if let Err(r) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) {
+        return r;
+    }
     let cid = session.active_company_id;
     let actor = session.user_email;
     let reason = if b.reason.trim().is_empty() { "Owner triggered instant A/B rollback" } else { b.reason.trim() };
@@ -164,7 +176,9 @@ async fn api_ota_upsert_fleet_node(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpsertOtaFleetNodeInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_ops_role(session.role, true) { return r; }
+    if let Err(r) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) {
+        return r;
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.upsert_ota_fleet_node(cid, &inp)) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "node_id": id }))).into_response(),
@@ -174,6 +188,7 @@ async fn api_ota_upsert_fleet_node(
 
 async fn api_ota_export_runner(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(r) = require_ops_role(session.role, false) { return r; }
+    if let Err(r) = crate::web::auth::deny_venue_scoped(&session, "host OTA runner export") { return r; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.get_ota_policy(cid)) {
         Ok(p) => {

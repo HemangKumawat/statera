@@ -4,7 +4,7 @@ name: "Statera"
 tagline: "Formally verified Rust ERP & Growth CRM (Odoo + GoHighLevel, Omarchy native)"
 icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.png
 category: finance
-version: "0.8.1"
+version: "0.8.2"
 port: 8432
 web:
   service: web
@@ -24,10 +24,10 @@ description: >-
   Diagnostics, IWinter ML-DSA-65 OTA Patch Rollouts with Canary Rings & A/B Auto-Rollback, and
   Omarchy-Style Custom Workflows (*.toml overlays).
 
-  Modular Ring-0/1/2 toggles + 13 one-click vertical profiles (Hospitality, Ghost Kitchen, Fine
+  Modular Ring-0/1/2 toggles + 14 one-click vertical profiles (Hospitality, Ghost Kitchen, Fine
   Dining, NGO/SevaHub SKR42, University Labs Drittmittel, Agency, Retail, Trades, Manufacturing,
   Property, Minimal Books), 50 ML-DSA-65 signed cartridges, Stark Varg Adaptive UI, zero root,
-  persistent SQLite WAL under APP_DATA_DIR, Odoo /json/2/ API parity, and 29-tool MCP.
+  persistent SQLite WAL under APP_DATA_DIR, Odoo /json/2/ API parity, and 38-tool MCP.
 developer: "Hemang Kumawat"
 website: https://github.com/HemangKumawat/statera
 repo: https://github.com/HemangKumawat/statera

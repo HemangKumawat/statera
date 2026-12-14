@@ -1,8 +1,10 @@
 //! Phase 18 persistence for pro local CCTV alert toggles, legal holds, and unified
 //! multi-venue & university campus Wi-Fi RF/QoS tuning profiles.
 
+use std::net::IpAddr;
+
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::science_autosort::{find_wifi_preset, vendor_degraded_knobs};
 use statera_pqc::sha3_256_hex;
@@ -15,52 +17,24 @@ use crate::db::{StateraDb, StoreError, to_i64};
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraAlertRuleRow {
-    pub id: i64,
-    pub camera_id: i64,
-    pub zone_name: String,
-    pub loitering_time_sec: i64,
-    pub zone_inertia_frames: i64,
-    pub tripwire_direction: String,
-    pub min_score_pct: i64,
-    pub median_threshold_pct: i64,
-    pub min_area_px: i64,
-    pub max_area_px: i64,
-    pub vlm_verify_enabled: bool,
-    pub vlm_endpoint_local: String,
-    pub vlm_fail_open_alert: bool,
-    pub alert_cooldown_sec: i64,
-    pub burst_group_window_sec: i64,
-    pub stationary_suppress_sec: i64,
-    pub arm_schedule_mode: String,
-    pub arm_grace_after_close_min: i64,
-    pub disarm_grace_before_open_min: i64,
-    pub fail_closed_arm_utc_hhmm: String,
-    pub stream_loss_timeout_sec: i64,
-    pub tamper_detect_enabled: bool,
-    pub storage_wear_warn_pct: i64,
-    pub dsgvo_purge_watchdog_enabled: bool,
-    pub pre_capture_sec: i64,
-    pub post_capture_sec: i64,
-    pub severity: String,
-    pub notify_channels: Vec<String>,
-    pub enabled: bool,
-    pub updated_at: String,
+    pub id: i64, pub camera_id: i64, pub zone_name: String, pub loitering_time_sec: i64,
+    pub zone_inertia_frames: i64, pub tripwire_direction: String, pub min_score_pct: i64,
+    pub median_threshold_pct: i64, pub min_area_px: i64, pub max_area_px: i64,
+    pub vlm_verify_enabled: bool, pub vlm_endpoint_local: String, pub vlm_fail_open_alert: bool,
+    pub alert_cooldown_sec: i64, pub burst_group_window_sec: i64, pub stationary_suppress_sec: i64,
+    pub arm_schedule_mode: String, pub arm_grace_after_close_min: i64, pub disarm_grace_before_open_min: i64,
+    pub fail_closed_arm_utc_hhmm: String, pub stream_loss_timeout_sec: i64, pub tamper_detect_enabled: bool,
+    pub storage_wear_warn_pct: i64, pub dsgvo_purge_watchdog_enabled: bool, pub pre_capture_sec: i64,
+    pub post_capture_sec: i64, pub severity: String, pub notify_channels: Vec<String>,
+    pub enabled: bool, pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraLegalHoldRow {
-    pub id: i64,
-    pub camera_id: i64,
-    pub incident_ref: String,
-    pub legal_basis: String,
-    pub clip_rel_path: String,
-    pub clip_start_utc: String,
-    pub clip_end_utc: String,
-    pub clip_sha3_256: String,
-    pub locked_by_email: String,
-    pub max_hold_until: String,
-    pub released_at: String,
-    pub created_at: String,
+    pub id: i64, pub camera_id: i64, pub incident_ref: String, pub legal_basis: String,
+    pub clip_rel_path: String, pub clip_start_utc: String, pub clip_end_utc: String,
+    pub clip_sha3_256: String, pub locked_by_email: String, pub max_hold_until: String,
+    pub released_at: String, pub created_at: String,
 }
 
 #[expect(
@@ -69,41 +43,17 @@ pub struct CameraLegalHoldRow {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WifiTuningProfileRow {
-    pub id: i64,
-    pub node_id: i64,
-    pub place_kind: String,
-    pub preset_slug: String,
-    pub country_code: String,
-    pub band_2g_enabled: bool,
-    pub bw_2g_mhz: i64,
-    pub tx_power_2g_dbm: i64,
-    pub band_5g_enabled: bool,
-    pub bw_5g_mhz: i64,
-    pub dfs_enabled: bool,
-    pub dfs_avoid_weather_ch: bool,
-    pub tx_power_5g_dbm: i64,
-    pub band_6g_enabled: bool,
-    pub bw_6g_mhz: i64,
-    pub min_rssi_assoc_dbm: i64,
-    pub min_rssi_kick_dbm: i64,
-    pub dot11r_ft_enabled: bool,
-    pub dot11k_rrm_enabled: bool,
-    pub dot11v_btm_enabled: bool,
-    pub band_steering_mode: String,
-    pub max_clients_per_radio: i64,
-    pub sqm_enabled: bool,
-    pub sqm_qdisc: String,
-    pub sqm_diffserv: String,
-    pub pos_or_lab_dscp: String,
-    pub instrument_vlan_id: i64,
-    pub instrument_vlan_airgapped: bool,
-    pub mdns_reflector_enabled: bool,
-    pub eduroam_enabled: bool,
-    pub eduroam_wpa3_mode: String,
-    pub eduroam_radsec_host: String,
-    pub desired_config_sha3: String,
-    pub degraded_knobs: Vec<String>,
-    pub updated_at: String,
+    pub id: i64, pub node_id: i64, pub place_kind: String, pub preset_slug: String,
+    pub country_code: String, pub band_2g_enabled: bool, pub bw_2g_mhz: i64, pub tx_power_2g_dbm: i64,
+    pub band_5g_enabled: bool, pub bw_5g_mhz: i64, pub dfs_enabled: bool, pub dfs_avoid_weather_ch: bool,
+    pub tx_power_5g_dbm: i64, pub band_6g_enabled: bool, pub bw_6g_mhz: i64,
+    pub min_rssi_assoc_dbm: i64, pub min_rssi_kick_dbm: i64, pub dot11r_ft_enabled: bool,
+    pub dot11k_rrm_enabled: bool, pub dot11v_btm_enabled: bool, pub band_steering_mode: String,
+    pub max_clients_per_radio: i64, pub sqm_enabled: bool, pub sqm_qdisc: String,
+    pub sqm_diffserv: String, pub pos_or_lab_dscp: String, pub instrument_vlan_id: i64,
+    pub instrument_vlan_airgapped: bool, pub mdns_reflector_enabled: bool, pub eduroam_enabled: bool,
+    pub eduroam_wpa3_mode: String, pub eduroam_radsec_host: String, pub desired_config_sha3: String,
+    pub degraded_knobs: Vec<String>, pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,22 +147,65 @@ fn def_900() -> i64 { 900 }
 fn def_180k() -> i64 { 180_000 }
 
 fn is_local_or_tailnet_url(url: &str) -> bool {
-    let u = url.trim().to_lowercase();
-    u.starts_with("http://127.0.0.1")
-        || u.starts_with("http://localhost")
-        || u.starts_with("http://10.")
-        || u.starts_with("http://192.168.")
-        || u.starts_with("http://100.")
-        || u.starts_with("https://127.0.0.1")
-        || u.starts_with("https://100.")
+    let raw = url.trim();
+    let rest = if let Some(r) = raw.strip_prefix("http://") {
+        r
+    } else if let Some(r) = raw.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((v6, rem)) = after_open.split_once(']') else { return false };
+        if !rem.is_empty() && !rem.starts_with(':') {
+            return false;
+        }
+        v6
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            v4.is_loopback() || v4.is_private() || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        }
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
+    }
 }
 
 impl StateraDb {
+    fn assert_camera_owned(&self, company_id: u64, camera_id: i64) -> Result<(), StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM edge_cameras WHERE id = ?1 AND company_id = ?2",
+                params![camera_id, to_i64(company_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if found.is_none() {
+            return Err(StoreError::NotFound(format!("edge camera #{camera_id}")));
+        }
+        Ok(())
+    }
+
     pub fn upsert_camera_alert_rule(
         &mut self,
         company_id: u64,
         inp: &UpsertCameraAlertRuleInput,
     ) -> Result<i64, StoreError> {
+        self.assert_camera_owned(company_id, inp.camera_id)?;
         if inp.vlm_verify_enabled && !is_local_or_tailnet_url(&inp.vlm_endpoint_local) {
             return Err(StoreError::Integrity(
                 "DSGVO local-only VLM block: vlm_endpoint_local MUST target localhost/RFC1918/Tailscale (zero cloud frame egress)".to_owned(),
@@ -279,6 +272,7 @@ impl StateraDb {
         company_id: u64,
         inp: &CreateLegalHoldInput,
     ) -> Result<(i64, String), StoreError> {
+        self.assert_camera_owned(company_id, inp.camera_id)?;
         if inp.incident_ref.trim().is_empty() {
             return Err(StoreError::Integrity(
                 "DSGVO Art. 6(1)(f) Legal Hold requires a documented incident_ref / police report number".to_owned(),
@@ -312,9 +306,9 @@ impl StateraDb {
         let preset = find_wifi_preset(inp.preset_slug.trim())
             .ok_or_else(|| StoreError::Integrity(format!("Unknown Wi-Fi preset '{}'", inp.preset_slug)))?;
         let bw_2g = inp.bw_2g_mhz_override.unwrap_or(preset.bw_2g_mhz);
-        if bw_2g > 20 {
+        if bw_2g != 20 {
             return Err(StoreError::Integrity(
-                "RF hygiene block: 2.4 GHz channel width must be <= 20 MHz (40 MHz causes severe adjacent-channel collapse)".to_owned(),
+                "RF hygiene block: 2.4 GHz channel width must be 20 MHz (40 MHz causes severe adjacent-channel collapse)".to_owned(),
             ));
         }
         let vendor: String = self
@@ -324,9 +318,19 @@ impl StateraDb {
                 params![inp.node_id, to_i64(company_id)?],
                 |r| r.get(0),
             )
-            .unwrap_or_else(|_| "mikrotik".to_owned());
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("edge Wi-Fi node #{}", inp.node_id)))?;
         let tx_5g = inp.tx_power_5g_dbm_override.unwrap_or(preset.tx_power_5g_dbm);
+        if !(1..=30).contains(&tx_5g) {
+            return Err(StoreError::Integrity("ETSI RF block: tx_power_5g_dbm must be within 1..=30 dBm".to_owned()));
+        }
         let rssi_kick = inp.min_rssi_kick_dbm_override.unwrap_or(preset.min_rssi_kick_dbm);
+        if !(-95..=-40).contains(&rssi_kick) || rssi_kick > preset.min_rssi_assoc_dbm {
+            return Err(StoreError::Integrity(format!(
+                "RF block: min_rssi_kick_dbm must be within -95..={} dBm (<= assoc threshold)",
+                preset.min_rssi_assoc_dbm
+            )));
+        }
         let airgap = inp.instrument_vlan_airgapped_override.unwrap_or(preset.instrument_vlan_airgapped);
         let eduroam = inp.eduroam_enabled_override.unwrap_or(preset.eduroam_enabled);
         let degraded = vendor_degraded_knobs(&vendor, eduroam, airgap);

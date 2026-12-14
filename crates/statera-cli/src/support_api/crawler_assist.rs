@@ -72,7 +72,7 @@ pub async fn try_ollama_embedding(
 /// SSRF-hardened (`EgressPolicy::PublicHttps`, pinned DNS, no redirects) URL crawler -> `(title, clean_text)`.
 pub async fn crawl_public_url_to_text(url: &str) -> Result<(String, String), String> {
     let (client, parsed) = pqc_client_for_url(url, EgressPolicy::PublicHttps, CRAWL_TIMEOUT).await?;
-    let resp = client
+    let mut resp = client
         .get(parsed)
         .header("user-agent", "Statera-SupportDesk-Crawler/1.0")
         .send()
@@ -81,9 +81,19 @@ pub async fn crawl_public_url_to_text(url: &str) -> Result<(String, String), Str
     if !resp.status().is_success() {
         return Err(format!("Target URL returned HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("Read response body: {e}"))?;
-    let capped = &bytes[..bytes.len().min(MAX_CRAWL_BYTES)];
-    let html = String::from_utf8_lossy(capped);
+    let mut buf = Vec::with_capacity(8_192);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Read response body: {e}"))? {
+        let remaining = MAX_CRAWL_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= MAX_CRAWL_BYTES {
+            break;
+        }
+    }
+    let html = String::from_utf8_lossy(&buf);
     let title = extract_html_title(&html).unwrap_or_else(|| url.to_owned());
     let text = strip_html_to_plain(&html);
     if text.trim().is_empty() {

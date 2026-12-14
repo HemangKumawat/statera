@@ -16,7 +16,7 @@ use statera_store::growth_v4::agency_ai::SignedAgencySnapshot;
 use statera_store::growth_v4::comms_cal::{LIVECHAT_WIDGET_JS, SipCallWebhookInput};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 pub async fn public_livechat_widget_js() -> impl IntoResponse {
     (
@@ -39,7 +39,12 @@ pub async fn api_v3_public_chat_message(
     State(st): State<AppState>,
     Json(b): Json<PublicChatMsgBody>,
 ) -> impl IntoResponse {
-    match st.pool.write(|db| db.record_chat_widget_message(b.company_id, &b.visitor_uid, &b.message)) {
+    let _ = b.company_id;
+    let msg = b.message.trim();
+    if msg.is_empty() || msg.chars().count() > 2_000 || b.visitor_uid.trim().is_empty() || b.visitor_uid.chars().count() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "valid visitor_uid and message (1..=2000 chars) required");
+    }
+    match st.pool.write(|db| db.record_chat_widget_message(1, b.visitor_uid.trim(), msg)) {
         Ok(cnt) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "message_count": cnt, "reply": "Vielen Dank! Unser Team meldet sich sofort." })),
@@ -89,9 +94,8 @@ pub async fn api_v3_smart_list_eval(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SmartListBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM smart lists") { return resp; }
     match st.pool.write(|db| db.upsert_and_eval_smart_list(session.active_company_id, &b.name, &b.domain)) {
         Ok(ids) => (StatusCode::OK, Json(json!({ "ok": true, "matched_contact_ids": ids }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -115,9 +119,8 @@ pub async fn api_v3_workflow_registry_dispatch(
     AuthCtx(session): AuthCtx,
     Json(b): Json<WorkflowDispatchBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company workflow dispatch") { return resp; }
     match st.pool.read(|db| {
         db.dispatch_typed_workflow_action(
             session.active_company_id,
@@ -138,9 +141,8 @@ pub async fn api_v3_ghl_import_adversarial(
     AuthCtx(session): AuthCtx,
     Json(contacts): Json<Vec<AdversarialGhlContact>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company GHL CRM import") { return resp; }
     match st.pool.write(|db| db.import_adversarial_ghl_batch(session.active_company_id, &contacts)) {
         Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -159,9 +161,8 @@ pub async fn api_v3_ai_kb_index(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AiKbIndexBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company AI knowledge base") { return resp; }
     match st.pool.write(|db| db.index_ai_kb_doc(session.active_company_id, &b.source_url, &b.title, &b.body_text)) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "doc_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -178,9 +179,8 @@ pub async fn api_v3_ai_kb_search(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AiKbQueryBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company AI knowledge base") { return resp; }
     match st.pool.read(|db| db.search_ai_kb(session.active_company_id, &b.query, 5)) {
         Ok(hits) => (StatusCode::OK, Json(json!({ "ok": true, "hits": hits }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -199,9 +199,8 @@ pub async fn api_v3_agency_snapshot_apply(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ApplyAgencySnapBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company agency snapshots") { return resp; }
     match st.pool.write(|db| {
         db.apply_signed_agency_snapshot(session.active_company_id, &b.snapshot, b.explicit_override)
     }) {

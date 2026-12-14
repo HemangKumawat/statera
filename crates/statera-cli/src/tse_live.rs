@@ -18,7 +18,6 @@ use statera_store::tse::{
     build_dsfinvk_zip, build_kassennachschau_zip,
 };
 
-use crate::transports::dispatcher::build_pqc_http_client;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
@@ -69,7 +68,12 @@ async fn sign_fiskaly_v2(
     } else {
         reg.endpoint.trim().trim_end_matches('/')
     };
-    let client = build_pqc_http_client()?;
+    let (client, _) = crate::egress::pqc_client_for_url(
+        base,
+        crate::egress::EgressPolicy::ConnectorOrLocal,
+        std::time::Duration::from_secs(15),
+    )
+    .await?;
 
     // 1. Authenticate (`POST /api/v2/auth`)
     let auth_resp = client
@@ -161,20 +165,11 @@ async fn sign_fiskaly_v2(
         .to_owned();
     let now = Utc::now().to_rfc3339();
     Ok(NewTseTransaction {
-        register_id: reg.id,
-        client_id: reg.client_id.clone(),
-        tx_id: tx_id.to_owned(),
-        tx_number,
-        adapter_kind: TseAdapterKind::FiskalyCloudV2,
-        certified_bsi: !sig_val.is_empty() && sig_counter > 0,
-        process_type: req.process_type.clone(),
-        process_data: req.process_data.clone(),
-        gross_minor: req.gross_minor,
-        vat19_minor: req.vat19_minor,
-        vat7_minor: req.vat7_minor,
-        vat0_minor: req.vat0_minor,
-        signature_b64: sig_val,
-        signature_counter: sig_counter,
+        register_id: reg.id, client_id: reg.client_id.clone(), tx_id: tx_id.to_owned(), tx_number,
+        adapter_kind: TseAdapterKind::FiskalyCloudV2, certified_bsi: !sig_val.is_empty() && sig_counter > 0,
+        process_type: req.process_type.clone(), process_data: req.process_data.clone(),
+        gross_minor: req.gross_minor, vat19_minor: req.vat19_minor, vat7_minor: req.vat7_minor, vat0_minor: req.vat0_minor,
+        signature_b64: sig_val, signature_counter: sig_counter,
         log_time_start: fin.get("time_start").and_then(Value::as_str).unwrap_or(&now).to_owned(),
         log_time_end: fin.get("time_end").and_then(Value::as_str).unwrap_or(&now).to_owned(),
         serial_number: serial,
@@ -190,13 +185,28 @@ async fn sign_swissbit_local(
         return Err("Swissbit local USB/worm bridge endpoint is required".to_owned());
     }
     let base = reg.endpoint.trim().trim_end_matches('/');
-    let client = build_pqc_http_client()?;
+    let (client, _) = crate::egress::pqc_client_for_url(
+        base,
+        crate::egress::EgressPolicy::ConnectorOrLocal,
+        std::time::Duration::from_secs(15),
+    )
+    .await?;
+    // Construct canonical DSFinV-K Kassenbeleg-V1 process_data server-side so Swissbit hardware TSE
+    // cryptographically binds exact gross + VAT split (caller-controlled free text cannot spoof amounts).
+    let pay_lbl = if req.payment_type.eq_ignore_ascii_case("CASH") { "Bar" } else { "Unbar" };
+    let canonical_pd = format!(
+        "Beleg^{}_{}_0.00_0.00_{}^{pay_lbl}:{}",
+        fmt_dec(req.vat19_minor),
+        fmt_dec(req.vat7_minor),
+        fmt_dec(req.vat0_minor),
+        fmt_dec(req.gross_minor)
+    );
     let start_resp = client
         .post(format!("{base}/worm/transaction/start"))
         .json(&json!({
             "client_id": reg.client_id,
             "process_type": req.process_type,
-            "process_data": req.process_data,
+            "process_data": canonical_pd,
         }))
         .send()
         .await
@@ -213,7 +223,7 @@ async fn sign_swissbit_local(
             "client_id": reg.client_id,
             "tx_number": tx_number,
             "process_type": req.process_type,
-            "process_data": req.process_data,
+            "process_data": canonical_pd,
         }))
         .send()
         .await
@@ -235,23 +245,12 @@ async fn sign_swissbit_local(
         .to_owned();
     let now = Utc::now().to_rfc3339();
     Ok(NewTseTransaction {
-        register_id: reg.id,
-        client_id: reg.client_id.clone(),
-        tx_id: tx_id.to_owned(),
-        tx_number,
-        adapter_kind: TseAdapterKind::SwissbitUsbLocal,
-        certified_bsi: !sig_b64.is_empty() && sig_counter > 0,
-        process_type: req.process_type.clone(),
-        process_data: req.process_data.clone(),
-        gross_minor: req.gross_minor,
-        vat19_minor: req.vat19_minor,
-        vat7_minor: req.vat7_minor,
-        vat0_minor: req.vat0_minor,
-        signature_b64: sig_b64,
-        signature_counter: sig_counter,
-        log_time_start: now.clone(),
-        log_time_end: now,
-        serial_number: serial,
+        register_id: reg.id, client_id: reg.client_id.clone(), tx_id: tx_id.to_owned(), tx_number,
+        adapter_kind: TseAdapterKind::SwissbitUsbLocal, certified_bsi: !sig_b64.is_empty() && sig_counter > 0,
+        process_type: req.process_type.clone(), process_data: canonical_pd,
+        gross_minor: req.gross_minor, vat19_minor: req.vat19_minor, vat7_minor: req.vat7_minor, vat0_minor: req.vat0_minor,
+        signature_b64: sig_b64, signature_counter: sig_counter,
+        log_time_start: now.clone(), log_time_end: now, serial_number: serial,
     })
 }
 
@@ -262,6 +261,16 @@ pub async fn sign_pos_transaction_live(
     fiscal_mode: FiscalMode,
     req: &TseSignRequest,
 ) -> Result<NewTseTransaction, (StatusCode, String)> {
+    let vat_sum = req.vat19_minor.checked_add(req.vat7_minor).and_then(|s| s.checked_add(req.vat0_minor));
+    if req.gross_minor == 0 || vat_sum != Some(req.gross_minor) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "KassenSichV TSE signing requires gross_minor > 0 and vat19_minor + vat7_minor + vat0_minor == gross_minor (got gross={}, sum={vat_sum:?})",
+                req.gross_minor
+            ),
+        ));
+    }
     let now_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
     let tx_id = format!("tx-{}-{now_ms}", reg.client_id);
     match reg.adapter_kind {
@@ -310,12 +319,25 @@ pub async fn api_v3_list_registers(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(
+        session.role,
+        statera_core::banking::Role::Owner
+            | statera_core::banking::Role::Manager
+            | statera_core::banking::Role::WaiterPos
+            | statera_core::banking::Role::OrderTaker
+            | statera_core::banking::Role::Technician
+    ) {
+        return json_err(StatusCode::FORBIDDEN, "Fiscal register listing requires Owner, Manager, POS, or Technician role");
     }
     let cid = session.active_company_id;
+    let allowed = session.allowed_venues;
     match st.pool.read(|db| db.list_fiscal_registers(cid)) {
-        Ok(regs) => (StatusCode::OK, Json(json!({ "ok": true, "registers": regs }))).into_response(),
+        Ok(mut regs) => {
+            if !allowed.is_empty() {
+                regs.retain(|r| r.venue_name.trim().is_empty() || allowed.iter().any(|a| a.eq_ignore_ascii_case(r.venue_name.trim())));
+            }
+            (StatusCode::OK, Json(json!({ "ok": true, "registers": regs }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -325,8 +347,14 @@ pub async fn api_v3_upsert_register(
     AuthCtx(session): AuthCtx,
     Json(body): Json<NewFiscalRegister>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Managing fiscal TSE registers requires unscoped Owner role");
+    }
+    if !body.endpoint.trim().is_empty() {
+        let policy = crate::egress::EgressPolicy::ConnectorOrLocal;
+        if let Err(msg) = crate::egress::validate_egress_url(body.endpoint.trim(), policy) {
+            return json_err(StatusCode::BAD_REQUEST, format!("invalid TSE endpoint: {msg}"));
+        }
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.upsert_fiscal_register(cid, &body)) {
@@ -345,11 +373,19 @@ pub async fn api_v3_sign_register_tx(
         return resp;
     }
     let cid = session.active_company_id;
-    let reg = match st.pool.read(|db| db.get_fiscal_register(cid, register_id)) {
+    let reg = match st.pool.read(|db| db.get_fiscal_register_raw(cid, register_id)) {
         Ok(Some(r)) => r,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "fiscal register not found"),
         Err(e) => return store_err_response(&e),
     };
+    if !session.allowed_venues.is_empty() {
+        if reg.venue_name.trim().is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff cannot sign on company-wide TSE registers");
+        }
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &reg.venue_name) {
+            return resp;
+        }
+    }
     let signed = match sign_pos_transaction_live(&reg, st.fiscal_mode, &body).await {
         Ok(tx) => tx,
         Err((code, msg)) => return json_err(code, msg),

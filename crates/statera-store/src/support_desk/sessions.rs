@@ -84,7 +84,7 @@ impl StateraDb {
         } else {
             vemail.clone()
         };
-        let contact = self.upsert_crm_contact(
+        let contact = self.find_or_insert_public_crm_contact(
             company_id,
             vname,
             &synthetic_email,

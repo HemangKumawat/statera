@@ -14,7 +14,7 @@ use statera_store::edge_hr::StaffClockInput;
 
 use crate::web::AppState;
 use crate::web::auth::{
-    AuthCtx, deny_betriebspruefer, enforce_cedar, json_err, store_err_response,
+    AuthCtx, deny_betriebspruefer, deny_venue_scoped, enforce_cedar, json_err, store_err_response,
 };
 
 #[derive(Debug, Deserialize)]
@@ -44,10 +44,10 @@ pub async fn api_v3_staff_clock(
     AuthCtx(session): AuthCtx,
     Json(mut b): Json<StaffClockInput>,
 ) -> impl IntoResponse {
-    if !matches!(session.role, Role::Owner | Role::Manager) {
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Only Owner or Manager may record staff timeclock entries",
+            "Only unscoped Owner or Manager may record staff timeclock entries",
         );
     }
     if b.company_id != 0 && b.company_id != session.active_company_id {
@@ -57,7 +57,8 @@ pub async fn api_v3_staff_clock(
         );
     }
     b.company_id = session.active_company_id;
-    match st.pool.write(|db| db.record_staff_shift(&b)) {
+    let allowed_cos = session.allowed_companies;
+    match st.pool.write(|db| db.record_staff_shift_scoped(&b, Some(&allowed_cos))) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "shift": res }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -70,6 +71,9 @@ pub async fn api_v3_export_lodas(
 ) -> impl IntoResponse {
     if let Err(resp) = deny_betriebspruefer(&session, "HR payroll LODAS export") {
         return resp;
+    }
+    if !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Company-wide LODAS payroll export requires unscoped access");
     }
     if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
         return json_err(
@@ -104,9 +108,8 @@ pub async fn api_v3_helpdesk_create(
     AuthCtx(session): AuthCtx,
     Json(b): Json<HelpdeskCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company helpdesk tickets") { return resp; }
     match st.pool.write(|db| {
         db.create_helpdesk_ticket(session.active_company_id, &b.subject, &b.priority, b.sla_target_mins)
     }) {
@@ -130,9 +133,8 @@ pub async fn api_v3_post_expense(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ExpenseBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company expense claims") { return resp; }
     match st.pool.write(|db| {
         db.post_expense_claim(
             session.active_company_id,

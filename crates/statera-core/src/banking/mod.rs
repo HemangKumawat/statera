@@ -102,6 +102,14 @@ impl Role {
         }
     }
 
+    /// True strictly for hospitality POS/KDS/Host floor roles (excluding facility/lab/temp staff).
+    pub const fn is_pos_floor_role(self) -> bool {
+        matches!(
+            self,
+            Self::WaiterPos | Self::OrderTaker | Self::KitchenKds | Self::HostDesk
+        )
+    }
+
     /// True for floor/service/facility/temp staff roles that a Manager is permitted to invite.
     pub const fn is_hospitality_floor_role(self) -> bool {
         matches!(

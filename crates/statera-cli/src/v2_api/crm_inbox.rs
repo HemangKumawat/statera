@@ -13,7 +13,7 @@ use statera_store::slice6::NewOpportunity;
 use statera_store::slice9::ContactMetaRow;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct InboxReplyBody {
@@ -29,9 +29,8 @@ pub async fn api_v2_inbox_reply(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InboxReplyBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company omnichannel inbox") { return resp; }
     let cid = session.active_company_id;
     let author = session.user_email;
     if b.internal_note {
@@ -75,7 +74,8 @@ pub async fn api_v2_inbox_reply(
                 "inbox",
                 &format!("Reply on {} for contact #{}", ch.as_str(), b.contact_id),
             );
-            (StatusCode::OK, Json(json!({ "ok": r.sent, "result": r }))).into_response()
+            let err_msg = if r.sent { "" } else { r.reason.as_str() };
+            (StatusCode::OK, Json(json!({ "ok": r.sent, "error": err_msg, "result": r }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -98,9 +98,8 @@ pub async fn api_v2_create_snippet(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SnippetBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company inbox snippets") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -153,57 +152,29 @@ pub async fn api_v2_create_contact(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ContactCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM contacts") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
-        let row = db.upsert_crm_contact(
-            cid,
-            b.name.trim(),
-            b.email.trim(),
-            b.phone.trim(),
-            b.source_utm.trim(),
-            None,
-        )?;
-        if b.global_dnd {
-            let _ = db.set_contact_dnd(
-                row.id,
-                true,
-                DndStatus::Permanent,
-                DndStatus::Permanent,
-                DndStatus::Permanent,
-            );
-        }
-        if b.promo_consent && !b.global_dnd {
-            let _ = db.record_crm_consent(
-                row.id,
-                Channel::Email,
-                ConsentBasis::Consent,
-                true,
-                "v2-ui-opt-in",
-            );
-            let _ = db.record_crm_consent(
-                row.id,
-                Channel::Whatsapp,
-                ConsentBasis::Consent,
-                true,
-                "v2-ui-opt-in",
-            );
-        }
-        if !b.tags.is_empty() {
-            let _ = db.update_contact_tags(cid, row.id, &b.tags);
-        }
-        let _ = db.upsert_contact_meta(&ContactMetaRow {
-            contact_id: row.id,
-            lead_score: b.lead_score,
-            segment: b.segment,
-            company_name: b.company_name,
-            preferred_venue: b.preferred_venue,
-            notes: b.notes,
-            custom_fields_json: "{}".to_owned(),
-        });
-        Ok(row)
+        db.run_atomic_tx("create_contact", |db| {
+            let row = db.upsert_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), b.source_utm.trim(), None)?;
+            if b.global_dnd {
+                db.set_contact_dnd(row.id, true, DndStatus::Permanent, DndStatus::Permanent, DndStatus::Permanent)?;
+            }
+            if b.promo_consent && !b.global_dnd {
+                db.record_crm_consent(row.id, Channel::Email, ConsentBasis::Consent, true, "v2-ui-opt-in")?;
+                db.record_crm_consent(row.id, Channel::Whatsapp, ConsentBasis::Consent, true, "v2-ui-opt-in")?;
+            }
+            if !b.tags.is_empty() {
+                db.update_contact_tags(cid, row.id, &b.tags)?;
+            }
+            db.upsert_contact_meta(&ContactMetaRow {
+                contact_id: row.id, lead_score: b.lead_score, segment: b.segment,
+                company_name: b.company_name, preferred_venue: b.preferred_venue,
+                notes: b.notes, custom_fields_json: "{}".to_owned(),
+            })?;
+            Ok(row)
+        })
     });
     match res {
         Ok(row) => {
@@ -238,53 +209,34 @@ pub async fn api_v2_update_contact_meta(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ContactMetaBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM contact metadata") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
-        if db.get_crm_contact(id)?.company_id != cid {
-            return Err(statera_store::db::StoreError::NotFound(format!("contact #{id}")));
-        }
-        if let Some(tags) = b.tags {
-            let _ = db.update_contact_tags(cid, id, &tags);
-        }
-        if let Some(dnd) = b.global_dnd {
-            let st_dnd = if dnd { DndStatus::Permanent } else { DndStatus::Inactive };
-            let _ = db.set_contact_dnd(id, dnd, st_dnd, st_dnd, st_dnd);
-        }
-        let existing = db
-            .list_contact_metas()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|m| m.contact_id == id);
-        let merged = ContactMetaRow {
-            contact_id: id,
-            lead_score: b
-                .lead_score
-                .unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
-            segment: b.segment.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())
-            }),
-            company_name: b.company_name.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(String::new, |m| m.company_name.clone())
-            }),
-            preferred_venue: b.preferred_venue.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())
-            }),
-            notes: b
-                .notes
-                .unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
-            custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
-        };
-        db.upsert_contact_meta(&merged)?;
-        Ok(merged)
+        db.run_atomic_tx("update_contact_meta", |db| {
+            if db.get_crm_contact(id)?.company_id != cid {
+                return Err(statera_store::db::StoreError::NotFound(format!("contact #{id}")));
+            }
+            if let Some(tags) = b.tags {
+                db.update_contact_tags(cid, id, &tags)?;
+            }
+            if let Some(dnd) = b.global_dnd {
+                let st_dnd = if dnd { DndStatus::Permanent } else { DndStatus::Inactive };
+                db.set_contact_dnd(id, dnd, st_dnd, st_dnd, st_dnd)?;
+            }
+            let existing = db.list_contact_metas()?.into_iter().find(|m| m.contact_id == id);
+            let merged = ContactMetaRow {
+                contact_id: id,
+                lead_score: b.lead_score.unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
+                segment: b.segment.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())),
+                company_name: b.company_name.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.company_name.clone())),
+                preferred_venue: b.preferred_venue.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())),
+                notes: b.notes.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
+                custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
+            };
+            db.upsert_contact_meta(&merged)?;
+            Ok(merged)
+        })
     });
     match res {
         Ok(merged) => (StatusCode::OK, Json(json!({ "ok": true, "meta": merged }))).into_response(),
@@ -315,9 +267,8 @@ pub async fn api_v2_create_opp(
     AuthCtx(session): AuthCtx,
     Json(b): Json<OppCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM opportunities") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let o = db.create_crm_opportunity(&NewOpportunity {
@@ -362,9 +313,8 @@ pub async fn api_v2_move_opp_stage(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<OppStageBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM opportunities") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let o = db.update_crm_opportunity_stage(cid, id, b.stage_name.trim(), b.status.as_deref())?;
@@ -388,9 +338,8 @@ pub async fn api_v2_convert_opp(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "deal-to-order conversion") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let ord = db.convert_opportunity_to_order_for_company(cid, id, 1, 1, 1900)?;
@@ -424,22 +373,20 @@ pub async fn api_v2_list_chatter(
     AuthCtx(session): AuthCtx,
     AxumPath((record_type, record_id)): AxumPath<(String, u64)>,
 ) -> impl IntoResponse {
-    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "operational chatter") {
-        return resp;
-    }
     let allow_booking_floor = record_type == "booking"
         && matches!(session.role, statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds);
-    if !allow_booking_floor && let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if !allow_booking_floor && let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
     let cid = session.active_company_id;
-    if record_type == "booking"
-        && !session.allowed_venues.is_empty()
-        && let Ok(bks) = st.pool.read(|db| db.list_banquet_bookings(cid))
-        && let Some(bk) = bks.into_iter().find(|x| x.id == record_id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &bk.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        if record_type == "booking" {
+            let bks = match st.pool.read(|db| db.list_banquet_bookings(cid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+            let Some(bk) = bks.into_iter().find(|x| x.id == record_id) else { return StatusCode::NOT_FOUND.into_response(); };
+            if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) { return resp; }
+        } else if let Err(resp) = deny_venue_scoped(&session, "company CRM chatter") {
+            return resp;
+        }
     }
     match st.pool.read(|db| db.list_chatter(cid, &record_type, record_id)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "items": rows }))).into_response(),
@@ -466,10 +413,17 @@ pub async fn api_v2_add_chatter(
     AxumPath((record_type, record_id)): AxumPath<(String, u64)>,
     Json(b): Json<ChatterAddBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty() {
+        if record_type == "booking" {
+            let bks = match st.pool.read(|db| db.list_banquet_bookings(cid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+            let Some(bk) = bks.into_iter().find(|x| x.id == record_id) else { return StatusCode::NOT_FOUND.into_response(); };
+            if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) { return resp; }
+        } else if let Err(resp) = deny_venue_scoped(&session, "company CRM chatter") {
+            return resp;
+        }
+    }
     let author = session.user_email;
     match st.pool.write(|db| {
         db.add_chatter(cid, &record_type, record_id, &b.kind, &author, b.body.trim(), b.due_date.trim())
@@ -484,9 +438,8 @@ pub async fn api_v2_toggle_chatter(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company chatter tasks") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.toggle_chatter_done(cid, id)) {
         Ok(done) => (StatusCode::OK, Json(json!({ "ok": true, "done": done }))).into_response(),

@@ -185,7 +185,7 @@ pub struct GhlExportOpportunity {
     pub contact_vendor_id: String,
     #[serde(default, alias = "pipelineId", deserialize_with = "de_null_default")]
     pub pipeline: String,
-    #[serde(default, alias = "pipelineStageId", deserialize_with = "de_null_default")]
+    #[serde(default, alias = "pipelineStageId", alias = "stageName", deserialize_with = "de_null_default")]
     pub stage: String,
     #[serde(default, alias = "name", deserialize_with = "de_null_default")]
     pub title: String,

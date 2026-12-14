@@ -11,6 +11,7 @@ interface Props {
 }
 
 export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Props) {
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
   const [selectedTxId, setSelectedTxId] = useState<number>(
     data.bank_transactions.find((t) => !t.matched_ref)?.id ?? data.bank_transactions[0]?.id ?? 0
   );
@@ -62,9 +63,11 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
             <Landmark size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Bank Statement Lines (CAMT.053 / EBICS)</h3>
           </div>
-          <button className="btn btn-sm" onClick={onOpenCamt}>
-            Import CAMT.053 XML
-          </button>
+          {canMutate && (
+            <button className="btn btn-sm" onClick={onOpenCamt}>
+              Import CAMT.053 XML
+            </button>
+          )}
         </div>
         <div className="table-wrap">
           <table className="data-table">
@@ -156,17 +159,21 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                           {fmtEur(ord.gross_total_minor)} ({ord.state})
                         </div>
                       </div>
-                      <button className="btn btn-sm btn-ok" onClick={() => void reconcileWith(activeTx, ord.reference)}>
-                        Match
-                      </button>
+                      {canMutate && (
+                        <button className="btn btn-sm btn-ok" onClick={() => void reconcileWith(activeTx, ord.reference)}>
+                          Match
+                        </button>
+                      )}
                     </div>
                   ))}
-                  <button
-                    className="btn btn-sm"
-                    onClick={() => void reconcileWith(activeTx, `DIRECT-${activeTx.bank_tx_id}`)}
-                  >
-                    Post Direct Bank Settlement (SKR03 1200)
-                  </button>
+                  {canMutate && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => void reconcileWith(activeTx, `DIRECT-${activeTx.bank_tx_id}`)}
+                    >
+                      Post Direct Bank Settlement (SKR03 1200)
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -175,33 +182,35 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
           )}
         </div>
 
-        <div className="card card-pad">
-          <h3 className="card-title" style={{ marginBottom: 10 }}>
-            Outbound SEPA Transfer (pain.001 · Server Passkey/TOTP Dual-Control)
-          </h3>
-          <form onSubmit={handleSepaBatch} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <input
-              className="input"
-              required
-              placeholder="Supplier / Creditor name (e.g. Wholesale Foods GmbH)"
-              value={sepaCreditor}
-              onChange={(e) => setSepaCreditor(e.target.value)}
-            />
-            <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 8 }}>
-              <input className="input mono" required value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
-              <input className="input num" required value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
-            </div>
-            <input
-              className="input mono"
-              placeholder="Server-minted WebAuthn / TOTP stepup_token (required by Lean 4 theorem)"
-              value={sepaStepupToken}
-              onChange={(e) => setSepaStepupToken(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary btn-sm">
-              <Send size={13} /> Sign &amp; Queue SEPA Batch (ML-DSA-65)
-            </button>
-          </form>
-        </div>
+        {canMutate && (
+          <div className="card card-pad">
+            <h3 className="card-title" style={{ marginBottom: 10 }}>
+              Outbound SEPA Transfer (pain.001 · Server Passkey/TOTP Dual-Control)
+            </h3>
+            <form onSubmit={handleSepaBatch} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <input
+                className="input"
+                required
+                placeholder="Supplier / Creditor name (e.g. Wholesale Foods GmbH)"
+                value={sepaCreditor}
+                onChange={(e) => setSepaCreditor(e.target.value)}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 8 }}>
+                <input className="input mono" required value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
+                <input className="input num" required value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
+              </div>
+              <input
+                className="input mono"
+                placeholder="Server-minted WebAuthn / TOTP stepup_token (required by Lean 4 theorem)"
+                value={sepaStepupToken}
+                onChange={(e) => setSepaStepupToken(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm">
+                <Send size={13} /> Sign &amp; Queue SEPA Batch (ML-DSA-65)
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     </div>
   );

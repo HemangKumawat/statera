@@ -1,7 +1,7 @@
 //! Double-entry stock quant seeding, atomic conservation-checked transfers, and listing.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::idempotency::ApplyOutcome;
 use statera_core::inventory::{StockMove, StockMoveState, TwoLocState, finalize_move};
 use statera_core::{CompanyId, LocationId, ProductId, Qty};
@@ -17,9 +17,7 @@ impl StateraDb {
         qty: Qty,
     ) -> Result<(), StoreError> {
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "INSERT INTO stock_quants (company_id, product_id, location_id, qty)
              VALUES (?1, ?2, ?3, ?4)
@@ -49,13 +47,11 @@ impl StateraDb {
         qty: Qty,
     ) -> Result<PostResult, StoreError> {
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn.savepoint()?;
         let existing: Option<i64> = tx
             .query_row(
-                "SELECT result_id FROM seen_commands WHERE idempotency_key = ?1",
-                params![idempotency_key],
+                "SELECT result_id FROM seen_commands WHERE company_id = ?1 AND kind = 'stock.move' AND idempotency_key = ?2",
+                params![to_i64(company_id)?, idempotency_key],
                 |r| r.get(0),
             )
             .optional()?;
@@ -143,9 +139,9 @@ impl StateraDb {
         )?;
         let move_id = to_u64(tx.last_insert_rowid())?;
         tx.execute(
-            "INSERT INTO seen_commands (idempotency_key, kind, result_id, created_at)
-             VALUES (?1, 'stock.move', ?2, ?3)",
-            params![idempotency_key, to_i64(move_id)?, now],
+            "INSERT INTO seen_commands (company_id, kind, idempotency_key, result_id, created_at)
+             VALUES (?1, 'stock.move', ?2, ?3, ?4)",
+            params![to_i64(company_id)?, idempotency_key, to_i64(move_id)?, now],
         )?;
         let audit_payload = serde_json::to_vec(&done_mv)?;
         let seq = signer.append_tx(&tx, "stock.move", &audit_payload)?;

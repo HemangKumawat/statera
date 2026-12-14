@@ -15,7 +15,7 @@ use statera_core::security::ConsolidationMode;
 use statera_store::slice34::NewProduct;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct ProductCreateBody {
@@ -41,9 +41,8 @@ pub async fn api_v3_create_product(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ProductCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company inventory catalog") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let prod = db.create_product(&NewProduct {
@@ -87,9 +86,8 @@ pub async fn api_v3_adjust_stock(
     AuthCtx(session): AuthCtx,
     Json(b): Json<StockAdjustBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company FIFO stock adjustments") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -121,9 +119,8 @@ pub async fn api_v3_create_po(
     AuthCtx(session): AuthCtx,
     Json(b): Json<PoCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company purchase orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_purchase_order(
@@ -153,12 +150,17 @@ pub async fn api_v3_delete_shift(
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may delete HR shifts");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(shifts) = st.pool.read(|db| db.list_staff_shifts(cid))
-        && let Some(sh) = shifts.into_iter().find(|s| s.id == id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let shifts = match st.pool.read(|db| db.list_staff_shifts(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(sh) = shifts.into_iter().find(|s| s.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name) {
+            return resp;
+        }
     }
     match st.pool.write(|db| db.delete_staff_shift(cid, id)) {
         Ok(()) => {
@@ -184,12 +186,24 @@ pub async fn api_v3_claim_shift(
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may assign or claim HR shifts");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(shifts) = st.pool.read(|db| db.list_staff_shifts(cid))
-        && let Some(sh) = shifts.into_iter().find(|s| s.id == id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let shifts = match st.pool.read(|db| db.list_staff_shifts(cid)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        let Some(sh) = shifts.into_iter().find(|s| s.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name) {
+            return resp;
+        }
+        let emp_venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, b.employee_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &emp_venue) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -222,11 +236,19 @@ pub async fn api_v3_payroll_csv(
         return resp;
     }
     let cid = session.active_company_id;
+    let allowed_venues = session.allowed_venues;
     let rows = match st
         .pool
         .read(|db| db.compute_payroll_rows_from_attendance(cid))
     {
-        Ok(r) => r,
+        Ok(r) => r
+            .into_iter()
+            .filter(|row| {
+                allowed_venues.is_empty()
+                    || (!row.venue_name.trim().is_empty()
+                        && allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(row.venue_name.trim())))
+            })
+            .collect::<Vec<_>>(),
         Err(e) => return store_err_response(&e),
     };
     let mut csv = String::from(
@@ -280,8 +302,8 @@ pub async fn api_v3_upsert_user(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AppUserBody>,
 ) -> impl IntoResponse {
-    if session.role != Role::Owner {
-        return json_err(StatusCode::FORBIDDEN, "Only Owner role may manage user accounts");
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner role may manage user accounts");
     }
     let Some(role) = Role::parse(&b.role) else {
         return json_err(StatusCode::BAD_REQUEST, format!("unknown role '{}'", b.role));
@@ -366,14 +388,25 @@ pub async fn api_v3_upsert_company(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CompanyEntityBody>,
 ) -> impl IntoResponse {
-    if session.role != Role::Owner {
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Only Owner role may add or modify legal entities",
+            "Only unscoped Owner role may add or modify legal entities",
         );
     }
     let mode = ConsolidationMode::parse(&b.consolidation_mode);
+    let allowed = session.allowed_companies;
     match st.pool.write(|db| {
+        if let Some(existing) = db
+            .list_company_entities()?
+            .into_iter()
+            .find(|c| c.name.eq_ignore_ascii_case(b.name.trim()))
+            && !allowed.contains(&existing.id)
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "cannot modify a legal entity outside your company scope".to_owned(),
+            ));
+        }
         db.upsert_company_entity(
             &b.name,
             &b.legal_form,
@@ -417,9 +450,8 @@ pub async fn api_v3_receive_test_msg(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ReceiveTestMsgBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company inbox test messages") { return resp; }
     let cid = session.active_company_id;
     let ch = SixChannel::parse(&b.channel);
     match st.pool.write(|db| {

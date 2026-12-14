@@ -17,7 +17,10 @@ impl StateraDb {
         contact_id: u64,
         touch: &AttributionTouch,
     ) -> Result<AttributionRecordRow, StoreError> {
-        let _ = self.get_crm_contact(contact_id)?;
+        let contact = self.get_crm_contact(contact_id)?;
+        if contact.company_id != company_id {
+            return Err(StoreError::NotFound(format!("contact {contact_id}")));
+        }
         let existing: Option<(String, i64)> = self
             .conn_ref()
             .query_row(
@@ -166,6 +169,7 @@ impl StateraDb {
         let clean_slug = slug.trim().to_ascii_lowercase();
         let clean_url = target_url.trim();
         if clean_slug.is_empty()
+            || clean_url.starts_with("//")
             || (!clean_url.starts_with("https://")
                 && !clean_url.starts_with("http://")
                 && !clean_url.starts_with('/'))

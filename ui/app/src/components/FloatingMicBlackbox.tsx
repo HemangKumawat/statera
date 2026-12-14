@@ -8,6 +8,7 @@ import { assertSyncWritable } from '../sync/syncGuard';
 
 interface Props {
   enabled: boolean;
+  canTriage?: boolean;
   route: string;
   viewport: ViewportProfile;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -24,7 +25,7 @@ interface SpeechRecognitionLike {
 
 const POST_RECORD_SECONDS = 30;
 
-export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Props) {
+export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewport, onNotify }: Props) {
   const recorderRef = useRef<RamDashcamRecorder | null>(null);
   const micRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
@@ -98,22 +99,58 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
     }));
   }, [viewport.height, viewport.width]);
 
-  const stopMicAndSpeech = useCallback(() => {
+  const stopMicAndSpeech = useCallback((): Promise<void> => {
     try {
       speechRef.current?.stop();
     } catch {
       // Ignore stop race
     }
     speechRef.current = null;
-    if (micRecorderRef.current && micRecorderRef.current.state !== 'inactive') {
+    const mr = micRecorderRef.current;
+    micRecorderRef.current = null;
+    if (!mr) return Promise.resolve();
+    const stopTracks = () => {
       try {
-        micRecorderRef.current.stop();
-        for (const t of micRecorderRef.current.stream.getTracks()) t.stop();
+        for (const t of mr.stream.getTracks()) t.stop();
       } catch {
-        // Ignore stop race
+        // Ignore track teardown race
       }
+    };
+    if (mr.state === 'inactive') {
+      stopTracks();
+      return Promise.resolve();
     }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        stopTracks();
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 600);
+      mr.addEventListener(
+        'stop',
+        () => {
+          window.clearTimeout(timer);
+          finish();
+        },
+        { once: true }
+      );
+      try {
+        mr.stop();
+      } catch {
+        window.clearTimeout(timer);
+        finish();
+      }
+    });
   }, []);
+
+  useEffect(() => {
+    return () => {
+      void stopMicAndSpeech();
+    };
+  }, [stopMicAndSpeech]);
 
   const startCapture = useCallback(async () => {
     const rec = recorderRef.current;
@@ -133,7 +170,15 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
     if (SR) {
       try {
         const sr = new SR();
-        sr.lang = document.documentElement.lang === 'en' ? 'en-US' : 'de-DE';
+        const docLang = document.documentElement.lang.toLowerCase();
+        sr.lang =
+          docLang.startsWith('en')
+            ? 'en-US'
+            : docLang.startsWith('hi')
+              ? 'hi-IN'
+              : docLang.startsWith('ar')
+                ? 'ar-SA'
+                : 'de-DE';
         sr.continuous = true;
         sr.interimResults = true;
         sr.onresult = (ev) => {
@@ -166,21 +211,21 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
     }
   }, []);
 
-  // 30-second post-click countdown timer
+  // 30-second post-click countdown timer (pure state increment; stop runs in dedicated effect)
   useEffect(() => {
     if (!recording) return;
     const t = window.setInterval(() => {
-      setPostElapsed((s) => {
-        if (s + 1 >= POST_RECORD_SECONDS) {
-          stopMicAndSpeech();
-          setRecording(false);
-          return POST_RECORD_SECONDS;
-        }
-        return s + 1;
-      });
+      setPostElapsed((s) => Math.min(POST_RECORD_SECONDS, s + 1));
     }, 1_000);
     return () => window.clearInterval(t);
-  }, [recording, stopMicAndSpeech]);
+  }, [recording]);
+
+  useEffect(() => {
+    if (recording && postElapsed >= POST_RECORD_SECONDS) {
+      void stopMicAndSpeech();
+      setRecording(false);
+    }
+  }, [recording, postElapsed, stopMicAndSpeech]);
 
   // Keyboard shortcut Alt+M
   useEffect(() => {
@@ -206,7 +251,7 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
       return;
     }
     setSaving(true);
-    stopMicAndSpeech();
+    await stopMicAndSpeech();
     setRecording(false);
     try {
       const captured = await rec.finishCapture();
@@ -236,7 +281,7 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
           pre_client_logs: preClientLogs,
         }),
       });
-      const body = (await res.json()) as { ok?: boolean; id?: number; error?: string };
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: number; error?: string };
       if (!res.ok || !body.ok || !body.id) {
         throw new Error(body.error ?? `Save failed (${res.status})`);
       }
@@ -435,7 +480,7 @@ export function FloatingMicBlackbox({ enabled, route, viewport, onNotify }: Prop
         </div>
       )}
 
-      <BlackboxReplayModal open={inboxOpen} onClose={() => setInboxOpen(false)} onNotify={onNotify} />
+      <BlackboxReplayModal open={inboxOpen} canTriage={canTriage} onClose={() => setInboxOpen(false)} onNotify={onNotify} />
     </>
   );
 }

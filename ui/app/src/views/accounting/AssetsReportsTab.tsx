@@ -11,6 +11,7 @@ interface Props {
 }
 
 export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
   const [assetName, setAssetName] = useState('');
   const [assetAcq, setAssetAcq] = useState('12000.00');
   const [assetPeriods, setAssetPeriods] = useState('60');
@@ -49,23 +50,26 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                   <span className="num" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
                     Acq {fmtEur(a.acquisition_minor)} · Monthly {fmtEur(a.schedule_minor[a.periods_posted] ?? 0)}
                   </span>
-                  <button
-                    className="btn btn-sm"
-                    onClick={async () => {
-                      try {
-                        await postJson(`/api/v2/assets/${a.id}/depreciate`);
-                        onNotify(`Posted monthly AfA depreciation for ${a.name}`);
-                        await onRefresh();
-                      } catch (err) {
-                        onNotify(String(err), true);
-                      }
-                    }}
-                  >
-                    Post Monthly AfA
-                  </button>
+                  {canMutate && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        try {
+                          await postJson(`/api/v2/assets/${a.id}/depreciate`);
+                          onNotify(`Posted monthly AfA depreciation for ${a.name}`);
+                          await onRefresh();
+                        } catch (err) {
+                          onNotify(String(err), true);
+                        }
+                      }}
+                    >
+                      Post Monthly AfA
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
+            {canMutate && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -89,6 +93,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               <input className="input num" style={{ width: 65 }} value={assetPeriods} onChange={(e) => setAssetPeriods(e.target.value)} title="Months" />
               <button type="submit" className="btn btn-primary btn-sm">Add Asset</button>
             </form>
+            )}
           </div>
         </div>
 
@@ -107,24 +112,27 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                   <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
                     {s.customer_name} · Billed: {s.billed_periods.join(', ') || 'none'}
                   </span>
-                  <button
-                    className="btn btn-sm btn-ok"
-                    onClick={async () => {
-                      try {
-                        const nextPeriod = s.billed_periods.includes(202612) ? 202701 : 202612;
-                        await postJson(`/api/v2/subscriptions/${s.id}/bill`, { period_id: nextPeriod });
-                        onNotify(`Billed ${s.plan_name} for ${nextPeriod}`);
-                        await onRefresh();
-                      } catch (err) {
-                        onNotify(String(err), true);
-                      }
-                    }}
-                  >
-                    <RefreshCw size={12} /> Bill Period
-                  </button>
+                  {canMutate && (
+                    <button
+                      className="btn btn-sm btn-ok"
+                      onClick={async () => {
+                        try {
+                          const nextPeriod = s.billed_periods.includes(202612) ? 202701 : 202612;
+                          await postJson(`/api/v2/subscriptions/${s.id}/bill`, { period_id: nextPeriod });
+                          onNotify(`Billed ${s.plan_name} for ${nextPeriod}`);
+                          await onRefresh();
+                        } catch (err) {
+                          onNotify(String(err), true);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={12} /> Bill Period
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
+            {canMutate && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -149,6 +157,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               <input className="input num" style={{ width: 85 }} value={subPrice} onChange={(e) => setSubPrice(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Add</button>
             </form>
+            )}
           </div>
         </div>
 
@@ -165,7 +174,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                 </div>
                 {p.status === 'approved' ? (
                   <span className="badge badge-ok">Approved</span>
-                ) : (
+                ) : canMutate ? (
                   <button
                     className="btn btn-sm btn-primary"
                     onClick={async () => {
@@ -180,6 +189,8 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                   >
                     Approve
                   </button>
+                ) : (
+                  <span className="badge badge-warn">{p.status}</span>
                 )}
               </div>
             ))}

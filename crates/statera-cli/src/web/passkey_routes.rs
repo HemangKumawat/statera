@@ -19,15 +19,63 @@ use crate::web::staff_passkey_api::{
     api_revoke_passkey, api_staff_create_invite, api_staff_list, api_update_auth_policy,
 };
 
+fn strip_host_port(host: &str) -> String {
+    let h = host.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(h).trim().to_owned();
+    }
+    if h.matches(':').count() == 1 {
+        return h.split(':').next().unwrap_or(h).trim().to_owned();
+    }
+    h.to_owned()
+}
+
+pub(crate) fn validated_webauthn_origin_rp(
+    st: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Option<String>, Option<String>), Response> {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_owned());
+    let rp_id = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        .map(strip_host_port)
+        .filter(|h| !h.is_empty());
+    if let Ok(allowed) = std::env::var("STATERA_ALLOWED_ORIGINS") {
+        let list: Vec<&str> = allowed.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if !list.is_empty() {
+            let Some(ref o) = origin else {
+                return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin header required by STATERA_ALLOWED_ORIGINS"));
+            };
+            if !list.iter().any(|a| a.eq_ignore_ascii_case(o)) {
+                return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin not in STATERA_ALLOWED_ORIGINS"));
+            }
+        }
+    }
+    let norm_url_host = |u: &str| {
+        reqwest::Url::parse(u).ok().and_then(|p| p.host_str().map(|s| s.trim_matches(['[', ']']).to_owned()))
+    };
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        let Some(ref o) = origin else {
+            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires an explicit https:// Origin header"));
+        };
+        let Some(ref rp) = rp_id else {
+            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires an explicit Host header"));
+        };
+        if !o.starts_with("https://") {
+            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires https:// Origin"));
+        }
+        if norm_url_host(o).as_deref() != Some(rp.as_str()) {
+            return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin host does not match Host RP ID"));
+        }
+    } else if let (Some(o), Some(rp)) = (origin.as_deref(), rp_id.as_deref())
+        && norm_url_host(o).as_deref() != Some(rp)
+    {
+        return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin host does not match Host RP ID"));
+    }
+    Ok((origin, rp_id))
+}
+
 fn extract_origin_and_rp(headers: &HeaderMap) -> (Option<String>, Option<String>) {
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let rp_id = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(|h| h.split(':').next().unwrap_or(h).to_owned());
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let rp_id = headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(strip_host_port).filter(|h| !h.is_empty());
     (origin, rp_id)
 }
 
@@ -149,7 +197,10 @@ pub async fn api_passkey_login_verify(
     headers: HeaderMap,
     Json(proof): Json<WebAuthnLoginProof>,
 ) -> impl IntoResponse {
-    let (origin_hdr, rp_hdr) = extract_origin_and_rp(&headers);
+    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     match st.pool.write(|db| {
         db.verify_passkey_login_and_create_session(
             &proof,
@@ -246,7 +297,10 @@ pub async fn api_passkey_register_verify(
     headers: HeaderMap,
     Json(proof): Json<WebAuthnRegistrationProof>,
 ) -> impl IntoResponse {
-    let (origin_hdr, rp_hdr) = extract_origin_and_rp(&headers);
+    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     match st.pool.write(|db| {
         db.complete_passkey_invite_registration(&proof, origin_hdr.as_deref(), rp_hdr.as_deref())
     }) {

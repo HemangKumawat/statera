@@ -190,14 +190,17 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
           );
         })}
 
-        <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
-          <a className="btn btn-sm" style={{ width: '100%' }} href="/api/v2/export/gobd-bundle.json">
-            <Download size={13} /> Steuerberater GoBD Export
-          </a>
-        </div>
+        {data.session?.role !== 'ai_agent' && (
+          <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
+            <a className="btn btn-sm" style={{ width: '100%' }} href="/api/v2/export/gobd-bundle.json">
+              <Download size={13} /> Steuerberater GoBD Export
+            </a>
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+        {Boolean(data.capabilities?.mutate_ledger) && (
         <div
           className={`dropzone ${dragOver ? 'active' : ''}`}
           onDragOver={(e) => {
@@ -228,6 +231,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
             Auto-renames to canonical GoBD format, files into folders 01–09, and seals with SHA3-256 + ML-DSA-65.
           </div>
         </div>
+        )}
 
         <div className="card">
           <div className="card-head">
@@ -310,9 +314,11 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{activeDoc.folder}</div>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-sm" onClick={() => setEditing((v) => !v)} title="Edit metadata / re-file">
-                  <Pencil size={13} />
-                </button>
+                {Boolean(data.capabilities?.mutate_ledger) && (
+                  <button className="btn btn-sm" onClick={() => setEditing((v) => !v)} title="Edit metadata / re-file">
+                    <Pencil size={13} />
+                  </button>
+                )}
                 <a
                   className="btn btn-sm"
                   href={`/api/v2/docs/${activeDoc.id}/file`}
@@ -422,14 +428,16 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <button className="btn btn-primary btn-sm" onClick={() => void createVendorBill(activeDoc)}>
-                  <FileSpreadsheet size={13} /> Vendor Bill
-                </button>
-                <button className="btn btn-sm" onClick={() => void createDraftOrder(activeDoc)}>
-                  <Receipt size={13} /> Sales Order
-                </button>
-              </div>
+              {Boolean(data.capabilities?.mutate_ledger) && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <button className="btn btn-primary btn-sm" onClick={() => void createVendorBill(activeDoc)}>
+                    <FileSpreadsheet size={13} /> Vendor Bill
+                  </button>
+                  <button className="btn btn-sm" onClick={() => void createDraftOrder(activeDoc)}>
+                    <Receipt size={13} /> Sales Order
+                  </button>
+                </div>
+              )}
             </div>
           </>
         ) : (

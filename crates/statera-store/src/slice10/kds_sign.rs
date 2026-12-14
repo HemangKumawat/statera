@@ -66,12 +66,58 @@ impl StateraDb {
         ticket_id: u64,
         next_status: &str,
     ) -> Result<(), StoreError> {
+        let rank = |s: &str| -> Option<u8> {
+            match s {
+                "held" => Some(0),
+                "new" => Some(1),
+                "fired" => Some(2),
+                "cooking" | "preparing" => Some(3),
+                "ready" => Some(4),
+                "served" => Some(5),
+                _ => None,
+            }
+        };
+        let clean = next_status.trim().to_ascii_lowercase();
+        let Some(next_rank) = rank(&clean) else {
+            return Err(StoreError::Integrity(format!(
+                "Invalid KDS ticket status '{next_status}' (allowed: held, new, fired, cooking, preparing, ready, served)"
+            )));
+        };
+        let tx = self.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let cur: Option<String> = tx
+            .query_row(
+                "SELECT status FROM pos_kitchen_tickets WHERE company_id = ?1 AND id = ?2 AND status != 'closed'",
+                params![to_i64(company_id)?, to_i64(ticket_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(cur_status) = cur else {
+            return Err(StoreError::NotFound(format!("active kitchen ticket #{ticket_id}")));
+        };
+        let cur_rank = rank(&cur_status.to_ascii_lowercase()).unwrap_or(1);
+        if next_rank < cur_rank {
+            return Err(StoreError::Forbidden(format!(
+                "KDS ticket #{ticket_id} cannot revert from '{cur_status}' to '{clean}' (use Storno Void for fired items)"
+            )));
+        }
         let now = Utc::now().to_rfc3339();
-        self.conn_ref().execute(
+        tx.execute(
             "UPDATE pos_kitchen_tickets SET status = ?1, updated_at = ?2 WHERE company_id = ?3 AND id = ?4",
-            params![next_status, now, to_i64(company_id)?, to_i64(ticket_id)?],
+            params![clean, now, to_i64(company_id)?, to_i64(ticket_id)?],
         )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub fn get_kitchen_ticket_venue(&self, company_id: CompanyId, ticket_id: u64) -> Result<Option<String>, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM pos_kitchen_tickets WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(ticket_id)?],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
     }
 
     pub fn list_kitchen_tickets(&self, company_id: CompanyId) -> Result<Vec<KitchenTicketRow>, StoreError> {
@@ -183,10 +229,41 @@ impl StateraDb {
             "UPDATE pos_tables SET status = 'free' WHERE company_id = ?1 AND id = ?2",
             params![to_i64(company_id)?, to_i64(from_table_id)?],
         )?;
+        // Update table_id & combined_table_ids_json on ALL seated reservations referencing from_table_id (primary or combined).
+        let seated_rows: Vec<(i64, i64, String)> = {
+            let mut st = tx.prepare(
+                "SELECT id, table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+                 WHERE company_id = ?1 AND status = 'seated'",
+            )?;
+            let rows = st.query_map(params![to_i64(company_id)?], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let from_i64 = to_i64(from_table_id)?;
+        for (res_id, primary_tid, cj) in seated_rows {
+            let mut ids: Vec<u64> = serde_json::from_str(&cj).unwrap_or_default();
+            if primary_tid != from_i64 && !ids.contains(&from_table_id) {
+                continue;
+            }
+            let new_primary = if primary_tid == from_i64 { to_table_id } else { to_u64(primary_tid)? };
+            ids.retain(|&id| id != from_table_id && id != to_table_id);
+            if primary_tid == from_i64 {
+                ids.insert(0, to_table_id);
+            } else {
+                if !ids.contains(&new_primary) { ids.insert(0, new_primary); }
+                ids.push(to_table_id);
+            }
+            let new_cj = serde_json::to_string(&ids).unwrap_or_else(|_| format!("[{new_primary}]"));
+            tx.execute(
+                "UPDATE pos_table_reservations SET table_id = ?1, combined_table_ids_json = ?2 WHERE id = ?3",
+                params![to_i64(new_primary)?, new_cj, res_id],
+            )?;
+        }
         tx.execute(
-            "UPDATE pos_table_reservations SET table_id = ?1
-             WHERE company_id = ?2 AND table_id = ?3 AND status = 'seated'",
-            params![to_i64(to_table_id)?, to_i64(company_id)?, to_i64(from_table_id)?],
+            "UPDATE pos_kitchen_tickets SET table_id = ?1, table_label = ?2, updated_at = ?3
+             WHERE company_id = ?4 AND table_id = ?5 AND status != 'closed'",
+            params![to_i64(to_table_id)?, dst.label, now, to_i64(company_id)?, to_i64(from_table_id)?],
         )?;
         let audit_msg = serde_json::json!({
             "company_id": company_id,
@@ -229,21 +306,49 @@ impl StateraDb {
         canvas_b64: &str,
         countersigner: Option<&str>,
     ) -> Result<(), StoreError> {
+        let req_status: String = self
+            .conn_ref()
+            .query_row("SELECT status FROM sign_requests WHERE id = ?1", params![to_i64(request_id)?], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("sign request #{request_id}")))?;
+        let existing_cs: Option<(String, Option<String>)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT signature_image_b64, countersigned_at FROM sign_countersign WHERE request_id = ?1",
+                params![to_i64(request_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(cs_name) = countersigner {
+            if !req_status.eq_ignore_ascii_case("signed") {
+                return Err(StoreError::Conflict(format!("Cannot countersign request #{request_id} in state '{req_status}' (must be signed by guest first)")));
+            }
+            if cs_name.trim().is_empty() {
+                return Err(StoreError::Integrity("countersigner name required".to_owned()));
+            }
+            if existing_cs.as_ref().and_then(|(_, ts)| ts.as_deref()).is_some_and(|s| !s.is_empty()) {
+                return Err(StoreError::Conflict(format!("Sign request #{request_id} is already countersigned and immutable")));
+            }
+        } else if existing_cs.as_ref().is_some_and(|(img, _)| !img.is_empty()) && !canvas_b64.is_empty() {
+            return Err(StoreError::Conflict(format!("Sign request #{request_id} signature canvas is already sealed")));
+        }
         let now = countersigner.map(|_| Utc::now().to_rfc3339());
-        self.conn_ref().execute(
+        let signer = self.audit_signer()?;
+        let tx = self.conn_mut().savepoint()?;
+        tx.execute(
             "INSERT INTO sign_countersign (request_id, signature_image_b64, countersigner_name, countersigned_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(request_id) DO UPDATE SET
-               signature_image_b64 = CASE WHEN excluded.signature_image_b64 != '' THEN excluded.signature_image_b64 ELSE sign_countersign.signature_image_b64 END,
-               countersigner_name = CASE WHEN excluded.countersigner_name != '' THEN excluded.countersigner_name ELSE sign_countersign.countersigner_name END,
-               countersigned_at = COALESCE(excluded.countersigned_at, sign_countersign.countersigned_at)",
-            params![
-                to_i64(request_id)?,
-                canvas_b64,
-                countersigner.unwrap_or(""),
-                now
-            ],
+               signature_image_b64 = CASE WHEN sign_countersign.signature_image_b64 = '' AND excluded.signature_image_b64 != '' THEN excluded.signature_image_b64 ELSE sign_countersign.signature_image_b64 END,
+               countersigner_name = CASE WHEN sign_countersign.countersigned_at IS NULL AND excluded.countersigner_name != '' THEN excluded.countersigner_name ELSE sign_countersign.countersigner_name END,
+               countersigned_at = COALESCE(sign_countersign.countersigned_at, excluded.countersigned_at)",
+            params![to_i64(request_id)?, canvas_b64, countersigner.map_or("", str::trim), now],
         )?;
+        if let Some(cs_name) = countersigner {
+            let msg = format!("esign.countersigned|request={request_id}|by={}|at={}", cs_name.trim(), now.as_deref().unwrap_or(""));
+            signer.append_tx(&tx, "esign.countersigned", msg.as_bytes())?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

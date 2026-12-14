@@ -137,6 +137,7 @@ pub fn build_fints_hkccs_sepa_request(
 /// Parse a raw (or Base64-decoded) `FinTS 3.0` response extracting dialog ID, `HIRMG`/`HIRMS`
 /// status codes, PSD2 SCA indicator (`3076`/`3920`/`0030`), and `@len@` binary statement payloads.
 pub fn parse_fints_response(raw_or_b64: &str) -> FinTsResponse {
+    const MAX_FINTS_CHUNK_BYTES: usize = 16 * 1024 * 1024;
     let trimmed = raw_or_b64.trim();
     let decoded_bytes = if trimmed.starts_with("HNHBK:") {
         trimmed.as_bytes().to_vec()
@@ -145,28 +146,34 @@ pub fn parse_fints_response(raw_or_b64: &str) -> FinTsResponse {
             .decode(trimmed)
             .unwrap_or_else(|_| trimmed.as_bytes().to_vec())
     };
-    let text = String::from_utf8_lossy(&decoded_bytes);
     let mut out = FinTsResponse::default();
 
-    // Extract @len@ binary chunks first (safe against "'" inside XML/MT940 payloads)
-    let bytes = text.as_bytes();
+    // Extract @len@ binary chunks directly on raw bytes BEFORE UTF-8 decoding so ISO-8859-1 umlauts
+    // never shift byte offsets, and use checked_add so crafted @usize::MAX@ headers cannot panic.
+    let bytes = decoded_bytes.as_slice();
     let mut pos = 0usize;
     while pos < bytes.len() {
         if bytes[pos] == b'@'
             && let Some(rel_end) = bytes[pos + 1..].iter().position(|&b| b == b'@')
+            && rel_end > 0
+            && rel_end <= 10
+            && bytes[pos + 1..pos + 1 + rel_end].iter().all(u8::is_ascii_digit)
+            && let Ok(len_str) = std::str::from_utf8(&bytes[pos + 1..pos + 1 + rel_end])
+            && let Ok(blen) = len_str.parse::<usize>()
+            && blen > 0
+            && blen <= MAX_FINTS_CHUNK_BYTES
+            && let Some(end) = (pos + 1 + rel_end + 1).checked_add(blen)
+            && end <= bytes.len()
         {
-            let len_slice = &text[pos + 1..pos + 1 + rel_end];
-            if let Ok(blen) = len_slice.parse::<usize>() {
-                let start = pos + 1 + rel_end + 1;
-                if blen > 0 && start + blen <= bytes.len() {
-                    out.binary_payloads.push(bytes[start..start + blen].to_vec());
-                    pos = start + blen;
-                    continue;
-                }
-            }
+            let start = pos + 1 + rel_end + 1;
+            out.binary_payloads.push(bytes[start..end].to_vec());
+            pos = end;
+            continue;
         }
         pos += 1;
     }
+
+    let text = String::from_utf8_lossy(&decoded_bytes);
 
     for seg in text.split('\'') {
         if seg.starts_with("HNHBK:") {

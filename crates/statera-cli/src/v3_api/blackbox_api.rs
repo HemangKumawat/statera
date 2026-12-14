@@ -6,14 +6,14 @@
 //! - `POST /api/v3/blackbox/reports/{id}/post-logs` — 1-shot client post-1h tail flush
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::blackbox_store::NewBlackboxReport;
 
 use crate::v3_api::pwa_sync_api::{pwa_and_surface_routes, require_any_workspace_role};
@@ -28,7 +28,9 @@ pub fn blackbox_and_surface_routes() -> Router<AppState> {
         .route("/api/v3/blackbox/status", get(api_blackbox_status))
         .route(
             "/api/v3/blackbox/reports",
-            get(api_blackbox_list_reports).post(api_blackbox_submit_report),
+            get(api_blackbox_list_reports)
+                .post(api_blackbox_submit_report)
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/api/v3/blackbox/reports/{id}",
@@ -52,6 +54,9 @@ async fn api_blackbox_status(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_external_fiscal_blackbox(&session) {
+        return resp;
+    }
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
@@ -66,7 +71,7 @@ async fn api_blackbox_status(
             "ok": true,
             "module_id": "voice-blackbox",
             "module_enabled": enabled,
-            "ring": st.blackbox_ring.stats(),
+            "ring": st.blackbox_ring.stats(cid),
         })),
     )
         .into_response()
@@ -78,11 +83,26 @@ struct ListQuery {
     limit: Option<usize>,
 }
 
+fn deny_external_fiscal_blackbox(
+    session: &statera_store::auth::AuthenticatedSession,
+) -> Result<(), axum::response::Response> {
+    if matches!(session.role, Role::Betriebspruefer | Role::TaxAdvisor) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "External fiscal roles cannot access Voice Blackbox recordings or logs",
+        ));
+    }
+    Ok(())
+}
+
 async fn api_blackbox_list_reports(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     Query(q): Query<ListQuery>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_external_fiscal_blackbox(&session) {
+        return resp;
+    }
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
@@ -98,13 +118,15 @@ async fn api_blackbox_list_reports(
         Err(resp) => return resp,
     }
     let limit = q.limit.unwrap_or(50);
-    match st.pool.read(|db| db.list_blackbox_reports(cid, limit)) {
+    let can_view_all = matches!(session.role, Role::Owner | Role::Manager) && session.allowed_venues.is_empty();
+    let filter_email = if can_view_all { None } else { Some(session.user_email.as_str()) };
+    match st.pool.read(|db| db.list_blackbox_reports_for_user(cid, filter_email, limit)) {
         Ok(reports) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
                 "reports": reports,
-                "ring": st.blackbox_ring.stats(),
+                "ring": st.blackbox_ring.stats(cid),
             })),
         )
             .into_response(),
@@ -148,6 +170,9 @@ async fn api_blackbox_submit_report(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SubmitBlackboxBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_external_fiscal_blackbox(&session) {
+        return resp;
+    }
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
@@ -163,7 +188,9 @@ async fn api_blackbox_submit_report(
         Err(resp) => return resp,
     }
     let now_epoch = now_epoch_secs();
-    let pre_server = st.blackbox_ring.snapshot_pre_window(now_epoch);
+    let is_company_admin = matches!(session.role, Role::Owner | Role::Manager) && session.allowed_venues.is_empty();
+    let scope_user = if is_company_admin { None } else { Some(session.user_email.as_str()) };
+    let pre_server = st.blackbox_ring.snapshot_pre_window(cid, now_epoch, scope_user);
     let pre_server_json = serde_json::to_string(&pre_server).unwrap_or_else(|_| "[]".to_owned());
     let pre_client_json = if b.pre_client_logs.is_array() {
         serde_json::to_string(&b.pre_client_logs).unwrap_or_else(|_| "[]".to_owned())
@@ -203,11 +230,11 @@ async fn api_blackbox_submit_report(
         Ok(id) => id,
         Err(e) => return store_err_response(&e),
     };
-    let watcher_until = st.blackbox_ring.register_post_watcher(report_id, cid, now_epoch);
+    let watcher_until = st.blackbox_ring.register_post_watcher(report_id, cid, now_epoch, scope_user);
     st.emit_for(
         cid,
         "blackbox",
-        &format!("Voice blackbox #{report_id} filed by {}: {}", session.user_email, b.title),
+        &format!("Voice blackbox report #{report_id} filed"),
     );
     (
         StatusCode::CREATED,
@@ -226,21 +253,30 @@ async fn api_blackbox_get_report(
     AuthCtx(session): AuthCtx,
     AxumPath(report_id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_external_fiscal_blackbox(&session) {
+        return resp;
+    }
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
     let cid = session.active_company_id;
-    let live_post = st.blackbox_ring.snapshot_post_window(report_id, cid);
-    if let Some(ref post_entries) = live_post
-        && !post_entries.is_empty()
-        && let Ok(serialized) = serde_json::to_string(post_entries)
-    {
-        let _ = st
-            .pool
-            .write(|db| db.update_blackbox_post_logs(cid, report_id, None, Some(&serialized)));
+    match check_blackbox_enabled(&st, cid) {
+        Ok(true) => {}
+        Ok(false) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "Module 'voice-blackbox' is disabled for this company",
+            );
+        }
+        Err(resp) => return resp,
     }
+    let can_view_all = matches!(session.role, Role::Owner | Role::Manager) && session.allowed_venues.is_empty();
+    let live_post = st.blackbox_ring.snapshot_post_window(report_id, cid);
     match st.pool.read(|db| db.get_blackbox_report(cid, report_id)) {
         Ok(Some(mut detail)) => {
+            if !can_view_all && !detail.user_email.eq_ignore_ascii_case(&session.user_email) {
+                return json_err(StatusCode::FORBIDDEN, "Cannot view another user's Voice Blackbox report");
+            }
             if let Some(post_entries) = live_post
                 && !post_entries.is_empty()
             {
@@ -264,10 +300,33 @@ async fn api_blackbox_attach_post_logs(
     AxumPath(report_id): AxumPath<u64>,
     Json(b): Json<PostClientLogsBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_external_fiscal_blackbox(&session) {
+        return resp;
+    }
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
     let cid = session.active_company_id;
+    match check_blackbox_enabled(&st, cid) {
+        Ok(true) => {}
+        Ok(false) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "Module 'voice-blackbox' is disabled for this company",
+            );
+        }
+        Err(resp) => return resp,
+    }
+    let can_view_all = matches!(session.role, Role::Owner | Role::Manager) && session.allowed_venues.is_empty();
+    match st.pool.read(|db| db.get_blackbox_report(cid, report_id)) {
+        Ok(Some(existing)) => {
+            if !can_view_all && !existing.user_email.eq_ignore_ascii_case(&session.user_email) {
+                return json_err(StatusCode::FORBIDDEN, "Cannot modify another user's Voice Blackbox report");
+            }
+        }
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Blackbox report not found"),
+        Err(e) => return store_err_response(&e),
+    }
     let client_json = if b.post_client_logs.is_array() {
         serde_json::to_string(&b.post_client_logs).unwrap_or_else(|_| "[]".to_owned())
     } else {
@@ -300,7 +359,20 @@ async fn api_blackbox_triage_report(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "Blackbox report triage") {
+        return resp;
+    }
     let cid = session.active_company_id;
+    match check_blackbox_enabled(&st, cid) {
+        Ok(true) => {}
+        Ok(false) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "Module 'voice-blackbox' is disabled for this company",
+            );
+        }
+        Err(resp) => return resp,
+    }
     match st.pool.write(|db| db.update_blackbox_status(cid, report_id, &b.status)) {
         Ok(true) => {
             st.emit_for(cid, "blackbox", &format!("Blackbox #{report_id} -> {}", b.status));

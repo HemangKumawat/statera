@@ -24,6 +24,11 @@ impl StateraDb {
         recurring_minor: MinorUnits,
         vat_rate_bps: u64,
     ) -> Result<SubscriptionRow, StoreError> {
+        if !matches!(vat_rate_bps, 0 | 700 | 1900) {
+            return Err(StoreError::Integrity(format!(
+                "Unsupported German VAT rate {vat_rate_bps} bps on subscription (allowed: 0, 700, 1900)"
+            )));
+        }
         let kind_str = match product_kind {
             ProductKind::Service => "service",
             ProductKind::Goods => "goods",
@@ -170,17 +175,23 @@ impl StateraDb {
             net_minor: sub.recurring_minor,
             rate_bps: sub.vat_rate_bps,
         }]);
+        let ca = self.chart_accounts(sub.company_id)?;
+        let rev_acct = match sub.vat_rate_bps {
+            700 => ca.rev7,
+            0 => ca.rev0,
+            _ => ca.rev19,
+        };
         let mut lines = vec![
             JournalLine {
                 company_id: sub.company_id,
-                account_id: 1400,
+                account_id: ca.ar,
                 debit: sum.gross_total,
                 credit: 0,
                 label: format!("Sub AR {} ({period_id})", sub.customer_name),
             },
             JournalLine {
                 company_id: sub.company_id,
-                account_id: 8400,
+                account_id: rev_acct,
                 debit: 0,
                 credit: sub.recurring_minor,
                 label: format!("Sub Revenue {} ({period_id})", sub.plan_name),
@@ -189,7 +200,7 @@ impl StateraDb {
         if sum.vat_19 > 0 {
             lines.push(JournalLine {
                 company_id: sub.company_id,
-                account_id: 1776,
+                account_id: ca.output_vat19,
                 debit: 0,
                 credit: sum.vat_19,
                 label: "Output VAT 19%".to_owned(),
@@ -198,7 +209,7 @@ impl StateraDb {
         if sum.vat_7 > 0 {
             lines.push(JournalLine {
                 company_id: sub.company_id,
-                account_id: 1771,
+                account_id: ca.output_vat7,
                 debit: 0,
                 credit: sum.vat_7,
                 label: "Output VAT 7%".to_owned(),
@@ -212,27 +223,29 @@ impl StateraDb {
             reference: format!("SUB-{contract_id}-{period_id}"),
             lines,
         };
-        let PostResult { move_id, .. } =
-            self.post_journal_move(&format!("sub:{contract_id}:period:{period_id}"), &draft)?;
-        let now = Utc::now().to_rfc3339();
-        self.conn_ref().execute(
-            "INSERT OR IGNORE INTO subscription_invoices (company_id, contract_id, period_id, gross_minor, move_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                to_i64(sub.company_id)?,
-                to_i64(contract_id)?,
-                to_i64(period_id)?,
-                to_i64(sum.gross_total)?,
-                move_id.map(to_i64).transpose()?,
-                now
-            ],
-        )?;
-        Ok(SubBillResult {
-            contract_id,
-            period_id,
-            outcome: BillOutcome::Billed,
-            billed_gross_minor: sum.gross_total,
-            move_id,
+        self.run_atomic_tx("bill_subscription", |db| {
+            let PostResult { move_id, .. } =
+                db.post_journal_move(&format!("sub:{contract_id}:period:{period_id}"), &draft)?;
+            let now = Utc::now().to_rfc3339();
+            db.conn_ref().execute(
+                "INSERT OR IGNORE INTO subscription_invoices (company_id, contract_id, period_id, gross_minor, move_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    to_i64(sub.company_id)?,
+                    to_i64(contract_id)?,
+                    to_i64(period_id)?,
+                    to_i64(sum.gross_total)?,
+                    move_id.map(to_i64).transpose()?,
+                    now
+                ],
+            )?;
+            Ok(SubBillResult {
+                contract_id,
+                period_id,
+                outcome: BillOutcome::Billed,
+                billed_gross_minor: sum.gross_total,
+                move_id,
+            })
         })
     }
 

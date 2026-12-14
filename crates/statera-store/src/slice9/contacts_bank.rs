@@ -246,84 +246,56 @@ impl StateraDb {
         tx_id: u64,
         matched_ref: &str,
     ) -> Result<u64, StoreError> {
-        let row: Option<(i64, i64, Option<i64>)> = self
-            .conn_ref()
-            .query_row(
-                "SELECT amount_minor, is_credit, move_id FROM bank_transactions WHERE company_id = ?1 AND id = ?2",
-                params![to_i64(company_id)?, to_i64(tx_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((amount_i, is_credit, existing_move)) = row else {
-            return Err(StoreError::NotFound(format!("bank transaction {tx_id}")));
-        };
-        let amount = to_u64(amount_i)?;
-        let move_id = if let Some(mid) = existing_move {
-            to_u64(mid)?
-        } else {
-            let bank_acc = self.resolve_account_id(company_id, 1200)?;
-            let counterpart_acc = self.resolve_account_id(
-                company_id,
-                if is_credit != 0 { 1400 } else { 1600 },
-            )?;
-            let lines = if is_credit != 0 {
-                vec![
-                    JournalLine {
-                        company_id,
-                        account_id: bank_acc,
-                        debit: amount,
-                        credit: 0,
-                        label: format!("Bank receipt {matched_ref}"),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: counterpart_acc,
-                        debit: 0,
-                        credit: amount,
-                        label: format!("Clear AR {matched_ref}"),
-                    },
-                ]
+        self.run_atomic_tx("reconcile_bank_tx", |db| {
+            let row: Option<(i64, i64, Option<i64>)> = db
+                .conn_ref()
+                .query_row(
+                    "SELECT amount_minor, is_credit, move_id FROM bank_transactions WHERE company_id = ?1 AND id = ?2",
+                    params![to_i64(company_id)?, to_i64(tx_id)?],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((amount_i, is_credit, existing_move)) = row else {
+                return Err(StoreError::NotFound(format!("bank transaction {tx_id}")));
+            };
+            let amount = to_u64(amount_i)?;
+            let move_id = if let Some(mid) = existing_move {
+                to_u64(mid)?
             } else {
-                vec![
-                    JournalLine {
-                        company_id,
-                        account_id: counterpart_acc,
-                        debit: amount,
-                        credit: 0,
-                        label: format!("Clear AP {matched_ref}"),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: bank_acc,
-                        debit: 0,
-                        credit: amount,
-                        label: format!("Bank disbursement {matched_ref}"),
-                    },
-                ]
+                let ca = db.chart_accounts(company_id)?;
+                let bank_acc = db.resolve_account_id(company_id, ca.bank)?;
+                let counterpart_acc = db.resolve_account_id(
+                    company_id,
+                    if is_credit != 0 { ca.ar } else { ca.ap },
+                )?;
+                let lines = if is_credit != 0 {
+                    vec![
+                        JournalLine { company_id, account_id: bank_acc, debit: amount, credit: 0, label: format!("Bank receipt {matched_ref}") },
+                        JournalLine { company_id, account_id: counterpart_acc, debit: 0, credit: amount, label: format!("Clear AR {matched_ref}") },
+                    ]
+                } else {
+                    vec![
+                        JournalLine { company_id, account_id: counterpart_acc, debit: amount, credit: 0, label: format!("Clear AP {matched_ref}") },
+                        JournalLine { company_id, account_id: bank_acc, debit: 0, credit: amount, label: format!("Bank disbursement {matched_ref}") },
+                    ]
+                };
+                let jm = JournalMove {
+                    id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
+                    reference: format!("RECON-TX-{tx_id}-{matched_ref}"), lines,
+                };
+                let cmd_key = format!("bank.recon:{company_id}:{tx_id}");
+                db.post_journal_move(&cmd_key, &jm)?.move_id.unwrap_or(0)
             };
-            let jm = JournalMove {
-                id: 0,
-                company_id,
-                period_id: current_period_id(),
-                state: MoveState::Draft,
-                reference: format!("RECON-TX-{tx_id}-{matched_ref}"),
-                lines,
-            };
-            let cmd_key = format!("bank.recon:{company_id}:{tx_id}");
-            let post = self.post_journal_move(&cmd_key, &jm)?;
-            post.move_id.unwrap_or(0)
-        };
-        let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE bank_transactions SET matched_ref = ?1, move_id = ?2 WHERE company_id = ?3 AND id = ?4",
-            params![matched_ref, to_i64(move_id)?, to_i64(company_id)?, to_i64(tx_id)?],
-        )?;
-        let audit = format!("bank.reconcile|tx={tx_id}|ref={matched_ref}|move={move_id}");
-        signer.append_tx(&tx, "bank.reconcile", audit.as_bytes())?;
-        tx.commit()?;
-        Ok(move_id)
+            let signer = db.audit_signer()?;
+            let tx = db.conn_mut().savepoint()?;
+            tx.execute(
+                "UPDATE bank_transactions SET matched_ref = ?1, move_id = ?2 WHERE company_id = ?3 AND id = ?4",
+                params![matched_ref, to_i64(move_id)?, to_i64(company_id)?, to_i64(tx_id)?],
+            )?;
+            let audit = format!("bank.reconcile|tx={tx_id}|ref={matched_ref}|move={move_id}");
+            signer.append_tx(&tx, "bank.reconcile", audit.as_bytes())?;
+            tx.commit()?;
+            Ok(move_id)
+        })
     }
 }

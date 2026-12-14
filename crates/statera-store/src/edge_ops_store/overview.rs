@@ -135,7 +135,7 @@ impl StateraDb {
             .wifi_nodes
             .into_iter()
             .find(|n| n.id == node_id)
-            .ok_or_else(|| StoreError::Integrity(format!("Wi-Fi node #{node_id} not found")))?;
+            .ok_or_else(|| StoreError::NotFound(format!("Wi-Fi node #{node_id} not found")))?;
         let now = Utc::now().to_rfc3339();
         let digest = sha3_256_hex(
             format!("abmahnung|{}|{}|{}|{}", node.venue_name, node.config_hash, node.nft_ruleset_hash, now)
@@ -171,7 +171,9 @@ impl StateraDb {
         company_id: u64,
         venue_filter: Option<&str>,
     ) -> Result<EdgeOpsOverview, StoreError> {
-        let vf = venue_filter.map(str::trim).filter(|s| !s.is_empty());
+        let vf = venue_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
         let mut cs = self.conn.prepare(
             "SELECT id, company_id, venue_name, name, zone_role, stream_protocol, model_backend,
                     camera_model, vlan_ip, has_hardware_mic, mic_disabled_verified, audio_enabled,
@@ -203,6 +205,7 @@ impl StateraDb {
             .filter(|c| vf.is_none_or(|v| c.venue_name == v))
             .collect();
 
+        let cam_ids: std::collections::HashSet<i64> = cameras.iter().map(|c| c.id).collect();
         let mut es = self.conn.prepare(
             "SELECT id, camera_id, event_type, summary, confidence_pct, local_model_name, created_at
              FROM edge_camera_events WHERE company_id = ?1 ORDER BY id DESC LIMIT 40",
@@ -215,7 +218,10 @@ impl StateraDb {
                     created_at: r.get(6)?,
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|e| vf.is_none() || cam_ids.contains(&e.camera_id))
+            .collect();
 
         let mut vs = self.conn.prepare(
             "SELECT id, camera_id, viewer_email, purpose, incident_ref, footage_window, created_at
@@ -229,7 +235,10 @@ impl StateraDb {
                     created_at: r.get(6)?,
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|v| vf.is_none() || cam_ids.contains(&v.camera_id))
+            .collect();
 
         let mut ws = self.conn.prepare(
             "SELECT id, company_id, venue_name, name, vendor, mgmt_ip, guest_ssid, pos_vlan_id,
@@ -265,6 +274,7 @@ impl StateraDb {
             .filter(|w| vf.is_none_or(|v| w.venue_name == v))
             .collect();
 
+        let node_ids: std::collections::HashSet<i64> = wifi_nodes.iter().map(|w| w.id).collect();
         let mut as_stmt = self.conn.prepare(
             "SELECT id, node_id, alert_kind, severity, summary, resolved, created_at
              FROM edge_wifi_alerts WHERE company_id = ?1 ORDER BY id DESC LIMIT 40",
@@ -277,12 +287,15 @@ impl StateraDb {
                     created_at: r.get(6)?,
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|a| vf.is_none() || node_ids.contains(&a.node_id))
+            .collect();
 
         let dsgvo_blocked_cameras = cameras.iter().filter(|c| c.status == "blocked_dsgvo").count();
         let dsgvo_compliant_cameras = cameras.len().saturating_sub(dsgvo_blocked_cameras);
         let wifi_online_nodes = wifi_nodes.iter().filter(|w| w.status == "online").count();
-        let wifi_total_active_clients = wifi_nodes.iter().map(|w| w.active_clients).sum();
+        let wifi_total_active_clients = wifi_nodes.iter().map(|w| w.active_clients).fold(0_i64, i64::saturating_add);
         let open_wifi_alerts = wifi_alerts.iter().filter(|a| !a.resolved).count();
 
         Ok(EdgeOpsOverview {
@@ -297,5 +310,29 @@ impl StateraDb {
             wifi_total_active_clients,
             open_wifi_alerts,
         })
+    }
+
+    pub fn get_edge_camera_venue(&self, company_id: u64, camera_id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT venue_name FROM edge_cameras WHERE id = ?1 AND company_id = ?2",
+                params![camera_id, to_i64(company_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("edge camera #{camera_id}")))
+    }
+
+    pub fn get_edge_wifi_node_venue(&self, company_id: u64, node_id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT venue_name FROM edge_wifi_nodes WHERE id = ?1 AND company_id = ?2",
+                params![node_id, to_i64(company_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("wifi node #{node_id}")))
     }
 }

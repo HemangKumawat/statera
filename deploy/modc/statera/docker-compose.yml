@@ -1,7 +1,15 @@
 services:
   web:
-    image: ghcr.io/hemangkumawat/statera:0.8.1
+    image: ghcr.io/hemangkumawat/statera:0.8.2
     restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     environment:
       TZ: ${TZ:-Europe/Berlin}
       PORT: "8080"
@@ -9,7 +17,7 @@ services:
       STATERA_FISCAL_MODE: ${STATERA_FISCAL_MODE:-de_prod}
       STATERA_COMPANY: "My Company GmbH"
       STATERA_COUNTRY: "DE"
-      STATERA_WEBHOOK_SECRET: ${APP_SEED}
+      STATERA_WEBHOOK_SECRET: ${APP_SEED:?APP_SEED must be set to a strong random secret}
     volumes:
       - ${APP_DATA_DIR}/data:/storage
     healthcheck:

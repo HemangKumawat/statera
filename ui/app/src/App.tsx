@@ -2,14 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { LogOut, Menu, ShieldCheck, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
 import {
-  TAB_ID,
-  UnauthorizedError,
-  fetchBootstrap,
-  fetchMe,
-  logoutSession,
-  setUnauthorizedHandler,
-  subscribeLiveStream,
-  switchActiveCompany,
+  TAB_ID, UnauthorizedError, fetchBootstrap, fetchMe, logoutSession,
+  setUnauthorizedHandler, subscribeLiveStream, switchActiveCompany,
 } from './api';
 import { type LocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
@@ -22,35 +16,12 @@ import { ViewErrorBoundary } from './components/ViewErrorBoundary';
 import { useViewportProfile } from './layout/useViewportProfile';
 import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/syncGuard';
 
-const FloatingMicBlackbox = lazy(() =>
-  import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox }))
-);
+const FloatingMicBlackbox = lazy(() => import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox })));
 import {
-  AccountingView,
-  BanquetView,
-  ContactsView,
-  DocumentsView,
-  InboxView,
-  InventoryView,
-  MarketingView,
-  NgoView,
-  OverviewView,
-  PipelineView,
-  PosView,
-  ProjectsView,
-  PublicBookView,
-  PublicBookingManageView,
-  PublicEnquiryView,
-  PublicEnrollView,
-  PublicOrderView,
-  PublicSignView,
-  SignView,
-  SupportView,
-  TeamView,
-  TrustView,
-  buildNavGroups,
-  initialParams,
-  resolveRouteMeta,
+  AccountingView, BanquetView, ContactsView, DocumentsView, InboxView, InventoryView, MarketingView,
+  NgoView, OverviewView, PipelineView, PosView, ProjectsView, PublicBookView, PublicBookingManageView,
+  PublicEnquiryView, PublicEnrollView, PublicOrderView, PublicSignView, SignView, SupportView,
+  TeamView, TrustView, buildNavGroups, initialParams, resolveRouteMeta,
 } from './routes';
 
 const ViewSkeleton = () => (
@@ -214,8 +185,13 @@ function WorkspaceApp() {
   useEffect(() => {
     if (isFloorRole && route !== 'pos' && !(floorCanBanquet && route === 'banquet')) {
       setRoute('pos');
+      return;
     }
-  }, [isFloorRole, floorCanBanquet, route]);
+    const allowed = data?.modules?.allowed_routes;
+    if (allowed && allowed.length > 0 && !allowed.includes(route)) {
+      setRoute(allowed.includes('overview') ? 'overview' : (allowed[0] as AppRoute));
+    }
+  }, [isFloorRole, floorCanBanquet, route, data?.modules?.allowed_routes]);
 
   useEffect(() => {
     if (signedIn) void refresh();
@@ -272,9 +248,12 @@ function WorkspaceApp() {
 
   const clearFocus = useCallback(() => setFocusRecord(null), []);
 
+  const clearEntityState = () => { setData(null); setFocusRecord(null); setBanquetDraft(null); setTabHint(null); };
+
   const handleCompanySwitch = async (companyId: number) => {
     try {
       const updated = await switchActiveCompany(companyId);
+      clearEntityState();
       setSession(updated);
       setSelectedVenue('ALL');
       await refresh();
@@ -287,7 +266,7 @@ function WorkspaceApp() {
   const handleSignOut = async () => {
     await logoutSession();
     setSession(null);
-    setData(null);
+    clearEntityState();
   };
 
   const venueNames = useMemo(() => {
@@ -295,7 +274,7 @@ function WorkspaceApp() {
     return Array.from(new Set(data.venues.map((v) => v.venue_name)));
   }, [data]);
 
-  const navGroups = useMemo(() => buildNavGroups(data, uxMode), [data, uxMode]);
+  const navGroups = useMemo(() => buildNavGroups(data, uxMode, locale), [data, uxMode, locale]);
 
   if (!authChecked) {
     return (
@@ -336,31 +315,35 @@ function WorkspaceApp() {
           </button>
         </div>
 
-        <div className="venue-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {(data?.company_entities?.length ?? 0) > 1 && (
-            <select
-              className="venue-select"
-              value={session.active_company_id}
-              onChange={(e) => void handleCompanySwitch(Number(e.target.value))}
-              aria-label="Active legal entity"
-            >
-              {(data?.company_entities ?? []).map((ent) => (
-                <option key={ent.id} value={ent.id}>{ent.name}</option>
-              ))}
-            </select>
-          )}
-          <select
-            className="venue-select"
-            value={selectedVenue}
-            onChange={(e) => setSelectedVenue(e.target.value)}
-            aria-label="Filter by venue"
-          >
-            <option value="ALL">All Venues ({venueNames.length})</option>
-            {venueNames.map((v) => (
-              <option key={v} value={v}>{v}</option>
-            ))}
-          </select>
-        </div>
+        {((data?.company_entities?.length ?? 0) > 1 || venueNames.length > 0) && (
+          <div className="venue-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {(data?.company_entities?.length ?? 0) > 1 && (
+              <select
+                className="venue-select"
+                value={session.active_company_id}
+                onChange={(e) => void handleCompanySwitch(Number(e.target.value))}
+                aria-label="Active legal entity"
+              >
+                {(data?.company_entities ?? []).map((ent) => (
+                  <option key={ent.id} value={ent.id}>{ent.name}</option>
+                ))}
+              </select>
+            )}
+            {venueNames.length > 0 && (
+              <select
+                className="venue-select"
+                value={selectedVenue}
+                onChange={(e) => setSelectedVenue(e.target.value)}
+                aria-label="Filter by venue"
+              >
+                <option value="ALL">All Venues ({venueNames.length})</option>
+                {venueNames.map((v) => (
+                  <option key={v} value={v}>{v}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         <nav className="nav-scroll">
           {navGroups.map((g) => (
@@ -392,21 +375,37 @@ function WorkspaceApp() {
                 {session.role} · {fiscalMode}
               </div>
             </div>
-            <button className="btn btn-icon" onClick={() => void handleSignOut()} title="Sign out" aria-label="Sign out">
+            <button className="btn btn-icon" onClick={() => void handleSignOut()} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
               <LogOut size={14} />
             </button>
           </div>
-          {!isFloorRole && (
+          {(session.role === 'owner' ||
+            session.role === 'manager' ||
+            session.role === 'tax_advisor' ||
+            session.role === 'betriebspruefer' ||
+            session.role === 'ai_agent') && (
             <button type="button" className="trust-pill" onClick={() => navigate('trust')}>
               <ShieldCheck size={15} />
-              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 311 })}</span>
+              <span>{t(locale, 'topbar.proofs', { count: data?.lean_theorems ?? 357 })}</span>
             </button>
           )}
         </div>
       </aside>
 
       <div className="main-col">
-        <QuickSliceDock activeRoute={route} data={data} reorganiseMode={reorganiseMode} onToggleReorganise={() => setReorganiseMode((v) => !v)} onJump={jumpQuick} />
+        <QuickSliceDock
+          activeRoute={route}
+          activeRole={session.role}
+          data={data}
+          allowedRoutes={
+            isFloorRole
+              ? (floorCanBanquet ? ['pos', 'banquet'] : ['pos'])
+              : (data?.modules?.allowed_routes as AppRoute[] | undefined)
+          }
+          reorganiseMode={reorganiseMode}
+          onToggleReorganise={() => setReorganiseMode((v) => !v)}
+          onJump={jumpQuick}
+        />
         <header className="topbar">
           <div className="topbar-left">
             <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
@@ -439,7 +438,7 @@ function WorkspaceApp() {
         <main key={session.active_company_id} className="workspace" data-sync-locked={syncLocked ? 'true' : undefined} data-ink-fold={`workspace:${route}:${selectedVenue}`}>
           {error && (
             <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', marginBottom: 16 }}>
-              <strong>Connection error:</strong> {error}
+              <strong>{t(locale, 'status.connectionError')}</strong> {error}
             </div>
           )}
 
@@ -455,7 +454,7 @@ function WorkspaceApp() {
                 {route === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}
                 {route === 'documents' && <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />}
                 {route === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
-                {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
+                {route === 'pos' && <PosView data={data} selectedVenue={selectedVenue} initialTab={tabHint?.route === 'pos' ? tabHint.tab : undefined} onRefresh={refresh} onNotify={notify} />}
                 {route === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
                 {route === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {route === 'contacts' && (
@@ -463,7 +462,7 @@ function WorkspaceApp() {
                 )}
                 {route === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
                 {route === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
-                {route === 'ngo' && <NgoView onNotify={notify} />}
+                {route === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} onNotify={notify} />}
                 {route === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {route === 'trust' && <TrustView data={data} activeRole={session.role} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
               </Suspense>
@@ -476,17 +475,19 @@ function WorkspaceApp() {
         <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} onNavigate={navigate} onSelectRecord={handleSelectRecord} />
       )}
       <InkOverlay
-        scopeKey={`workspace:${route}:${selectedVenue}`}
+        scopeKey={`workspace:c${session.active_company_id}:${route}:${selectedVenue}`}
         open={inkOpen}
         locale={locale}
         onClose={() => setInkOpen(false)}
         onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
       />
-      {Boolean(data?.modules?.enabled_ids?.includes('voice-blackbox')) && (
-        <Suspense fallback={null}>
-          <FloatingMicBlackbox enabled route={route} viewport={viewport} onNotify={notify} />
-        </Suspense>
-      )}
+      {session.role !== 'betriebspruefer' &&
+        session.role !== 'tax_advisor' &&
+        Boolean(data && data.company.id === session.active_company_id && data.modules?.enabled_ids?.includes('voice-blackbox')) && (
+          <Suspense fallback={null}>
+            <FloatingMicBlackbox key={session.active_company_id} enabled canTriage={(session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0} route={route} viewport={viewport} onNotify={notify} />
+          </Suspense>
+        )}
       {toast && (
         <div className={`toast ${toast.isError ? 'error' : ''}`} role="status">
           <span>{toast.msg}</span>

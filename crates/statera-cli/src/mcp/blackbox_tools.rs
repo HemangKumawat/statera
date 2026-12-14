@@ -18,6 +18,9 @@ fn err_text(msg: impl Into<String>) -> Value {
 }
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
+    if cap.revoked {
+        return Err(err_text("AgentGate: capability revoked"));
+    }
     let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
@@ -50,7 +53,7 @@ pub(crate) fn adaptive_ui_catalog_schema() -> Value {
         "block_adaptive_hints": {
             "priority": "1 (largest hero) .. 5 (compact card)",
             "min_cols": "minimum grid columns before auto-expanding on wide/ultrawide screens",
-            "h": "default grid row height units (rowHeight=36px)"
+            "h": "default grid row height units (rowHeight=42px)"
         },
         "sync": "PUT /api/v3/ui/surfaces/{route} persists per-user or shared-company layouts and broadcasts live SSE 'ui_surface' to all connected LAN/remote devices."
     })
@@ -110,6 +113,23 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
         Ok(c) => c,
         Err(e) => return e,
     };
+    match db.is_module_enabled(cid, "voice-blackbox") {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_text("Module 'voice-blackbox' is disabled for this company (enable it in Modules Manager)");
+        }
+        Err(e) => return err_text(e.to_string()),
+    }
+    let http_actor = cap.agent_id.strip_prefix("http-mcp:");
+    let resolved_role = match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+        Ok(r) => r,
+        Err(e) => return err_text(e),
+    };
+    let is_owner_or_mgr = resolved_role.map_or(
+        cap.allow_live_commit,
+        |r| matches!(r, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager),
+    );
+    let restrict_to_self = http_actor.is_some() && (!cap.allow_live_commit || !is_owner_or_mgr);
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     match action {
         "list" => {
@@ -118,8 +138,9 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(25);
-            match db.list_blackbox_reports(cid, limit) {
-                Ok(reports) => ok_text(&json!({ "ok": true, "reports": reports })),
+            let filter_email = http_actor.filter(|_| restrict_to_self);
+            match db.list_blackbox_reports_for_user(cid, filter_email, limit) {
+                Ok(scoped) => ok_text(&json!({ "ok": true, "reports": scoped })),
                 Err(e) => err_text(e.to_string()),
             }
         }
@@ -129,6 +150,11 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
             };
             match db.get_blackbox_report(cid, rid) {
                 Ok(Some(mut rep)) => {
+                    if let Some(actor) = http_actor.filter(|_| restrict_to_self)
+                        && !rep.user_email.eq_ignore_ascii_case(actor)
+                    {
+                        return err_text("Forbidden: non-admin MCP session may only inspect its own blackbox reports");
+                    }
                     let replay_len = rep.replay_json.len();
                     if replay_len > 8_192 {
                         rep.replay_json = format!(
@@ -143,8 +169,8 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
             }
         }
         "triage" => {
-            if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot triage blackbox reports");
+            if !cap.allow_live_commit || !is_owner_or_mgr {
+                return err_text("Forbidden: only Owner or Manager may triage blackbox reports");
             }
             let Some(rid) = args.get("report_id").and_then(Value::as_u64) else {
                 return err_text("report_id required");
@@ -161,6 +187,9 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
 }
 
 fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value {
+    if cap.revoked {
+        return err_text("AgentGate: capability revoked");
+    }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("catalog");
     if action == "catalog" {
         return ok_text(&adaptive_ui_catalog_schema());
@@ -171,11 +200,9 @@ fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
     };
     let route = args.get("route").and_then(Value::as_str).unwrap_or("overview");
     let scope = args.get("scope").and_then(Value::as_str).unwrap_or("company");
-    let owner_email = if scope == "user" {
-        args.get("owner_email").and_then(Value::as_str).unwrap_or("")
-    } else {
-        ""
-    };
+    // User-scoped surfaces are strictly bound to the authenticated caller identity (never cross-user overwrite).
+    let caller_identity = cap.agent_id.strip_prefix("http-mcp:").unwrap_or(&cap.agent_id);
+    let owner_email = if scope == "user" { caller_identity } else { "" };
     match action {
         "get" => match db.get_adaptive_surface(cid, owner_email, route, Some(scope)) {
             Ok(surface) => ok_text(&json!({ "ok": true, "surface": surface })),

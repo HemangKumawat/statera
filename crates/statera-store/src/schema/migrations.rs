@@ -368,6 +368,35 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         add_column_if_missing(conn, "crm_contacts", col, decl)?;
     }
     add_column_if_missing(conn, "banquet_bookings", "option_expires_at", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "sci_experiments", "author_email", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "sales_orders", "buyer_email", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "ngo_watch_items", "alert_kind", "TEXT NOT NULL DEFAULT 'daily_brief'")?;
+    add_column_if_missing(conn, "tse_transactions", "consumed", "INTEGER NOT NULL DEFAULT 0")?;
+
+    // Migration v19: tenant-scope seen_commands by (company_id, kind, idempotency_key)
+    if table_exists(conn, "seen_commands")? && !has_column(conn, "seen_commands", "company_id")? {
+        conn.execute_batch(
+            "CREATE TABLE seen_commands_v19 (
+                company_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                result_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, kind, idempotency_key)
+            );
+            INSERT OR IGNORE INTO seen_commands_v19 (company_id, kind, idempotency_key, result_id, created_at)
+            SELECT
+                CASE
+                    WHEN sc.kind = 'ledger.post' THEN COALESCE((SELECT company_id FROM journal_moves WHERE id = sc.result_id), 0)
+                    WHEN sc.kind = 'stock.move' THEN COALESCE((SELECT company_id FROM stock_moves WHERE id = sc.result_id), 0)
+                    ELSE 0
+                END,
+                sc.kind, sc.idempotency_key, sc.result_id, sc.created_at
+            FROM seen_commands sc;
+            DROP TABLE seen_commands;
+            ALTER TABLE seen_commands_v19 RENAME TO seen_commands;",
+        )?;
+    }
 
     Ok(())
 }

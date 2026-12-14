@@ -36,7 +36,20 @@ pub fn default_agent_capability(
         ],
         max_auto_commit_minor,
         allow_live_commit,
+        effective_role: None,
     }
+}
+
+/// Collect all registered MCP tool definitions (shared by `tools/list` and `/api/v1/agent/manifest.json`).
+#[must_use]
+pub(crate) fn all_tool_definitions() -> Vec<Value> {
+    let mut list = tools::tool_definitions().as_array().cloned().unwrap_or_default();
+    list.extend(ops_tools::extra_tool_definitions());
+    list.extend(blackbox_tools::blackbox_tool_definitions());
+    list.extend(reputation_tools::reputation_tool_definitions());
+    list.extend(phase17_tools::phase17_tool_definitions());
+    list.extend(phase18_tools::phase18_tool_definitions());
+    list
 }
 
 /// Dispatch a single MCP `tools/call` invocation (exposed for integration testing).
@@ -46,6 +59,9 @@ pub fn dispatch_mcp_tool_call(
     name: &str,
     args: &Value,
 ) -> Value {
+    if cap.revoked {
+        return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] });
+    }
     tools::handle_tool_call(db, cap, name, args)
 }
 
@@ -59,31 +75,39 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
             "capabilities": { "tools": {}, "resources": {} },
             "serverInfo": { "name": "statera-mcp", "version": env!("CARGO_PKG_VERSION") }
         }),
-        "tools/list" => {
-            let mut list = tools::tool_definitions().as_array().cloned().unwrap_or_default();
-            list.extend(ops_tools::extra_tool_definitions());
-            list.extend(blackbox_tools::blackbox_tool_definitions());
-            list.extend(reputation_tools::reputation_tool_definitions());
-            list.extend(phase17_tools::phase17_tool_definitions());
-            list.extend(phase18_tools::phase18_tool_definitions());
-            json!({ "tools": list })
-        }
+        "tools/list" => json!({ "tools": all_tool_definitions() }),
         "tools/call" => {
-            let params = req.get("params").cloned().unwrap_or(Value::Null);
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            tools::handle_tool_call(db, cap, name, &args)
+            if cap.revoked {
+                json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] })
+            } else {
+                let params = req.get("params").cloned().unwrap_or(Value::Null);
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                tools::handle_tool_call(db, cap, name, &args)
+            }
         }
         "resources/list" => ops_tools::mcp_resources_list(),
         "resources/read" => {
-            let uri = req
-                .get("params")
-                .and_then(|p| p.get("uri"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            ops_tools::mcp_resources_read(db, cap, uri)
+            if cap.revoked {
+                json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] })
+            } else {
+                let uri = req
+                    .get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                ops_tools::mcp_resources_read(db, cap, uri)
+            }
         }
-        _ => json!({ "error": format!("unsupported method: {method}") }),
+        "ping" => json!({}),
+        m if m.starts_with("notifications/") => json!({}),
+        _ => {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("unsupported method: {method}") }
+            });
+        }
     };
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }

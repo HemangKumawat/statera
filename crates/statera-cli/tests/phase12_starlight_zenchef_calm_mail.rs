@@ -195,13 +195,16 @@ async fn phase12_starlight_banquet_zenchef_modify_and_calm_mail_gobd() {
     assert!(cert_body.starts_with("%PDF-1.4"));
 
     // 7. Public enquiry omitting dsgvo_consent defaults strictly to false (EU GDPR Art. 7 / UWG § 7)
+    // and NEVER leaks CRM contact PII back to unauthenticated callers.
     let (enq_st, enq_body, _) = send_req(
         &app, Method::POST, "/api/v2/public/enquiry", &[],
         Some(json!({ "name": "No Consent Guest", "email": "noptin@example.de", "venue_name": "Seeblick Pavillon", "room_name": "Seesaal", "event_type": "Tagung", "guests": 45, "event_date": "2027-08-01" })),
     ).await;
     assert_eq!(enq_st, StatusCode::OK, "{enq_body}");
-    let enq_cid = serde_json::from_str::<Value>(&enq_body).expect("enq json")["contact"]["id"].as_u64().expect("enq cid");
+    let enq_j: Value = serde_json::from_str(&enq_body).expect("enq json");
+    assert!(enq_j.get("contact").is_none(), "public enquiry must not leak CRM contact PII: {enq_body}");
     let db_check = StateraDb::open(&ws.db_path).expect("reopen");
+    let enq_cid = db_check.list_crm_contacts(1).expect("contacts").into_iter().find(|c| c.email_lower == "noptin@example.de").expect("enq contact").id;
     assert!(!db_check.has_explicit_consent(enq_cid, statera_core::growth::Channel::Email).expect("consent check"));
 
     // 8. UWG § 7 Double-Opt-In: ticking dsgvo_consent=true stays unconsented until emailed token is confirmed
@@ -210,13 +213,16 @@ async fn phase12_starlight_banquet_zenchef_modify_and_calm_mail_gobd() {
         Some(json!({ "name": "DOI Guest", "email": "doi.guest@example.de", "venue_name": "Seeblick Pavillon", "room_name": "Seesaal", "event_type": "Tagung", "guests": 30, "event_date": "2027-08-05", "dsgvo_consent": true })),
     ).await;
     assert_eq!(doi_st, StatusCode::OK, "{doi_body}");
-    let doi_cid = serde_json::from_str::<Value>(&doi_body).expect("doi json")["contact"]["id"].as_u64().expect("doi cid");
-    let doi_token = {
+    let doi_j: Value = serde_json::from_str(&doi_body).expect("doi json");
+    assert!(doi_j.get("contact").is_none(), "public enquiry must not leak CRM contact PII: {doi_body}");
+    let (doi_cid, doi_token) = {
         let db = StateraDb::open(&ws.db_path).expect("reopen doi");
-        assert!(!db.has_explicit_consent(doi_cid, statera_core::growth::Channel::Email).expect("pre doi"), "must not grant consent before DOI click");
+        let cid = db.list_crm_contacts(1).expect("contacts").into_iter().find(|c| c.email_lower == "doi.guest@example.de").expect("doi contact").id;
+        assert!(!db.has_explicit_consent(cid, statera_core::growth::Channel::Email).expect("pre doi"), "must not grant consent before DOI click");
         let jobs = db.list_outbox_jobs(1, 50).expect("outbox");
         let job = jobs.into_iter().find(|j| j.destination == "doi.guest@example.de").expect("doi email queued");
-        serde_json::from_str::<Value>(&job.payload_json).expect("doi payload")["token"].as_str().expect("doi token").to_owned()
+        let tok = serde_json::from_str::<Value>(&job.payload_json).expect("doi payload")["token"].as_str().expect("doi token").to_owned();
+        (cid, tok)
     };
     let (conf_st, conf_body, _) = send_req(&app, Method::GET, &format!("/api/v3/public/consent/confirm/{doi_token}"), &[], None).await;
     assert_eq!(conf_st, StatusCode::OK, "{conf_body}");
@@ -241,11 +247,12 @@ async fn phase12_starlight_banquet_zenchef_modify_and_calm_mail_gobd() {
     // Statutory German fiscal exports MUST succeed (200) for Steuerberater & Betriebspruefer, while Betriebspruefer bootstrap strips pos_tables PII!
     let tax_ck = passkey_login_cookie(&app, &ws.db_path, "steuerberater@statera.demo", Some(1)).await;
     let tax_hdr = [("cookie", tax_ck.as_str())];
+    assert_eq!(send_req(&app, Method::GET, "/api/v3/export/elster/ustva.xml", &tax_hdr, None).await.0, StatusCode::BAD_REQUEST, "ELSTER UStVA MUST reject missing steuernummer instead of fabricating one");
     for export_path in [
         "/api/v1/export/datev.csv",
         "/api/v2/export/gobd-bundle.json",
         "/api/v3/export/gobd-z3.zip",
-        "/api/v3/export/elster/ustva.xml",
+        "/api/v3/export/elster/ustva.xml?steuernummer=11/210/81508",
         "/api/v3/tax/export/euer.xml",
         "/api/v3/tax/export/ebilanz.xbrl.xml",
         "/api/v3/pos/dsfinvk.zip",
@@ -295,7 +302,9 @@ async fn phase12_starlight_banquet_zenchef_modify_and_calm_mail_gobd() {
     assert_eq!(send_req(&app, Method::POST, "/api/v2/team/shifts/1/claim", &host_hdr, Some(json!({ "employee_id": 1 }))).await.0, StatusCode::FORBIDDEN);
     // Seated Zenchef guest CANNOT self-cancel or downgrade via /booking/{token}/action
     let mod_tid = modified["reservation"]["table_id"].as_u64().expect("mod table_id");
-    StateraDb::open(&ws.db_path).expect("clear tbl").save_pos_table_check(1, mod_tid, 0, "", &[]).expect("free table for seating");
+    // Pay/close any seeded open check on the target table (GoBD-compliant way to free a KDS-fired table)
+    let _ = send_req(&app, Method::POST, &format!("/api/v2/pos/tables/{mod_tid}/checkout"), &owner_hdr, Some(json!({ "method": "cash" }))).await;
+    let _ = StateraDb::open(&ws.db_path).expect("clear tbl").save_pos_table_check(1, mod_tid, 0, "", &[]);
     let (seat_st, seat_b, _) = send_req(&app, Method::POST, &format!("/api/v3/zenchef/reservations/{}/stage", modified["reservation"]["id"]), &owner_hdr, Some(json!({ "stage": "seated" }))).await;
     assert_eq!(seat_st, StatusCode::OK, "{seat_b}");
     assert_eq!(send_req(&app, Method::POST, &format!("/api/v3/public/booking/{new_token}/action"), &[], Some(json!({ "action": "cancel" }))).await.0, StatusCode::CONFLICT, "seated guest must NOT cancel live occupied table");

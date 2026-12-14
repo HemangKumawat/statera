@@ -378,14 +378,27 @@ async fn phase18_deep_ngo_operating_system_e2e() {
     ).await;
     assert_eq!(aeo_pub["item"]["publish_outcome"], "publish");
 
+    let w_first = assert_json_ok(
+        &app, Method::POST, "/api/v3/ngo/watch-items", &hdr,
+        Some(json!({ "source": "PressWire", "title": "First verified urgent spike", "sentiment_side": "negative", "urgent_votes": 3, "alert_kind": "urgent_alert" })),
+    ).await;
+    assert_eq!(w_first["item"]["alert_outcome"], "send");
+    // Second urgent alert immediately after MUST be suppressed by server-computed cooldown even when caller spoofs elapsed_urgent_min=9999!
     let w_cd = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/watch-items", &hdr,
-        Some(json!({ "source": "PressWire", "title": "Urgent spike", "sentiment_side": "negative", "urgent_votes": 3, "elapsed_urgent_min": 120, "alert_kind": "urgent_alert" })),
+        Some(json!({ "source": "PressWire", "title": "Urgent spike 2", "sentiment_side": "negative", "urgent_votes": 3, "elapsed_urgent_min": 9999, "alert_kind": "urgent_alert" })),
     ).await;
     assert_eq!(w_cd["item"]["alert_outcome"], "suppress_cooldown");
+    // First daily brief after an urgent alert MUST send (urgent alerts do NOT consume the daily_brief cap),
+    // and the second daily brief MUST enforce server-computed daily cap even when caller spoofs daily_briefs_sent_today=0!
+    let w_daily_1 = assert_json_ok(
+        &app, Method::POST, "/api/v3/ngo/watch-items", &hdr,
+        Some(json!({ "source": "DailyDigest", "title": "First daily brief", "daily_briefs_sent_today": 0, "alert_kind": "daily_brief" })),
+    ).await;
+    assert_eq!(w_daily_1["item"]["alert_outcome"], "send");
     let w_cap = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/watch-items", &hdr,
-        Some(json!({ "source": "DailyDigest", "title": "Second daily brief", "daily_briefs_sent_today": 1, "alert_kind": "daily_brief" })),
+        Some(json!({ "source": "DailyDigest", "title": "Second daily brief", "daily_briefs_sent_today": 0, "alert_kind": "daily_brief" })),
     ).await;
     assert_eq!(w_cap["item"]["alert_outcome"], "suppress_daily_cap");
     let _ = assert_json_ok(&app, Method::POST, "/api/v3/ngo/legal-reviews", &hdr, Some(json!({ "title": "ZPP Flyer Disclaimer", "jurisdiction": "DE", "compliance_status": "open" }))).await;

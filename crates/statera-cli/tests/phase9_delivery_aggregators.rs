@@ -251,7 +251,8 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     .await;
     assert_eq!(status_sync, StatusCode::OK, "{sync_body}");
 
-    // Mismatched payout MUST fail (409), exact payout MUST succeed (200)!
+    // Out-of-window date range & mismatched payout MUST fail (409); matching date window + exact payout MUST succeed (200)!
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let lf_expected_net = lf_json["order"]["net_payout_minor"].as_u64().expect("lf net");
     let (status_bad_rec, _, _) = send_req(
         &app,
@@ -260,14 +261,30 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
         &owner_hdr,
         Some(json!({
             "platform": "lieferando",
-            "period_from": "2026-12-01",
-            "period_to": "2026-12-10",
+            "period_from": &today,
+            "period_to": &today,
             "adjustments_minor": 0,
             "bank_payout_minor": lf_expected_net.saturating_sub(1)
         })),
     )
     .await;
     assert_eq!(status_bad_rec, StatusCode::CONFLICT);
+
+    let (status_old_rec, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v3/delivery/settlements/reconcile",
+        &owner_hdr,
+        Some(json!({
+            "platform": "lieferando",
+            "period_from": "2020-01-01",
+            "period_to": "2020-01-10",
+            "adjustments_minor": 0,
+            "bank_payout_minor": lf_expected_net
+        })),
+    )
+    .await;
+    assert_eq!(status_old_rec, StatusCode::CONFLICT, "out-of-range settlement window must not include today's orders");
 
     let (status_ok_rec, rec_body, _) = send_req(
         &app,
@@ -276,8 +293,8 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
         &owner_hdr,
         Some(json!({
             "platform": "lieferando",
-            "period_from": "2026-12-01",
-            "period_to": "2026-12-10",
+            "period_from": &today,
+            "period_to": &today,
             "adjustments_minor": 0,
             "bank_payout_minor": lf_expected_net
         })),

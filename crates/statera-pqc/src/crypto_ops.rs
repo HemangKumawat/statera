@@ -16,7 +16,7 @@ use fips204::ml_dsa_65::{self, PK_LEN, SIG_LEN};
 use fips204::traits::{SerDes, Verifier};
 use serde::{Deserialize, Serialize};
 use statera_core::banking::check_passkey_sign_count;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::secret_io::{enforce_file_0600, write_0600_atomic};
 use crate::{AuditKeypair, PqcError, sha3_256_hex};
@@ -241,6 +241,12 @@ struct ExternalKeyfilePayload {
     secret_key_hex: String,
 }
 
+impl Drop for ExternalKeyfilePayload {
+    fn drop(&mut self) {
+        self.secret_key_hex.zeroize();
+    }
+}
+
 /// Persist an `ML-DSA-65` signing keypair OUTSIDE `statera.db` with atomic `0600` mode + fsync.
 pub fn save_audit_keypair_0600(
     path: &Path,
@@ -264,13 +270,13 @@ pub fn save_audit_keypair_0600(
 pub fn load_audit_keypair_file(path: &Path) -> Result<(String, AuditKeypair), PqcError> {
     let raw = Zeroizing::new(fs::read(path)?);
     let _ = enforce_file_0600(path);
-    let parsed: ExternalKeyfilePayload = serde_json::from_slice(&raw)
+    let mut parsed: ExternalKeyfilePayload = serde_json::from_slice(&raw)
         .map_err(|e| PqcError::Keygen(format!("parse keyfile failed: {e}")))?;
     Ok((
-        parsed.key_id,
+        std::mem::take(&mut parsed.key_id),
         AuditKeypair {
-            public_key_hex: parsed.public_key_hex,
-            secret_key_hex: parsed.secret_key_hex,
+            public_key_hex: std::mem::take(&mut parsed.public_key_hex),
+            secret_key_hex: std::mem::take(&mut parsed.secret_key_hex),
         },
     ))
 }

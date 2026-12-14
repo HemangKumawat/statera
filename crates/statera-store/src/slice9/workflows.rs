@@ -169,18 +169,67 @@ impl StateraDb {
         let mut outcome = "executed".to_owned();
         let mut halted = false;
 
+        let steps: Vec<serde_json::Value> =
+            serde_json::from_str(&rule.steps_json).unwrap_or_default();
         if let Some(cid) = contact_id {
             let contact = self.get_crm_contact(cid)?;
-            let has_consent = self.has_explicit_consent(cid, Channel::Email)?
-                || self.has_explicit_consent(cid, Channel::Whatsapp)?;
-            let decision = evaluate_send_intent(SendPolicyInput {
-                global_dnd: contact.global_dnd,
-                channel_dnd: contact.whatsapp_dnd,
-                purpose: SendPurpose::Promo,
-                has_explicit_consent: has_consent,
-                in_quiet_window,
-                has_known_carrier_price: true,
-            });
+            if contact.company_id != company_id {
+                return Err(StoreError::Forbidden(format!(
+                    "contact #{cid} does not belong to company #{company_id}"
+                )));
+            }
+            let mut step_channels = Vec::new();
+            for step in &steps {
+                match step.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+                    "email" => step_channels.push((Channel::Email, contact.email_dnd)),
+                    "whatsapp" => step_channels.push((Channel::Whatsapp, contact.whatsapp_dnd)),
+                    "sms" => step_channels.push((Channel::Sms, contact.sms_dnd)),
+                    _ => {}
+                }
+            }
+            let decision = if step_channels.is_empty() {
+                let candidates = [
+                    (Channel::Email, contact.email_dnd),
+                    (Channel::Whatsapp, contact.whatsapp_dnd),
+                    (Channel::Sms, contact.sms_dnd),
+                ];
+                let mut best = SendDecision::DenyBlockedDndOrConsent;
+                for (ch, ch_dnd) in candidates {
+                    let has_consent = self.has_explicit_consent(cid, ch)?;
+                    let d = evaluate_send_intent(SendPolicyInput {
+                        global_dnd: contact.global_dnd,
+                        channel_dnd: ch_dnd,
+                        purpose: SendPurpose::Promo,
+                        has_explicit_consent: has_consent,
+                        in_quiet_window,
+                        has_known_carrier_price: true,
+                    });
+                    if d == SendDecision::AllowSend {
+                        best = d;
+                        break;
+                    }
+                    best = d;
+                }
+                best
+            } else {
+                let mut worst = SendDecision::AllowSend;
+                for (ch, ch_dnd) in step_channels {
+                    let has_consent = self.has_explicit_consent(cid, ch)?;
+                    let d = evaluate_send_intent(SendPolicyInput {
+                        global_dnd: contact.global_dnd,
+                        channel_dnd: ch_dnd,
+                        purpose: SendPurpose::Promo,
+                        has_explicit_consent: has_consent,
+                        in_quiet_window,
+                        has_known_carrier_price: true,
+                    });
+                    if d != SendDecision::AllowSend {
+                        worst = d;
+                        break;
+                    }
+                }
+                worst
+            };
             trace.push(format!(
                 "Lean 4 GrowthAndWorkflows DND/DSGVO gate for '{}': {:?}",
                 contact.name, decision
@@ -196,8 +245,6 @@ impl StateraDb {
         }
 
         if !halted {
-            let steps: Vec<serde_json::Value> =
-                serde_json::from_str(&rule.steps_json).unwrap_or_default();
             for (idx, step) in steps.iter().enumerate() {
                 let label = step
                     .get("label")

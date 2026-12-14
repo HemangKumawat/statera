@@ -335,12 +335,22 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tls_cert,
             tls_key,
         } => {
+            let mode = FiscalMode::parse(&fiscal_mode);
+            if mode == FiscalMode::DeProd
+                && (webhook_secret.trim().is_empty()
+                    || webhook_secret.trim() == "statera-dev-webhook-secret"
+                    || webhook_secret.trim().len() < 16)
+            {
+                return Err(
+                    "Refusing to start in de_prod with default or short STATERA_WEBHOOK_SECRET (generate >=32 random hex chars in statera.env)".into()
+                );
+            }
             web::run_server(
                 cli.db,
                 &host,
                 port,
                 webhook_secret,
-                FiscalMode::parse(&fiscal_mode),
+                mode,
                 tls_cert.as_deref(),
                 tls_key.as_deref(),
             )

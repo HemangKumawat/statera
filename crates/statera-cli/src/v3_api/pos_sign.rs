@@ -12,7 +12,7 @@ use statera_core::pos::{PaymentMethod, TseStamp};
 use statera_store::slice10::render_simple_pdf;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct FireKdsBody {
@@ -38,12 +38,16 @@ pub async fn api_v3_fire_kds(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
-        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
+            Ok(t) => t,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Some(t) = tbls.into_iter().find(|x| x.id == id)
+            && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+        {
+            return resp;
+        }
     }
     match st.pool.write(|db| {
         db.fire_or_hold_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim(), b.hold)
@@ -76,12 +80,16 @@ pub async fn api_v3_kds_status(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(kds) = st.pool.read(|db| db.list_kitchen_tickets(cid))
-        && let Some(tk) = kds.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &tk.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let venue_opt = match st.pool.read(|db| db.get_kitchen_ticket_venue(cid, id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Some(v) = venue_opt
+            && let Err(resp) = enforce_venue_access(&session, &v)
+        {
+            return resp;
+        }
     }
     match st
         .pool
@@ -110,9 +118,11 @@ pub async fn api_v3_transfer_table(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
-    {
+    if !session.allowed_venues.is_empty() {
+        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
+            Ok(t) => t,
+            Err(e) => return store_err_response(&e),
+        };
         for tid in [id, b.to_table_id] {
             if let Some(t) = tbls.iter().find(|x| x.id == tid)
                 && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
@@ -156,16 +166,18 @@ pub async fn api_v3_checkout_table_items(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<SplitCheckoutBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(tbls) = st.pool.read(|db| db.list_pos_tables(cid))
-        && let Some(t) = tbls.into_iter().find(|x| x.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
+            Ok(t) => t,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Some(t) = tbls.into_iter().find(|x| x.id == id)
+            && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
+        {
+            return resp;
+        }
     }
     let method = if b.method.eq_ignore_ascii_case("cash") {
         PaymentMethod::Cash
@@ -213,8 +225,10 @@ pub async fn api_v3_award_loyalty(
     AuthCtx(session): AuthCtx,
     Json(b): Json<LoyaltyAwardBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
-        return resp;
+    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company loyalty points") { return resp; }
+    if b.stamps > 100 || b.points > 10_000 {
+        return json_err(StatusCode::BAD_REQUEST, "loyalty award exceeds per-request limit (max 100 stamps / 10,000 points)");
     }
     let cid = session.active_company_id;
     match st
@@ -257,6 +271,7 @@ pub async fn api_v3_upsert_sign_template(
     if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may edit legal E-Sign templates");
     }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company E-Sign templates") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_sign_template(
@@ -286,9 +301,8 @@ pub async fn api_v3_countersign(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<CountersignBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company contract countersigning") { return resp; }
     let cid = session.active_company_id;
     let display_name = b.countersigner_name.trim();
     let attributed = if display_name.is_empty() {
@@ -370,9 +384,8 @@ pub async fn api_v3_sign_certificate_pdf(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "e-signature certificates") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| Ok((db.list_sign_requests(cid)?, db.list_sign_extras()?)));
     let Ok((sign_requests, extras)) = res else {

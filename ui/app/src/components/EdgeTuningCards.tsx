@@ -60,15 +60,23 @@ interface WifiPreset {
 export function useEdgeTuningBoxes(
   cameras: { id: number; name: string }[],
   wifiNodes: { id: number; venue_name: string; vendor: string }[],
-  onNotify: (msg: string, isError?: boolean) => void
+  onNotify: (msg: string, isError?: boolean) => void,
+  canMutate = true
 ): ReorderableBox[] {
   const [rules, setRules] = useState<AlertRule[]>([]);
   const [holds, setHolds] = useState<LegalHold[]>([]);
   const [profiles, setProfiles] = useState<WifiProfile[]>([]);
   const [presets, setPresets] = useState<WifiPreset[]>([]);
   const [exportSnippet, setExportSnippet] = useState('');
-  const [holdCamId, setHoldCamId] = useState(cameras[0]?.id ?? 1);
+  const [holdCamId, setHoldCamId] = useState(cameras[0]?.id ?? 0);
   const [holdIncident, setHoldIncident] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+
+  useEffect(() => {
+    if (cameras.length > 0 && !cameras.some((c) => c.id === holdCamId)) {
+      setHoldCamId(cameras[0].id);
+    }
+  }, [cameras, holdCamId]);
 
   const load = useCallback(async () => {
     try {
@@ -80,8 +88,9 @@ export function useEdgeTuningBoxes(
       setHolds(res.tuning.legal_holds);
       setProfiles(res.tuning.wifi_tuning_profiles);
       setPresets(res.wifi_presets);
-    } catch {
-      // ignore initial load errors if disabled
+      setLoadErr('');
+    } catch (e) {
+      setLoadErr(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -142,6 +151,9 @@ export function useEdgeTuningBoxes(
       span: 'full',
       render: () => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-testid="cctv-alert-toggles-card">
+          {loadErr && (
+            <div style={{ fontSize: 12, color: 'var(--danger)' }}>Edge tuning telemetry error: {loadErr}</div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 10 }}>
             {rules.map((r) => {
               const cam = cameras.find((c) => c.id === r.camera_id);
@@ -155,28 +167,40 @@ export function useEdgeTuningBoxes(
                     Dwell ≥ {r.loitering_time_sec}s · Tripwire {r.tripwire_direction} · Cooldown {r.alert_cooldown_sec}s · Burst {r.burst_group_window_sec}s · Arm: {r.arm_schedule_mode} (+{r.arm_grace_after_close_min}m grace)
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button type="button" className={`btn btn-sm ${r.vlm_verify_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { vlm_verify_enabled: !r.vlm_verify_enabled })}>
-                      Local VLM Verify: {r.vlm_verify_enabled ? 'ON' : 'OFF'}
-                    </button>
-                    <button type="button" className={`btn btn-sm ${r.tamper_detect_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { tamper_detect_enabled: !r.tamper_detect_enabled })}>
-                      Tamper Watchdog: {r.tamper_detect_enabled ? 'ON' : 'OFF'}
-                    </button>
-                    <button type="button" className={`btn btn-sm ${r.dsgvo_purge_watchdog_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { dsgvo_purge_watchdog_enabled: !r.dsgvo_purge_watchdog_enabled })}>
-                      48h Purge Guard: {r.dsgvo_purge_watchdog_enabled ? 'ON' : 'OFF'}
-                    </button>
+                    {canMutate ? (
+                      <>
+                        <button type="button" className={`btn btn-sm ${r.vlm_verify_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { vlm_verify_enabled: !r.vlm_verify_enabled })}>
+                          Local VLM Verify: {r.vlm_verify_enabled ? 'ON' : 'OFF'}
+                        </button>
+                        <button type="button" className={`btn btn-sm ${r.tamper_detect_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { tamper_detect_enabled: !r.tamper_detect_enabled })}>
+                          Tamper Watchdog: {r.tamper_detect_enabled ? 'ON' : 'OFF'}
+                        </button>
+                        <button type="button" className={`btn btn-sm ${r.dsgvo_purge_watchdog_enabled ? 'btn-primary' : ''}`} onClick={() => void toggleRuleFlag(r, { dsgvo_purge_watchdog_enabled: !r.dsgvo_purge_watchdog_enabled })}>
+                          48h Purge Guard: {r.dsgvo_purge_watchdog_enabled ? 'ON' : 'OFF'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className={`pill ${r.vlm_verify_enabled ? 'ok' : ''}`}>Local VLM Verify: {r.vlm_verify_enabled ? 'ON' : 'OFF'}</span>
+                        <span className={`pill ${r.tamper_detect_enabled ? 'ok' : ''}`}>Tamper Watchdog: {r.tamper_detect_enabled ? 'ON' : 'OFF'}</span>
+                        <span className={`pill ${r.dsgvo_purge_watchdog_enabled ? 'ok' : ''}`}>48h Purge Guard: {r.dsgvo_purge_watchdog_enabled ? 'ON' : 'OFF'}</span>
+                      </>
+                    )}
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Routes: {r.notify_channels.join(', ') || 'local log only'}</div>
                 </div>
               );
             })}
           </div>
-          <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-            <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
-              {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
-            <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
-          </form>
+          {canMutate && (
+            <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+              <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
+                {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
+              <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
+            </form>
+          )}
         </div>
       ),
     },
@@ -210,14 +234,18 @@ export function useEdgeTuningBoxes(
                     </>
                   )}
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <select
-                      className="select"
-                      style={{ flex: 1, minWidth: 180 }}
-                      value={prof?.preset_slug ?? 'restaurant_pos_guest'}
-                      onChange={(e) => void applyPreset(n.id, e.target.value)}
-                    >
-                      {presets.map((pr) => <option key={pr.slug} value={pr.slug}>{pr.name}</option>)}
-                    </select>
+                    {canMutate ? (
+                      <select
+                        className="select"
+                        style={{ flex: 1, minWidth: 180 }}
+                        value={prof?.preset_slug ?? 'restaurant_pos_guest'}
+                        onChange={(e) => void applyPreset(n.id, e.target.value)}
+                      >
+                        {presets.map((pr) => <option key={pr.slug} value={pr.slug}>{pr.name}</option>)}
+                      </select>
+                    ) : (
+                      <span className="pill" style={{ alignSelf: 'center' }}>Preset: {prof?.preset_slug ?? 'restaurant_pos_guest'}</span>
+                    )}
                     <button type="button" className="btn btn-sm" onClick={() => void exportDryRun(n.id)} data-testid={`wifi-export-${n.id}`}>
                       <FileCode2 size={12} /> Dry-Run Config
                     </button>

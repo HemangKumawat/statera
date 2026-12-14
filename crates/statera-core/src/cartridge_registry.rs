@@ -271,19 +271,24 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
     if name.is_empty() {
         name.clone_from(&slug);
     }
+    let valid_x_model = |m: &str| {
+        m.starts_with("x_") && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    };
+    let custom_objects: Vec<String> = custom_objects.into_iter().map(|s| s.trim().to_owned()).collect();
     for obj in &custom_objects {
-        if !obj.starts_with("x_") {
-            return Err(format!("Ring-2 custom object '{obj}' must be namespaced under 'x_*'"));
+        if !valid_x_model(obj) {
+            return Err(format!("Ring-2 custom object '{obj}' must be namespaced under 'x_*' with [A-Za-z0-9_.]"));
         }
     }
+    let mut provides_model = provides_model.trim().to_owned();
     if provides_model.is_empty() {
         provides_model = custom_objects
             .first()
             .cloned()
             .unwrap_or_else(|| format!("x_{}.record", slug.replace('-', "_")));
     }
-    if !provides_model.starts_with("x_") {
-        return Err(format!("Ring-2 provides_model '{provides_model}' must start with 'x_'"));
+    if !valid_x_model(&provides_model) {
+        return Err(format!("Ring-2 provides_model '{provides_model}' must start with 'x_' with [A-Za-z0-9_.]"));
     }
     let fields = validate_fields(&raw_fields)?;
     Ok(ParsedCartridgeManifest {

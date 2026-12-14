@@ -164,7 +164,7 @@ impl StateraDb {
             return Err(StoreError::Integrity("Company name is required".to_owned()));
         }
         let signer = self.audit_signer()?;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "UPDATE companies
              SET name = ?1, legal_form = ?2, vat_id = ?3, iban = ?4, city = ?5
@@ -199,7 +199,7 @@ impl StateraDb {
     ) -> Result<i64, StoreError> {
         let variance_i64 = to_i64(counted_minor)? - to_i64(expected_minor)?;
         let signer = self.audit_signer()?;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let payload = format!(
             "company={company_id}|session={session_id}|expected={expected_minor}|counted={counted_minor}|variance={variance_i64}|note={}",
             note.trim()

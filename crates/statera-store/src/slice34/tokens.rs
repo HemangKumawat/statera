@@ -9,6 +9,9 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
 use super::PasskeyRecord;
 
+/// `(user_email, effective_role, company_id, allowed_venues)` returned by live bearer token verification.
+pub type VerifiedBearerToken = (String, String, CompanyId, Vec<String>);
+
 impl StateraDb {
     pub fn register_passkey(
         &mut self,
@@ -50,12 +53,13 @@ impl StateraDb {
         company_id: CompanyId,
         raw_token: &str,
     ) -> Result<String, StoreError> {
+        let email_norm = user_email.trim().to_ascii_lowercase();
         let hash = sha3_256_hex(raw_token.as_bytes());
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT OR REPLACE INTO auth_tokens (token_sha3_hex, user_email, role, company_id, revoked, created_at)
              VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-            params![hash, user_email, role, to_i64(company_id)?, now],
+            params![hash, email_norm, role, to_i64(company_id)?, now],
         )?;
         Ok(hash)
     }
@@ -64,16 +68,118 @@ impl StateraDb {
         &self,
         raw_token: &str,
     ) -> Result<Option<(String, String, CompanyId)>, StoreError> {
+        Ok(self
+            .verify_bearer_token_scoped(raw_token)?
+            .map(|(e, r, c, _)| (e, r, c)))
+    }
+
+    /// Verify bearer token against live `app_users.active`, live role, company/venue scope, and fail-closed temp leases.
+    pub fn verify_bearer_token_scoped(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<VerifiedBearerToken>, StoreError> {
+        type TokenLookupRow = (String, String, i64, Option<i32>, Option<String>, Option<String>, Option<String>);
         let hash = sha3_256_hex(raw_token.as_bytes());
-        let row: Option<(String, String, i64)> = self
+        let row: Option<TokenLookupRow> = self
             .conn_ref()
             .query_row(
-                "SELECT user_email, role, company_id FROM auth_tokens WHERE token_sha3_hex = ?1 AND revoked = 0",
+                "SELECT t.user_email, t.role, t.company_id, u.active, u.role, u.allowed_venues_json, u.allowed_companies_json
+                 FROM auth_tokens t
+                 LEFT JOIN app_users u ON LOWER(u.email) = LOWER(t.user_email)
+                 WHERE t.token_sha3_hex = ?1 AND t.revoked = 0",
                 params![hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        row.map(|(e, r, c)| Ok((e, r, to_u64(c)?))).transpose()
+        let Some((email, tok_role, cid_i, u_active, u_role, u_venues_json, u_comps_json)) = row else {
+            return Ok(None);
+        };
+        if u_active == Some(0) {
+            return Ok(None);
+        }
+        let company_id = to_u64(cid_i)?;
+        if let Some(comps_raw) = u_comps_json.as_deref() {
+            let Ok(allowed_comps) = serde_json::from_str::<Vec<CompanyId>>(comps_raw) else {
+                return Ok(None);
+            };
+            if !allowed_comps.contains(&company_id) {
+                return Ok(None);
+            }
+        }
+        // Always enforce temp lease checks against the live user's underlying role (even for readonly tokens).
+        let live_role_str = u_role.as_deref().unwrap_or(&tok_role);
+        let live_parsed = statera_core::banking::Role::parse(live_role_str);
+        if let Some(parsed) = live_parsed
+            && self.check_staff_lease_active(&email, parsed)?
+                != statera_core::staff_diagnostics::LeaseDecision::Allow
+        {
+            return Ok(None);
+        }
+        // Capability-set least-privilege check (NEVER linear rank — preserves GoBD Z1 & incomparable Cedar walls):
+        let eff_role = if tok_role.eq_ignore_ascii_case("readonly") {
+            match live_parsed {
+                Some(statera_core::banking::Role::Betriebspruefer) => "betriebspruefer".to_owned(),
+                Some(statera_core::banking::Role::TaxAdvisor) => "tax_advisor".to_owned(),
+                Some(lr)
+                    if statera_core::banking::eval_role_policy(
+                        lr,
+                        statera_core::banking::Action::ReadLedger,
+                        false,
+                    ) != statera_core::banking::PolicyDecision::Allow =>
+                {
+                    // Fail-closed: non-ledger floor/maintenance roles NEVER turn a "readonly" token
+                    // into a mutating staff role (RingPos/ManageMaintenance/OperateLabSafety).
+                    return Ok(None);
+                }
+                _ => "readonly".to_owned(),
+            }
+        } else {
+            use statera_core::banking::{Action, PolicyDecision, Role, eval_role_policy};
+            const ALL_ACTIONS: [Action; 17] = [
+                Action::ReadLedger, Action::MutateLedger, Action::ApproveSepaBatch,
+                Action::ExportPii, Action::EditCrm, Action::ChangeLockDate, Action::RotateKeys,
+                Action::RingPos, Action::TakeOrder, Action::VoidPosItem, Action::ViewKds,
+                Action::ManageMenu86, Action::BookTable, Action::FacilityTask,
+                Action::ManageMaintenance, Action::OperateLabSafety, Action::RunDiagnostics,
+            ];
+            let subset_of = |sub: Role, sup: Role| -> bool {
+                // External fiscal auditors NEVER exit their Z1 / read-only auditor role,
+                // and non-fiscal roles (e.g., AiAgent) NEVER escalate into fiscal auditor/tax advisor roles.
+                if matches!(sup, Role::Betriebspruefer | Role::TaxAdvisor) && sub != sup {
+                    return false;
+                }
+                if matches!(sub, Role::Betriebspruefer | Role::TaxAdvisor)
+                    && !matches!(sup, Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer)
+                {
+                    return false;
+                }
+                ALL_ACTIONS.iter().all(|&a| {
+                    let child_ok = eval_role_policy(sub, a, true) == PolicyDecision::Allow;
+                    let parent_ok = eval_role_policy(sup, a, true) == PolicyDecision::Allow;
+                    !child_ok || parent_ok
+                })
+            };
+            let Some(tr) = Role::parse(&tok_role) else {
+                return Ok(None);
+            };
+            match live_parsed {
+                Some(lr) if tr == lr => lr.as_str().to_owned(),
+                Some(lr) if subset_of(tr, lr) => tr.as_str().to_owned(),
+                Some(lr) if subset_of(lr, tr) => lr.as_str().to_owned(),
+                Some(_) => return Ok(None), // Incomparable roles rejected fail-closed.
+                None => tr.as_str().to_owned(),
+            }
+        };
+        let venues: Vec<String> = match u_venues_json.as_deref() {
+            Some(s) => {
+                let Ok(v) = serde_json::from_str::<Vec<String>>(s) else {
+                    return Ok(None);
+                };
+                v
+            }
+            None => Vec::new(),
+        };
+        Ok(Some((email, eff_role, company_id, venues)))
     }
 }
 

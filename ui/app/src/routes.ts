@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from './types';
-import { type LocaleCode, isLocaleCode } from './i18n';
+import { type LocaleCode, isLocaleCode, t } from './i18n';
 
 export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   overview: { title: 'Overview', subtitle: 'Executive command center · ERP + Growth CRM unified' },
@@ -58,30 +58,32 @@ export function resolveRouteMeta(
 
 export function buildNavGroups(
   data: BootstrapPayload | null,
-  uxMode: UxMode
+  uxMode: UxMode,
+  locale: LocaleCode = 'en'
 ): Array<{ label: string; items: NavItemSpec[] }> {
   const allowed = data?.modules?.allowed_routes;
   const labels = data?.modules?.route_labels ?? {};
-  const lbl = (route: AppRoute, fallback: string) => labels[route] ?? fallback;
+  const lbl = (route: AppRoute, fallback: string) =>
+    labels[route] ?? (locale !== 'en' ? t(locale, `nav.${route}`) : fallback);
   const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
   const hasPos = !allowed || allowed.includes('pos');
   if (uxMode === 'simple') {
-    return [
-      {
-        label: 'Owner Essentials',
-        items: keep([
-          { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
-          { route: 'ngo', label: lbl('ngo', 'NGO & Moats Hub'), Icon: HeartHandshake },
-          { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
-          { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
-          { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
-          { route: 'projects', label: lbl('projects', 'Projects & Tasks'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
-          { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
-          { route: 'documents', label: lbl('documents', 'Documents Vault'), Icon: FileText, badge: data?.documents.length },
-          { route: 'pos', label: lbl('pos', 'Restaurant POS'), Icon: UtensilsCrossed },
-        ]),
-      },
-    ];
+    const simpleItems = keep([
+      { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
+      { route: 'ngo', label: lbl('ngo', 'NGO & Moats Hub'), Icon: HeartHandshake },
+      { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+      { route: 'support', label: lbl('support', 'AI Support Desk'), Icon: Headphones },
+      { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
+      { route: 'projects', label: lbl('projects', 'Projects & Tasks'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+      { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
+      { route: 'documents', label: lbl('documents', 'Documents Vault'), Icon: FileText, badge: data?.documents.length },
+      { route: 'pos', label: lbl('pos', 'Restaurant POS'), Icon: UtensilsCrossed },
+    ]);
+    if (simpleItems.length > 0) {
+      return [{ label: 'Owner Essentials', items: simpleItems }];
+    }
+    const trustFallback = keep([{ route: 'trust', label: lbl('trust', 'Workspace & Ops'), Icon: ShieldCheck }]);
+    return trustFallback.length > 0 ? [{ label: 'Workspace', items: trustFallback }] : [];
   }
   return [
     {
@@ -148,7 +150,7 @@ export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRou
   const qs = new URLSearchParams(window.location.search);
   const th = qs.get('theme');
   const m = qs.get('mode');
-  const r = qs.get('view') as AppRoute | null;
+  const r = (qs.get('view') ?? qs.get('route')) as AppRoute | null;
   const l = qs.get('lang');
   const savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
   // ponytail: calm Owner Essentials on first boot (DHH ONCE style); Pro stays 1 click away in TopBar
@@ -157,7 +159,7 @@ export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRou
   return {
     theme: th === 'obsidian' || th === 'chalk' ? th : savedTheme,
     mode: m === 'simple' || m === 'pro' ? m : savedMode,
-    route: r && r in ROUTE_TITLES ? r : 'overview',
+    route: r && Object.prototype.hasOwnProperty.call(ROUTE_TITLES, r) ? r : 'overview',
     locale: isLocaleCode(l) ? l : isLocaleCode(savedLocale) ? savedLocale : 'en',
   };
 }

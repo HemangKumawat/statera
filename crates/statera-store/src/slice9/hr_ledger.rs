@@ -46,8 +46,8 @@ impl StateraDb {
     ) -> Result<Vec<StaffEmployeeRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
             "SELECT e.id, e.name, e.role, e.venue_name, e.email, e.hourly_rate_minor, e.active,
-                    (SELECT check_in FROM staff_attendance a WHERE a.employee_id = e.id AND a.check_out IS NULL ORDER BY a.id DESC LIMIT 1) AS open_in,
-                    (SELECT COALESCE(check_out, check_in) FROM staff_attendance a WHERE a.employee_id = e.id ORDER BY a.id DESC LIMIT 1) AS last_at
+                    (SELECT check_in FROM staff_attendance a WHERE a.company_id = e.company_id AND a.employee_id = e.id AND a.check_out IS NULL ORDER BY a.id DESC LIMIT 1) AS open_in,
+                    (SELECT COALESCE(check_out, check_in) FROM staff_attendance a WHERE a.company_id = e.company_id AND a.employee_id = e.id ORDER BY a.id DESC LIMIT 1) AS last_at
              FROM staff_employees e
              WHERE e.company_id = ?1 ORDER BY e.venue_name ASC, e.name ASC",
         )?;
@@ -83,11 +83,27 @@ impl StateraDb {
         Ok(out)
     }
 
+    pub fn get_staff_employee_venue(
+        &self,
+        company_id: CompanyId,
+        employee_id: u64,
+    ) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM staff_employees WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(employee_id)?],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("staff employee #{employee_id}")))
+    }
+
     pub fn clock_staff_attendance(
         &mut self,
         company_id: CompanyId,
         employee_id: u64,
     ) -> Result<bool, StoreError> {
+        let _ = self.get_staff_employee_venue(company_id, employee_id)?;
         let now = Utc::now().to_rfc3339();
         let open_id: Option<i64> = self
             .conn_ref()
@@ -124,6 +140,9 @@ impl StateraDb {
         end_time: &str,
         notes: &str,
     ) -> Result<u64, StoreError> {
+        if let Some(eid) = employee_id {
+            let _ = self.get_staff_employee_venue(company_id, eid)?;
+        }
         self.conn_ref().execute(
             "INSERT INTO staff_shifts (company_id, employee_id, venue_name, role, shift_date, start_time, end_time, notes, published)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
@@ -146,7 +165,7 @@ impl StateraDb {
             "SELECT s.id, s.employee_id, COALESCE(e.name, 'Open Shift'), s.venue_name, s.role,
                     s.shift_date, s.start_time, s.end_time, s.notes, s.published
              FROM staff_shifts s
-             LEFT JOIN staff_employees e ON e.id = s.employee_id
+             LEFT JOIN staff_employees e ON e.id = s.employee_id AND e.company_id = s.company_id
              WHERE s.company_id = ?1
              ORDER BY s.shift_date ASC, s.start_time ASC",
         )?;

@@ -19,13 +19,16 @@ interface DockCategory {
 
 interface Props {
   activeRoute: AppRoute;
+  activeRole?: string;
   data: BootstrapPayload | null;
+  allowedRoutes?: AppRoute[];
   reorganiseMode: boolean;
   onToggleReorganise: () => void;
   onJump: (route: AppRoute, tab?: string) => void;
 }
 
-const STORAGE_KEY = 'statera_quick_slice_usage_v1';
+const STORAGE_KEY_PREFIX = 'statera_quick_slice_usage_v1';
+const REORGANISABLE_ROUTES: ReadonlySet<AppRoute> = new Set(['overview', 'marketing', 'trust']);
 
 const ALL_CATEGORIES: DockCategory[] = [
   {
@@ -56,7 +59,7 @@ const ALL_CATEGORIES: DockCategory[] = [
     actions: [
       { label: 'Live Floor Plan & Tables', route: 'pos', tab: 'floor', hint: 'Headcount & auto-clear' },
       { label: 'Kitchen KDS (Hold / Fire)', route: 'pos', tab: 'kds', hint: 'Live kitchen tickets' },
-      { label: 'Zenchef Host & Waitlist', route: 'pos', tab: 'host', hint: '0% commission bookings' },
+      { label: 'Zenchef Host & Waitlist', route: 'pos', tab: 'reservations', hint: '0% commission bookings' },
       { label: 'Delivery (Lieferando/Wolt)', route: 'pos', tab: 'delivery', hint: 'Auto-86 & direct /order' },
     ],
   },
@@ -118,9 +121,9 @@ interface UsageState {
   pinned: AppRoute[];
 }
 
-function loadLocalUsage(): UsageState {
+function loadLocalUsage(storageKey: string): UsageState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<UsageState>;
       return {
@@ -136,36 +139,58 @@ function loadLocalUsage(): UsageState {
 
 export function QuickSliceDock({
   activeRoute,
+  activeRole,
   data,
+  allowedRoutes,
   reorganiseMode,
   onToggleReorganise,
   onJump,
 }: Props) {
-  const [usage, setUsage] = useState<UsageState>(() => loadLocalUsage());
+  const scopeKey = `${STORAGE_KEY_PREFIX}:${data?.company?.id ?? 0}:${data?.session?.user_email ?? 'anon'}`;
+  const [usage, setUsage] = useState<UsageState>(() => loadLocalUsage(scopeKey));
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const hydratedRef = useRef(false);
+  const lastTrackedRouteRef = useRef<AppRoute | null>(null);
 
-  // Pull cross-device synced most-used weights once on mount
+  useEffect(() => {
+    document.documentElement.style.setProperty('--quick-dock-h', collapsed ? '26px' : '34px');
+  }, [collapsed]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  // Reload scoped local usage & pull cross-device synced most-used weights when company/user changes
   useEffect(() => {
     let active = true;
+    hydratedRef.current = false;
+    setUsage(loadLocalUsage(scopeKey));
     getJson<{ surface?: { surface?: Partial<UsageState> } }>('/api/v3/ui/surfaces/__quick_dock__')
       .then((res) => {
         const remote = res.surface?.surface;
-        if (!active || !remote || typeof remote.counts !== 'object') return;
-        setUsage((prev) => ({
-          counts: { ...prev.counts, ...remote.counts },
-          pinned: Array.isArray(remote.pinned) ? remote.pinned : prev.pinned,
-        }));
+        if (!active) return;
+        if (remote && typeof remote.counts === 'object') {
+          setUsage((prev) => ({
+            counts: { ...prev.counts, ...remote.counts },
+            pinned: Array.isArray(remote.pinned) ? remote.pinned : prev.pinned,
+          }));
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) hydratedRef.current = true;
+      });
     return () => { active = false; };
-  }, []);
+  }, [scopeKey]);
 
   const persistUsage = useCallback((next: UsageState) => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(scopeKey, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -176,10 +201,13 @@ export function QuickSliceDock({
         surface: next,
       }).catch(() => {});
     }, 600);
-  }, []);
+  }, [scopeKey]);
 
-  // Increment usage weight naturally when user visits a route
+  // Increment usage weight naturally when user navigates to a different route after hydration
   useEffect(() => {
+    if (lastTrackedRouteRef.current === activeRoute) return;
+    lastTrackedRouteRef.current = activeRoute;
+    if (!hydratedRef.current) return;
     setUsage((prev) => {
       const next: UsageState = {
         ...prev,
@@ -209,10 +237,36 @@ export function QuickSliceDock({
 
   const enabled = data?.modules?.enabled_ids;
   const available = useMemo(() => {
+    const role = activeRole ?? data?.session?.role;
+    const isVenueScoped = (data?.session?.allowed_venues?.length ?? 0) > 0;
+    const isAdmin = !role || role === 'owner' || role === 'manager';
+    const isUnscopedAdmin = isAdmin && !isVenueScoped;
+    const isAuditor = role === 'tax_advisor' || role === 'betriebspruefer';
+    const trustTabOk = (tab?: string): boolean => {
+      if (!tab) return true;
+      if (tab === 'modules' || tab === 'ota' || tab === 'services' || tab === 'setup' || tab === 'v4') return isUnscopedAdmin;
+      if (tab === 'workflows') return isUnscopedAdmin && (!enabled || enabled.includes('omarchy-workflows'));
+      if (tab === 'edge') return (!enabled || enabled.includes('venue-edge-ops')) && (isAdmin || role === 'technician');
+      if (tab === 'science') return (!enabled || enabled.includes('science-lab-ops')) && (isAdmin || role === 'lab_technician');
+      if (tab === 'diagnostics') return isAdmin || role === 'cleaner' || role === 'technician' || role === 'lab_technician' || role === 'temp_worker';
+      if (tab === 'security') return isAdmin || isAuditor || role === 'ai_agent';
+      return isUnscopedAdmin;
+    };
     return ALL_CATEGORIES.filter(
-      (c) => !c.requiredModule || !enabled || enabled.includes(c.requiredModule)
-    );
-  }, [enabled]);
+      (c) =>
+        (!c.requiredModule || !enabled || enabled.includes(c.requiredModule)) &&
+        (!allowedRoutes || allowedRoutes.length === 0 || allowedRoutes.includes(c.route))
+    )
+      .map((c) => ({
+        ...c,
+        actions: c.actions.filter(
+          (a) =>
+            (!allowedRoutes || allowedRoutes.length === 0 || allowedRoutes.includes(a.route)) &&
+            (a.route !== 'trust' || trustTabOk(a.tab))
+        ),
+      }))
+      .filter((c) => c.actions.length > 0);
+  }, [enabled, allowedRoutes, activeRole, data?.session?.role]);
 
   const ranked = useMemo(() => {
     return [...available].sort((a, b) => {
@@ -335,16 +389,18 @@ export function QuickSliceDock({
       </div>
 
       <div className="quick-slice-actions">
-        <button
-          type="button"
-          className={`quick-slice-pill ${reorganiseMode ? 'active' : ''}`}
-          data-testid="toggle-reorganise-cards"
-          onClick={onToggleReorganise}
-          title="Drag & reorder cards/boxes across your workspace (synced across devices)"
-        >
-          <LayoutGrid size={11} />
-          <span>{reorganiseMode ? 'Done Reordering' : 'Rearrange Cards'}</span>
-        </button>
+        {REORGANISABLE_ROUTES.has(activeRoute) && (
+          <button
+            type="button"
+            className={`quick-slice-pill ${reorganiseMode ? 'active' : ''}`}
+            data-testid="toggle-reorganise-cards"
+            onClick={onToggleReorganise}
+            title="Drag & reorder cards/boxes across your workspace (synced across devices)"
+          >
+            <LayoutGrid size={11} />
+            <span>{reorganiseMode ? 'Done Reordering' : 'Rearrange Cards'}</span>
+          </button>
+        )}
         <button
           type="button"
           className="quick-slice-icon"

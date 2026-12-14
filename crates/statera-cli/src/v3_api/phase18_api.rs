@@ -12,9 +12,8 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
-use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_core::science_autosort::WIFI_TUNING_PRESETS;
 use statera_store::edge_tuning_store::{
     ApplyWifiPresetInput, CreateLegalHoldInput, UpsertCameraAlertRuleInput,
@@ -25,7 +24,7 @@ use statera_store::science_lab_store::{
 };
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub fn phase18_routes() -> Router<AppState> {
     Router::new()
@@ -57,14 +56,45 @@ fn require_mod(st: &AppState, cid: u64, mod_id: &str) -> Result<(), axum::respon
     }
 }
 
+fn clean_cfg_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\'' | '"' | ';' | '$' | '`' | '\\'))
+        .collect()
+}
+
+fn csv_cell(raw: &str) -> String {
+    let cleaned = raw.replace(['\r', '\n'], " ");
+    let safe = if cleaned.starts_with(['=', '+', '-', '@', '\t']) {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
+}
+
 async fn api_edge_tuning_overview(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::ReadLedger, false) { return r; }
+    if !matches!(session.role, Role::Owner | Role::Manager | Role::Technician) {
+        return json_err(StatusCode::FORBIDDEN, "Edge Ops Tuning requires Owner, Manager, or Technician role");
+    }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    match st.pool.read(|db| db.edge_tuning_overview(cid)) {
+    let allowed = session.allowed_venues;
+    match st.pool.read(|db| {
+        let mut ov = db.edge_tuning_overview(cid)?;
+        if !allowed.is_empty() {
+            let edge = db.edge_ops_overview(cid, None)?;
+            let vok = |v: &str| !v.trim().is_empty() && allowed.iter().any(|a| a.eq_ignore_ascii_case(v.trim()));
+            let cam_ids: std::collections::HashSet<i64> = edge.cameras.into_iter().filter(|c| vok(&c.venue_name)).map(|c| c.id).collect();
+            let node_ids: std::collections::HashSet<i64> = edge.wifi_nodes.into_iter().filter(|w| vok(&w.venue_name)).map(|w| w.id).collect();
+            ov.alert_rules.retain(|r| cam_ids.contains(&r.camera_id));
+            ov.legal_holds.retain(|h| cam_ids.contains(&h.camera_id));
+            ov.wifi_tuning_profiles.retain(|p| node_ids.contains(&p.node_id));
+        }
+        Ok(ov)
+    }) {
         Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "tuning": ov, "wifi_presets": WIFI_TUNING_PRESETS }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -78,6 +108,10 @@ async fn api_edge_upsert_alert_rule(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
+    }
     match st.pool.write(|db| db.upsert_camera_alert_rule(cid, &inp)) {
         Ok(id) => {
             st.emit_for(cid, "edge_ops", &format!("Updated camera alert rule #{id}"));
@@ -95,9 +129,11 @@ async fn api_edge_create_legal_hold(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if inp.locked_by_email.trim().is_empty() {
-        inp.locked_by_email = session.user_email;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
     }
+    inp.locked_by_email = session.user_email;
     match st.pool.write(|db| db.create_camera_legal_hold(cid, &inp)) {
         Ok((id, sha)) => {
             st.emit_for(cid, "edge_ops", &format!("Created DSGVO Art. 6(1)(f) legal hold #{id}"));
@@ -115,6 +151,10 @@ async fn api_edge_apply_wifi_preset(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_edge_wifi_node_venue(cid, inp.node_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
+    }
     match st.pool.write(|db| db.apply_wifi_tuning_preset(cid, &inp)) {
         Ok(profile) => {
             st.emit_for(cid, "edge_ops", &format!("Applied Wi-Fi preset '{}' to node #{}", profile.preset_slug, profile.node_id));
@@ -129,9 +169,15 @@ async fn api_edge_export_wifi_config(
     AuthCtx(session): AuthCtx,
     AxumPath(node_id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::ReadLedger, false) { return r; }
+    if !matches!(session.role, Role::Owner | Role::Manager | Role::Technician) {
+        return json_err(StatusCode::FORBIDDEN, "Edge Ops Wi-Fi Config requires Owner, Manager, or Technician role");
+    }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_edge_wifi_node_venue(cid, node_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
+    }
     let res = st.pool.read(|db| {
         let edge = db.edge_ops_overview(cid, None)?;
         let tuning = db.edge_tuning_overview(cid)?;
@@ -141,38 +187,42 @@ async fn api_edge_export_wifi_config(
     });
     match res {
         Ok((Some(node), Some(p))) => {
+            let safe_venue = clean_cfg_token(&node.venue_name);
+            let safe_radsec = clean_cfg_token(&p.eduroam_radsec_host);
+            let safe_cc = clean_cfg_token(&p.country_code);
+            let safe_qdisc = clean_cfg_token(&p.sqm_qdisc);
+            let safe_diffserv = clean_cfg_token(&p.sqm_diffserv);
+            let safe_preset = clean_cfg_token(&p.preset_slug);
             let snippet = match node.vendor.as_str() {
                 "mikrotik" => format!(
-                    "# MikroTik RouterOS v7 Dry-Run Snippet ({} — preset: {})\n\
+                    "# MikroTik RouterOS v7 Dry-Run Snippet ({safe_venue} — preset: {safe_preset})\n\
                      /interface/wifi/channel set [find band~\"2ghz\"] width={}mhz\n\
                      /interface/wifi/channel set [find band~\"5ghz\"] width={}mhz skip-dfs-channels=10min-cac\n\
-                     /interface/wifi/configuration set [find] country={} tx-power={}\n\
+                     /interface/wifi/configuration set [find] country={safe_cc} tx-power={}\n\
                      /interface/wifi/access-list add signal-range={}..-120 action=reject\n\
-                     /queue/type add name=statera-cake kind={} cake-diffserv={} cake-nat=yes\n\
+                     /queue/type add name=statera-cake kind={safe_qdisc} cake-diffserv={safe_diffserv} cake-nat=yes\n\
                      # Instrument VLAN {} air-gapped={}\n\
-                     # eduroam 802.1X={} radsec={}",
-                    node.venue_name, p.preset_slug, p.bw_2g_mhz, p.bw_5g_mhz, p.country_code,
-                    p.tx_power_5g_dbm, p.min_rssi_kick_dbm, p.sqm_qdisc, p.sqm_diffserv,
-                    p.instrument_vlan_id, p.instrument_vlan_airgapped, p.eduroam_enabled, p.eduroam_radsec_host
+                     # eduroam 802.1X={} radsec={safe_radsec}",
+                    p.bw_2g_mhz, p.bw_5g_mhz, p.tx_power_5g_dbm, p.min_rssi_kick_dbm,
+                    p.instrument_vlan_id, p.instrument_vlan_airgapped, p.eduroam_enabled
                 ),
                 "openwrt" => format!(
-                    "# OpenWrt UCI Dry-Run Snippet ({} — preset: {})\n\
+                    "# OpenWrt UCI Dry-Run Snippet ({safe_venue} — preset: {safe_preset})\n\
                      uci set wireless.radio0.htmode='HT{}'\n\
                      uci set wireless.radio1.htmode='HE{}'\n\
                      uci set wireless.radio1.txpower='{}'\n\
-                     uci set sqm.eth1.qdisc='{}'\n\
+                     uci set sqm.eth1.qdisc='{safe_qdisc}'\n\
                      uci set sqm.eth1.script='layer_cake.qos'\n\
                      # min-rssi kick {} dBm via usteer/dawn · mDNS reflector={}",
-                    node.venue_name, p.preset_slug, p.bw_2g_mhz, p.bw_5g_mhz, p.tx_power_5g_dbm,
-                    p.sqm_qdisc, p.min_rssi_kick_dbm, p.mdns_reflector_enabled
+                    p.bw_2g_mhz, p.bw_5g_mhz, p.tx_power_5g_dbm, p.min_rssi_kick_dbm, p.mdns_reflector_enabled
                 ),
                 _ => format!(
-                    "# Vendor '{}' Dry-Run Profile ({} — preset: {})\n\
-                     # 2.4GHz={}MHz ({}dBm) | 5GHz={}MHz ({}dBm, DFS={}) | MinRSSI={}dBm | SQM={} {} | AirGapVLAN={} | eduroam={}\n\
+                    "# Vendor '{}' Dry-Run Profile ({safe_venue} — preset: {safe_preset})\n\
+                     # 2.4GHz={}MHz ({}dBm) | 5GHz={}MHz ({}dBm, DFS={}) | MinRSSI={}dBm | SQM={safe_qdisc} {safe_diffserv} | AirGapVLAN={} | eduroam={}\n\
                      # Degraded knobs: {:?}",
-                    node.vendor, node.venue_name, p.preset_slug, p.bw_2g_mhz, p.tx_power_2g_dbm,
+                    clean_cfg_token(&node.vendor), p.bw_2g_mhz, p.tx_power_2g_dbm,
                     p.bw_5g_mhz, p.tx_power_5g_dbm, p.dfs_enabled, p.min_rssi_kick_dbm,
-                    p.sqm_qdisc, p.sqm_diffserv, p.instrument_vlan_airgapped, p.eduroam_enabled, p.degraded_knobs
+                    p.instrument_vlan_airgapped, p.eduroam_enabled, p.degraded_knobs
                 ),
             };
             (StatusCode::OK, Json(json!({ "ok": true, "vendor": node.vendor, "config_sha3": p.desired_config_sha3, "degraded_knobs": p.degraded_knobs, "dry_run_snippet": snippet }))).into_response()
@@ -182,10 +232,16 @@ async fn api_edge_export_wifi_config(
     }
 }
 
-async fn api_sci_overview(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::ReadLedger, false) { return r; }
+fn guard_science_access(st: &AppState, session: &statera_store::auth::AuthenticatedSession) -> Result<u64, axum::response::Response> {
+    enforce_cedar(session, Action::OperateLabSafety, false)?;
+    crate::web::auth::deny_venue_scoped(session, "Science Lab OS")?;
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    require_mod(st, cid, "science-lab-ops")?;
+    Ok(cid)
+}
+
+async fn api_sci_overview(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.read(|db| db.science_lab_overview(cid)) {
         Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "overview": ov }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -195,33 +251,24 @@ async fn api_sci_overview(State(st): State<AppState>, AuthCtx(session): AuthCtx)
 async fn api_sci_upsert_experiment(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
-    Json(inp): Json<UpsertExperimentInput>,
+    Json(mut inp): Json<UpsertExperimentInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
+    inp.author_email = session.user_email;
     match st.pool.write(|db| db.upsert_sci_experiment(cid, &inp)) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "experiment_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct SignElnBody {
-    #[serde(default)]
-    witness_email: String,
-}
-
 async fn api_sci_sign_experiment(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<i64>,
-    Json(b): Json<SignElnBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
-    let witness = if b.witness_email.trim().is_empty() { session.user_email } else { b.witness_email };
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
+    // 4-eyes integrity: witness identity is ALWAYS stamped from the authenticated session, never request body.
+    let witness = session.user_email;
     match st.pool.write(|db| db.sign_sci_experiment(cid, id, &witness)) {
         Ok(seal) => (StatusCode::OK, Json(json!({ "ok": true, "experiment_id": id, "status": "signed_locked", "content_sha3_256": seal }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -233,9 +280,7 @@ async fn api_sci_book_instrument(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<CreateSciBookingInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.write(|db| db.book_sci_instrument(cid, &inp)) {
         Ok((id, cents)) => (StatusCode::CREATED, Json(json!({ "ok": true, "booking_id": id, "total_cents": cents }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -247,9 +292,7 @@ async fn api_sci_upsert_chemical(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpsertChemicalInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.write(|db| db.upsert_sci_chemical_lot(cid, &inp)) {
         Ok((id, warnings)) => (StatusCode::CREATED, Json(json!({ "ok": true, "chemical_id": id, "trgs510_warnings": warnings }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -257,20 +300,20 @@ async fn api_sci_upsert_chemical(
 }
 
 async fn api_sci_gefahrstoff_csv(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::ReadLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.read(|db| db.science_lab_overview(cid)) {
         Ok(ov) => {
             let mut csv = String::from("substance_name,cas_number,signal_word,ghs_pictograms,h_statements,cmr_category,wgk_class,trgs510_class,quantity,quantity_band,work_area,sds_ref,expires_at\n");
             for c in ov.chemicals {
+                let qty = format!("{} {}", c.quantity_value, c.quantity_unit);
                 let _ = writeln!(
                     csv,
-                    "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{} {}\",\"{}\",\"{}\",\"{}\",\"{}\"",
-                    c.substance_name.replace('"', "\"\""), c.cas_number, c.signal_word,
-                    c.ghs_pictograms.join(";"), c.h_statements.join(";"), c.cmr_category,
-                    c.wgk_class, c.trgs510_storage_class, c.quantity_value, c.quantity_unit,
-                    c.quantity_band, c.work_area.replace('"', "\"\""), c.sds_document_ref, c.expires_at
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    csv_cell(&c.substance_name), csv_cell(&c.cas_number), csv_cell(&c.signal_word),
+                    csv_cell(&c.ghs_pictograms.join(";")), csv_cell(&c.h_statements.join(";")),
+                    csv_cell(&c.cmr_category), csv_cell(&c.wgk_class), csv_cell(&c.trgs510_storage_class),
+                    csv_cell(&qty), csv_cell(&c.quantity_band), csv_cell(&c.work_area),
+                    csv_cell(&c.sds_document_ref), csv_cell(&c.expires_at)
                 );
             }
             (
@@ -292,9 +335,7 @@ async fn api_sci_upsert_sample(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpsertSampleInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.write(|db| db.upsert_sci_sample_aliquot(cid, &inp)) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "sample_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -306,9 +347,7 @@ async fn api_sci_autosort_dataset(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<AutoSortDatasetInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.write(|db| db.autosort_sci_dataset(cid, &inp)) {
         Ok((id, dec)) => (StatusCode::CREATED, Json(json!({ "ok": true, "dataset_id": id, "decision": dec }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -320,22 +359,15 @@ async fn api_sci_dataset_manifest(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::ReadLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
-    match st.pool.read(|db| db.science_lab_overview(cid)) {
-        Ok(ov) => {
-            if let Some(run) = ov.dataset_runs.into_iter().find(|r| r.id == id) {
-                (StatusCode::OK, Json(json!({
-                    "@context": "https://w3id.org/ro/crate/1.1/context",
-                    "statera_schema": "x_sci.fair_ro_crate_v1",
-                    "dfg_gwp_leitlinie_17_retention_until": run.retention_until,
-                    "run": run
-                }))).into_response()
-            } else {
-                json_err(StatusCode::NOT_FOUND, "Dataset run not found")
-            }
-        }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
+    match st.pool.read(|db| db.get_sci_dataset_run(cid, id)) {
+        Ok(Some(run)) => (StatusCode::OK, Json(json!({
+            "@context": "https://w3id.org/ro/crate/1.1/context",
+            "statera_schema": "x_sci.fair_ro_crate_v1",
+            "dfg_gwp_leitlinie_17_retention_until": run.retention_until,
+            "run": run
+        }))).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "Dataset run not found"),
         Err(e) => store_err_response(&e),
     }
 }
@@ -345,9 +377,7 @@ async fn api_sci_register_hook(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<RegisterSciHookInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
-    let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "science-lab-ops") { return r; }
+    let cid = match guard_science_access(&st, &session) { Ok(c) => c, Err(r) => return r };
     match st.pool.write(|db| db.register_sci_extension_hook(cid, &inp)) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "ok": true, "hook_id": id }))).into_response(),
         Err(e) => store_err_response(&e),

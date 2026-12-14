@@ -124,12 +124,26 @@ async fn phase18_science_lab_cctv_alert_toggles_wifi_tuning_and_50_cartridges() 
     assert_eq!(st_eln, StatusCode::OK, "{eln_raw}");
     let eln_id = serde_json::from_str::<Value>(&eln_raw).expect("eln")["experiment_id"].as_i64().expect("id");
 
-    let (st_sign, _, _) = send_req(
+    // Same-user self-witnessing MUST be blocked even if body passes another witness_email
+    let (st_self_sign, _, _) = send_req(
         &app,
         Method::POST,
         &format!("/api/v3/science/experiments/{eln_id}/sign"),
         &hdr,
         Some(json!({ "witness_email": "pi@uni.de" })),
+    )
+    .await;
+    assert_eq!(st_self_sign, StatusCode::FORBIDDEN, "author must not self-witness own ELN");
+
+    // Genuine 4-eyes witness lock from a second authenticated user (Manager/PI)
+    let mgr_cookie = passkey_login_cookie(&app, &ws.db_path, "manager@statera.demo", Some(1)).await;
+    let mgr_hdr = [("cookie", mgr_cookie.as_str())];
+    let (st_sign, _, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v3/science/experiments/{eln_id}/sign"),
+        &mgr_hdr,
+        Some(json!({})),
     )
     .await;
     assert_eq!(st_sign, StatusCode::OK);

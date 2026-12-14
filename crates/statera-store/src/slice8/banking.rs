@@ -12,7 +12,7 @@ use statera_pqc::{sha3_256_hex, sign_detached};
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::german::{
-    Camt053Entry, SepaCreditTransfer, parse_camt053_entries, render_datev_extf_csv,
+    Camt053Entry, SepaCreditTransfer, parse_camt053_entries, render_datev_extf_csv_for_skr,
     render_sepa_pain001_xml,
 };
 use crate::slice8::{
@@ -29,7 +29,8 @@ impl StateraDb {
         bank_account: &str,
         xml: &str,
     ) -> Result<BankImportReport, StoreError> {
-        self.import_bank_entries(company_id, period_id, bank_account, parse_camt053_entries(xml))
+        let entries = parse_camt053_entries(xml).map_err(StoreError::Integrity)?;
+        self.import_bank_entries(company_id, period_id, bank_account, entries)
     }
 
     /// Idempotent multi-rail bank statement entry importer (`CAMT.053`, `MT940`, `FinTS`, `EBICS`, `PSD2`)
@@ -96,47 +97,26 @@ impl StateraDb {
                 matched_invoices += 1;
             }
 
+            let preset_lc = match self.get_company(company_id) {
+                Ok(c) => c.preset.to_ascii_lowercase(),
+                Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
+                Err(e) => return Err(e),
+            };
+            let (bank_code, receivable_code, payable_code) = if preset_lc.contains("skr04") || preset_lc.contains("skr42") || preset_lc.contains("drittmittel") || preset_lc.contains("ngo") {
+                (1800, 1200, 3300)
+            } else {
+                (1200, 1400, 1600)
+            };
             let idem_key = format!("camt053:{company_id}:{acct}:{tx_hash_sha3}");
             let lines = if entry.is_credit {
                 vec![
-                    JournalLine {
-                        company_id,
-                        account_id: 1200,
-                        debit: entry.amount_minor,
-                        credit: 0,
-                        label: format!("CAMT.053 CRDT {}", entry.remittance_info),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: 1400,
-                        debit: 0,
-                        credit: entry.amount_minor,
-                        label: format!(
-                            "Clear AR {}",
-                            if matched_ref.is_empty() {
-                                &entry.remittance_info
-                            } else {
-                                &matched_ref
-                            }
-                        ),
-                    },
+                    JournalLine { company_id, account_id: bank_code, debit: entry.amount_minor, credit: 0, label: format!("CAMT.053 CRDT {}", entry.remittance_info) },
+                    JournalLine { company_id, account_id: receivable_code, debit: 0, credit: entry.amount_minor, label: format!("Clear AR {}", if matched_ref.is_empty() { &entry.remittance_info } else { &matched_ref }) },
                 ]
             } else {
                 vec![
-                    JournalLine {
-                        company_id,
-                        account_id: 1600,
-                        debit: entry.amount_minor,
-                        credit: 0,
-                        label: format!("Clear AP {}", entry.remittance_info),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: 1200,
-                        debit: 0,
-                        credit: entry.amount_minor,
-                        label: format!("CAMT.053 DBIT {}", entry.remittance_info),
-                    },
+                    JournalLine { company_id, account_id: payable_code, debit: entry.amount_minor, credit: 0, label: format!("Clear AP {}", entry.remittance_info) },
+                    JournalLine { company_id, account_id: bank_code, debit: 0, credit: entry.amount_minor, label: format!("CAMT.053 DBIT {}", entry.remittance_info) },
                 ]
             };
             let draft = JournalMove {
@@ -147,38 +127,30 @@ impl StateraDb {
                 reference: entry.bank_tx_id.clone(),
                 lines,
             };
-            let post_res = self.post_journal_move(&idem_key, &draft)?;
-
-            let now = Utc::now().to_rfc3339();
-            let signer = self.audit_signer()?;
-            let tx = self
-                .conn_mut()
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "INSERT INTO bank_transactions
-                 (company_id, bank_account, bank_tx_id, tx_hash_sha3, booking_date, amount_minor,
-                  is_credit, remittance_info, matched_ref, move_id, imported_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    to_i64(company_id)?,
-                    acct,
-                    entry.bank_tx_id,
-                    tx_hash_sha3,
-                    entry.booking_date,
-                    to_i64(entry.amount_minor)?,
-                    i64::from(entry.is_credit),
-                    entry.remittance_info,
-                    matched_ref,
-                    post_res.move_id.map(to_i64).transpose()?,
-                    now
-                ],
-            )?;
-            let audit = format!(
-                "bank.camt053.import|acct={acct}|tx={}|amt={}|matched={matched_ref}",
-                entry.bank_tx_id, entry.amount_minor
-            );
-            signer.append_tx(&tx, "bank.camt053.import", audit.as_bytes())?;
-            tx.commit()?;
+            self.run_atomic_tx("import_bank_entry", |db| {
+                let post_res = db.post_journal_move(&idem_key, &draft)?;
+                let now = Utc::now().to_rfc3339();
+                let signer = db.audit_signer()?;
+                let tx = db.conn_mut().savepoint()?;
+                tx.execute(
+                    "INSERT INTO bank_transactions
+                     (company_id, bank_account, bank_tx_id, tx_hash_sha3, booking_date, amount_minor,
+                      is_credit, remittance_info, matched_ref, move_id, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        to_i64(company_id)?, acct, entry.bank_tx_id, tx_hash_sha3, entry.booking_date,
+                        to_i64(entry.amount_minor)?, i64::from(entry.is_credit), entry.remittance_info,
+                        matched_ref, post_res.move_id.map(to_i64).transpose()?, now
+                    ],
+                )?;
+                let audit = format!(
+                    "bank.camt053.import|acct={acct}|tx={}|amt={}|matched={matched_ref}",
+                    entry.bank_tx_id, entry.amount_minor
+                );
+                signer.append_tx(&tx, "bank.camt053.import", audit.as_bytes())?;
+                tx.commit()?;
+                Ok(())
+            })?;
             imported += 1;
         }
 
@@ -233,15 +205,13 @@ impl StateraDb {
         Ok(out)
     }
 
-    /// Create an outbound SEPA `pain.001.001.09` credit transfer batch, strictly enforced
-    /// by Lean-proved `evaluate_sepa_batch` (unified `company_lock_dates` + Passkey dual-control + `ML-DSA-65`).
+    /// Create an outbound SEPA `pain.001.001.09` credit transfer batch.
     pub fn create_sepa_pain001_batch(
         &mut self,
         company_id: CompanyId,
         period_id: PeriodId,
         req: &SepaBatchRequest,
     ) -> Result<SepaBatchRow, StoreError> {
-        let period_locked = self.is_period_locked(company_id, period_id)?;
         let xml = render_sepa_pain001_xml(&SepaCreditTransfer {
             msg_id: req.msg_id.clone(),
             execution_date: req.execution_date.clone(),
@@ -252,57 +222,46 @@ impl StateraDb {
             amount_minor: req.amount_minor,
             remittance_info: req.remittance_info.clone(),
         });
+        self.persist_sepa_batch_xml(company_id, period_id, req, &xml, "bank.sepa.pain001")
+    }
+
+    /// Persist and `ML-DSA-65`-sign an already-rendered SEPA `pain.001` or `pain.008` XML batch
+    /// strictly enforcing Lean-proved `evaluate_sepa_batch` without rewriting or inverting the XML.
+    pub fn persist_sepa_batch_xml(
+        &mut self,
+        company_id: CompanyId,
+        period_id: PeriodId,
+        req: &SepaBatchRequest,
+        xml: &str,
+        audit_kind: &str,
+    ) -> Result<SepaBatchRow, StoreError> {
+        let period_locked = self.is_period_locked(company_id, period_id)?;
         let signer = self.audit_signer()?;
         let sig_hex = sign_detached(&signer.keypair, xml.as_bytes())?;
         let outcome = evaluate_sepa_batch(
-            req.amount_minor,
-            req.threshold_minor,
-            period_locked,
-            req.passkey_cosigned,
-            !sig_hex.is_empty(),
+            req.amount_minor, req.threshold_minor, period_locked, req.passkey_cosigned, !sig_hex.is_empty(),
         );
-        let outcome_str = serde_json::to_string(&outcome)?
-            .trim_matches('"')
-            .to_owned();
+        let outcome_str = serde_json::to_string(&outcome)?.trim_matches('"').to_owned();
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO sepa_batches
              (company_id, msg_id, creditor_name, creditor_iban, amount_minor, outcome,
               passkey_cosigned, pain001_xml, ml_dsa_sig_hex, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                to_i64(company_id)?,
-                req.msg_id,
-                req.creditor_name,
-                req.creditor_iban,
-                to_i64(req.amount_minor)?,
-                outcome_str,
-                i64::from(req.passkey_cosigned),
-                xml,
-                sig_hex,
-                now
+                to_i64(company_id)?, req.msg_id, req.creditor_name, req.creditor_iban,
+                to_i64(req.amount_minor)?, outcome_str, i64::from(req.passkey_cosigned), xml, sig_hex, now
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
-        let audit = format!(
-            "bank.sepa.pain001|id={id}|msg={}|amt={}|outcome={outcome_str}",
-            req.msg_id, req.amount_minor
-        );
-        signer.append_tx(&tx, "bank.sepa.pain001", audit.as_bytes())?;
+        let audit = format!("{audit_kind}|id={id}|msg={}|amt={}|outcome={outcome_str}", req.msg_id, req.amount_minor);
+        signer.append_tx(&tx, audit_kind, audit.as_bytes())?;
         tx.commit()?;
         Ok(SepaBatchRow {
-            id,
-            company_id,
-            msg_id: req.msg_id.clone(),
-            creditor_name: req.creditor_name.clone(),
-            creditor_iban: req.creditor_iban.clone(),
-            amount_minor: req.amount_minor,
-            outcome,
-            passkey_cosigned: req.passkey_cosigned,
-            pain001_xml: xml,
+            id, company_id, msg_id: req.msg_id.clone(), creditor_name: req.creditor_name.clone(),
+            creditor_iban: req.creditor_iban.clone(), amount_minor: req.amount_minor, outcome,
+            passkey_cosigned: req.passkey_cosigned, pain001_xml: xml.to_owned(),
             ml_dsa_sig_prefix: sig_hex.chars().take(24).collect(),
             created_at: now,
         })
@@ -331,8 +290,8 @@ impl StateraDb {
         let mut out = Vec::new();
         for item in rows {
             let (id, msg_id, creditor_name, creditor_iban, amount_minor, outcome_str, pk, pain001_xml, sig, created_at) = item?;
-            let outcome: SepaBatchOutcome =
-                serde_json::from_str(&format!("\"{outcome_str}\"")).unwrap_or(SepaBatchOutcome::RejectedZero);
+            let outcome: SepaBatchOutcome = serde_json::from_str(&format!("\"{outcome_str}\""))
+                .map_err(|_| StoreError::Integrity(format!("corrupt sepa_batches.outcome '{outcome_str}'")))?;
             out.push(SepaBatchRow {
                 id: to_u64(id)?,
                 company_id,
@@ -362,7 +321,13 @@ impl StateraDb {
             let mv = self.get_journal_move(to_u64(id?)?)?;
             moves.push(mv);
         }
-        Ok(render_datev_extf_csv(&name, &moves))
+        let preset_lc = match self.get_company(company_id) {
+            Ok(c) => c.preset.to_ascii_lowercase(),
+            Err(StoreError::NotFound(_)) => String::new(),
+            Err(e) => return Err(e),
+        };
+        let skr = if preset_lc.contains("skr42") || preset_lc.contains("ngo") { "42" } else if preset_lc.contains("skr04") || preset_lc.contains("drittmittel") { "04" } else { "03" };
+        Ok(render_datev_extf_csv_for_skr(&name, &moves, skr))
     }
 
     pub fn register_security_passkey(
@@ -420,7 +385,7 @@ impl StateraDb {
         let stored: Option<i64> = self
             .conn_ref()
             .query_row(
-                "SELECT sign_count FROM passkey_credentials WHERE company_id = ?1 AND credential_id = ?2",
+                "SELECT sign_count FROM passkey_credentials WHERE company_id = ?1 AND credential_id = ?2 AND revoked = 0",
                 params![to_i64(company_id)?, credential_id.trim()],
                 |r| r.get(0),
             )

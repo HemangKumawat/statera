@@ -69,7 +69,21 @@ if [[ "$checked" -eq 0 ]]; then
   exit 1
 fi
 
-# 3. Kernel-check direct-import Oracle.lean against all compiled spec .oleans
+# 3. Kernel-check modular Oracle helpers & direct-import Oracle.lean against all compiled spec .oleans
+for f in "$PROOF_DIR"/oracle/*.lean; do
+  [[ -e "$f" ]] || continue
+  base="$(basename "$f")"
+  if ! helper_out="$(LEAN_PATH="$BUILD_DIR" "$LEAN_BIN" -o "$BUILD_DIR/${base%.lean}.olean" "$f" 2>&1)"; then
+    echo "FAIL [oracle/$base]: Lean kernel rejected oracle helper!" >&2
+    echo "$helper_out" >&2
+    exit 1
+  fi
+  if echo "$helper_out" | grep -qE '\bsorryAx\b|declaration uses '\''sorry'\''|warning:'; then
+    echo "FAIL [oracle/$base]: warnings or sorryAx present!" >&2
+    echo "$helper_out" >&2
+    exit 1
+  fi
+done
 if ! oracle_out="$(LEAN_PATH="$BUILD_DIR" "$LEAN_BIN" "$PROOF_DIR/Oracle.lean" 2>&1)"; then
   echo "FAIL [Oracle.lean]: Lean kernel rejected direct-import oracle!" >&2
   echo "$oracle_out" >&2

@@ -14,8 +14,8 @@ pub use overview::{
     SciSampleRow, ScienceLabOverview,
 };
 
-use chrono::Utc;
-use rusqlite::params;
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use statera_core::science_autosort::{
     AutoSortDecision, AutoSortRequest, check_trgs510_conflicts, classify_and_autosort_dataset,
@@ -32,6 +32,8 @@ pub struct UpsertExperimentInput {
     pub project_ref: String,
     #[serde(default)]
     pub author_orcid: String,
+    #[serde(default)]
+    pub author_email: String,
     #[serde(default)]
     pub body_markdown: String,
     #[serde(default)]
@@ -197,17 +199,18 @@ impl StateraDb {
         );
         self.conn.execute(
             "INSERT INTO sci_experiments
-                (company_id, eln_code, title, project_ref, author_orcid, status, body_markdown,
+                (company_id, eln_code, title, project_ref, author_orcid, author_email, status, body_markdown,
                  linked_sample_ids_json, linked_run_ids_json, content_sha3_256, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,'in_progress',?6,?7,?8,?9,?10,?10)
+             VALUES (?1,?2,?3,?4,?5,?6,'in_progress',?7,?8,?9,?10,?11,?11)
              ON CONFLICT(company_id, eln_code) DO UPDATE SET
                 title = excluded.title, project_ref = excluded.project_ref, author_orcid = excluded.author_orcid,
+                author_email = CASE WHEN excluded.author_email != '' THEN excluded.author_email ELSE sci_experiments.author_email END,
                 body_markdown = excluded.body_markdown, linked_sample_ids_json = excluded.linked_sample_ids_json,
                 linked_run_ids_json = excluded.linked_run_ids_json, content_sha3_256 = excluded.content_sha3_256,
                 updated_at = excluded.updated_at",
             params![
                 to_i64(company_id)?, code, inp.title.trim(), inp.project_ref.trim(),
-                inp.author_orcid.trim(), inp.body_markdown, samples_json, runs_json, digest, now,
+                inp.author_orcid.trim(), inp.author_email.trim(), inp.body_markdown, samples_json, runs_json, digest, now,
             ],
         )?;
         let id: i64 = self.conn.query_row(
@@ -225,22 +228,44 @@ impl StateraDb {
         experiment_id: i64,
         witness_email: &str,
     ) -> Result<String, StoreError> {
-        let (code, title, body): (String, String, String) = self
+        let witness = witness_email.trim();
+        if witness.is_empty() {
+            return Err(StoreError::Integrity("ELN signing requires a non-empty witness_email".to_owned()));
+        }
+        let (code, title, body, status, author_orcid, author_email): (String, String, String, String, String, String) = self
             .conn
             .query_row(
-                "SELECT eln_code, title, body_markdown FROM sci_experiments WHERE id = ?1 AND company_id = ?2",
+                "SELECT eln_code, title, body_markdown, status, author_orcid, COALESCE(author_email, '')
+                 FROM sci_experiments WHERE id = ?1 AND company_id = ?2",
                 params![experiment_id, to_i64(company_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
-            .map_err(|_| StoreError::Integrity(format!("ELN experiment #{experiment_id} not found")))?;
+            .map_err(|_| StoreError::NotFound(format!("ELN experiment #{experiment_id}")))?;
+        if status == "signed_locked" {
+            return Err(StoreError::Conflict(format!(
+                "ELN entry '{code}' is already signed_locked (DFG GWP immutability)"
+            )));
+        }
+        if (!author_orcid.trim().is_empty() && author_orcid.trim().eq_ignore_ascii_case(witness))
+            || (!author_email.trim().is_empty() && author_email.trim().eq_ignore_ascii_case(witness))
+        {
+            return Err(StoreError::Forbidden(
+                "ELN witness_email must be distinct from the entry author".to_owned(),
+            ));
+        }
         let now = Utc::now().to_rfc3339();
-        let seal = sha3_256_hex(format!("eln.signed|{code}|{title}|{body}|{witness_email}|{now}").as_bytes());
-        self.conn.execute(
+        let seal = sha3_256_hex(format!("eln.signed|{code}|{title}|{body}|{witness}|{now}").as_bytes());
+        let updated = self.conn.execute(
             "UPDATE sci_experiments
              SET status = 'signed_locked', content_sha3_256 = ?1, signed_at = ?2, witness_email = ?3, updated_at = ?2
-             WHERE id = ?4 AND company_id = ?5",
-            params![seal, now, witness_email.trim(), experiment_id, to_i64(company_id)?],
+             WHERE id = ?4 AND company_id = ?5 AND status != 'signed_locked'",
+            params![seal, now, witness, experiment_id, to_i64(company_id)?],
         )?;
+        if updated == 0 {
+            return Err(StoreError::Conflict(format!(
+                "ELN entry '{code}' is already signed_locked"
+            )));
+        }
         Ok(seal)
     }
 
@@ -256,26 +281,70 @@ impl StateraDb {
                 inp.instrument_ref
             )));
         }
-        if inp.grant_ref.trim().is_empty() {
-            return Err(StoreError::Integrity("Core-facility booking requires a Drittmittel grant_ref".to_owned()));
+        let inst = inp.instrument_ref.trim();
+        let start = inp.slot_start_utc.trim();
+        let end = inp.slot_end_utc.trim();
+        if inst.is_empty() || inp.grant_ref.trim().is_empty() || start.is_empty() || end.is_empty() {
+            return Err(StoreError::Integrity(
+                "Core-facility booking requires instrument_ref, grant_ref, slot_start_utc, and slot_end_utc".to_owned(),
+            ));
+        }
+        let start_dt = DateTime::parse_from_rfc3339(start)
+            .map_err(|_| StoreError::Integrity("slot_start_utc must be valid RFC3339 timestamp".to_owned()))?
+            .with_timezone(&Utc);
+        let end_dt = DateTime::parse_from_rfc3339(end)
+            .map_err(|_| StoreError::Integrity("slot_end_utc must be valid RFC3339 timestamp".to_owned()))?
+            .with_timezone(&Utc);
+        if end_dt <= start_dt {
+            return Err(StoreError::Integrity(
+                "slot_end_utc must be strictly after slot_start_utc".to_owned(),
+            ));
+        }
+        let start_utc = start_dt.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let end_utc = end_dt.to_rfc3339_opts(SecondsFormat::Secs, true);
+        if inp.rate_cents_per_hr < 0 || inp.billable_minutes <= 0 {
+            return Err(StoreError::Integrity(
+                "billable_minutes must be positive and rate_cents_per_hr must be non-negative".to_owned(),
+            ));
         }
         let mins = inp.billable_minutes.max(15);
-        let total_cents = (mins * inp.rate_cents_per_hr) / 60;
+        let total_cents = mins
+            .checked_mul(inp.rate_cents_per_hr)
+            .ok_or_else(|| StoreError::Integrity("booking fee overflow".to_owned()))?
+            / 60;
         let now = Utc::now().to_rfc3339();
-        self.conn.execute(
+        let cid = to_i64(company_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let overlap: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sci_booking_usage
+             WHERE company_id = ?1 AND instrument_ref = ?2 AND status != 'cancelled'
+               AND slot_start_utc < ?4 AND slot_end_utc > ?3",
+            params![cid, inst, start_utc, end_utc],
+            |r| r.get(0),
+        )?;
+        if overlap > 0 {
+            return Err(StoreError::Conflict(format!(
+                "Instrument '{inst}' already has an overlapping booking between {start_utc} and {end_utc}"
+            )));
+        }
+        tx.execute(
             "INSERT INTO sci_booking_usage
                 (company_id, instrument_ref, place_name, user_email, grant_ref, safety_briefing_ok,
                  booking_mode, slot_start_utc, slot_end_utc, billable_minutes, rate_cents_per_hr,
                  total_cents, status, created_at)
              VALUES (?1,?2,?3,?4,?5,1,?6,?7,?8,?9,?10,?11,'booked',?12)",
             params![
-                to_i64(company_id)?, inp.instrument_ref.trim(), inp.place_name.trim(),
+                cid, inst, inp.place_name.trim(),
                 inp.user_email.trim(), inp.grant_ref.trim(), inp.booking_mode.trim(),
-                inp.slot_start_utc.trim(), inp.slot_end_utc.trim(), mins, inp.rate_cents_per_hr,
+                start_utc, end_utc, mins, inp.rate_cents_per_hr,
                 total_cents, now,
             ],
         )?;
-        Ok((self.conn.last_insert_rowid(), total_cents))
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok((id, total_cents))
     }
 
     /// Add a chemical lot to the `GefStoffV` § 6 Abs. 12 *Gefahrstoffkataster* and return any `TRGS 510` conflicts.

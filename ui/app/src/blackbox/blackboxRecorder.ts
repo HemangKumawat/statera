@@ -16,7 +16,9 @@ export type ReplayMode = 'rrweb' | 'video_480p_10fps';
 
 const CHECKOUT_MS = 10_000;
 const MAX_IDLE_SEGMENTS = 4; // 30s–40s rolling pre-roll in RAM
+const MAX_IDLE_SEGMENT_EVENTS = 1_500;
 const MAX_CAPTURE_EVENTS = 4_500;
+const MAX_VIDEO_CAPTURE_CHUNKS = 70; // <= 70s @ 1s/chunk
 
 export class RamDashcamRecorder {
   private segments: eventWithTime[][] = [[]];
@@ -27,8 +29,11 @@ export class RamDashcamRecorder {
 
   // Optional 480p@10fps MediaRecorder RAM ring
   private videoStream: MediaStream | null = null;
+  private outStream: MediaStream | null = null;
+  private videoEl: HTMLVideoElement | null = null;
   private canvasTimer: number | null = null;
   private mediaRecorder: MediaRecorder | null = null;
+  private videoInitChunk: Blob | null = null;
   private videoRingChunks: Array<{ ts: number; blob: Blob }> = [];
   private videoCaptureChunks: Blob[] = [];
   private videoActive = false;
@@ -52,7 +57,10 @@ export class RamDashcamRecorder {
           }
         } else {
           if (this.segments.length === 0) this.segments.push([]);
-          this.segments[this.segments.length - 1].push(event);
+          const tail = this.segments[this.segments.length - 1];
+          if (tail.length < MAX_IDLE_SEGMENT_EVENTS) {
+            tail.push(event);
+          }
         }
         this.recalcBytes();
       },
@@ -102,6 +110,7 @@ export class RamDashcamRecorder {
       const videoEl = document.createElement('video');
       videoEl.srcObject = display;
       videoEl.muted = true;
+      this.videoEl = videoEl;
       await videoEl.play();
 
       const canvas = document.createElement('canvas');
@@ -115,6 +124,7 @@ export class RamDashcamRecorder {
       }, 100); // exact 10 fps
 
       const outStream = canvas.captureStream(10);
+      this.outStream = outStream;
       const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
         ? 'video/webm;codecs=vp9'
         : 'video/webm';
@@ -122,12 +132,22 @@ export class RamDashcamRecorder {
         mimeType: mime,
         videoBitsPerSecond: 380_000,
       });
+      this.videoInitChunk = null;
       this.videoRingChunks = [];
       mr.ondataavailable = (ev) => {
         if (!ev.data || ev.data.size === 0) return;
         const now = Date.now();
+        if (!this.videoInitChunk) {
+          this.videoInitChunk = ev.data;
+          if (this.capturing && this.videoCaptureChunks.length === 0) {
+            this.videoCaptureChunks.push(ev.data);
+          }
+          return;
+        }
         if (this.capturing) {
-          this.videoCaptureChunks.push(ev.data);
+          if (this.videoCaptureChunks.length < MAX_VIDEO_CAPTURE_CHUNKS) {
+            this.videoCaptureChunks.push(ev.data);
+          }
           return;
         }
         this.videoRingChunks.push({ ts: now, blob: ev.data });
@@ -160,10 +180,24 @@ export class RamDashcamRecorder {
       }
     }
     this.mediaRecorder = null;
+    if (this.outStream) {
+      for (const t of this.outStream.getTracks()) t.stop();
+      this.outStream = null;
+    }
+    if (this.videoEl) {
+      try {
+        this.videoEl.pause();
+        this.videoEl.srcObject = null;
+      } catch {
+        // Ignore teardown race
+      }
+      this.videoEl = null;
+    }
     if (this.videoStream) {
       for (const t of this.videoStream.getTracks()) t.stop();
       this.videoStream = null;
     }
+    this.videoInitChunk = null;
     this.videoRingChunks = [];
     this.videoCaptureChunks = [];
     this.videoActive = false;
@@ -177,7 +211,10 @@ export class RamDashcamRecorder {
   beginPostClickCapture(): void {
     const preEvents = this.segments.flat();
     this.capturedEvents = preEvents.slice(-MAX_CAPTURE_EVENTS);
-    this.videoCaptureChunks = this.videoRingChunks.map((c) => c.blob);
+    this.videoCaptureChunks = [
+      ...(this.videoInitChunk ? [this.videoInitChunk] : []),
+      ...this.videoRingChunks.map((c) => c.blob),
+    ];
     this.capturing = true;
   }
 
@@ -212,7 +249,8 @@ export class RamDashcamRecorder {
   }
 
   approxRamBytes(): number {
-    const vidBytes = this.videoRingChunks.reduce((s, c) => s + c.blob.size, 0);
+    const vidBytes =
+      (this.videoInitChunk?.size ?? 0) + this.videoRingChunks.reduce((s, c) => s + c.blob.size, 0);
     return this.approxBytes + vidBytes;
   }
 

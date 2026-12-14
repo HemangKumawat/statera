@@ -215,11 +215,17 @@ impl StateraDb {
         Ok(rows)
     }
 
-    /// Idempotently enqueue a durable outbound job (`INSERT OR IGNORE` on `idempotency_key`).
+    /// Idempotently enqueue a durable outbound job (`INSERT OR IGNORE` scoped per `(company_id, idempotency_key)`).
     pub fn enqueue_outbox_job(&mut self, job: &NewOutboxJob<'_>) -> Result<OutboxJobRow, StoreError> {
         let now = Utc::now().to_rfc3339();
         let max_att = i64::from(job.max_attempts.max(1));
         let cid_opt = job.contact_id.map(to_i64).transpose()?;
+        let raw_idem = job.idempotency_key.trim();
+        let scoped_idem = if raw_idem.starts_with(&format!("c{}:", job.company_id)) {
+            raw_idem.to_owned()
+        } else {
+            format!("c{}:{raw_idem}", job.company_id)
+        };
         self.conn_ref().execute(
             "INSERT OR IGNORE INTO outbox_jobs
              (company_id, channel, contact_id, thread_key, destination, subject, payload_json,
@@ -233,7 +239,7 @@ impl StateraDb {
                 job.destination.trim(),
                 job.subject.trim(),
                 job.payload_json,
-                job.idempotency_key.trim(),
+                scoped_idem,
                 max_att,
                 now
             ],
@@ -242,26 +248,42 @@ impl StateraDb {
             .query_row(
                 "SELECT id, company_id, channel, contact_id, thread_key, destination, subject, payload_json,
                         idempotency_key, status, attempts, max_attempts, next_attempt_at, last_error, external_id, sent_at, created_at
-                 FROM outbox_jobs WHERE idempotency_key = ?1",
-                params![job.idempotency_key.trim()],
+                 FROM outbox_jobs WHERE company_id = ?1 AND idempotency_key = ?2",
+                params![to_i64(job.company_id)?, scoped_idem],
                 map_outbox_row,
             )
-            .map_err(StoreError::from)
+            .optional()?
+            .ok_or_else(|| StoreError::Conflict("outbox idempotency key conflict".to_owned()))
     }
 
-    /// List up to `limit` due `pending`/`retrying` outbox jobs ready for dispatch at `now_rfc3339`.
+    /// List up to `limit` due `pending`/`retrying` (or stale `sending` > 5m) outbox jobs.
     pub fn list_due_outbox_jobs(&self, limit: usize) -> Result<Vec<OutboxJobRow>, StoreError> {
-        let now = Utc::now().to_rfc3339();
+        self.list_due_outbox_jobs_scoped(None, limit)
+    }
+
+    /// Tenant-scoped due outbox listing so one tenant's backlog never starves another tenant,
+    /// and crash-stranded `sending` rows (> 5m old) are always re-selected for reclaim.
+    pub fn list_due_outbox_jobs_scoped(
+        &self,
+        company_filter: Option<CompanyId>,
+        limit: usize,
+    ) -> Result<Vec<OutboxJobRow>, StoreError> {
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let stale_before = (now - Duration::seconds(300)).to_rfc3339();
         let lim = i64::try_from(limit.max(1)).unwrap_or(50);
+        let cid_opt = company_filter.map(to_i64).transpose()?;
         let mut stmt = self.conn_ref().prepare(
             "SELECT id, company_id, channel, contact_id, thread_key, destination, subject, payload_json,
                     idempotency_key, status, attempts, max_attempts, next_attempt_at, last_error, external_id, sent_at, created_at
              FROM outbox_jobs
-             WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?1
-             ORDER BY id ASC LIMIT ?2",
+             WHERE (?1 IS NULL OR company_id = ?1)
+               AND ((status IN ('pending', 'retrying') AND next_attempt_at <= ?2)
+                    OR (status = 'sending' AND next_attempt_at <= ?3))
+             ORDER BY id ASC LIMIT ?4",
         )?;
         let rows = stmt
-            .query_map(params![now, lim], map_outbox_row)?
+            .query_map(params![cid_opt, now_s, stale_before, lim], map_outbox_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -303,20 +325,47 @@ impl StateraDb {
     }
 
     /// Evaluate Lean-proved `decide_outbox_dispatch` guard before sending a job.
+    /// Enforces tenant ownership, global + per-channel DND, and fresh UWG consent on promo threads.
     pub fn evaluate_outbox_job_guard(&self, job: &OutboxJobRow) -> Result<OutboxDecision, StoreError> {
-        let answered = self.is_thread_answered(job.company_id, job.contact_id, &job.created_at)?;
+        let answered = if job.thread_key.starts_with("doi:") {
+            false
+        } else {
+            self.is_thread_answered(job.company_id, job.contact_id, &job.created_at)?
+        };
         let dnd = match job.contact_id {
             Some(cid) => {
-                let row = self
+                let row: Option<(i64, String, String, String)> = self
                     .conn_ref()
                     .query_row(
-                        "SELECT global_dnd FROM crm_contacts WHERE id = ?1",
-                        params![to_i64(cid)?],
-                        |r| r.get::<_, i64>(0),
+                        "SELECT global_dnd, email_dnd, sms_dnd, whatsapp_dnd FROM crm_contacts WHERE id = ?1 AND company_id = ?2",
+                        params![to_i64(cid)?, to_i64(job.company_id)?],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                // Fail-closed: if contact was DSGVO-erased (missing), block outbound delivery.
-                row != Some(0)
+                // Fail-closed: if contact was DSGVO-erased or cross-tenant, block outbound delivery.
+                let Some((gdnd, ednd, sdnd, wdnd)) = row else {
+                    return Ok(OutboxDecision::BlockedDnd);
+                };
+                let ch_dnd = match job.channel.as_str() {
+                    "email" | "smtp" => !ednd.eq_ignore_ascii_case("inactive"),
+                    "sms" => !sdnd.eq_ignore_ascii_case("inactive"),
+                    "whatsapp" | "openwa" => !wdnd.eq_ignore_ascii_case("inactive"),
+                    _ => false,
+                };
+                let promo_revoked = if job.thread_key.starts_with("wf:")
+                    || job.thread_key.starts_with("camp:")
+                    || job.thread_key.starts_with("campaign:")
+                {
+                    match job.channel.as_str() {
+                        "email" | "smtp" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Email)?,
+                        "whatsapp" | "openwa" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Whatsapp)?,
+                        "sms" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Sms)?,
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                gdnd != 0 || ch_dnd || promo_revoked
             }
             None => false,
         };
@@ -338,12 +387,15 @@ impl StateraDb {
         Ok(n == 1)
     }
 
-    /// Push a skipped/deferred job forward by `secs` to prevent head-of-line queue stalls.
+    /// Push a skipped/deferred job forward by `secs` to prevent head-of-line queue stalls
+    /// (also resets crash-stranded `'sending'` rows back to `'retrying'`).
     pub fn defer_outbox_job(&mut self, job_id: u64, secs: i64) -> Result<(), StoreError> {
         let next_at = (Utc::now() + Duration::seconds(secs.max(10))).to_rfc3339();
         self.conn_ref().execute(
-            "UPDATE outbox_jobs SET next_attempt_at = ?1
-             WHERE id = ?2 AND status IN ('pending', 'retrying')",
+            "UPDATE outbox_jobs
+             SET status = CASE WHEN status = 'sending' THEN 'retrying' ELSE status END,
+                 next_attempt_at = ?1
+             WHERE id = ?2 AND status IN ('pending', 'retrying', 'sending')",
             params![next_at, to_i64(job_id)?],
         )?;
         Ok(())
@@ -357,7 +409,8 @@ impl StateraDb {
     ) -> Result<u64, StoreError> {
         let n_jobs = self.conn_ref().execute(
             "UPDATE outbox_jobs SET status = 'cancelled_answered', last_error = 'retired: inbound reply received'
-             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('pending', 'retrying')",
+             WHERE company_id = ?1 AND contact_id = ?2 AND status IN ('pending', 'retrying')
+               AND thread_key NOT LIKE 'doi:%'",
             params![to_i64(company_id)?, to_i64(contact_id)?],
         )?;
         let now = Utc::now().to_rfc3339();
@@ -384,7 +437,7 @@ impl StateraDb {
         self.conn_ref().execute(
             "UPDATE outbox_jobs
              SET status = ?1, external_id = ?2, last_error = ?3, sent_at = COALESCE(?4, sent_at)
-             WHERE id = ?5",
+             WHERE id = ?5 AND status IN ('pending', 'retrying', 'sending')",
             params![status, external_id, last_error, sent_at, to_i64(job_id)?],
         )?;
         Ok(())
@@ -409,7 +462,7 @@ impl StateraDb {
         self.conn_ref().execute(
             "UPDATE outbox_jobs
              SET status = ?1, attempts = ?2, next_attempt_at = ?3, last_error = ?4
-             WHERE id = ?5",
+             WHERE id = ?5 AND status IN ('pending', 'retrying', 'sending')",
             params![
                 status,
                 i64::from(next_attempts),

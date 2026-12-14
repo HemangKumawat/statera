@@ -104,16 +104,18 @@ fn map_enrollment(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowEnrollmentR
 
 fn normalize_nodes(steps_json: &str) -> Vec<DagNode> {
     let mut nodes: Vec<DagNode> = serde_json::from_str(steps_json).unwrap_or_default();
-    let total = nodes.len();
     for (idx, n) in nodes.iter_mut().enumerate() {
         if n.id.trim().is_empty() {
             n.id = format!("n{idx}");
         }
+    }
+    let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+    for (idx, n) in nodes.iter_mut().enumerate() {
         if n.next.is_none()
             && !matches!(n.kind.as_str(), "if_else" | "branch" | "ab_split")
-            && idx + 1 < total
+            && idx + 1 < ids.len()
         {
-            n.next = Some(format!("n{}", idx + 1));
+            n.next = Some(ids[idx + 1].clone());
         }
     }
     nodes
@@ -160,6 +162,12 @@ impl StateraDb {
         vars_json: &str,
         quiet_override: Option<bool>,
     ) -> Result<WorkflowEnrollmentRow, StoreError> {
+        let contact = self.get_crm_contact(contact_id)?;
+        if contact.company_id != company_id {
+            return Err(StoreError::Forbidden(format!(
+                "contact #{contact_id} does not belong to company #{company_id}"
+            )));
+        }
         let rules = self.list_workflow_rules(company_id)?;
         let rule = rules
             .into_iter()
@@ -195,9 +203,26 @@ impl StateraDb {
         limit: usize,
         quiet_override: Option<bool>,
     ) -> Result<u64, StoreError> {
+        self.process_due_workflow_timers_scoped(None, limit, quiet_override)
+    }
+
+    /// Resume due `workflow_timers` optionally scoped to one `company_id`, isolating per-enrollment errors.
+    pub fn process_due_workflow_timers_scoped(
+        &mut self,
+        company_filter: Option<CompanyId>,
+        limit: usize,
+        quiet_override: Option<bool>,
+    ) -> Result<u64, StoreError> {
         let now = Utc::now().to_rfc3339();
         let lim = i64::try_from(limit.max(1)).unwrap_or(50);
-        let due: Vec<(i64, i64)> = {
+        let due: Vec<(i64, i64)> = if let Some(cid) = company_filter {
+            let mut stmt = self.conn_ref().prepare(
+                "SELECT id, enrollment_id FROM workflow_timers
+                 WHERE company_id = ?1 AND fired = 0 AND wake_at <= ?2 ORDER BY id ASC LIMIT ?3",
+            )?;
+            stmt.query_map(params![to_i64(cid)?, now, lim], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
             let mut stmt = self.conn_ref().prepare(
                 "SELECT id, enrollment_id FROM workflow_timers
                  WHERE fired = 0 AND wake_at <= ?1 ORDER BY id ASC LIMIT ?2",
@@ -211,15 +236,22 @@ impl StateraDb {
                 "UPDATE workflow_timers SET fired = 1 WHERE id = ?1",
                 params![timer_id],
             )?;
-            let enr_id = to_u64(enr_id_i)?;
-            let enr = self.get_workflow_enrollment(enr_id)?;
+            let Ok(enr_id) = to_u64(enr_id_i) else { continue };
+            let Ok(enr) = self.get_workflow_enrollment(enr_id) else { continue };
             if enr.status == "waiting" {
                 self.conn_ref().execute(
                     "UPDATE workflow_enrollments SET status = 'active', updated_at = ?1 WHERE id = ?2",
                     params![Utc::now().to_rfc3339(), enr_id_i],
                 )?;
-                let _ = self.step_workflow_enrollment(enr_id, quiet_override)?;
-                resumed += 1;
+                match self.step_workflow_enrollment(enr_id, quiet_override) {
+                    Ok(_) => resumed += 1,
+                    Err(e) => {
+                        let _ = self.conn_ref().execute(
+                            "UPDATE workflow_enrollments SET status = 'error', last_error = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![e.to_string(), Utc::now().to_rfc3339(), enr_id_i],
+                        );
+                    }
+                }
             }
         }
         Ok(resumed)
@@ -246,6 +278,12 @@ impl StateraDb {
 
         loop {
             let contact = self.get_crm_contact(enr.contact_id)?;
+            if contact.company_id != enr.company_id {
+                return Err(StoreError::Forbidden(format!(
+                    "contact #{} does not belong to company #{}",
+                    enr.contact_id, enr.company_id
+                )));
+            }
             let answered =
                 self.is_thread_answered(enr.company_id, Some(enr.contact_id), &enr.enrolled_at)?;
             match decide_dag_step(contact.global_dnd, answered, enr.step_count, enr.max_steps) {
@@ -273,7 +311,21 @@ impl StateraDb {
             };
             enr.step_count = enr.step_count.saturating_add(1);
 
-            match self.execute_dag_node(&enr, &contact, &node, &vars, quiet_override, &mut trace)? {
+            let step_res = match self.execute_dag_node(&enr, &contact, &node, &vars, quiet_override, &mut trace) {
+                Ok(out) => out,
+                Err(err) => {
+                    "error".clone_into(&mut enr.status);
+                    enr.last_error = err.to_string();
+                    enr.trace_json = serde_json::to_string(&trace).unwrap_or_else(|_| "[]".to_owned());
+                    enr.updated_at = Utc::now().to_rfc3339();
+                    let _ = self.conn_ref().execute(
+                        "UPDATE workflow_enrollments SET current_node_id = ?1, status = 'error', step_count = ?2, trace_json = ?3, last_error = ?4, updated_at = ?5 WHERE id = ?6",
+                        params![enr.current_node_id, i64::from(enr.step_count), enr.trace_json, enr.last_error, enr.updated_at, to_i64(enr.id)?],
+                    );
+                    return Err(err);
+                }
+            };
+            match step_res {
                 NodeStepOutcome::Advance(Some(nid)) if !nid.is_empty() && nid != "done" => {
                     enr.current_node_id = nid;
                 }

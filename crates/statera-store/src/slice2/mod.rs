@@ -170,6 +170,7 @@ impl StateraDb {
                 .get("rate_bps")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(1900);
+            crate::db::ledger::validate_de_vat_rate_bps(rate_bps)?;
             let supplier = event
                 .data
                 .get("supplier")
@@ -191,9 +192,18 @@ impl StateraDb {
                 net_minor,
                 rate_bps,
             }]);
+            let preset_s: String = tx
+                .query_row("SELECT preset FROM companies WHERE id = ?1", params![to_i64(company_id)?], |r| r.get(0))
+                .optional()?
+                .unwrap_or_default();
+            let ca = if Self::is_skr04_preset(&preset_s) {
+                crate::db::ChartAccounts::SKR04
+            } else {
+                crate::db::ChartAccounts::SKR03
+            };
             let mut lines = vec![JournalLine {
                 company_id,
-                account_id: 3400,
+                account_id: ca.cogs,
                 debit: net_minor,
                 credit: 0,
                 label: format!("Vendor Bill {inv_ref} ({supplier})"),
@@ -201,7 +211,7 @@ impl StateraDb {
             if sum.vat_19 > 0 {
                 lines.push(JournalLine {
                     company_id,
-                    account_id: 1576,
+                    account_id: ca.input_vat19,
                     debit: sum.vat_19,
                     credit: 0,
                     label: "Vorsteuer 19%".to_owned(),
@@ -210,7 +220,7 @@ impl StateraDb {
             if sum.vat_7 > 0 {
                 lines.push(JournalLine {
                     company_id,
-                    account_id: 1571,
+                    account_id: ca.input_vat7,
                     debit: sum.vat_7,
                     credit: 0,
                     label: "Vorsteuer 7%".to_owned(),
@@ -218,7 +228,7 @@ impl StateraDb {
             }
             lines.push(JournalLine {
                 company_id,
-                account_id: 1600,
+                account_id: ca.ap,
                 debit: 0,
                 credit: sum.gross_total,
                 label: format!("AP {supplier} {inv_ref}"),
@@ -392,13 +402,15 @@ impl StateraDb {
         }
         let draft: JournalMove = serde_json::from_str(&draft_json)?;
         let idem_key = format!("proposal:{proposal_id}:{src_event_id}");
-        let res = self.post_journal_move(&idem_key, &draft)?;
-        if let Some(mid) = res.move_id {
-            self.conn_ref().execute(
-                "UPDATE approval_proposals SET status = 'approved', posted_move_id = ?1 WHERE id = ?2",
-                params![to_i64(mid)?, to_i64(proposal_id)?],
-            )?;
-        }
-        Ok(res)
+        self.run_atomic_tx("approve_proposal", |db| {
+            let res = db.post_journal_move(&idem_key, &draft)?;
+            if let Some(mid) = res.move_id {
+                db.conn_ref().execute(
+                    "UPDATE approval_proposals SET status = 'approved', posted_move_id = ?1 WHERE id = ?2",
+                    params![to_i64(mid)?, to_i64(proposal_id)?],
+                )?;
+            }
+            Ok(res)
+        })
     }
 }

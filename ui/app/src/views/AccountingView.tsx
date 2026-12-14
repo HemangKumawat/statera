@@ -38,6 +38,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [showNewBill, setShowNewBill] = useState(false);
   const [showCamtModal, setShowCamtModal] = useState(false);
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
 
   const venueOptions = useMemo(() => {
     const names = Array.from(new Set(data.venues.map((v) => v.venue_name).filter(Boolean)));
@@ -145,9 +146,11 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           <button className={`tab-btn ${tab === 'reconcile' ? 'active' : ''}`} onClick={() => setTab('reconcile')}>
             <ArrowLeftRight size={14} /> Bank ({data.kpis.unmatched_bank_count})
           </button>
-          <button className={`tab-btn ${tab === 'drivers' ? 'active' : ''}`} onClick={() => setTab('drivers')}>
-            <Landmark size={14} /> Bank Drivers ({(data.bank_rails ?? []).length})
-          </button>
+          {canMutate && (
+            <button className={`tab-btn ${tab === 'drivers' ? 'active' : ''}`} onClick={() => setTab('drivers')}>
+              <Landmark size={14} /> Bank Drivers ({(data.bank_rails ?? []).length})
+            </button>
+          )}
           <button className={`tab-btn ${tab === 'invoices' ? 'active' : ''}`} onClick={() => setTab('invoices')}>
             <QrCode size={14} /> Invoices ({data.orders.length})
           </button>
@@ -192,15 +195,19 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
               <option value="de_uni_drittmittel">Chart: Drittmittel (Uni)</option>
             </select>
           )}
-          <a className="btn btn-sm" href="/api/v3/tax/steuerberater-pack.zip">
-            <Download size={13} /> Steuerberater Pack
-          </a>
-          <a className="btn btn-sm" href="/api/v1/export/datev.csv">
-            <Download size={13} /> DATEV EXTF
-          </a>
-          <a className="btn btn-sm" href="/api/v2/export/gobd-bundle.json">
-            <Download size={13} /> GoBD Bundle
-          </a>
+          {data.session?.role !== 'ai_agent' && (
+            <>
+              <a className="btn btn-sm" href="/api/v3/tax/steuerberater-pack.zip">
+                <Download size={13} /> Steuerberater Pack
+              </a>
+              <a className="btn btn-sm" href="/api/v1/export/datev.csv">
+                <Download size={13} /> DATEV EXTF
+              </a>
+              <a className="btn btn-sm" href="/api/v2/export/gobd-bundle.json">
+                <Download size={13} /> GoBD Bundle
+              </a>
+            </>
+          )}
           {Boolean(data.capabilities?.mutate_ledger) && (
             <>
               <button className="btn btn-sm" onClick={() => setShowNewBill(true)}>
@@ -223,7 +230,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
             onOpenCamt={() => setShowCamtModal(true)}
           />
         )}
-        {tab === 'drivers' && (
+        {tab === 'drivers' && canMutate && (
           <BankDriversTab data={data} onRefresh={onRefresh} onNotify={onNotify} />
         )}
         {tab === 'tax' && (
