@@ -23,11 +23,11 @@ use statera_store::transports::{
     verify_stripe_signature,
 };
 
-use crate::transports::dispatcher::{build_pqc_http_client, dispatch_outbox_with_vault};
+use crate::transports::dispatcher::build_pqc_http_client;
 use crate::transports::smtp_imap::imap_fetch_unseen;
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 pub fn attach_transport_public_routes(r: Router<AppState>) -> Router<AppState> {
     r.route("/webhooks/stripe", post(webhook_stripe))
@@ -49,14 +49,18 @@ pub fn attach_transport_protected_routes(r: Router<AppState>) -> Router<AppState
 }
 
 fn resolve_payment_secret(st: &AppState, company_id: u64, channel: &str) -> Vec<u8> {
-    st.pool
-        .read(|db| db.get_transport_config(company_id, channel))
-        .ok()
-        .flatten()
-        .map(|c| c.secret_ref)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| (*st.webhook_secret).clone())
-        .into_bytes()
+    if let Ok(Some(cfg)) = st.pool.read(|db| db.get_transport_config(company_id, channel)) {
+        if !cfg.active {
+            return Vec::new();
+        }
+        if !cfg.secret_ref.is_empty() {
+            return cfg.secret_ref.into_bytes();
+        }
+    }
+    if company_id == 1 {
+        return (*st.webhook_secret).clone().into_bytes();
+    }
+    Vec::new()
 }
 
 /// `POST /webhooks/stripe` — verifies `Stripe-Signature` (`t=...,v1=...`) and posts idempotent GL.
@@ -78,71 +82,103 @@ pub async fn webhook_stripe(
         .unwrap_or("");
     let secret = resolve_payment_secret(&st, company_id, "stripe");
     let sig_valid = verify_stripe_signature(&secret, sig_hdr, &raw, Utc::now().timestamp(), 300);
+    if !sig_valid {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid Stripe webhook signature");
+    }
 
-    let event_id = v
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("evt_missing");
-    let event_type = v.get("type").and_then(Value::as_str).unwrap_or("");
-    let kind = if event_type.contains("refund") {
-        PaymentEventKind::Refund
-    } else if event_type.contains("dispute") {
-        PaymentEventKind::Dispute
-    } else {
-        PaymentEventKind::Capture
+    let Some(event_id) = v.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return json_err(StatusCode::BAD_REQUEST, "Stripe webhook missing non-empty event id");
     };
+    let event_type = v.get("type").and_then(Value::as_str).unwrap_or("").trim();
     let obj = v.pointer("/data/object").unwrap_or(&Value::Null);
-    let gross_minor = obj
-        .get("amount_refunded")
-        .filter(|_| kind == PaymentEventKind::Refund)
-        .or_else(|| obj.get("amount_received"))
-        .or_else(|| obj.get("amount"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let fee_minor = obj
-        .get("fee_minor")
-        .or_else(|| obj.pointer("/metadata/fee_minor"))
-        .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0);
-    let order_id = obj
-        .pointer("/metadata/order_id")
-        .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
-    let reference = obj
-        .pointer("/metadata/reference")
-        .and_then(Value::as_str)
-        .or_else(|| obj.get("id").and_then(Value::as_str))
-        .unwrap_or(event_id);
-    let currency = obj
-        .get("currency")
-        .and_then(Value::as_str)
-        .unwrap_or("EUR")
-        .to_ascii_uppercase();
+    let obj_status = obj.get("status").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let pay_status = obj.get("payment_status").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let kind_opt = match event_type {
+        "payment_intent.succeeded" if obj_status.is_empty() || obj_status == "succeeded" => Some(PaymentEventKind::Capture),
+        "checkout.session.completed" if pay_status == "paid" => Some(PaymentEventKind::Capture),
+        "invoice.payment_succeeded" if obj_status.is_empty() || obj_status == "paid" => Some(PaymentEventKind::Capture),
+        "charge.refunded" if obj_status.is_empty() || obj_status == "succeeded" => Some(PaymentEventKind::Refund),
+        "refund.updated" if obj_status == "succeeded" => Some(PaymentEventKind::Refund),
+        "charge.dispute.funds_withdrawn" => Some(PaymentEventKind::Dispute),
+        "charge.dispute.closed" if obj_status == "lost" => Some(PaymentEventKind::Dispute),
+        _ => None,
+    };
+    let Some(kind) = kind_opt else {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true, "event_type": event_type }))).into_response();
+    };
+    let fee_minor = obj.get("fee_minor").or_else(|| obj.pointer("/metadata/fee_minor")).and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+    let order_id = obj.pointer("/metadata/order_id").and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
+    let default_ref = obj.pointer("/metadata/reference").and_then(Value::as_str).or_else(|| obj.get("id").and_then(Value::as_str)).unwrap_or(event_id);
+    let currency = obj.get("currency").and_then(Value::as_str).unwrap_or("EUR").to_ascii_uppercase();
 
+    // Atomic single-transaction Stripe ingestion: eliminates TOCTOU refund-sum races AND cross-event double-posting.
     let res = st.pool.write(|db| {
-        db.ingest_payment_webhook(&PaymentWebhookRequest {
-            company_id,
-            provider: PaymentProvider::Stripe,
-            external_event_id: event_id,
-            event_kind: kind,
-            order_id,
-            reference,
-            gross_minor,
-            fee_minor,
-            currency: &currency,
-            raw_payload: &raw,
-            signature_valid: sig_valid,
+        db.run_atomic_tx("stripe_webhook", |db| {
+            if kind == PaymentEventKind::Refund {
+                if event_type == "refund.updated" {
+                    let re_id = obj.get("id").and_then(Value::as_str).unwrap_or(event_id);
+                    let amt = obj.get("amount").and_then(Value::as_u64).unwrap_or(0);
+                    let ch_ref = obj.get("charge").and_then(Value::as_str);
+                    let ref_s = ch_ref.unwrap_or(default_ref);
+                    let key = format!("stripe:ref:{re_id}");
+                    let out = db.ingest_stripe_re_refund(&PaymentWebhookRequest {
+                        company_id, provider: PaymentProvider::Stripe, external_event_id: &key, event_kind: kind,
+                        order_id, reference: ref_s, gross_minor: amt, fee_minor: 0, currency: &currency, raw_payload: &raw, signature_valid: true,
+                    }, ch_ref)?;
+                    return Ok(Some(out));
+                }
+                let ch_id = obj.get("id").and_then(Value::as_str).unwrap_or(event_id);
+                if let Some(arr) = obj.pointer("/refunds/data").and_then(Value::as_array)
+                    && !arr.is_empty()
+                {
+                    let succeeded_refs: Vec<(&str, u64)> = arr
+                        .iter()
+                        .filter(|r| r.get("status").and_then(Value::as_str).is_none_or(|s| s == "succeeded"))
+                        .filter_map(|r| Some((r.get("id")?.as_str()?, r.get("amount").and_then(Value::as_u64).unwrap_or(0))))
+                        .collect();
+                    if succeeded_refs.is_empty() {
+                        return Ok(None);
+                    }
+                    let mut last_out = None;
+                    for (re_id, amt) in succeeded_refs {
+                        let key = format!("stripe:ref:{re_id}");
+                        let out = db.ingest_stripe_re_refund(&PaymentWebhookRequest {
+                            company_id, provider: PaymentProvider::Stripe, external_event_id: &key, event_kind: kind,
+                            order_id, reference: ch_id, gross_minor: amt, fee_minor: 0, currency: &currency, raw_payload: &raw, signature_valid: true,
+                        }, Some(ch_id))?;
+                        last_out = Some(out);
+                    }
+                    return Ok(last_out);
+                }
+                let cum = obj.get("amount_refunded").or_else(|| obj.get("amount")).and_then(Value::as_u64).unwrap_or(0);
+                let prev = db.stripe_booked_refund_sum_for_charge(company_id, ch_id)?;
+                let delta = cum.saturating_sub(prev);
+                if delta == 0 { return Ok(None); }
+                let key = format!("stripe:ref:{ch_id}:{cum}");
+                let out = db.ingest_payment_webhook(&PaymentWebhookRequest {
+                    company_id, provider: PaymentProvider::Stripe, external_event_id: &key, event_kind: kind,
+                    order_id, reference: ch_id, gross_minor: delta, fee_minor: 0, currency: &currency, raw_payload: &raw, signature_valid: true,
+                })?;
+                return Ok(Some(out));
+            }
+            let amt = obj.get("amount_received").or_else(|| obj.get("amount_total")).or_else(|| obj.get("amount_paid")).or_else(|| obj.get("amount")).and_then(Value::as_u64).unwrap_or(0);
+            let oid = obj.get("payment_intent").filter(|_| kind == PaymentEventKind::Capture).and_then(Value::as_str)
+                .or_else(|| obj.get("id").and_then(Value::as_str)).unwrap_or(event_id);
+            let key = if kind == PaymentEventKind::Capture { format!("stripe:cap:{oid}") } else { format!("stripe:disp:{oid}") };
+            let out = db.ingest_payment_webhook(&PaymentWebhookRequest {
+                company_id, provider: PaymentProvider::Stripe, external_event_id: &key, event_kind: kind,
+                order_id, reference: default_ref, gross_minor: amt, fee_minor, currency: &currency, raw_payload: &raw, signature_valid: true,
+            })?;
+            Ok(Some(out))
         })
     });
     match res {
-        Ok(out) => match out.decision {
-            PaymentWebhookDecision::RejectedSignature => {
-                (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "outcome": out }))).into_response()
-            }
-            PaymentWebhookDecision::RejectedInvalidAmount => {
-                (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "outcome": out }))).into_response()
-            }
+        Ok(None) => (StatusCode::OK, Json(json!({ "ok": true, "ignored": true, "reason": "refund_already_booked" }))).into_response(),
+        Ok(Some(out)) => match out.decision {
+            PaymentWebhookDecision::RejectedSignature => (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "outcome": out }))).into_response(),
+            PaymentWebhookDecision::RejectedInvalidAmount => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "outcome": out }))).into_response(),
             PaymentWebhookDecision::Posted | PaymentWebhookDecision::DuplicateNoop => {
-                st.emit("accounting", &format!("Stripe {} {:?}", event_id, out.decision));
+                st.emit_for(company_id, "accounting", &format!("Stripe {} {:?}", event_id, out.decision));
                 (StatusCode::OK, Json(json!({ "ok": true, "outcome": out }))).into_response()
             }
         },
@@ -170,15 +206,35 @@ pub async fn webhook_mollie(
         .unwrap_or("");
     let secret = resolve_payment_secret(&st, company_id, "mollie");
     let sig_valid = verify_mollie_signature(&secret, sig_hdr, &raw);
+    if !sig_valid {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid Mollie webhook signature");
+    }
 
-    let event_id = v.get("id").and_then(Value::as_str).unwrap_or("tr_missing");
-    let status_s = v.get("status").and_then(Value::as_str).unwrap_or("paid");
-    let kind = match status_s {
-        "refunded" => PaymentEventKind::Refund,
-        "chargeback" | "disputed" => PaymentEventKind::Dispute,
-        _ => PaymentEventKind::Capture,
+    let Some(event_id) = v.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return json_err(StatusCode::BAD_REQUEST, "Mollie webhook missing non-empty payment id");
+    };
+    let status_s = v.get("status").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let (kind, kind_tag) = match status_s.as_str() {
+        "paid" => (PaymentEventKind::Capture, "capture"),
+        "refunded" => (PaymentEventKind::Refund, "refund"),
+        "chargeback" | "disputed" => (PaymentEventKind::Dispute, "dispute"),
+        _ => {
+            return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true, "status": status_s }))).into_response();
+        }
     };
     let gross_minor = v.get("amount_minor").and_then(Value::as_u64).unwrap_or(0);
+    let sub_id = v
+        .get("refund_id")
+        .or_else(|| v.pointer("/refund/id"))
+        .or_else(|| v.get("chargeback_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let scoped_mollie_id = match (kind, sub_id) {
+        (PaymentEventKind::Refund | PaymentEventKind::Dispute, Some(sid)) => format!("{event_id}:{kind_tag}:{sid}"),
+        (PaymentEventKind::Refund | PaymentEventKind::Dispute, None) => format!("{event_id}:{kind_tag}:{gross_minor}"),
+        _ => format!("{event_id}:{kind_tag}"),
+    };
     let fee_minor = v.get("fee_minor").and_then(Value::as_u64).unwrap_or(0);
     let order_id = v
         .pointer("/metadata/order_id")
@@ -193,7 +249,7 @@ pub async fn webhook_mollie(
         db.ingest_payment_webhook(&PaymentWebhookRequest {
             company_id,
             provider: PaymentProvider::Mollie,
-            external_event_id: event_id,
+            external_event_id: &scoped_mollie_id,
             event_kind: kind,
             order_id,
             reference,
@@ -213,7 +269,7 @@ pub async fn webhook_mollie(
                 (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "outcome": out }))).into_response()
             }
             PaymentWebhookDecision::Posted | PaymentWebhookDecision::DuplicateNoop => {
-                st.emit("accounting", &format!("Mollie {} {:?}", event_id, out.decision));
+                st.emit_for(company_id, "accounting", &format!("Mollie {} {:?}", event_id, out.decision));
                 (StatusCode::OK, Json(json!({ "ok": true, "outcome": out }))).into_response()
             }
         },
@@ -250,12 +306,11 @@ fn default_true() -> bool {
     true
 }
 
-async fn api_list_transport_configs(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+async fn api_list_transport_configs(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager)
+        || !session.allowed_venues.is_empty()
+    {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may inspect transport configurations");
     }
     match st.pool.read(|db| db.list_transport_configs(session.active_company_id)) {
         Ok(mut rows) => {
@@ -270,32 +325,27 @@ async fn api_list_transport_configs(
     }
 }
 
-async fn api_upsert_transport_config(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<TransportConfigBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+async fn api_upsert_transport_config(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<TransportConfigBody>) -> impl IntoResponse {
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may configure company payment/mail transports");
     }
     let cid = session.active_company_id;
-    match st.pool.write(|db| {
-        db.upsert_transport_config(&UpsertTransportConfig {
-            company_id: cid,
-            channel: &b.channel,
-            mode: &b.mode,
-            endpoint: &b.endpoint,
-            username: &b.username,
-            secret_ref: &b.secret_ref,
-            from_address: &b.from_address,
-            extra_json: &b.extra_json,
-            active: b.active,
-        })
-    }) {
+    let resolved_secret = if b.secret_ref.trim() == "[REDACTED]" {
+        match st.pool.read(|db| db.list_transport_configs(cid)) {
+            Ok(cfgs) => match cfgs.into_iter().find(|c| c.channel.eq_ignore_ascii_case(b.channel.trim())) {
+                Some(prev) if prev.endpoint.trim() == b.endpoint.trim() => prev.secret_ref,
+                Some(_) => return json_err(StatusCode::FORBIDDEN, "Cannot preserve [REDACTED] transport secret when changing endpoint"),
+                None => String::new(),
+            },
+            Err(e) => return store_err_response(&e),
+        }
+    } else { b.secret_ref.clone() };
+    match st.pool.write(|db| db.upsert_transport_config(&UpsertTransportConfig {
+        company_id: cid, channel: &b.channel, mode: &b.mode, endpoint: &b.endpoint, username: &b.username,
+        secret_ref: &resolved_secret, from_address: &b.from_address, extra_json: &b.extra_json, active: b.active,
+    })) {
         Ok(mut row) => {
-            if !row.secret_ref.is_empty() {
-                "[REDACTED]".clone_into(&mut row.secret_ref);
-            }
+            if !row.secret_ref.is_empty() { "[REDACTED]".clone_into(&mut row.secret_ref); }
             st.emit_for(row.company_id, "transports", &format!("Updated transport {}", row.channel));
             (StatusCode::OK, Json(json!({ "ok": true, "config": row }))).into_response()
         }
@@ -324,31 +374,31 @@ fn default_max_att() -> u32 {
 }
 
 async fn api_list_outbox(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Outbound transport outbox requires Owner or Manager role");
     }
-    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "outbound transport outbox") {
-        return resp;
-    }
+    if let Err(resp) = deny_venue_scoped(&session, "outbound transport outbox") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| Ok((db.list_outbox_jobs(cid, 100)?, db.outbox_metrics(cid)?))) {
-        Ok((jobs, metrics)) => {
-            (StatusCode::OK, Json(json!({ "ok": true, "metrics": metrics, "jobs": jobs }))).into_response()
-        }
+        Ok((jobs, metrics)) => (StatusCode::OK, Json(json!({ "ok": true, "metrics": metrics, "jobs": jobs }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn api_enqueue_outbox(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<EnqueueOutboxBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+async fn api_enqueue_outbox(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<EnqueueOutboxBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company transport outbox") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
+        if let Some(contact_id) = b.contact_id {
+            let contact = db.get_crm_contact(contact_id)?;
+            if contact.company_id != cid {
+                return Err(statera_store::db::StoreError::Forbidden(format!(
+                    "contact #{contact_id} does not belong to company #{cid}"
+                )));
+            }
+        }
+        let scoped_idem = format!("api:{cid}:{}", b.idempotency_key.trim());
         db.enqueue_outbox_job(&NewOutboxJob {
             company_id: cid,
             channel: &b.channel,
@@ -357,7 +407,7 @@ async fn api_enqueue_outbox(
             destination: &b.destination,
             subject: &b.subject,
             payload_json: &b.payload_json,
-            idempotency_key: &b.idempotency_key,
+            idempotency_key: &scoped_idem,
             max_attempts: b.max_attempts,
         })
     }) {
@@ -366,74 +416,45 @@ async fn api_enqueue_outbox(
     }
 }
 
-async fn api_dispatch_outbox_now(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+async fn api_dispatch_outbox_now(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "outbox dispatch") { return resp; }
     let Ok(client) = build_pqc_http_client() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "HTTP client init failed");
     };
+    let cid = session.active_company_id;
     let vault_dir = vault_dir_for_db(&st.db_path);
-    match dispatch_outbox_with_vault(&st.pool, &client, &st.webhook_secret, 5, Some(&vault_dir)).await {
+    match dispatcher::dispatch_outbox_with_vault_scoped(&st.pool, &client, &st.webhook_secret, 5, Some(&vault_dir), Some(cid)).await {
         Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
-async fn api_sync_imap_now(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+async fn api_sync_imap_now(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "IMAP inbound sync") { return resp; }
     let cid = session.active_company_id;
-    let cfg_opt = st
-        .pool
-        .read(|db| db.get_transport_config(cid, "imap"))
-        .ok()
-        .flatten();
-    let Some(cfg) = cfg_opt.filter(|c| c.active) else {
+    let Some(cfg) = st.pool.read(|db| db.get_transport_config(cid, "imap")).ok().flatten().filter(|c| c.active) else {
         return json_err(StatusCode::PRECONDITION_FAILED, "IMAP transport not configured");
     };
     let extra: Value = serde_json::from_str(&cfg.extra_json).unwrap_or_else(|_| json!({}));
     let use_tls = extra.get("use_tls").and_then(Value::as_bool).unwrap_or(true);
-    let trimmed = cfg
-        .endpoint
-        .trim()
-        .trim_start_matches("imap://")
-        .trim_start_matches("imaps://");
+    let trimmed = cfg.endpoint.trim().trim_start_matches("imap://").trim_start_matches("imaps://");
     let (host, port) = trimmed.rsplit_once(':').map_or_else(
         || (trimmed.to_owned(), if use_tls { 993 } else { 143 }),
         |(h, p)| (h.to_owned(), p.parse::<u16>().unwrap_or(993)),
     );
-    let msgs = match imap_fetch_unseen(&host, port, use_tls, &cfg.username, &cfg.secret_ref, 25).await
-    {
+    let msgs = match imap_fetch_unseen(&host, port, use_tls, &cfg.username, &cfg.secret_ref, 25).await {
         Ok(m) => m,
         Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
     };
-    let mut imported = 0_u64;
-    let mut retired = 0_u64;
+    let (mut imported, mut retired) = (0_u64, 0_u64);
     let ingest_res = st.pool.write(|db| {
         for m in &msgs {
-            let contact = db.upsert_crm_contact(cid, &m.from_email, &m.from_email, "", "imap", None)?;
-            let body = if m.subject.is_empty() {
-                m.body.clone()
-            } else {
-                format!("[{}] {}", m.subject, m.body)
-            };
+            let (contact, _) = db.find_or_create_public_crm_contact(cid, &m.from_email, &m.from_email, "", "imap")?;
+            let body = if m.subject.is_empty() { m.body.clone() } else { format!("[{}] {}", m.subject, m.body) };
             retired += db.retire_answered_for_contact(cid, contact.id)?;
-            let _ = db.ingest_inbox_message(
-                cid,
-                contact.id,
-                SixChannel::Email,
-                "email_inbound",
-                &body,
-                &format!("imap-{}", m.uid),
-            )?;
+            let _ = db.ingest_inbox_message(cid, contact.id, SixChannel::Email, "email_inbound", &body, &format!("imap-{}", m.uid))?;
             imported += 1;
         }
         Ok(())
@@ -447,13 +468,9 @@ async fn api_sync_imap_now(
     }
 }
 
-async fn api_list_payment_webhooks(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+async fn api_list_payment_webhooks(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company payment webhooks") { return resp; }
     match st.pool.read(|db| db.list_payment_webhook_events(session.active_company_id)) {
         Ok(events) => (StatusCode::OK, Json(json!({ "ok": true, "events": events }))).into_response(),
         Err(e) => store_err_response(&e),

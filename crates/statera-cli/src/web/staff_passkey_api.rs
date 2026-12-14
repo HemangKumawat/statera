@@ -35,8 +35,15 @@ pub async fn api_staff_list(
         );
     }
     let cid = session.active_company_id;
+    let allowed_venues = session.allowed_venues;
     match st.pool.read(|db| {
-        let staff = db.list_staff_accounts_with_passkeys(cid)?;
+        let mut staff = db.list_staff_accounts_with_passkeys(cid)?;
+        if !allowed_venues.is_empty() {
+            staff.retain(|u| {
+                !u.allowed_venues.is_empty()
+                    && u.allowed_venues.iter().all(|v| allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v)))
+            });
+        }
         let policy = db.get_auth_policy(cid)?;
         Ok((staff, policy))
     }) {
@@ -97,16 +104,29 @@ pub async fn api_staff_create_invite(
             "cannot grant company access outside your scope",
         );
     }
+    let venues = if session.allowed_venues.is_empty() {
+        b.allowed_venues
+    } else if b.allowed_venues.is_empty() {
+        session.allowed_venues.clone()
+    } else if b.allowed_venues.iter().all(|v| session.allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v))) {
+        b.allowed_venues
+    } else {
+        return json_err(StatusCode::FORBIDDEN, "cannot grant venue access outside your scope");
+    };
     let cid = session.active_company_id;
     let actor = session.user_email;
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
     match st.pool.write(|db| {
+        db.assert_can_manage_user_email(&b.email, caller_role, &caller_companies, &caller_venues)?;
         db.create_passkey_invite(
             cid,
             &b.email,
             &b.display_name,
             role,
             &companies,
-            &b.allowed_venues,
+            &venues,
             &actor,
             b.ttl_hours,
         )
@@ -155,9 +175,12 @@ pub async fn api_revoke_passkey(
     }
     let cid = session.active_company_id;
     let actor = session.user_email;
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
     match st
         .pool
-        .write(|db| db.revoke_passkey_credential(cid, id, &actor))
+        .write(|db| db.revoke_passkey_credential_scoped(cid, id, &actor, caller_role, &caller_companies, &caller_venues))
     {
         Ok(revoked_email) => {
             st.emit_for(
@@ -193,8 +216,8 @@ pub async fn api_update_auth_policy(
     AuthCtx(session): AuthCtx,
     Json(b): Json<UpdatePolicyBody>,
 ) -> impl IntoResponse {
-    if session.role != Role::Owner {
-        return json_err(StatusCode::FORBIDDEN, "Only Owner may change auth policy");
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may change auth policy");
     }
     let cid = session.active_company_id;
     let actor = session.user_email;

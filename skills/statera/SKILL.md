@@ -27,7 +27,7 @@ statera commands --json                     # Complete self-describing CLI comma
 Over HTTP / Tailscale (when connecting to a running Statera server):
 - `GET /llms.txt` — compact public discovery pointer
 - `GET /api/v1/agent/manifest.json` — live company-scoped routes, models, installed `x_*` schemas & AgentGate ceilings
-- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (`tools/list`, `tools/call`, `resources/list`, `resources/read`, including `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, `statera_science_lab`, and `statera_ota_manager` for IWinter `ML-DSA-65` OTA patches, Canary rings & A/B rollback)
+- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (38 tools + 4 resources, including `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, `statera_science_lab`, `statera_staff_diagnostics`, and `statera_ota_manager` for IWinter `ML-DSA-65` OTA patches, Canary rings & A/B rollback)
 - `statera ota sign-manifest|verify-manifest|export-runner` — sign/verify PQC OTA manifests (`SigDomain::OtaRelease`) and export atomic A/B binary updater + digest-pinned Podman Quadlet units
 - `GET /api/v3/sync/status` — live multi-computer LAN/Tailscale URLs, connected peer devices (RAM), and installable PWA status (`/manifest.webmanifest`)
 
@@ -35,7 +35,7 @@ Over HTTP / Tailscale (when connecting to a running Statera server):
 
 - [`accounting-tax.md`](accounting-tax.md) — SKR03/04/42/Drittmittel switcher, 1-click Steuerberater Sign-Off Pack, DATEV/ELSTER/GoBD, FinTS/AqBanking, `statera_post_move` step-up
 - [`hospitality-pos.md`](hospitality-pos.md) — POS tables, seat ordering, KDS, Auto-86, GoBD Storno voids, Zenchef reservations/waitlist, Lieferando/Wolt/Uber delivery, Banquet Gantt & Quotes
-- [`modules-cartridges.md`](modules-cartridges.md) — Ring-0/1 toggles (19 modules incl. `postiz-social-autopilot` & `venue-edge-ops`), 1-click org profiles (Hospitality, NGO, SevaHub, University, Agency), 50 signed packs (20 Odoo/StarLight/GHL/Zenchef extras + 14 SevaHub/AoL & Krishi Deck packs), `.toml` upload/export & live `x_*` CRUD
+- [`modules-cartridges.md`](modules-cartridges.md) — Ring-0/1 toggles (25 modules incl. `postiz-social-autopilot`, `venue-edge-ops`, `science-lab-ops`, and 6 NGO/SevaHub/Krishi modules), 14 one-click org profiles (Hospitality, NGO, SevaHub, University, Agency, etc.), 50 signed packs (`8` verticals + `20` Odoo/StarLight/GHL/Zenchef extras + `14` SevaHub/AoL & Krishi Deck packs + `8` Science/Campus packs), `.toml` upload/export & live `x_*` CRUD
 - [`workflows-automation.md`](workflows-automation.md) — Omarchy `*.toml` workflows, dry-run sandbox, GitHub URL install, Calm Mail screening, BYO-AI CLI/Ollama setup
 - [`troubleshoot-and-verify.md`](troubleshoot-and-verify.md) — `statera doctor`, `statera verify`, `agent_notes` queue, Lanyon verified specs, and headless `statera agent look` UI verification
 

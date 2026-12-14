@@ -70,7 +70,17 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
         Value::String("deny_channel_mismatch".to_owned())
     );
 
-    // 4. Unsigned / tampered manifest MUST fail ML-DSA-65 gate
+    // 4. Empty/malformed artifact digests MUST be rejected at stage time (400), and tampered sig MUST fail ML-DSA-65 gate
+    let (st_empty, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v3/ota/releases/stage",
+        &h_owner,
+        Some(json!({ "version": "0.8.2-empty-digests", "release_seq": 11, "severity": "security_patch", "sign_with_local_key": false })),
+    )
+    .await;
+    assert_eq!(st_empty, StatusCode::BAD_REQUEST);
+    let valid_sha = "a".repeat(64);
     let (st, bad_raw, _) = send_req(
         &app,
         Method::POST,
@@ -80,6 +90,8 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
             "version": "0.8.2-tampered",
             "release_seq": 11,
             "severity": "security_patch",
+            "amd64_sha3_256": valid_sha,
+            "arm64_sha3_256": valid_sha,
             "ml_dsa_65_sig_hex": "deadbeef",
             "sign_with_local_key": false
         })),
@@ -113,6 +125,8 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
             "version": "0.7.0-old",
             "release_seq": 7,
             "severity": "security_patch",
+            "amd64_sha3_256": valid_sha,
+            "arm64_sha3_256": valid_sha,
             "sign_with_local_key": true
         })),
     )

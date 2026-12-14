@@ -40,7 +40,7 @@ const PWA_MANIFEST_JSON: &str = r##"{
   ]
 }"##;
 
-const PWA_SW_JS: &str = r"const CACHE = 'statera-shell-v1';
+const PWA_SW_JS: &str = r"const CACHE = 'statera-shell-v2';
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).catch(() => {}));
   self.skipWaiting();
@@ -51,17 +51,29 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/json/')) return;
+  if (url.origin !== self.location.origin) return;
+  if (e.request.method !== 'GET') return;
+  const p = url.pathname;
+  if (
+    p === '/up' || p === '/health' || p === '/llms.txt' || p === '/sw.js' ||
+    p === '/w.js' || p === '/t.js' || p === '/reserve.js' || p === '/order.js' || p === '/widget.js' ||
+    p.startsWith('/api/') || p.startsWith('/json/') || p.startsWith('/widget/') ||
+    p.startsWith('/web/') || p.startsWith('/webhooks/')
+  ) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {
-        if (res.ok && (url.pathname === '/' || url.pathname.startsWith('/assets/'))) {
+        if (res.ok && (p === '/' || p.startsWith('/assets/'))) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(e.request).then((m) => m || caches.match('/')))
+      .catch(() => caches.match(e.request).then((m) => {
+        if (m) return m;
+        if (e.request.mode === 'navigate') return caches.match('/');
+        return Response.error();
+      }))
   );
 });
 ";
@@ -92,6 +104,10 @@ pub(crate) fn require_any_workspace_role(
         || enforce_cedar(session, Action::TakeOrder, false).is_ok()
         || enforce_cedar(session, Action::ViewKds, false).is_ok()
         || enforce_cedar(session, Action::BookTable, false).is_ok()
+        || matches!(
+            session.role,
+            Role::Cleaner | Role::Technician | Role::LabTechnician | Role::TempWorker
+        )
     {
         Ok(())
     } else {
@@ -173,8 +189,8 @@ async fn api_ui_surface_put(
     }
     let cid = session.active_company_id;
     let owner_email = if b.scope == "company" {
-        if !matches!(session.role, Role::Owner | Role::Manager) {
-            return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can save a shared team layout");
+        if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager can save a shared team layout");
         }
         ""
     } else {
@@ -207,8 +223,8 @@ async fn api_ui_surface_delete(
     }
     let cid = session.active_company_id;
     let owner_email = if q.scope.as_deref() == Some("company") {
-        if !matches!(session.role, Role::Owner | Role::Manager) {
-            return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can reset a shared team layout");
+        if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager can reset a shared team layout");
         }
         ""
     } else {
@@ -232,25 +248,33 @@ async fn api_sync_status(
         return resp;
     }
     let cid = session.active_company_id;
-    let peers = st.blackbox_ring.peers_for_company(cid);
+    let is_admin = matches!(session.role, Role::Owner | Role::Manager) && session.allowed_venues.is_empty();
+    let peers = if is_admin { st.blackbox_ring.peers_for_company(cid) } else { Vec::new() };
     let host_hdr = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("127.0.0.1:8080");
     let scheme = if st.tls_enabled { "https" } else { "http" };
-    let port_part = host_hdr.rsplit_once(':').map(|(_, p)| p);
-    let lan_ips = discover_lan_ipv4s();
-    let lan_urls: Vec<String> = lan_ips
-        .iter()
-        .map(|ip| match port_part {
-            Some(p) => format!("{scheme}://{ip}:{p}"),
-            None => format!("{scheme}://{ip}"),
-        })
-        .collect();
-    let tip = st
-        .pool
-        .read(statera_store::db::StateraDb::verify_tip_fast)
-        .unwrap_or((false, 0));
+    let port_part = if let Some(rest) = host_hdr.strip_prefix('[') {
+        rest.split_once("]:").map(|(_, p)| p)
+    } else {
+        host_hdr.rsplit_once(':').map(|(_, p)| p)
+    };
+    let lan_urls: Vec<String> = if is_admin {
+        discover_lan_ipv4s()
+            .iter()
+            .map(|ip| match port_part {
+                Some(p) => format!("{scheme}://{ip}:{p}"),
+                None => format!("{scheme}://{ip}"),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let tip = match st.pool.read(statera_store::db::StateraDb::verify_tip_fast) {
+        Ok(t) => t,
+        Err(e) => return store_err_response(&e),
+    };
     (
         StatusCode::OK,
         Json(json!({

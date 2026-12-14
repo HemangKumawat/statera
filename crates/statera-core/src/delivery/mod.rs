@@ -126,10 +126,16 @@ impl CommissionTaxRegime {
 
     #[must_use]
     pub fn parse_str(s: &str) -> Self {
+        Self::parse_str_strict(s).unwrap_or(Self::EuReverseCharge13b)
+    }
+
+    #[must_use]
+    pub fn parse_str_strict(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "de_vat_19" | "de" => Self::DeVat19,
-            "eu_reverse_charge_13b" | "eu_13b" | "reverse_charge" => Self::EuReverseCharge13b,
-            _ => Self::DirectZero,
+            "de_vat_19" | "de" => Some(Self::DeVat19),
+            "eu_reverse_charge_13b" | "eu_13b" | "reverse_charge" => Some(Self::EuReverseCharge13b),
+            "direct_zero" | "direct" | "zero" => Some(Self::DirectZero),
+            _ => None,
         }
     }
 }
@@ -348,27 +354,75 @@ pub fn validate_custom_delivery_endpoint(raw: &str) -> Result<(), String> {
     if u.is_empty() {
         return Ok(());
     }
-    if !u.starts_with("https://") {
+    if u.contains('\\') {
+        return Err("Delivery API base URL must not contain backslashes".to_owned());
+    }
+    let Some(after) = u.strip_prefix("https://") else {
         return Err("Delivery API base URL must use strict https:// transport".to_owned());
+    };
+    let authority = after.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Delivery API base URL has invalid authority or userinfo '@'".to_owned());
     }
-    let after = u.trim_start_matches("https://");
-    if after.contains('@') {
-        return Err("Delivery API base URL must not contain userinfo '@'".to_owned());
-    }
-    let host = after
-        .split(['/', ':'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let host_raw = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((v6, rem)) = rest.split_once(']') else {
+            return Err("Malformed IPv6 bracket host in URL".to_owned());
+        };
+        if !rem.is_empty() && !rem.starts_with(':') {
+            return Err("Malformed IPv6 host/port in URL".to_owned());
+        }
+        v6
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
-        || host.starts_with("127.")
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.starts_with("169.254.")
-        || host == "::1"
+        || matches!(host.rsplit('.').next(), Some("localhost" | "local" | "internal"))
     {
         return Err(format!("Refusing private/loopback delivery API host '{host}'"));
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                o[0] == 0
+                    || v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                let s = v6.segments();
+                v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
+                    || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+                    || (s[0] & 0xffc0) == 0xfec0 || (s[0] == 0x0064 && s[1] == 0xff9b)
+                    || v6.to_ipv4_mapped().is_some() || s[0..6] == [0, 0, 0, 0, 0, 0]
+            }
+        };
+        if blocked {
+            return Err(format!("Refusing non-public IP delivery API host '{host}'"));
+        }
+    } else {
+        let tld = host.rsplit('.').next().unwrap_or("");
+        let is_numeric_label = |lbl: &str| {
+            !lbl.is_empty()
+                && (lbl.chars().all(|c| c.is_ascii_digit())
+                    || lbl.strip_prefix("0x").is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit())))
+        };
+        if !host.contains('.')
+            || host.split('.').all(is_numeric_label)
+            || is_numeric_label(tld)
+            || !tld.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            return Err(format!("Refusing bare or numeric-encoded host '{host}'"));
+        }
     }
     Ok(())
 }
@@ -379,41 +433,22 @@ mod tests {
 
     #[test]
     fn delivery_settlement_and_invariants_match_lean_proofs() {
-        assert_eq!(
-            evaluate_delivery_webhook(true, false, false),
-            WebhookOutcome::RejectedBadSignature
-        );
-        assert_eq!(
-            evaluate_delivery_webhook(false, true, false),
-            WebhookOutcome::RejectedChannelDisabled
-        );
-        assert_eq!(
-            evaluate_delivery_webhook(true, true, true),
-            WebhookOutcome::DuplicateNoop
-        );
-        assert_eq!(
-            evaluate_delivery_webhook(true, true, false),
-            WebhookOutcome::Accepted
-        );
+        assert_eq!(evaluate_delivery_webhook(true, false, false), WebhookOutcome::RejectedBadSignature);
+        assert_eq!(evaluate_delivery_webhook(false, true, false), WebhookOutcome::RejectedChannelDisabled);
+        assert_eq!(evaluate_delivery_webhook(true, true, true), WebhookOutcome::DuplicateNoop);
+        assert_eq!(evaluate_delivery_webhook(true, true, false), WebhookOutcome::Accepted);
 
         let lf = compute_delivery_settlement(3500, 1400, 0, CommissionTaxRegime::DeVat19);
-        assert_eq!(lf.booked_gross_revenue, 3500);
-        assert_eq!(lf.commission_minor, 490);
-        assert_eq!(lf.commission_vat_minor, 93);
+        assert_eq!((lf.booked_gross_revenue, lf.commission_minor, lf.commission_vat_minor), (3500, 490, 93));
         assert!(!lf.reverse_charge_13b);
         assert_eq!(lf.net_payout_minor + lf.commission_minor + lf.commission_vat_minor, 3500);
 
         let ue = compute_delivery_settlement(4000, 3000, 0, CommissionTaxRegime::EuReverseCharge13b);
-        assert_eq!(ue.booked_gross_revenue, 4000);
-        assert_eq!(ue.commission_minor, 1200);
-        assert_eq!(ue.commission_vat_minor, 0);
+        assert_eq!((ue.booked_gross_revenue, ue.commission_minor, ue.commission_vat_minor, ue.net_payout_minor), (4000, 1200, 0, 2800));
         assert!(ue.reverse_charge_13b);
-        assert_eq!(ue.net_payout_minor, 2800);
 
         let dir = compute_delivery_settlement(3500, 3000, 0, CommissionTaxRegime::DirectZero);
-        assert_eq!(dir.commission_minor, 0);
-        assert_eq!(dir.net_payout_minor, 3500);
-
+        assert_eq!((dir.commission_minor, dir.net_payout_minor), (0, 3500));
         assert_eq!(apply_channel_markup(2000, 1500), 2300);
         assert!(!can_auto_accept_delivery(true, true, 1000, 2000));
         assert!(can_auto_accept_delivery(true, true, 2000, 2000));

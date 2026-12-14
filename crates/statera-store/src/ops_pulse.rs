@@ -81,11 +81,13 @@ impl StateraDb {
                 |r| r.get(0),
             )
             .unwrap_or_else(|_| format!("item-{item_id}"));
-        let _ = self.fire_omarchy_workflows_for_event(
+        if let Err(e) = self.fire_omarchy_workflows_for_event(
             company_id,
             "menu.item.86d",
             &serde_json::json!({ "item_id": item_id, "item_name": item_name, "sold_out": effective_sold_out }),
-        );
+        ) {
+            eprintln!("[statera][workflow] menu.item.86d dispatch failed (company={company_id}): {e}");
+        }
         Ok(())
     }
 
@@ -275,26 +277,23 @@ impl StateraDb {
         let guests_inside_now: u64 = tables
             .iter()
             .filter(|t| t.status == "occupied")
-            .map(|t| t.guest_count)
-            .sum();
-        let total_pos_seats: u64 = tables.iter().map(|t| t.seats).sum();
+            .fold(0_u64, |acc, t| acc.saturating_add(t.guest_count));
+        let total_pos_seats: u64 = tables.iter().fold(0_u64, |acc, t| acc.saturating_add(t.seats));
 
         let employees = self.list_staff_employees(company_id).unwrap_or_default();
         let clocked_in: Vec<_> = employees.iter().filter(|e| e.checked_in).collect();
         let clocked_in_staff = u64::try_from(clocked_in.len()).unwrap_or(0);
-        // Estimate daily shift cost: 6h avg shift per clocked-in staff (or 6h × active team min baseline)
         let est_daily_labor_minor: u64 = if clocked_in.is_empty() {
-            employees.iter().take(3).map(|e| e.hourly_rate_minor.saturating_mul(6)).sum()
+            employees.iter().take(3).fold(0_u64, |a, e| a.saturating_add(e.hourly_rate_minor.saturating_mul(6)))
         } else {
-            clocked_in.iter().map(|e| e.hourly_rate_minor.saturating_mul(6)).sum()
+            clocked_in.iter().fold(0_u64, |a, e| a.saturating_add(e.hourly_rate_minor.saturating_mul(6)))
         };
 
         let sessions = self.list_pos_sessions(company_id).unwrap_or_default();
         let pos_sales: u64 = sessions
             .iter()
-            .map(|s| s.cash_sales_minor.saturating_add(s.card_sales_minor))
-            .sum();
-        let open_checks: u64 = tables.iter().map(|t| t.check_total_minor).sum();
+            .fold(0_u64, |a, s| a.saturating_add(s.cash_sales_minor).saturating_add(s.card_sales_minor));
+        let open_checks: u64 = tables.iter().fold(0_u64, |a, t| a.saturating_add(t.check_total_minor));
         let posted_sales_minor = pos_sales.saturating_add(open_checks);
 
         let labor_cost_pct_tenths = if posted_sales_minor > 0 {
@@ -383,24 +382,23 @@ mod tests {
         db.set_menu_item_86(1, item.id, false, Some(0)).expect("0 left => auto 86");
         assert!(db.list_menu_items(1).expect("m")[0].sold_out);
 
-        // 2. KDS Hold -> Fire transition
+        // 2. Server-side Auto-86 blocks ordering sold-out item, then restock -> KDS Hold -> Fire
         let tid = db.upsert_pos_table(1, "Bistro", "Main", 1, "T1", 4, 20, 20, "rect").expect("t");
-        db.save_pos_table_check(
-            1,
-            tid,
-            2,
-            "",
-            &[PosCheckItem {
-                menu_item_id: item.id,
-                name: item.name.clone(),
-                qty: 1,
-                unit_minor: item.price_minor,
-                vat_bps: item.vat_bps,
-                course: "Hauptgang".to_owned(),
-                seat_no: Some(1),
-            }],
-        )
-        .expect("check");
+        let check_items = [PosCheckItem {
+            menu_item_id: item.id,
+            name: item.name.clone(),
+            qty: 1,
+            unit_minor: item.price_minor,
+            vat_bps: item.vat_bps,
+            course: "Hauptgang".to_owned(),
+            seat_no: Some(1),
+        }];
+        assert!(
+            db.save_pos_table_check(1, tid, 2, "", &check_items).is_err(),
+            "Auto-86 MUST reject ordering a sold-out dish"
+        );
+        db.set_menu_item_86(1, item.id, false, Some(5)).expect("restock 5");
+        db.save_pos_table_check(1, tid, 2, "", &check_items).expect("check");
         let held = db.fire_or_hold_kitchen_ticket(1, tid, "Hauptgang", "Wait for starters", true).expect("hold");
         assert_eq!(held.status, "held");
         db.advance_kitchen_ticket(1, held.id, "new").expect("fire now");

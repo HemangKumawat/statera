@@ -89,11 +89,13 @@ interface EdgeOverview {
 
 interface Props {
   venues: string[];
+  activeRole?: string;
   reorganiseMode?: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: Props) {
+export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, onNotify }: Props) {
+  const isAdmin = !activeRole || activeRole === 'owner' || activeRole === 'manager';
   const [ov, setOv] = useState<EdgeOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [evidenceJson, setEvidenceJson] = useState<string>('');
@@ -156,7 +158,7 @@ export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: 
     }
   };
 
-  const tuningBoxes = useEdgeTuningBoxes(ov?.cameras ?? [], ov?.wifi_nodes ?? [], onNotify);
+  const tuningBoxes = useEdgeTuningBoxes(ov?.cameras ?? [], ov?.wifi_nodes ?? [], onNotify, isAdmin);
 
   if (loading && !ov) return <div className="skeleton" style={{ height: 320 }} />;
   if (!ov) return null;
@@ -188,27 +190,33 @@ export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: 
                 <div className="mono" style={{ fontSize: 11.5, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span className="pill">{c.model_backend}</span>
                   <span className="pill">{c.retention_hours}h retention</span>
-                  <span className="pill ok">Mic OFF: {c.mic_disabled_verified ? 'verified' : 'pending'}</span>
-                  <span className="pill ok">Local-Only · P2P OFF</span>
-                  <span className="pill">{c.dsgvo_signage_l1_ok ? 'DIN 33450 OK' : 'Signage Missing'}</span>
+                  <span className={`pill ${!c.has_hardware_mic || c.mic_disabled_verified ? 'ok' : 'warn'}`}>
+                    {!c.has_hardware_mic ? 'No Mic' : c.mic_disabled_verified ? 'Mic OFF: verified' : 'Mic OFF: pending'}
+                  </span>
+                  <span className={`pill ${c.local_only_enforced && c.p2p_uid_disabled ? 'ok' : 'danger'}`}>
+                    {c.local_only_enforced ? 'Local-Only' : 'Cloud Risk'} · {c.p2p_uid_disabled ? 'P2P OFF' : 'P2P ON'}
+                  </span>
+                  <span className={`pill ${c.dsgvo_signage_l1_ok ? 'ok' : 'warn'}`}>{c.dsgvo_signage_l1_ok ? 'DIN 33450 OK' : 'Signage Missing'}</span>
                 </div>
               </div>
             ))}
           </div>
-          <form onSubmit={addCamera} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-            <input className="input" style={{ width: 170 }} value={camVenue} onChange={(e) => setCamVenue(e.target.value)} placeholder="Venue" required />
-            <input className="input" style={{ flex: 1, minWidth: 180 }} value={camName} onChange={(e) => setCamName(e.target.value)} placeholder="Camera name (e.g. Seitenausgang Ost)" required />
-            <select className="select" style={{ width: 220 }} value={camZone} onChange={(e) => setCamZone(e.target.value)}>
-              <option value="entrance">entrance (closed_hours)</option>
-              <option value="delivery_door">delivery_door (closed_hours)</option>
-              <option value="staff_door">staff_door (closed_hours)</option>
-              <option value="storage">storage (always)</option>
-              <option value="cold_rooms">cold_rooms (always)</option>
-              <option value="safe">safe (always)</option>
-              <option value="dining_room">dining_room (TEST DSGVO BLOCK)</option>
-            </select>
-            <button type="submit" className="btn btn-sm btn-primary" data-testid="add-edge-camera-btn">Add Local Camera</button>
-          </form>
+          {isAdmin && (
+            <form onSubmit={addCamera} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+              <input className="input" style={{ width: 170 }} value={camVenue} onChange={(e) => setCamVenue(e.target.value)} placeholder="Venue" required />
+              <input className="input" style={{ flex: 1, minWidth: 180 }} value={camName} onChange={(e) => setCamName(e.target.value)} placeholder="Camera name (e.g. Seitenausgang Ost)" required />
+              <select className="select" style={{ width: 220 }} value={camZone} onChange={(e) => setCamZone(e.target.value)}>
+                <option value="entrance">entrance (closed_hours)</option>
+                <option value="delivery_door">delivery_door (closed_hours)</option>
+                <option value="staff_door">staff_door (closed_hours)</option>
+                <option value="storage">storage (always)</option>
+                <option value="cold_rooms">cold_rooms (always)</option>
+                <option value="safe">safe (always)</option>
+                <option value="dining_room">dining_room (TEST DSGVO BLOCK)</option>
+              </select>
+              <button type="submit" className="btn btn-sm btn-primary" data-testid="add-edge-camera-btn">Add Local Camera</button>
+            </form>
+          )}
         </div>
       ),
     },
@@ -231,10 +239,12 @@ export function VenueEdgeOpsPanel({ venues, reorganiseMode = false, onNotify }: 
                 </div>
                 <div className="mono" style={{ fontSize: 11, display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   <span className={`pill ${w.pos_vlan_isolated ? 'ok' : 'danger'}`}>POS VLAN {w.pos_vlan_id}: {w.pos_vlan_isolated ? 'ISOLATED' : 'DRIFT'}</span>
-                  <span className={`pill ${w.guest_ipv6_disabled ? 'ok' : 'warn'}`}>Guest IPv6 OFF</span>
+                  <span className={`pill ${w.guest_ipv6_disabled ? 'ok' : 'warn'}`}>{w.guest_ipv6_disabled ? 'Guest IPv6 OFF' : 'Guest IPv6 ON'}</span>
                   <span className="pill">{w.daily_quota_mb}MB / {w.fup_throttle_kbps}kbps cake</span>
                   <span className="pill">{w.captive_portal_kind}</span>
-                  <span className="pill ok">Midnight HMAC Zero-PII</span>
+                  <span className={`pill ${w.midnight_hmac_anon_rollup ? 'ok' : 'warn'}`}>
+                    {w.midnight_hmac_anon_rollup ? 'Midnight HMAC Zero-PII' : 'HMAC Rollup OFF'}
+                  </span>
                   <span className="pill">DNS Piracy Blocks: {w.dns_piracy_blocks_24h}</span>
                 </div>
                 <div>

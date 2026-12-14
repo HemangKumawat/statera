@@ -14,6 +14,7 @@ import { downloadWithRole, postJson } from '../api';
 
 interface Props {
   data: BootstrapPayload;
+  isOwner?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -28,7 +29,7 @@ const FALLBACK_PROFILES = [
   { slug: 'minimal-books', name: 'Minimal GoBD Core Ledger Only (Ring-0)' },
 ];
 
-export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
+export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNotify }: Props) {
   const activeEntity = data.company_entities.find((c) => c.id === data.company.id);
   const profiles = (data.module_profiles && data.module_profiles.length > 0
     ? data.module_profiles.map((p) => ({ slug: p.slug, name: `${p.name} — ${p.summary}` }))
@@ -110,6 +111,7 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {/* 1. 60-Second Guided Owner Setup Wizard */}
+      {isOwner && (
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -194,6 +196,7 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
           </div>
         </form>
       </div>
+      )}
 
       {/* 2. 1-Click Verified GoBD Backup & Tax Audit Export Vault */}
       <div className="card card-pad">
@@ -211,6 +214,8 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
+          {isOwner && (
+            <>
           <button
             type="button"
             className="btn btn-primary"
@@ -252,6 +257,8 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
             </span>
             <Download size={16} />
           </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -361,11 +368,15 @@ export function OwnerSetupAndBackupPanel({ data, onRefresh, onNotify }: Props) {
                     type="button"
                     className="btn btn-sm"
                     onClick={async () => {
-                      await postJson(`/api/v3/ontology/rules/${r.id}/quarantine`, {
-                        reason: 'Quarantined via Setup & Backups UI',
-                      });
-                      onNotify(`Quarantined rule #${r.id} (ML-DSA-65 audited)`);
-                      await onRefresh();
+                      try {
+                        await postJson(`/api/v3/ontology/rules/${r.id}/quarantine`, {
+                          reason: 'Quarantined via Setup & Backups UI',
+                        });
+                        onNotify(`Quarantined rule #${r.id} (ML-DSA-65 audited)`);
+                        await onRefresh();
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : String(err), true);
+                      }
                     }}
                   >
                     Quarantine

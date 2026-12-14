@@ -53,6 +53,7 @@ pub struct BlackboxReportDetail {
     pub route: String,
     pub viewport: Value,
     pub replay_mode: String,
+    pub replay_bytes: usize,
     pub replay_json: String,
     pub audio_data_url: String,
     pub pre_client_logs: Value,
@@ -180,7 +181,19 @@ impl StateraDb {
         company_id: CompanyId,
         limit: usize,
     ) -> Result<Vec<BlackboxReportSummary>, StoreError> {
+        self.list_blackbox_reports_for_user(company_id, None, limit)
+    }
+
+    /// List blackbox report summaries, optionally scoped to a single reporter's email inside SQL
+    /// BEFORE `LIMIT` so non-admin staff never have their own reports truncated by newer rows.
+    pub fn list_blackbox_reports_for_user(
+        &self,
+        company_id: CompanyId,
+        user_email: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<BlackboxReportSummary>, StoreError> {
         let cap = limit.clamp(1, 200);
+        let email_filter = user_email.map(|s| s.trim().to_ascii_lowercase());
         let mut stmt = self.conn.prepare(
             "SELECT id, company_id, user_email, user_role, category, title, transcript, route,
                     viewport_json, replay_mode, LENGTH(replay_json), LENGTH(audio_data_url),
@@ -189,11 +202,12 @@ impl StateraDb {
                     post_window_until_epoch, status, created_at, updated_at
              FROM blackbox_reports
              WHERE company_id = ?1
+               AND (?2 IS NULL OR LOWER(user_email) = ?2)
              ORDER BY id DESC
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
         let rows = stmt
-            .query_map(params![to_i64(company_id)?, to_i64(u64::try_from(cap).unwrap_or(50))?], |r| {
+            .query_map(params![to_i64(company_id)?, email_filter, to_i64(u64::try_from(cap).unwrap_or(50))?], |r| {
                 let id_i: i64 = r.get(0)?;
                 let cid_i: i64 = r.get(1)?;
                 let viewport_raw: String = r.get(8)?;
@@ -255,6 +269,8 @@ impl StateraDb {
                     let post_c: String = r.get(13)?;
                     let pre_s: String = r.get(14)?;
                     let post_s: String = r.get(15)?;
+                    let replay_json: String = r.get(10)?;
+                    let replay_bytes = replay_json.len();
                     Ok(BlackboxReportDetail {
                         id: u64::try_from(id_i).unwrap_or(0),
                         company_id: u64::try_from(cid_i).unwrap_or(0),
@@ -266,7 +282,8 @@ impl StateraDb {
                         route: r.get(7)?,
                         viewport: parse_json_or_empty(&vp, Value::Object(serde_json::Map::new())),
                         replay_mode: r.get(9)?,
-                        replay_json: r.get(10)?,
+                        replay_bytes,
+                        replay_json,
                         audio_data_url: r.get(11)?,
                         pre_client_logs: parse_json_or_empty(&pre_c, Value::Array(Vec::new())),
                         post_client_logs: parse_json_or_empty(&post_c, Value::Array(Vec::new())),

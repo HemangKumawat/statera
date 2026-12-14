@@ -11,7 +11,7 @@ pub use overview::{
     EdgeWifiNodeRow,
 };
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use statera_pqc::sha3_256_hex;
 
@@ -251,19 +251,31 @@ impl StateraDb {
         company_id: u64,
         inp: &IngestCameraEventInput,
     ) -> Result<i64, StoreError> {
+        let cid = to_i64(company_id)?;
+        let owned: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM edge_cameras WHERE id = ?1 AND company_id = ?2",
+                params![inp.camera_id, cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if owned.is_none() {
+            return Err(StoreError::NotFound(format!("edge camera #{}", inp.camera_id)));
+        }
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO edge_camera_events (company_id, camera_id, event_type, summary, confidence_pct, local_model_name, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                to_i64(company_id)?, inp.camera_id, inp.event_type.trim(), inp.summary.trim(),
+                cid, inp.camera_id, inp.event_type.trim(), inp.summary.trim(),
                 inp.confidence_pct.clamp(0, 100), inp.local_model_name.trim(), now,
             ],
         )?;
-        let _ = self.conn.execute(
+        self.conn.execute(
             "UPDATE edge_cameras SET last_heartbeat_at = ?1 WHERE id = ?2 AND company_id = ?3",
-            params![now, inp.camera_id, to_i64(company_id)?],
-        );
+            params![now, inp.camera_id, cid],
+        )?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -272,15 +284,30 @@ impl StateraDb {
         company_id: u64,
         inp: &LogCameraViewingInput,
     ) -> Result<i64, StoreError> {
+        if inp.viewer_email.trim().is_empty() {
+            return Err(StoreError::Integrity("DSGVO viewing log requires an authenticated viewer_email".to_owned()));
+        }
         if inp.purpose.trim().is_empty() {
             return Err(StoreError::Integrity("DSGVO viewing log requires a documented purpose".to_owned()));
+        }
+        let cid = to_i64(company_id)?;
+        let owned: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM edge_cameras WHERE id = ?1 AND company_id = ?2",
+                params![inp.camera_id, cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if owned.is_none() {
+            return Err(StoreError::NotFound(format!("edge camera #{}", inp.camera_id)));
         }
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO edge_camera_viewing_log (company_id, camera_id, viewer_email, purpose, incident_ref, footage_window, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                to_i64(company_id)?, inp.camera_id, inp.viewer_email.trim(), inp.purpose.trim(),
+                cid, inp.camera_id, inp.viewer_email.trim(), inp.purpose.trim(),
                 inp.incident_ref.trim(), inp.footage_window.trim(), now,
             ],
         )?;
@@ -333,7 +360,7 @@ impl StateraDb {
                 i32::from(inp.guest_ipv6_disabled), i32::from(inp.dns_piracy_shield),
                 inp.captive_portal_kind.trim(), inp.exit_shield.trim(), inp.daily_quota_mb,
                 inp.fup_throttle_kbps, i32::from(inp.midnight_hmac_anon_rollup), inp.status.trim(),
-                inp.latency_ms, inp.packet_loss_pct, inp.active_clients, inp.throttled_clients,
+                inp.latency_ms.max(0), inp.packet_loss_pct.max(0), inp.active_clients.max(0), inp.throttled_clients.max(0),
                 inp.new_mac_arrivals_1h, inp.dns_piracy_blocks_24h, inp.uplink_mbps,
                 inp.wan_saturation_mins, &cfg_sig[..16], &nft_sig[..16], now,
             ],
@@ -363,11 +390,23 @@ impl StateraDb {
         severity: &str,
         summary: &str,
     ) -> Result<i64, StoreError> {
+        let cid = to_i64(company_id)?;
+        let owned: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM edge_wifi_nodes WHERE id = ?1 AND company_id = ?2",
+                params![node_id, cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if owned.is_none() {
+            return Err(StoreError::NotFound(format!("edge Wi-Fi node #{node_id}")));
+        }
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO edge_wifi_alerts (company_id, node_id, alert_kind, severity, summary, resolved, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-            params![to_i64(company_id)?, node_id, alert_kind, severity, summary, now],
+            params![cid, node_id, alert_kind, severity, summary, now],
         )?;
         Ok(self.conn.last_insert_rowid())
     }

@@ -3,13 +3,13 @@
 ## Toggle Ring-1 Modules & Switch Organization Profiles
 ```bash
 statera --db <path> module list
-statera --db <path> module profile ngo-verein-de         # or hospitality-de, university-lab-de, agency-crm, retail-pos, services-trades, manufacturing-mrp, property-estate, community-custom, minimal-books
+statera --db <path> module profile ngo-verein-de         # 14 profiles: hospitality-de, ghost-kitchen-de, fine-dining-de, ngo-verein-de, ngo-international, seva-hub-aol-de, university-lab-de, agency-crm, retail-pos, services-trades, manufacturing-mrp, property-estate, community-custom, minimal-books
 statera --db <path> module enable banquet-events
 statera --db <path> module disable delivery-aggregators --cascade
 ```
-MCP equivalent: `statera_modules` (`action: "list" | "toggle" | "profile" | "registry" | "install" | "remove"`).
+MCP equivalent: `statera_modules` (`action: "list" | "toggle" | "profile" | "registry" | "install" | "remove" | "upload_toml"`).
 
-## 28 Signed Cartridges (8 Verticals + 20 Odoo / StarLight / GoHighLevel / Zenchef Extras)
+## 50 Signed Cartridges (Verticals + Odoo / StarLight / GoHighLevel / Zenchef / SevaHub / Krishi / Lab Extras)
 - Browse/search offline or live registry: `statera cartridges registry --query starlight` (or `odoo`, `gohighlevel`, `zenchef`, `ngo`, `university`).
 - Install from GitHub over PQC TLS 1.3: `statera --db <path> module install-url <https://github.com/.../manifest.toml>`
 - Upload a local `.toml` file: `statera --db <path> module upload <file.toml>` (or `POST /api/v3/modules/cartridges/upload`)

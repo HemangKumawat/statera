@@ -38,7 +38,17 @@ async fn phase8_passkey_only_qr_enrollment_staff_tiers_and_zenchef_replacement()
             .iter()
             .find(|t| t.status == "free" && t.seats == 4)
             .expect("free 4-seat table");
-        let m = db.list_menu_items(1).expect("menu")[0].id;
+        let m = db
+            .list_menu_items(1)
+            .expect("menu")
+            .into_iter()
+            .find(|item| {
+                item.venue_name.is_empty()
+                    || item.venue_name.eq_ignore_ascii_case("ALL")
+                    || item.venue_name.eq_ignore_ascii_case("Seeblick Pavillon")
+            })
+            .expect("Seeblick menu item")
+            .id;
         (t_see.id, t_4.id, m)
     };
 

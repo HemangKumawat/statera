@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension as _, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
@@ -310,12 +311,22 @@ impl StateraDb {
             return Err(StoreError::NotFound(format!("NGO target group #{}", input.group_id)));
         };
         let dup_count: i64 = tx.query_row("SELECT COUNT(*) FROM ngo_group_shares WHERE company_id = ?1 AND drop_id = ?2 AND group_id = ?3", params![company_i64, drop_i64, group_i64], |r| r.get(0))?;
-        match eval_group_share_guard(active, permitted, dup_count > 0, input.days_since_last_share, min_cooldown_days) {
+        let last_shared_at: Option<String> = tx.query_row(
+            "SELECT shared_at FROM ngo_group_shares WHERE company_id = ?1 AND group_id = ?2 ORDER BY id DESC LIMIT 1",
+            params![company_i64, group_i64],
+            |r| r.get(0),
+        ).optional()?;
+        let effective_days: u64 = match last_shared_at {
+            Some(ts) => DateTime::parse_from_rfc3339(&ts)
+                .map_or(0, |dt| u64::try_from((Utc::now() - dt.with_timezone(&Utc)).num_days().max(0)).unwrap_or(0)),
+            None => u64::MAX,
+        };
+        match eval_group_share_guard(active, permitted, dup_count > 0, effective_days, min_cooldown_days) {
             GroupShareOutcome::AllowShare => {}
             GroupShareOutcome::DenyGroupInactive => return Err(StoreError::Integrity(format!("target group '{group_name}' is inactive"))),
             GroupShareOutcome::DenyNotPermitted => return Err(StoreError::Integrity(format!("posting is not permitted in target group '{group_name}'"))),
             GroupShareOutcome::DenyDuplicateEvent => return Err(StoreError::Integrity(format!("anti-spam block: promo drop #{} was already shared to '{group_name}'", input.drop_id))),
-            GroupShareOutcome::DenyCooldownActive => return Err(StoreError::Integrity(format!("anti-spam cooldown active for '{group_name}': {}d < {min_cooldown_days}d minimum", input.days_since_last_share))),
+            GroupShareOutcome::DenyCooldownActive => return Err(StoreError::Integrity(format!("anti-spam cooldown active for '{group_name}': {effective_days}d < {min_cooldown_days}d minimum"))),
         }
         let relay_mode = if matches!(platform.as_str(), "telegram" | "discord" | "slack") { "api_relay" } else { "manual_kit_relay" };
         let now = now_rfc3339();

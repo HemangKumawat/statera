@@ -33,6 +33,7 @@ pub use seal::{
     open_bytes_pq, open_stream_pq, seal_bytes_pq, seal_stream_pq,
 };
 pub use secret_io::{SecretString, write_0600_atomic};
+pub use zeroize::Zeroizing;
 pub use tls::{
     KxPolicy, PINNED_RELEASE_PUBKEY_HEX, build_pqc_crypto_provider, build_tls13_pqc_client_config,
     build_tls13_pqc_client_config_owned, build_tls13_pqc_server_config,
@@ -45,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use statera_core::security::SigAlg;
 use thiserror::Error;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 const AUDIT_CONTEXT: &[u8] = b"statera-gobd-audit-v1";
 
@@ -292,13 +293,11 @@ pub fn verify_detached_in(
     Ok(pk.verify(digest.as_bytes(), &sig_arr, domain.context_bytes()))
 }
 
-/// Verify a cartridge/bank/service manifest against Statera's compile-time pinned release pubkey.
+/// Verify a cartridge/bank/service manifest against Statera's compile-time pinned release pubkey
+/// strictly under `SigDomain::Cartridge` (zero cross-domain fallback).
 pub fn verify_pinned_release(payload: &[u8], signature_hex: &str) -> Result<bool, PqcError> {
     let pk = PINNED_RELEASE_PUBKEY_HEX.trim();
-    if verify_detached_in(SigDomain::Cartridge, pk, payload, signature_hex.trim())? {
-        return Ok(true);
-    }
-    verify_detached_in(SigDomain::AuditChain, pk, payload, signature_hex.trim())
+    verify_detached_in(SigDomain::Cartridge, pk, payload, signature_hex.trim())
 }
 
 /// Sign an arbitrary pack/manifest payload with `ML-DSA-65` (`SigDomain::Cartridge`).
@@ -311,10 +310,7 @@ pub fn verify_detached(
     payload: &[u8],
     signature_hex: &str,
 ) -> Result<bool, PqcError> {
-    if verify_detached_in(SigDomain::Cartridge, public_key_hex, payload, signature_hex)? {
-        return Ok(true);
-    }
-    verify_detached_in(SigDomain::AuditChain, public_key_hex, payload, signature_hex)
+    verify_detached_in(SigDomain::Cartridge, public_key_hex, payload, signature_hex)
 }
 
 /// Compute replay-resistant timestamped HMAC-SHA256 over `"{unix_ts}.{body}"`.
@@ -335,7 +331,7 @@ pub fn verify_webhook_hmac_v2(
     body: &[u8],
     signature_hex: &str,
 ) -> bool {
-    if (now_unix - unix_ts).abs() > max_skew_secs {
+    if max_skew_secs < 0 || now_unix.abs_diff(unix_ts) > u64::try_from(max_skew_secs).unwrap_or(0) {
         return false;
     }
     let mut msg = Vec::with_capacity(24 + body.len());

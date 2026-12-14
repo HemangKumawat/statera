@@ -231,7 +231,7 @@ impl StateraDb {
         &self,
         company_id: CompanyId,
     ) -> Result<serde_json::Value, StoreError> {
-        let verify = self.verify_all()?;
+        let verify = self.verify_company(company_id)?;
         let docs = self.list_doc_vault(company_id)?;
         let tb = self.trial_balance(company_id)?;
         let datev = self.export_datev_extf_csv(company_id)?;

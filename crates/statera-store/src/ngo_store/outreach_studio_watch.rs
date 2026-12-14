@@ -3,11 +3,12 @@
 
 #![forbid(unsafe_code)]
 
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension as _, Row, TransactionBehavior, params};
 use statera_core::CompanyId;
 use statera_core::ngo::{
     AeoPublishOutcome, ApprovalPublishOutcome, FieldDeviceHealth, LineageReportOutcome,
-    QuoteVerifyStatus, WatchAlertOutcome, allow_quote_publish, classify_quote_against_corpus,
+    QuoteVerifyStatus, WatchAlertKind, WatchAlertOutcome, allow_quote_publish, classify_quote_against_corpus,
     compute_ad_grants_pacing, detect_clinical_mental_health_trigger, eval_aeo_publish,
     eval_content_hash_approval, eval_field_device_health, eval_lineage_report, eval_watch_alert,
     normalize_german_name,
@@ -350,11 +351,38 @@ impl StateraDb {
     pub fn ngo_record_watch_item(&mut self, cid: CompanyId, input: &RecordWatchItemInput) -> Result<NgoWatchItemRow, StoreError> {
         let source = req_non_empty(&input.source, "watch item source is required")?;
         let title = req_non_empty(&input.title, "watch item title is required")?;
-        let alert_outcome = eval_watch_alert(input.alert_kind, input.daily_briefs_sent_today, input.elapsed_urgent_min, input.urgent_votes >= URGENT_VOTE_QUORUM);
-        let now = now_rfc3339();
+        let now_dt = Utc::now();
+        let today_prefix = now_dt.format("%Y-%m-%d").to_string();
+        let company_i64 = to_i64(cid)?;
+        let kind_str = match input.alert_kind {
+            WatchAlertKind::DailyBrief => "daily_brief",
+            WatchAlertKind::UrgentAlert => "urgent_alert",
+        };
+        let sent_today_raw: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM ngo_watch_items
+             WHERE company_id = ?1 AND alert_kind = 'daily_brief' AND alert_outcome = 'send' AND substr(created_at, 1, 10) = ?2",
+            params![company_i64, today_prefix],
+            |r| r.get(0),
+        )?;
+        let last_sent_at: Option<String> = self.conn_ref().query_row(
+            "SELECT created_at FROM ngo_watch_items
+             WHERE company_id = ?1 AND alert_kind = 'urgent_alert' AND alert_outcome = 'send'
+             ORDER BY id DESC LIMIT 1",
+            params![company_i64],
+            |r| r.get(0),
+        ).optional()?;
+        let server_elapsed_min: u64 = match last_sent_at {
+            Some(ts) => DateTime::parse_from_rfc3339(&ts)
+                .map_or(0, |dt| u64::try_from((now_dt - dt.with_timezone(&Utc)).num_minutes().max(0)).unwrap_or(0)),
+            None => u64::MAX,
+        };
+        let daily_sent = u64::try_from(sent_today_raw).unwrap_or(0);
+        let alert_outcome = eval_watch_alert(input.alert_kind, daily_sent, server_elapsed_min, input.urgent_votes >= URGENT_VOTE_QUORUM);
+        let now = now_dt.to_rfc3339();
         self.conn_mut().execute(
-            "INSERT INTO ngo_watch_items (company_id, source, title, url, sentiment_side, urgent_votes, alert_outcome, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![to_i64(cid)?, source, title, input.url.trim(), input.sentiment_side.trim(), to_i64(input.urgent_votes)?, watch_outcome_str(alert_outcome), now],
+            "INSERT INTO ngo_watch_items (company_id, source, title, url, sentiment_side, urgent_votes, alert_kind, alert_outcome, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![company_i64, source, title, input.url.trim(), input.sentiment_side.trim(), to_i64(input.urgent_votes)?, kind_str, watch_outcome_str(alert_outcome), now],
         )?;
         Ok(NgoWatchItemRow {
             id: to_u64(self.conn_ref().last_insert_rowid())?, company_id: cid, source: source.to_owned(),
@@ -399,7 +427,10 @@ impl StateraDb {
 
     pub fn ngo_heartbeat_field_device(&mut self, cid: CompanyId, input: &HeartbeatFieldDeviceInput) -> Result<NgoFieldDeviceRow, StoreError> {
         let name = req_non_empty(&input.device_name, "field device_name must not be empty")?;
-        let health = eval_field_device_health(input.last_heartbeat_epoch_secs, input.now_epoch_secs, input.stale_threshold_secs);
+        let server_now_epoch = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+        // Clamp client-supplied heartbeat epoch to <= server_now_epoch so future timestamps cannot spoof Healthy.
+        let effective_hb = input.last_heartbeat_epoch_secs.min(server_now_epoch);
+        let health = eval_field_device_health(effective_hb, server_now_epoch, input.stale_threshold_secs);
         let company_i64 = to_i64(cid)?;
         self.conn_mut().execute(
             "INSERT INTO ngo_field_devices (company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at)
@@ -408,13 +439,18 @@ impl StateraDb {
                device_kind = excluded.device_kind, location = excluded.location,
                last_heartbeat_epoch_secs = excluded.last_heartbeat_epoch_secs,
                stale_threshold_secs = excluded.stale_threshold_secs, health = excluded.health, updated_at = excluded.updated_at",
-            params![company_i64, name, input.device_kind.trim(), input.location.trim(), to_i64(input.last_heartbeat_epoch_secs)?, to_i64(input.stale_threshold_secs)?, device_health_str(health), now_rfc3339()],
+            params![company_i64, name, input.device_kind.trim(), input.location.trim(), to_i64(effective_hb)?, to_i64(input.stale_threshold_secs)?, device_health_str(health), now_rfc3339()],
         )?;
         self.conn_ref().query_row("SELECT id, company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at FROM ngo_field_devices WHERE company_id = ?1 AND device_name = ?2", params![company_i64, name], map_field_device).map_err(StoreError::from)
     }
 
     pub fn ngo_list_field_devices(&self, cid: CompanyId) -> Result<Vec<NgoFieldDeviceRow>, StoreError> {
-        list_rows(self.conn_ref(), "SELECT id, company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at FROM ngo_field_devices WHERE company_id = ?1 ORDER BY device_name ASC", cid, map_field_device)
+        let server_now_epoch = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+        let mut rows = list_rows(self.conn_ref(), "SELECT id, company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at FROM ngo_field_devices WHERE company_id = ?1 ORDER BY device_name ASC", cid, map_field_device)?;
+        for row in &mut rows {
+            row.health = eval_field_device_health(row.last_heartbeat_epoch_secs, server_now_epoch, row.stale_threshold_secs);
+        }
+        Ok(rows)
     }
 
     /// Generate a lineage-pinned board/funder report; refuses rendering if any ungrounded metric is present.

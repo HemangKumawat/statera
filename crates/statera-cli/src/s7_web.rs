@@ -117,11 +117,19 @@ pub async fn tracking_collect(
         .unwrap_or("");
     let sig_valid = !sig.is_empty() && verify_hmac_sha256_hex(st.webhook_secret.as_bytes(), &raw_body, sig);
     let session = resolve_session_from_headers(&st, &headers);
-    if !sig_valid && session.is_none() {
-        return json_err(
-            StatusCode::UNAUTHORIZED,
-            "signed X-Statera-Track-Sig or authenticated session required",
-        );
+    if !sig_valid {
+        let Some(ref sess) = session else {
+            return json_err(
+                StatusCode::UNAUTHORIZED,
+                "signed X-Statera-Track-Sig or authenticated session required",
+            );
+        };
+        if let Err(resp) = crate::web::auth::enforce_cedar(sess, statera_core::banking::Action::EditCrm, false) {
+            return resp;
+        }
+        if let Err(resp) = crate::web::auth::deny_venue_scoped(sess, "CRM attribution") {
+            return resp;
+        }
     }
 
     let Ok(body) = serde_json::from_slice::<CollectTouchBody>(&raw_body) else {
@@ -177,11 +185,13 @@ pub struct TriggerClickQuery {
 }
 
 /// Tracked Trigger Link redirect (`GET /r/{slug}` -> `303 See Other`).
+/// Never writes unauthenticated `?cid=` touches onto arbitrary CRM contacts (attribution belongs on HMAC/session `POST /t/collect`).
 pub async fn trigger_link_redirect(
     State(st): State<AppState>,
     AxumPath(slug): AxumPath<String>,
     Query(q): Query<TriggerClickQuery>,
 ) -> impl IntoResponse {
+    let _ = q.cid;
     let touch = AttributionTouch {
         utm_source: if q.utm_source.is_empty() {
             format!("trigger_link:{slug}")
@@ -194,7 +204,7 @@ pub async fn trigger_link_redirect(
     };
     match st
         .pool
-        .write(|db| db.record_trigger_link_click(1, &slug, q.cid, &touch))
+        .write(|db| db.record_trigger_link_click(1, &slug, None, &touch))
     {
         Ok(link) => Redirect::to(&link.target_url).into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "Trigger link not found").into_response(),
@@ -261,9 +271,8 @@ pub async fn api_cash_roas(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company-wide ROAS") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.compute_cash_roas_summary(cid)) {
         Ok(rep) => (StatusCode::OK, Json(json!(rep))).into_response(),

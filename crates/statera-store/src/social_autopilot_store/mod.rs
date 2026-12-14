@@ -116,10 +116,11 @@ pub fn compute_post_fingerprint(
     copy_text: &str,
     media_ref: &str,
     image_alt: &str,
+    first_comment: &str,
     scheduled_at: &str,
 ) -> String {
     let payload = format!(
-        "statera.social.v1|{venue}|{platform}|{copy_text}|{media_ref}|{image_alt}|{scheduled_at}"
+        "statera.social.v2|{venue}|{platform}|{copy_text}|{media_ref}|{image_alt}|{first_comment}|{scheduled_at}"
     );
     sha3_256_hex(payload.as_bytes())
 }
@@ -190,9 +191,22 @@ impl StateraDb {
                 "Instagram posts require both media_ref and accessible image_alt text".to_owned(),
             ));
         }
+        let ch_exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM social_autopilot_channels WHERE id = ?1 AND company_id = ?2",
+            params![inp.channel_id, to_i64(company_id)?],
+            |r| r.get(0),
+        )?;
+        if ch_exists == 0 {
+            return Err(StoreError::NotFound(format!("social channel #{}", inp.channel_id)));
+        }
         let fp = compute_post_fingerprint(
-            inp.venue_name.trim(), &platform, copy, inp.media_ref.trim(),
-            inp.image_alt.trim(), inp.scheduled_at.trim(),
+            inp.venue_name.trim(),
+            &platform,
+            copy,
+            inp.media_ref.trim(),
+            inp.image_alt.trim(),
+            inp.first_comment.trim(),
+            inp.scheduled_at.trim(),
         );
         let now = Utc::now().to_rfc3339();
         if let Some(pid) = inp.id {
@@ -270,6 +284,20 @@ impl StateraDb {
         likes_count: Option<i64>,
         comments_count: Option<i64>,
     ) -> Result<(), StoreError> {
+        self.publish_autopilot_post_scoped(company_id, post_id, external_post_url, reach_count, likes_count, comments_count, &[])
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "explicit publish metrics and venue allowlist")]
+    pub fn publish_autopilot_post_scoped(
+        &mut self,
+        company_id: u64,
+        post_id: i64,
+        external_post_url: &str,
+        reach_count: Option<i64>,
+        likes_count: Option<i64>,
+        comments_count: Option<i64>,
+        allowed_venues: &[String],
+    ) -> Result<(), StoreError> {
         let (status, channel_id, venue_name, platform): (String, i64, String, String) = self
             .conn
             .query_row(
@@ -283,66 +311,85 @@ impl StateraDb {
                 "Cannot publish post #{post_id} in state '{status}'; human approval is required first"
             )));
         }
+        let clean_url = external_post_url.trim();
+        if !clean_url.is_empty()
+            && !clean_url.starts_with("https://")
+            && !clean_url.starts_with("http://")
+        {
+            return Err(StoreError::Integrity(
+                "external_post_url must start with https:// or http://".to_owned(),
+            ));
+        }
+        let reach_count = reach_count.map(|v| v.max(0));
+        let likes_count = likes_count.map(|v| v.max(0));
+        let comments_count = comments_count.map(|v| v.max(0));
         let now = Utc::now().to_rfc3339();
         let missing_reason = if reach_count.is_some() { "" } else { "metrics_pending_sync" };
-        self.conn.execute(
-            "UPDATE social_autopilot_posts
-             SET status = 'published', external_post_url = ?1, reach_count = ?2,
-                 likes_count = ?3, comments_count = ?4, missing_metrics_reason = ?5, updated_at = ?6
-             WHERE id = ?7 AND company_id = ?8",
-            params![
-                external_post_url.trim(), reach_count, likes_count, comments_count,
-                missing_reason, now, post_id, to_i64(company_id)?,
-            ],
-        )?;
-        let _ = self.conn.execute(
-            "UPDATE social_autopilot_channels SET last_posted_at = ?1, last_synced_at = ?1
-             WHERE id = ?2 AND company_id = ?3",
-            params![now, channel_id, to_i64(company_id)?],
-        );
-        if let Some(reach) = reach_count
-            && reach > 0
-        {
-            let url = if external_post_url.trim().is_empty() {
-                format!("https://social.statera.local/{platform}/post-{post_id}")
-            } else {
-                external_post_url.trim().to_owned()
-            };
-            let _ = self.upsert_web_presence_listing(
-                company_id,
-                &UpsertListingInput {
-                    venue_name: venue_name.clone(),
-                    kind: "social_profile".to_owned(),
-                    platform: format!("social_{platform}"),
-                    title: format!("{} Post ({})", platform.to_uppercase(), venue_name),
-                    url,
-                    status: "synced".to_owned(),
-                    reach_30d: u64::try_from(reach).unwrap_or(0),
-                    impressions_30d: u64::try_from(reach).unwrap_or(0),
-                    clicks_30d: u64::try_from(likes_count.unwrap_or(0).max(0) + comments_count.unwrap_or(0).max(0)).unwrap_or(0),
-                    enquiries_30d: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
-                    rating_tenths: 0,
-                    review_count: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
-                    followers_count: 0,
-                    nap_hours_ok: true,
-                    drift_note: String::new(),
-                    scraped_by: "postiz-social-autopilot".to_owned(),
-                    meta: json!({ "post_id": post_id }),
-                },
-            );
-        }
+        let cid_i = to_i64(company_id)?;
+        self.run_atomic_tx("social_publish", |db| {
+            db.conn.execute(
+                "UPDATE social_autopilot_posts
+                 SET status = 'published', external_post_url = ?1, reach_count = ?2,
+                     likes_count = ?3, comments_count = ?4, missing_metrics_reason = ?5, updated_at = ?6
+                 WHERE id = ?7 AND company_id = ?8",
+                params![clean_url, reach_count, likes_count, comments_count, missing_reason, now, post_id, cid_i],
+            )?;
+            db.conn.execute(
+                "UPDATE social_autopilot_channels SET last_posted_at = ?1, last_synced_at = ?1
+                 WHERE id = ?2 AND company_id = ?3",
+                params![now, channel_id, cid_i],
+            )?;
+            if let Some(reach) = reach_count
+                && reach > 0
+                && !clean_url.is_empty()
+            {
+                db.upsert_web_presence_listing_scoped(
+                    company_id,
+                    &UpsertListingInput {
+                        venue_name: venue_name.clone(),
+                        kind: "social_profile".to_owned(),
+                        platform: format!("social_{platform}"),
+                        title: format!("{} Post ({})", platform.to_uppercase(), venue_name),
+                        url: clean_url.to_owned(),
+                        status: "synced".to_owned(),
+                        reach_30d: u64::try_from(reach).unwrap_or(0),
+                        impressions_30d: u64::try_from(reach).unwrap_or(0),
+                        clicks_30d: u64::try_from(likes_count.unwrap_or(0).max(0).saturating_add(comments_count.unwrap_or(0).max(0))).unwrap_or(0),
+                        enquiries_30d: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
+                        rating_tenths: 0,
+                        review_count: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
+                        followers_count: 0,
+                        nap_hours_ok: true,
+                        drift_note: String::new(),
+                        scraped_by: "postiz-social-autopilot".to_owned(),
+                        meta: json!({ "post_id": post_id }),
+                    },
+                    allowed_venues,
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
-    /// Sync an inbound social comment directly into `sentiment_reviews` AND auto-open
-    /// a 9-field `guest_complaint_register` entry whenever sentiment is negative or urgent.
     pub fn sync_social_comment_to_sentiment(
         &mut self,
         company_id: u64,
         inp: &SyncSocialCommentInput,
     ) -> Result<(i64, Option<i64>), StoreError> {
+        self.sync_social_comment_to_sentiment_scoped(company_id, inp, &[])
+    }
+
+    /// Sync an inbound social comment directly into `sentiment_reviews` (enforcing `allowed_venues`
+    /// anti-hijack ownership) AND auto-open a 9-field `guest_complaint_register` entry when urgent/negative.
+    pub fn sync_social_comment_to_sentiment_scoped(
+        &mut self,
+        company_id: u64,
+        inp: &SyncSocialCommentInput,
+        allowed_venues: &[String],
+    ) -> Result<(i64, Option<i64>), StoreError> {
         let now = Utc::now().to_rfc3339();
-        let review_id = self.upsert_sentiment_review(
+        let review_id = self.upsert_sentiment_review_scoped(
             company_id,
             &IngestReviewInput {
                 venue_name: inp.venue_name.clone(),
@@ -358,6 +405,7 @@ impl StateraDb {
                 scraped_by: "postiz-social-autopilot".to_owned(),
                 reviewed_at: now.clone(),
             },
+            allowed_venues,
         )?;
         let (label, aspects_json, urgent_json): (String, String, String) = self.conn.query_row(
             "SELECT sentiment_label, aspects_json, urgent_flags_json FROM sentiment_reviews WHERE id = ?1",
@@ -366,81 +414,81 @@ impl StateraDb {
         )?;
         let is_urgent = urgent_json.trim() != "[]" && !urgent_json.trim().is_empty();
         let complaint_id = if label == "negative" || is_urgent {
-            let theme = if aspects_json.contains("service") {
-                "service_speed"
-            } else if aspects_json.contains("food") {
-                "food_quality"
-            } else if aspects_json.contains("hygiene") {
-                "hygiene_safety"
-            } else if aspects_json.contains("price") {
-                "pricing_billing"
+            use rusqlite::OptionalExtension as _;
+            if let Some(existing_cid) = self.conn.query_row(
+                "SELECT id FROM guest_complaint_register WHERE company_id = ?1 AND linked_review_id = ?2 LIMIT 1",
+                params![to_i64(company_id)?, to_i64(review_id)?],
+                |r| r.get::<_, i64>(0),
+            ).optional()? {
+                Some(existing_cid)
             } else {
-                "social_escalation"
-            };
-            let subj: String = inp.comment_text.trim().chars().take(120).collect();
-            let cid = self.upsert_guest_complaint(
-                company_id,
-                &UpsertComplaintInput {
-                    id: None,
-                    venue_name: inp.venue_name.clone(),
-                    channel: format!("social_{}", inp.platform.trim().to_lowercase()),
-                    date_reported: now,
-                    subject: subj,
-                    theme_tag: theme.to_owned(),
-                    first_answer_date: String::new(),
-                    action_taken: String::new(),
-                    gesture_offered: String::new(),
+                let theme = if aspects_json.contains("service") {
+                    "service_speed"
+                } else if aspects_json.contains("food") {
+                    "food_quality"
+                } else if aspects_json.contains("hygiene") {
+                    "hygiene_safety"
+                } else if aspects_json.contains("price") {
+                    "pricing_billing"
+                } else {
+                    "social_escalation"
+                };
+                let subj: String = inp.comment_text.trim().chars().take(120).collect();
+                let cid = self.upsert_guest_complaint(company_id, &UpsertComplaintInput {
+                    id: None, venue_name: inp.venue_name.clone(), channel: format!("social_{}", inp.platform.trim().to_lowercase()),
+                    date_reported: now, subject: subj, theme_tag: theme.to_owned(), first_answer_date: String::new(),
+                    action_taken: String::new(), gesture_offered: String::new(),
                     follow_up: "Move to private venue email/phone per <24h negative SLA".to_owned(),
-                    guest_satisfied: "open".to_owned(),
-                    linked_review_id: Some(to_i64(review_id)?),
-                    sla_tier: "negative_24h".to_owned(),
-                },
-            )?;
-            Some(cid)
-        } else {
-            None
-        };
+                    guest_satisfied: "open".to_owned(), linked_review_id: Some(to_i64(review_id)?), sla_tier: "negative_24h".to_owned(),
+                })?;
+                Some(cid)
+            }
+        } else { None };
         Ok((to_i64(review_id)?, complaint_id))
     }
 
-    pub fn upsert_guest_complaint(
-        &mut self,
-        company_id: u64,
-        inp: &UpsertComplaintInput,
-    ) -> Result<i64, StoreError> {
+    pub fn upsert_guest_complaint(&mut self, company_id: u64, inp: &UpsertComplaintInput) -> Result<i64, StoreError> {
         let now = Utc::now().to_rfc3339();
-        let reported = if inp.date_reported.trim().is_empty() {
-            now.clone()
-        } else {
-            inp.date_reported.trim().to_owned()
-        };
+        let reported = if inp.date_reported.trim().is_empty() { now.clone() } else { inp.date_reported.trim().to_owned() };
         if let Some(cid) = inp.id {
-            self.conn.execute(
-                "UPDATE guest_complaint_register
-                 SET first_answer_date = ?1, action_taken = ?2, gesture_offered = ?3,
-                     follow_up = ?4, guest_satisfied = ?5, theme_tag = ?6
-                 WHERE id = ?7 AND company_id = ?8",
-                params![
-                    inp.first_answer_date.trim(), inp.action_taken.trim(), inp.gesture_offered.trim(),
-                    inp.follow_up.trim(), inp.guest_satisfied.trim(), inp.theme_tag.trim(),
-                    cid, to_i64(company_id)?,
-                ],
+            let n = self.conn.execute(
+                "UPDATE guest_complaint_register SET first_answer_date=?1, action_taken=?2, gesture_offered=?3, follow_up=?4, guest_satisfied=?5, theme_tag=?6 WHERE id=?7 AND company_id=?8",
+                params![inp.first_answer_date.trim(), inp.action_taken.trim(), inp.gesture_offered.trim(), inp.follow_up.trim(), inp.guest_satisfied.trim(), inp.theme_tag.trim(), cid, to_i64(company_id)?],
             )?;
+            if n == 0 { return Err(StoreError::NotFound(format!("guest complaint #{cid}"))); }
             return Ok(cid);
         }
         self.conn.execute(
-            "INSERT INTO guest_complaint_register
-                (company_id, venue_name, channel, date_reported, subject, theme_tag,
-                 first_answer_date, action_taken, gesture_offered, follow_up, guest_satisfied,
-                 linked_review_id, sla_tier, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                to_i64(company_id)?, inp.venue_name.trim(), inp.channel.trim(), reported,
-                inp.subject.trim(), inp.theme_tag.trim(), inp.first_answer_date.trim(),
-                inp.action_taken.trim(), inp.gesture_offered.trim(), inp.follow_up.trim(),
-                inp.guest_satisfied.trim(), inp.linked_review_id, inp.sla_tier.trim(), now,
-            ],
+            "INSERT INTO guest_complaint_register (company_id, venue_name, channel, date_reported, subject, theme_tag, first_answer_date, action_taken, gesture_offered, follow_up, guest_satisfied, linked_review_id, sla_tier, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![to_i64(company_id)?, inp.venue_name.trim(), inp.channel.trim(), reported, inp.subject.trim(), inp.theme_tag.trim(), inp.first_answer_date.trim(), inp.action_taken.trim(), inp.gesture_offered.trim(), inp.follow_up.trim(), inp.guest_satisfied.trim(), inp.linked_review_id, inp.sla_tier.trim(), now],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn get_social_post_venue(&self, company_id: u64, post_id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row("SELECT venue_name FROM social_autopilot_posts WHERE id = ?1 AND company_id = ?2", params![post_id, to_i64(company_id)?], |r| r.get::<_, String>(0))
+            .optional()?.ok_or_else(|| StoreError::NotFound(format!("social post #{post_id}")))
+    }
+
+    pub fn get_guest_complaint_venue(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row("SELECT venue_name FROM guest_complaint_register WHERE id = ?1 AND company_id = ?2", params![id, to_i64(company_id)?], |r| r.get::<_, String>(0))
+            .optional()?.ok_or_else(|| StoreError::NotFound(format!("guest complaint #{id}")))
+    }
+
+    pub fn get_social_channel_venue(&self, company_id: u64, channel_id: i64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row("SELECT venue_name FROM social_autopilot_channels WHERE id = ?1 AND company_id = ?2", params![channel_id, to_i64(company_id)?], |r| r.get::<_, String>(0))
+            .optional()?.ok_or_else(|| StoreError::NotFound(format!("social channel #{channel_id}")))
+    }
+
+    pub fn find_social_channel_venue_by_handle(&self, company_id: u64, platform: &str, handle: &str) -> Result<Option<String>, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row(
+            "SELECT venue_name FROM social_autopilot_channels WHERE company_id = ?1 AND platform = ?2 AND handle = ?3",
+            params![to_i64(company_id)?, platform.trim().to_lowercase(), handle.trim()], |r| r.get::<_, String>(0),
+        ).optional().map_err(StoreError::from)
     }
 }

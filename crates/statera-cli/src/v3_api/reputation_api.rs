@@ -60,22 +60,41 @@ async fn api_reputation_overview(
     AuthCtx(session): AuthCtx,
     Query(q): Query<OverviewQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
+        return resp;
+    }
+    let req_venue = q.venue.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+    if let Some(vn) = req_venue
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, vn)
+    {
         return resp;
     }
     let cid = session.active_company_id;
     if let Err(resp) = require_reputation_module(&st, cid) {
         return resp;
     }
-    match st.pool.read(|db| db.reputation_and_reach_overview(cid, q.venue.as_deref())) {
-        Ok(overview) => {
-            let active_preset = q.preset.as_deref().unwrap_or(&overview.preset);
+    let effective_venue = if req_venue.is_some() {
+        req_venue
+    } else if session.allowed_venues.len() == 1 {
+        Some(session.allowed_venues[0].as_str())
+    } else {
+        None
+    };
+    match st.pool.read(|db| db.reputation_and_reach_overview_scoped(cid, effective_venue, &session.allowed_venues)) {
+        Ok(mut overview) => {
+            let active_preset = q.preset.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&overview.preset).to_owned();
+            let catalog = aspects_for_preset(&active_preset);
+            if q.preset.as_deref().is_some_and(|p| !p.trim().is_empty() && p != overview.preset) {
+                let allowed_keys: std::collections::HashSet<&str> = catalog.iter().map(|a| a.key).collect();
+                overview.aspects.retain(|a| allowed_keys.contains(a.aspect.as_str()));
+                overview.preset.clone_from(&active_preset);
+            }
             (
                 StatusCode::OK,
                 Json(json!({
                     "ok": true,
                     "overview": overview,
-                    "aspects_catalog": aspects_for_preset(active_preset),
+                    "aspects_catalog": catalog,
                 })),
             )
                 .into_response()
@@ -111,10 +130,18 @@ async fn api_reputation_ingest_reviews(
     if batch.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Provide 'review' or non-empty 'reviews' array");
     }
+    if !session.allowed_venues.is_empty() {
+        for item in &batch {
+            if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &item.venue_name) {
+                return resp;
+            }
+        }
+    }
+    let allowed = session.allowed_venues;
     match st.pool.write(|db| {
         let mut ids = Vec::with_capacity(batch.len());
         for item in &batch {
-            ids.push(db.upsert_sentiment_review(cid, item)?);
+            ids.push(db.upsert_sentiment_review_scoped(cid, item, &allowed)?);
         }
         Ok(ids)
     }) {
@@ -147,6 +174,15 @@ async fn api_reputation_reply_draft(
     let cid = session.active_company_id;
     if let Err(resp) = require_reputation_module(&st, cid) {
         return resp;
+    }
+    if !session.allowed_venues.is_empty() {
+        let rev_venue = match st.pool.read(|db| db.get_sentiment_review_venue(cid, review_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &rev_venue) {
+            return resp;
+        }
     }
     match st.pool.write(|db| db.save_review_reply_draft(cid, review_id, &b.reply_draft, &b.reply_status)) {
         Ok(true) => {
@@ -185,10 +221,18 @@ async fn api_presence_upsert(
     if batch.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Provide 'listing' or non-empty 'listings' array");
     }
+    if !session.allowed_venues.is_empty() {
+        for item in &batch {
+            if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &item.venue_name) {
+                return resp;
+            }
+        }
+    }
+    let allowed = session.allowed_venues;
     match st.pool.write(|db| {
         let mut ids = Vec::with_capacity(batch.len());
         for item in &batch {
-            ids.push(db.upsert_web_presence_listing(cid, item)?);
+            ids.push(db.upsert_web_presence_listing_scoped(cid, item, &allowed)?);
         }
         Ok(ids)
     }) {
@@ -221,8 +265,14 @@ async fn api_presence_request_scrape(
         return resp;
     }
     let scope = if b.venue_name.trim().is_empty() || b.venue_name == "ALL" {
+        if !session.allowed_venues.is_empty() {
+            return json_err(StatusCode::FORBIDDEN, "Venue-scoped managers must specify an authorized venue for scrape requests");
+        }
         "All Venues".to_owned()
     } else {
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) {
+            return resp;
+        }
         b.venue_name.trim().to_owned()
     };
     let targets = if b.targets.is_empty() {

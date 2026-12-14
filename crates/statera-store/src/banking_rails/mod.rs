@@ -100,6 +100,53 @@ fn default_json_obj() -> String {
     "{}".to_owned()
 }
 
+fn redact_rail_value(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let kl = k.to_ascii_lowercase();
+                if kl.contains("pin")
+                    || kl.contains("token")
+                    || kl.contains("secret")
+                    || kl.contains("pass")
+                    || kl.contains("key")
+                    || kl.contains("bearer")
+                    || kl.contains("auth")
+                    || kl.contains("cert")
+                    || kl.contains("cred")
+                {
+                    let has_val = match v {
+                        serde_json::Value::String(s) => !s.trim().is_empty(),
+                        serde_json::Value::Null => false,
+                        _ => true,
+                    };
+                    *v = serde_json::Value::String(if has_val {
+                        "***REDACTED***".to_owned()
+                    } else {
+                        String::new()
+                    });
+                } else {
+                    redact_rail_value(v);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_rail_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_rail_config_json(raw: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return "{}".to_owned();
+    };
+    redact_rail_value(&mut val);
+    serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned())
+}
+
 impl StateraDb {
     /// Configure or update a per-account banking rail (`FinTS 3.0`, `EBICS 3.0`, `PSD2`, or `FileImport`).
     pub fn upsert_bank_rail_config(
@@ -146,8 +193,11 @@ impl StateraDb {
             params![to_i64(company_id)?, iban],
             |r| r.get(0),
         )?;
-        self.get_bank_rail_config(company_id, to_u64(id)?)?
-            .ok_or_else(|| StoreError::NotFound(format!("bank rail {id}")))
+        let mut row = self
+            .get_bank_rail_config(company_id, to_u64(id)?)?
+            .ok_or_else(|| StoreError::NotFound(format!("bank rail {id}")))?;
+        row.config_json = redact_rail_config_json(&row.config_json);
+        Ok(row)
     }
 
     pub fn get_bank_rail_config(
@@ -210,7 +260,7 @@ impl StateraDb {
                     bank_code: r.get(6)?,
                     user_id: r.get(7)?,
                     customer_id: r.get(8)?,
-                    config_json: r.get(9)?,
+                    config_json: redact_rail_config_json(&r.get::<_, String>(9)?),
                     last_sync_at: r.get(10)?,
                     active: act != 0,
                     created_at: r.get(12)?,
@@ -246,7 +296,7 @@ mod tests {
                   :61:2612091209D45,50NTRFREF-FEE\r\n\
                   :86:Bankgebuehr\r\n\
                   :62F:C261209EUR2679,50\r\n";
-        let entries = parse_mt940_entries(mt);
+        let entries = parse_mt940_entries(mt).expect("valid mt940");
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].amount_minor, 172_500);
         assert!(entries[0].is_credit);

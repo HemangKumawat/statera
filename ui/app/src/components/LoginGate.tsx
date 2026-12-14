@@ -109,8 +109,8 @@ export function LoginGate({ onSignedIn }: Props) {
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
               {isOpenKitchen
-                ? `Zero-Friction Evaluation · Auto-Seals on First Master Passkey · ${policy?.lean_theorems ?? 286} Lean 4 Theorems`
-                : `Zero Passwords · FIDO2/WebAuthn · ML-DSA-65 · ${policy?.lean_theorems ?? 286} Lean 4 Theorems`}
+                ? `Zero-Friction Evaluation · Auto-Seals on First Master Passkey · ${policy?.lean_theorems ?? 357} Lean 4 Theorems`
+                : `Zero Passwords · FIDO2/WebAuthn · ML-DSA-65 · ${policy?.lean_theorems ?? 357} Lean 4 Theorems`}
             </div>
           </div>
         </div>

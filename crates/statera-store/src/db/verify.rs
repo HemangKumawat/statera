@@ -10,7 +10,7 @@ use statera_pqc::{
     verify_audit_entry,
 };
 
-use super::{StateraDb, StoreError, VerificationReport, to_u64};
+use super::{StateraDb, StoreError, VerificationReport, to_i64, to_u64};
 
 fn parse_sig_alg(raw: &str) -> SigAlg {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -42,18 +42,19 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let tip: Option<(i64, String, String, String, String, String)> = self
+        let tip: Option<(i64, String, String, String, String, String, String)> = self
             .conn
             .query_row(
-                "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, signature_hex, key_id
+                "SELECT seq, prev_hash_hex, payload_hash_hex, entry_hash_hex, signature_hex, key_id, sig_alg
                  FROM audit_chain ORDER BY seq DESC LIMIT 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
         match (key_row, tip) {
-            (Some((alg_s, fallback_pk)), Some((seq, prev, payload, entry_h, sig, kid))) => {
-                let row_pk = self
+            (Some(_), Some((seq, prev, payload, entry_h, sig, kid, row_alg))) => {
+                let seq_u = to_u64(seq)?;
+                let Some(row_pk) = self
                     .conn
                     .query_row(
                         "SELECT public_key_hex FROM audit_keys WHERE key_id = ?1",
@@ -61,14 +62,15 @@ impl StateraDb {
                         |r| r.get::<_, String>(0),
                     )
                     .optional()?
-                    .unwrap_or(fallback_pk);
-                let seq_u = to_u64(seq)?;
+                else {
+                    return Ok((false, seq_u + 1));
+                };
                 let entry = SignedAuditEntry {
                     seq: seq_u,
                     prev_hash_hex: prev,
                     payload_hash_hex: payload,
                     entry_hash_hex: entry_h,
-                    sig_alg: parse_sig_alg(&alg_s),
+                    sig_alg: parse_sig_alg(&row_alg),
                     signature_hex: sig,
                 };
                 let valid = verify_audit_entry(&row_pk, &entry)?;
@@ -86,27 +88,49 @@ impl StateraDb {
     /// 4. Every `ML-DSA-65` signature and `SHA3-256` link in `audit_chain` verifies.
     /// 5. Live `rustls` TLS 1.3-only `X25519MLKEM768` + active DB audit alg passes `IWinter`.
     pub fn verify_all(&self) -> Result<VerificationReport, StoreError> {
+        self.verify_scoped(None)
+    }
+
+    /// Company-scoped self-verification (prevents cross-tenant posted-turnover / move-count leaks).
+    pub fn verify_company(&self, company_id: statera_core::CompanyId) -> Result<VerificationReport, StoreError> {
+        self.verify_scoped(Some(company_id))
+    }
+
+    fn verify_scoped(&self, scope_company: Option<statera_core::CompanyId>) -> Result<VerificationReport, StoreError> {
+        self.flush_committed_anchors();
         let mut issues = Vec::new();
-        let company_count = to_u64(self.conn.query_row(
-            "SELECT COUNT(*) FROM companies",
-            [],
-            |r| r.get::<_, i64>(0),
-        )?)?;
+        let company_count = if scope_company.is_some() {
+            1
+        } else {
+            to_u64(self.conn.query_row("SELECT COUNT(*) FROM companies", [], |r| r.get::<_, i64>(0))?)?
+        };
 
         let audit_private_key_external = self.audit_private_key_is_external()?;
         if !audit_private_key_external {
             issues.push("audit_keys table still contains plaintext secret key column".to_owned());
         }
 
-        let mut mv_stmt = self
-            .conn
-            .prepare("SELECT id FROM journal_moves WHERE state = 'posted' ORDER BY id ASC")?;
-        let move_ids: Vec<u64> = mv_stmt
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(to_u64)
-            .collect::<Result<Vec<_>, _>>()?;
+        let move_ids: Vec<u64> = if let Some(cid) = scope_company {
+            let mut mv_stmt = self.conn.prepare(
+                "SELECT id FROM journal_moves WHERE state = 'posted' AND company_id = ?1 ORDER BY id ASC",
+            )?;
+            mv_stmt
+                .query_map(rusqlite::params![to_i64(cid)?], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(to_u64)
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            let mut mv_stmt = self.conn.prepare(
+                "SELECT id FROM journal_moves WHERE state = 'posted' ORDER BY id ASC",
+            )?;
+            mv_stmt
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(to_u64)
+                .collect::<Result<Vec<_>, _>>()?
+        };
 
         let mut total_deb: u128 = 0;
         let mut total_cred: u128 = 0;
@@ -187,7 +211,6 @@ impl StateraDb {
         if !raw_entries.is_empty() && keys_by_id.is_empty() {
             issues.push("audit entries exist without ML-DSA-65 public key".to_owned());
         } else {
-            let fallback_pk = keys_by_id.values().next().map(|(_, pk)| pk.as_str());
             let mut expected_prev = "0".repeat(64);
             for (idx, (entry, key_id)) in raw_entries.iter().enumerate() {
                 let expected_seq = u64::try_from(idx).map_err(|_| StoreError::IntConv)?;
@@ -202,11 +225,7 @@ impl StateraDb {
                     issues.push(format!("broken audit hash link at seq {}", entry.seq));
                     break;
                 }
-                let pk_opt = keys_by_id
-                    .get(key_id)
-                    .map(|(_, pk)| pk.as_str())
-                    .or(fallback_pk);
-                let Some(pk) = pk_opt else {
+                let Some((_, pk)) = keys_by_id.get(key_id) else {
                     issues.push(format!("missing public key '{key_id}' for audit seq {}", entry.seq));
                     break;
                 };
@@ -221,11 +240,19 @@ impl StateraDb {
             }
         }
 
-        let stock_quants_checked = to_u64(self.conn.query_row(
-            "SELECT COUNT(*) FROM stock_quants",
-            [],
-            |r| r.get::<_, i64>(0),
-        )?)?;
+        let stock_quants_checked = if let Some(cid) = scope_company {
+            to_u64(self.conn.query_row(
+                "SELECT COUNT(*) FROM stock_quants WHERE company_id = ?1",
+                rusqlite::params![to_i64(cid)?],
+                |r| r.get::<_, i64>(0),
+            )?)?
+        } else {
+            to_u64(self.conn.query_row(
+                "SELECT COUNT(*) FROM stock_quants",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?)?
+        };
         let age_pq_binary_available = probe_age_pq_available();
         let pqc_profile = evaluate_live_pqc_profile_for_alg(true, active_alg);
         let pqc_admitted = admit_crypto_profile(pqc_profile);

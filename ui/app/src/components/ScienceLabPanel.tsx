@@ -315,7 +315,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                   <span className="pill ok">€{(b.total_cents / 100).toFixed(2)} · {b.grant_ref}</span>
                 </div>
                 <div style={{ color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {b.place_name} · {b.user_email} ({b.booking_mode}, {b.billable_minutes}m) · Safety Cert OK
+                  {b.place_name} · {b.user_email} ({b.booking_mode}, {b.billable_minutes}m) · {b.safety_briefing_ok ? 'Safety Cert OK' : 'Safety Induction Pending'}
                 </div>
               </div>
             ))}
@@ -328,7 +328,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                   <strong>{h.display_name}</strong>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{h.hook_point} · scope:{h.place_scope} · {h.cartridge_slug}</div>
                 </div>
-                <span className="pill ok">armed</span>
+                <span className={`pill ${h.enabled ? 'ok' : 'warn'}`}>{h.enabled ? 'armed' : 'paused'}</span>
               </div>
             ))}
             <form onSubmit={registerHook} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>

@@ -14,7 +14,7 @@ use statera_store::slice7::CapiDispatchRequest;
 use statera_store::slice9::{ContactMetaRow, NewBanquetBooking};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct WorkflowCreateBody {
@@ -37,9 +37,8 @@ pub async fn api_v2_create_workflow(
     AuthCtx(session): AuthCtx,
     Json(b): Json<WorkflowCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM workflows") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.upsert_workflow_rule(
@@ -62,9 +61,8 @@ pub async fn api_v2_toggle_workflow(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM workflows") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.toggle_workflow_rule(cid, id)) {
         Ok(active) => (StatusCode::OK, Json(json!({ "ok": true, "active": active }))).into_response(),
@@ -84,9 +82,8 @@ pub async fn api_v2_run_workflow(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<WorkflowRunBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM workflows") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -118,9 +115,8 @@ pub async fn api_v2_request_review(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ReviewRequestBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company review requests") { return resp; }
     let ch = match b.channel.trim().to_ascii_lowercase().as_str() {
         "email" => Channel::Email,
         "sms" => Channel::Sms,
@@ -133,7 +129,10 @@ pub async fn api_v2_request_review(
         }
         db.request_review_for_source(b.contact_id, ch, &b.source_doc)
     }) {
-        Ok(res) => (StatusCode::OK, Json(json!({ "ok": res.created, "result": res }))).into_response(),
+        Ok(res) => (
+            StatusCode::OK,
+            Json(json!({ "ok": res.created, "error": if res.created { "" } else { res.reason.as_str() }, "result": res })),
+        ).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
@@ -150,9 +149,8 @@ pub async fn api_v2_create_link(
     AuthCtx(session): AuthCtx,
     Json(b): Json<LinkCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company trigger links") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -177,9 +175,8 @@ pub async fn api_v2_record_ad_spend(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AdSpendBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company ad spend") { return resp; }
     let cid = session.active_company_id;
     let ym = if b.period_ym.trim().is_empty() {
         chrono::Utc::now().format("%Y-%m").to_string()
@@ -210,11 +207,25 @@ pub async fn api_v2_queue_capi(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CapiQueueBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CAPI conversion queue") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
+        let src = b.source_doc.trim();
+        let source_posted = if b.revenue_minor == 0 || src.is_empty() {
+            false
+        } else {
+            let inv_ok = db.list_sales_orders(cid)?.iter().any(|o| o.reference == src && o.invoiced && b.revenue_minor <= o.gross_total_minor);
+            let is_skr04 = db.company_is_skr04(cid)?;
+            let is_rev_acct = |aid: u64| if is_skr04 { (4000..=4999).contains(&aid) } else { (8000..=8999).contains(&aid) };
+            let gl_ok = db.list_journal_moves(cid)?.iter().any(|m| {
+                m.reference == src
+                    && m.state == statera_core::ledger::MoveState::Posted
+                    && m.lines.iter().any(|l| l.credit > 0 && is_rev_acct(l.account_id))
+                    && b.revenue_minor <= m.lines.iter().map(|l| l.debit).fold(0_u64, u64::saturating_add)
+            });
+            inv_ok || gl_ok
+        };
         db.queue_capi_conversion(&CapiDispatchRequest {
             company_id: cid,
             contact_id: b.contact_id,
@@ -223,7 +234,7 @@ pub async fn api_v2_queue_capi(
             event_id: b.event_id,
             source_doc: b.source_doc,
             requires_posted_revenue: b.revenue_minor > 0,
-            source_posted: b.revenue_minor > 0,
+            source_posted,
             revenue_minor: b.revenue_minor,
         })
     }) {
@@ -261,27 +272,29 @@ pub async fn api_v2_public_enquiry(
     State(st): State<AppState>,
     Json(b): Json<PublicEnquiryBody>,
 ) -> impl IntoResponse {
-    let cid = b.company_id.unwrap_or(1);
+    if b.guests == 0 || b.guests > 50_000 {
+        return crate::web::auth::json_err(StatusCode::BAD_REQUEST, "guests must be between 1 and 50,000");
+    }
+    // Public portal intake is pinned to primary tenant 1 (never trust attacker-supplied company_id).
+    let cid = 1u64;
     let utm = if b.utm_source.trim().is_empty() {
         "website-banquet-form"
     } else {
         b.utm_source.trim()
     };
     let res = st.pool.write(|db| {
-        let contact = db.upsert_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), utm, None)?;
-        if b.dsgvo_consent {
-            // UWG § 7 Double-Opt-In: keep explicit consent false until guest clicks emailed link.
-            db.initiate_double_opt_in(contact.id, Channel::Email, "banquet-form-opt-in")?;
+        let (contact, is_new) = db.find_or_create_public_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), utm)?;
+        if is_new {
+            db.upsert_contact_meta(&ContactMetaRow {
+                contact_id: contact.id,
+                lead_score: 78,
+                segment: b.event_type.clone(),
+                company_name: String::new(),
+                preferred_venue: b.venue_name.clone(),
+                notes: b.message.clone(),
+                custom_fields_json: json!({ "guests": b.guests, "requested_date": b.event_date }).to_string(),
+            })?;
         }
-        let _ = db.upsert_contact_meta(&ContactMetaRow {
-            contact_id: contact.id,
-            lead_score: 78,
-            segment: b.event_type.clone(),
-            company_name: String::new(),
-            preferred_venue: b.venue_name.clone(),
-            notes: b.message.clone(),
-            custom_fields_json: json!({ "guests": b.guests, "requested_date": b.event_date }).to_string(),
-        });
         let est_minor = b.guests.max(20).saturating_mul(8500);
         let title = format!("{} {} ({}p)", b.event_type, b.name.trim(), b.guests);
         let opp = db
@@ -310,7 +323,7 @@ pub async fn api_v2_public_enquiry(
                 },
             )
             .ok();
-        let _ = db.ingest_inbox_message(
+        db.ingest_inbox_message(
             cid,
             contact.id,
             SixChannel::Email,
@@ -320,32 +333,19 @@ pub async fn api_v2_public_enquiry(
                 b.venue_name, b.room_name, b.guests, b.event_date, b.message
             ),
             "public-banquet-form",
-        );
+        )?;
+        if b.dsgvo_consent && !db.has_explicit_consent(contact.id, Channel::Email)? {
+            // UWG § 7 Double-Opt-In: enqueue AFTER inbound message ingest so DOI is never retired.
+            db.initiate_double_opt_in(contact.id, Channel::Email, "banquet-form-opt-in")?;
+        }
         let auto_runs = db.fire_event_workflows(cid, "banquet_enquiry", Some(contact.id));
-        Ok((contact, opp, booking, auto_runs))
+        Ok((booking.is_some(), auto_runs.len()))
     });
     match res {
-        Ok((contact, opp, booking, auto_runs)) => {
-            st.emit_for(
-                cid,
-                "banquet",
-                &format!(
-                    "New public banquet enquiry from {} ({} workflow runs)",
-                    contact.name,
-                    auto_runs.len()
-                ),
-            );
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": true,
-                    "contact": contact,
-                    "opportunity": opp,
-                    "booking": booking,
-                    "workflow_runs": auto_runs,
-                })),
-            )
-                .into_response()
+        Ok((booking_received, runs_count)) => {
+            st.emit_for(cid, "banquet", &format!("New public banquet enquiry received ({runs_count} workflow runs)"));
+            // Zero CRM PII returned to unauthenticated callers.
+            (StatusCode::OK, Json(json!({ "ok": true, "submitted": true, "booking_received": booking_received }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -361,50 +361,34 @@ pub struct EmployeeBody {
     #[serde(default = "default_rate")]
     pub hourly_rate_minor: u64,
 }
+fn default_rate() -> u64 { 1850 }
 
-fn default_rate() -> u64 {
-    1850
-}
-
-pub async fn api_v2_add_employee(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<EmployeeBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
+pub async fn api_v2_add_employee(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<EmployeeBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) { return resp; }
+    let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty()
+        && let Ok(existing) = st.pool.read(|db| db.list_staff_employees(cid))
+        && let Some(emp) = existing.into_iter().find(|e| e.name.eq_ignore_ascii_case(b.name.trim()))
+        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &emp.venue_name)
+    {
         return resp;
     }
-    let cid = session.active_company_id;
-    match st.pool.write(|db| {
-        db.upsert_staff_employee(
-            cid,
-            b.name.trim(),
-            b.role.trim(),
-            b.venue_name.trim(),
-            b.email.trim(),
-            b.hourly_rate_minor,
-        )
-    }) {
+    match st.pool.write(|db| db.upsert_staff_employee(cid, b.name.trim(), b.role.trim(), b.venue_name.trim(), b.email.trim(), b.hourly_rate_minor)) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v2_clock_employee(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) {
-        return resp;
-    }
+pub async fn api_v2_clock_employee(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
     let cid = session.active_company_id;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) { return resp; }
+    }
     match st.pool.write(|db| db.clock_staff_attendance(cid, id)) {
-        Ok(checked_in) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "checked_in": checked_in })),
-        )
-            .into_response(),
+        Ok(checked_in) => (StatusCode::OK, Json(json!({ "ok": true, "checked_in": checked_in }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
@@ -422,21 +406,17 @@ pub struct ShiftBody {
     pub notes: String,
 }
 
-pub async fn api_v2_create_shift(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<ShiftBody>,
-) -> impl IntoResponse {
+pub async fn api_v2_create_shift(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<ShiftBody>) -> impl IntoResponse {
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return crate::web::auth::json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may create HR shifts");
     }
-    if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) {
-        return resp;
-    }
+    if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) { return resp; }
     let cid = session.active_company_id;
-    match st.pool.write(|db| {
-        db.create_staff_shift(cid, b.employee_id, b.venue_name.trim(), b.role.trim(), b.shift_date.trim(), b.start_time.trim(), b.end_time.trim(), b.notes.trim())
-    }) {
+    if !session.allowed_venues.is_empty() && let Some(eid) = b.employee_id {
+        let venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, eid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) { return resp; }
+    }
+    match st.pool.write(|db| db.create_staff_shift(cid, b.employee_id, b.venue_name.trim(), b.role.trim(), b.shift_date.trim(), b.start_time.trim(), b.end_time.trim(), b.notes.trim())) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -450,17 +430,10 @@ pub struct PolicyCheckBody {
     pub passkey_verified: bool,
 }
 
-pub async fn api_v2_policy_check(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<PolicyCheckBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "policy simulator audit writes") {
-        return resp;
-    }
+pub async fn api_v2_policy_check(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<PolicyCheckBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "policy simulator audit writes") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company policy audit logs") { return resp; }
     let cid = session.active_company_id;
     let role = Role::parse(&b.role).unwrap_or(Role::WaiterPos);
     let action = Action::parse(&b.action).unwrap_or(Action::ReadLedger);
@@ -474,19 +447,12 @@ pub async fn api_v2_policy_check(
     }
 }
 
-pub async fn api_v2_apply_snapshot(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+pub async fn api_v2_apply_snapshot(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company vertical snapshots") { return resp; }
     let cid = session.active_company_id;
     let spec = hospitality_snapshot_preset();
-    match st
-        .pool
-        .write(|db| db.apply_vertical_snapshot(cid, &spec, 0, true))
-    {
+    match st.pool.write(|db| db.apply_vertical_snapshot(cid, &spec, 0, true)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
         Err(e) => store_err_response(&e),
     }

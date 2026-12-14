@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Copy, Plus, UploadCloud } from 'lucide-react';
-import { fmtEur, postJson } from '../../api';
+import { fmtEur, parseEurToMinor, postJson } from '../../api';
 
 export interface DeliveryDriverSpec {
   slug: string;
@@ -232,7 +232,7 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
 
   const handleReconcile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const minor = Math.round(Number(recBankEur.replace(',', '.')) * 100);
+    const minor = parseEurToMinor(recBankEur);
     await onAction(async () => {
       await postJson('/api/v3/delivery/settlements/reconcile', {
         platform: recPlat,
@@ -257,7 +257,7 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
                 <strong>{ob.action}</strong>
                 <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{ob.target_url}</div>
               </div>
-              <span className="badge badge-ok">{ob.status}</span>
+              <span className={`badge ${ob.status === 'queued' || ob.status === 'pending' ? 'badge-warn' : ob.status === 'failed' ? 'badge-danger' : 'badge-ok'}`}>{ob.status}</span>
             </div>
           ))}
         </div>

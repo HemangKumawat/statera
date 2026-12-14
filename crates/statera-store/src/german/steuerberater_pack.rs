@@ -12,7 +12,6 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use crate::db::{StateraDb, StoreError};
-use crate::german::UstvaReturn;
 use crate::german::datev_gobd_elster::{
     build_gobd_z3_zip, lint_datev_extf_csv, render_elster_ustva_xml,
 };
@@ -25,25 +24,22 @@ pub fn build_steuerberater_signoff_zip(
     company_id: CompanyId,
     hebesatz: u64,
     dauerfrist: bool,
+    fiscal_year: Option<u32>,
+    test_mode: bool,
 ) -> Result<Vec<u8>, StoreError> {
     let comp = db.get_company(company_id)?;
-    let verify = db.verify_all()?;
-    let cockpit = db.compute_tax_cockpit(company_id, hebesatz, dauerfrist)?;
+    let verify = db.verify_company(company_id)?;
+    let cockpit = db.compute_tax_cockpit_for_year(company_id, hebesatz, dauerfrist, fiscal_year)?;
     let datev_csv = db.export_datev_extf_csv(company_id)?;
     let datev_check = lint_datev_extf_csv(&datev_csv);
     let datev_rows = datev_check.as_ref().copied().unwrap_or(0);
     let susa_csv = render_susa_csv(&cockpit.susa_rows);
-    let year = u32::try_from(Utc::now().year()).unwrap_or(2026);
+    let year = fiscal_year.unwrap_or_else(|| u32::try_from(Utc::now().year()).unwrap_or(2026));
     let month = Utc::now().month();
-    let ustva = UstvaReturn {
-        period_id: u64::from(year) * 100 + u64::from(month),
-        kz81_net19_minor: i128::from(cockpit.eur.revenue_19_net_minor),
-        kz86_net7_minor: i128::from(cockpit.eur.revenue_7_net_minor),
-        output_vat_minor: i128::from(cockpit.eur.vat_collected_minor),
-        kz66_input_vat_minor: i128::from(cockpit.eur.vat_paid_vorsteuer_minor),
-        zahllast_minor: i128::from(cockpit.ustva_zahllast_minor),
-    };
-    let ustva_xml = render_elster_ustva_xml(&comp.vat_id, &comp.name, &ustva, true);
+    let period_id = u64::from(year) * 100 + u64::from(month);
+    let ustva = db.compute_ustva(company_id, period_id)?;
+    let stnr_ref = if comp.vat_id.trim().is_empty() { "PENDING" } else { comp.vat_id.trim() };
+    let ustva_xml = render_elster_ustva_xml(stnr_ref, &comp.name, &ustva, test_mode);
     let gobd_z3_zip = build_gobd_z3_zip(db, company_id)?;
 
     let chart_label = match comp.preset.trim().to_ascii_lowercase().as_str() {

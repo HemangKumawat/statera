@@ -293,7 +293,7 @@ impl StateraDb {
         let tables = self.list_pos_tables(company_id).unwrap_or_default();
         let tables_indexed = tables.len();
         if !tables.is_empty() {
-            let total_seats: u64 = tables.iter().map(|t| t.seats).sum();
+            let total_seats: u64 = tables.iter().map(|t| t.seats).fold(0_u64, u64::saturating_add);
             let free_now = tables.iter().filter(|t| t.status == "free").count();
             let summary = format!(
                 "Live Tischplan: {} Tische mit insgesamt {} Sitzplätzen ({} Tische aktuell sofort frei). Bereiche: {}. Online-Buchung und Umbuchung nach E-Mail-OTP jederzeit möglich.",

@@ -11,19 +11,19 @@ use axum::Router;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, SepaBatchOutcome};
 use statera_core::idempotency::InvoiceLine;
 use statera_pqc::sha3_256_hex;
 use statera_store::db::{StateraDb, StoreError};
 use statera_store::german::{
     DeInvoiceExtended, DeInvoiceSpec, QuoteDisplayMode, SepaCreditTransfer, SepaDirectDebitItem,
     build_gobd_z3_zip, render_din5008_zugferd_pdfa3, render_elster_ustva_xml,
-    render_sepa_pain001_batch_xml, render_sepa_pain008_batch_xml,
+    render_sepa_pain001_batch_xml, render_sepa_pain008_batch_xml, validate_xrechnung_br_de,
 };
 use statera_store::slice2::current_period_id;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 /// Build a `KoSIT` / EN 16931 [`DeInvoiceExtended`] for a company's sales order using real
 /// company metadata from `SQLite` (`companies` table).
@@ -32,7 +32,7 @@ pub fn build_order_invoice_extended(
     company_id: u64,
     order_id: u64,
 ) -> Result<Option<DeInvoiceExtended>, StoreError> {
-    let comp = db.get_company(company_id).ok();
+    let comp = db.get_company(company_id)?;
     let orders = db.list_sales_orders(company_id)?;
     let all_lines = db.list_all_order_lines()?;
     let Some(ord) = orders.into_iter().find(|o| o.id == order_id) else {
@@ -46,53 +46,37 @@ pub fn build_order_invoice_extended(
             rate_bps: ord.vat_rate_bps,
         }]
     } else {
-        stored_lines
-            .into_iter()
-            .map(|l| InvoiceLine {
-                description: format!("{} (x{})", l.description, l.qty),
-                net_minor: l.line_net_minor,
-                rate_bps: l.vat_rate_bps,
-            })
-            .collect()
+        stored_lines.into_iter().map(|l| InvoiceLine {
+            description: format!("{} (x{})", l.description, l.qty),
+            net_minor: l.line_net_minor, rate_bps: l.vat_rate_bps,
+        }).collect()
     };
-    let seller_name = comp
-        .as_ref()
-        .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-    let seller_vat = comp
-        .as_ref()
-        .map(|c| c.vat_id.clone())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "DE123456789".to_owned());
+    let seller_name = comp.name.clone();
+    let seller_vat = comp.vat_id.trim().to_owned();
     let today = Utc::now().format("%Y-%m-%d").to_string();
-    let due = (Utc::now() + chrono::Duration::days(14))
-        .format("%Y-%m-%d")
-        .to_string();
+    let due = (Utc::now() + chrono::Duration::days(14)).format("%Y-%m-%d").to_string();
     let base = DeInvoiceSpec {
-        invoice_number: ord.reference,
-        issue_date: today,
-        seller_name,
-        seller_vat_id: seller_vat,
-        buyer_name: ord.buyer_name,
-        buyer_vat_id: ord.buyer_vat,
-        buyer_reference: "LEITWEG-991-00000-19".to_owned(),
-        lines: invoice_lines,
+        invoice_number: ord.reference.clone(), issue_date: today, seller_name, seller_vat_id: seller_vat,
+        buyer_name: ord.buyer_name, buyer_vat_id: ord.buyer_vat, buyer_reference: ord.reference, lines: invoice_lines,
     };
     let mut ext = DeInvoiceExtended::from_base(base);
     ext.due_date = due;
-    if let Some(c) = comp {
-        if !c.iban.trim().is_empty() {
-            ext.seller_iban = c.iban.trim().replace(' ', "");
-        }
-        if !c.city.trim().is_empty() {
-            ext.seller_city = c.city;
-        }
-        if !c.country.trim().is_empty() {
-            ext.seller_country = c.country;
-        }
-    }
-    if let Ok(bic) = std::env::var("STATERA_COMPANY_BIC")
-        && !bic.trim().is_empty()
+    if let Ok(contacts) = db.list_crm_contacts(company_id)
+        && let Some(c) = contacts.into_iter().find(|c| c.name.eq_ignore_ascii_case(&ext.base.buyer_name) && !c.email_lower.trim().is_empty())
     {
+        ext.buyer_email = c.email_lower;
+    }
+    if let Ok(em) = std::env::var("STATERA_COMPANY_EMAIL") && !em.trim().is_empty() {
+        em.trim().clone_into(&mut ext.seller_contact_email);
+    } else if let Ok(users) = db.list_app_users()
+        && let Some(owner) = users.into_iter().find(|u| u.allowed_companies.contains(&company_id) && u.role.eq_ignore_ascii_case("owner"))
+    {
+        ext.seller_contact_email = owner.email;
+    }
+    if !comp.iban.trim().is_empty() { ext.seller_iban = comp.iban.trim().replace(' ', ""); }
+    if !comp.city.trim().is_empty() { ext.seller_city = comp.city; }
+    if !comp.country.trim().is_empty() { ext.seller_country = comp.country; }
+    if let Ok(bic) = std::env::var("STATERA_COMPANY_BIC") && !bic.trim().is_empty() {
         bic.trim().clone_into(&mut ext.seller_bic);
     }
     Ok(Some(ext))
@@ -118,9 +102,8 @@ pub async fn api_v3_order_zugferd_pdf(
     AxumPath(id): AxumPath<u64>,
     Query(q): Query<ZugferdQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "order ZUGFeRD invoice") { return resp; }
     let cid = session.active_company_id;
     let mode = parse_quote_mode(q.mode.as_deref());
     match st
@@ -128,6 +111,9 @@ pub async fn api_v3_order_zugferd_pdf(
         .read(|db| build_order_invoice_extended(db, cid, id))
     {
         Ok(Some(ext)) => {
+            if let Err(msg) = validate_xrechnung_br_de(&ext) {
+                return json_err(StatusCode::BAD_REQUEST, msg);
+            }
             let pdf = render_din5008_zugferd_pdfa3(&ext, mode);
             (
                 StatusCode::OK,
@@ -156,32 +142,22 @@ pub async fn api_v3_export_gobd_z3_zip(
     }
     let cid = session.active_company_id;
     match st.pool.read(|db| build_gobd_z3_zip(db, cid)) {
-        Ok(zip_bytes) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/zip"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"statera-gobd-z3-idea.zip\"",
-                ),
-            ],
+        Ok(zip_bytes) => crate::v3_api::tax_audit_api::signed_export_response(
+            &st,
+            "application/zip",
+            "attachment; filename=\"statera-gobd-z3-idea.zip\"",
             zip_bytes,
-        )
-            .into_response(),
+        ),
         Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ElsterUstvaQuery {
-    #[serde(default)]
-    pub period: Option<u64>,
-    #[serde(default)]
-    pub organschaft: bool,
-    #[serde(default)]
-    pub test: bool,
-    #[serde(default)]
-    pub steuernummer: Option<String>,
+    #[serde(default)] pub period: Option<u64>,
+    #[serde(default)] pub organschaft: bool,
+    #[serde(default)] pub test: bool,
+    #[serde(default)] pub steuernummer: Option<String>,
 }
 
 pub async fn api_v3_export_elster_ustva(
@@ -194,30 +170,31 @@ pub async fn api_v3_export_elster_ustva(
     }
     let cid = session.active_company_id;
     let period = q.period.unwrap_or_else(current_period_id);
+    if !(200_001..=210_012).contains(&period) || !(1..=12).contains(&(period % 100)) {
+        return json_err(StatusCode::BAD_REQUEST, "ELSTER UStVA period must be canonical YYYYMM (month 01..12)");
+    }
+    let allowed = session.allowed_companies;
     match st.pool.read(|db| {
         let comp = db.get_company(cid)?;
         let (ids, ustva) = db.compute_organschaft_ustva(cid, period, q.organschaft)?;
+        if !ids.iter().all(|id| allowed.contains(id)) {
+            return Err(StoreError::Forbidden(
+                "Organschaft UStVA includes a subsidiary company outside your allowed scope".to_owned(),
+            ));
+        }
         Ok((comp, ids, ustva))
     }) {
         Ok((comp, _ids, ustva)) => {
-            let stnr = q
-                .steuernummer
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("11/123/45678");
+            let Some(stnr) = q.steuernummer.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                return json_err(StatusCode::BAD_REQUEST, "steuernummer query parameter required for ELSTER UStVA XML");
+            };
             let xml = render_elster_ustva_xml(stnr, &comp.name, &ustva, q.test);
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"elster-ustva.xml\"",
-                    ),
-                ],
+            crate::v3_api::tax_audit_api::signed_export_response(
+                &st,
+                "application/xml; charset=utf-8",
+                "attachment; filename=\"elster-ustva.xml\"",
                 xml,
             )
-                .into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -226,11 +203,9 @@ pub async fn api_v3_export_elster_ustva(
 #[derive(Debug, Deserialize)]
 pub struct Pain001BatchBody {
     pub msg_id: String,
-    #[serde(default)]
-    pub execution_date: String,
+    #[serde(default)] pub execution_date: String,
     pub transfers: Vec<SepaCreditTransfer>,
-    #[serde(default)]
-    pub stepup_token: Option<String>,
+    #[serde(default)] pub stepup_token: Option<String>,
 }
 
 pub async fn api_v3_sepa_pain001_batch(
@@ -238,163 +213,183 @@ pub async fn api_v3_sepa_pain001_batch(
     AuthCtx(session): AuthCtx,
     Json(b): Json<Pain001BatchBody>,
 ) -> impl IntoResponse {
+    if let Err(resp) = deny_venue_scoped(&session, "SEPA pain.001 batch export") { return resp; }
     if b.transfers.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "transfers must not be empty");
     }
     let cid = session.active_company_id;
-    let total_minor: u64 = b.transfers.iter().map(|t| t.amount_minor).sum();
+    let Some(total_minor) = b.transfers.iter().try_fold(0_u64, |acc, t| acc.checked_add(t.amount_minor)) else {
+        return json_err(StatusCode::BAD_REQUEST, "SEPA pain.001 transfer total overflow");
+    };
+    let transfers_digest = b.transfers.iter()
+        .map(|t| format!("{}:{}", t.creditor_iban.trim().to_ascii_uppercase(), t.amount_minor))
+        .collect::<Vec<_>>().join(",");
     let payload_hash = sha3_256_hex(
-        format!("sepa-batch|{cid}|{}|{total_minor}", b.msg_id.trim()).as_bytes(),
+        format!("sepa-batch|{cid}|{}|{total_minor}|{transfers_digest}", b.msg_id.trim()).as_bytes(),
     );
-    let stepup_verified = match b.stepup_token.as_deref() {
-        Some(tok) if !tok.trim().is_empty() => st
-            .pool
-            .write(|db| {
-                db.consume_stepup_token(tok, &session.user_email, "approve_sepa", &payload_hash)
-            })
-            .unwrap_or(false),
-        _ => false,
+    let stepup_verified = match b.stepup_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tok) => match st.pool.write(|db| db.consume_stepup_token(tok, &session.user_email, "approve_sepa", &payload_hash)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        },
+        None => false,
     };
     if let Err(resp) = enforce_cedar(&session, Action::ApproveSepaBatch, stepup_verified) {
         return resp;
     }
-    let exec_date = if b.execution_date.trim().is_empty() {
-        Utc::now().format("%Y-%m-%d").to_string()
-    } else {
-        b.execution_date.trim().to_owned()
-    };
-    let comp = st.pool.read(|db| db.get_company(cid)).ok();
-    let debtor_name = comp
-        .as_ref()
-        .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-    let debtor_iban = comp
-        .as_ref()
-        .map(|c| c.iban.clone())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "DE89370400440532013000".to_owned());
-    let xml = render_sepa_pain001_batch_xml(
-        b.msg_id.trim(),
-        &exec_date,
-        &debtor_name,
-        &debtor_iban,
-        &b.transfers,
-    );
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "msg_id": b.msg_id,
-            "count": b.transfers.len(),
-            "total_minor": total_minor,
-            "xml": xml,
-        })),
-    )
-        .into_response()
+    let exec_date = if b.execution_date.trim().is_empty() { Utc::now().format("%Y-%m-%d").to_string() } else { b.execution_date.trim().to_owned() };
+    let res = st.pool.write(|db| {
+        let comp = db.get_company(cid)?;
+        let debtor_iban = comp.iban.trim();
+        if debtor_iban.is_empty() {
+            return Err(StoreError::Integrity("company IBAN must be configured before SEPA pain.001 batch export".to_owned()));
+        }
+        let xml = render_sepa_pain001_batch_xml(b.msg_id.trim(), &exec_date, &comp.name, debtor_iban, &b.transfers);
+        let first_iban = b.transfers.first().map_or("", |t| t.creditor_iban.as_str());
+        let first_name = b.transfers.first().map_or("Batch", |t| t.creditor_name.as_str());
+        let batch = db.persist_sepa_batch_xml(
+            cid,
+            current_period_id(),
+            &statera_store::slice8::SepaBatchRequest {
+                msg_id: b.msg_id.trim().to_owned(),
+                execution_date: exec_date.clone(),
+                debtor_name: comp.name.clone(),
+                debtor_iban: debtor_iban.to_owned(),
+                creditor_name: first_name.to_owned(),
+                creditor_iban: first_iban.to_owned(),
+                amount_minor: total_minor,
+                remittance_info: format!("SEPA pain.001 batch ({} transfers)", b.transfers.len()),
+                threshold_minor: 500_000,
+                passkey_cosigned: stepup_verified,
+            },
+            &xml,
+            "bank.sepa.pain001",
+        )?;
+        Ok((batch.id, batch.outcome, xml))
+    });
+    match res {
+        Ok((batch_id, SepaBatchOutcome::Admitted, xml)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "batch_id": batch_id, "msg_id": b.msg_id, "count": b.transfers.len(), "total_minor": total_minor, "xml": xml })),
+        ).into_response(),
+        Ok((batch_id, outcome, _)) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "batch_id": batch_id, "outcome": outcome, "error": format!("SEPA pain.001 batch not approved ({outcome:?})") })),
+        ).into_response(),
+        Err(e) => store_err_response(&e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Pain008BatchBody {
     pub msg_id: String,
-    #[serde(default)]
-    pub collection_date: String,
+    #[serde(default)] pub collection_date: String,
     pub creditor_scheme_id: String,
-    #[serde(default = "default_core")]
-    pub scheme: String,
-    #[serde(default = "default_rcur")]
-    pub sequence_type: String,
+    #[serde(default = "default_core")] pub scheme: String,
+    #[serde(default = "default_rcur")] pub sequence_type: String,
     pub debits: Vec<SepaDirectDebitItem>,
+    #[serde(default)] pub stepup_token: Option<String>,
 }
 
-fn default_core() -> String {
-    "CORE".to_owned()
-}
-fn default_rcur() -> String {
-    "RCUR".to_owned()
-}
+fn default_core() -> String { "CORE".to_owned() }
+fn default_rcur() -> String { "RCUR".to_owned() }
 
 pub async fn api_v3_sepa_pain008_batch(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     Json(b): Json<Pain008BatchBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = deny_venue_scoped(&session, "SEPA pain.008 direct debit batch") { return resp; }
     if b.debits.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "debits must not be empty");
     }
     let cid = session.active_company_id;
-    let col_date = if b.collection_date.trim().is_empty() {
-        Utc::now().format("%Y-%m-%d").to_string()
-    } else {
-        b.collection_date.trim().to_owned()
+    let Some(total_minor) = b.debits.iter().try_fold(0_u64, |acc, d| acc.checked_add(d.amount_minor)) else {
+        return json_err(StatusCode::BAD_REQUEST, "SEPA pain.008 debit total overflow");
     };
-    let comp = st.pool.read(|db| db.get_company(cid)).ok();
-    let cred_name = comp
-        .as_ref()
-        .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-    let cred_iban = comp
-        .as_ref()
-        .map(|c| c.iban.clone())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "DE89370400440532013000".to_owned());
-    let xml = render_sepa_pain008_batch_xml(
-        b.msg_id.trim(),
-        &col_date,
-        &cred_name,
-        &cred_iban,
-        b.creditor_scheme_id.trim(),
-        &b.scheme,
-        &b.sequence_type,
-        &b.debits,
+    let debits_digest = b.debits.iter()
+        .map(|d| format!("{}:{}:{}", d.debtor_iban.trim().to_ascii_uppercase(), d.mandate_ref.trim(), d.amount_minor))
+        .collect::<Vec<_>>().join(",");
+    let payload_hash = sha3_256_hex(
+        format!("sepa-pain008|{cid}|{}|{}|{total_minor}|{debits_digest}", b.msg_id.trim(), b.creditor_scheme_id.trim()).as_bytes(),
     );
-    (StatusCode::OK, Json(json!({ "ok": true, "count": b.debits.len(), "xml": xml }))).into_response()
+    let stepup_verified = match b.stepup_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tok) => match st.pool.write(|db| db.consume_stepup_token(tok, &session.user_email, "approve_sepa", &payload_hash)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        },
+        None => false,
+    };
+    if let Err(resp) = enforce_cedar(&session, Action::ApproveSepaBatch, stepup_verified) {
+        return resp;
+    }
+    let col_date = if b.collection_date.trim().is_empty() { Utc::now().format("%Y-%m-%d").to_string() } else { b.collection_date.trim().to_owned() };
+    let res = st.pool.write(|db| {
+        let comp = db.get_company(cid)?;
+        let cred_iban = comp.iban.trim();
+        if cred_iban.is_empty() {
+            return Err(StoreError::Integrity("company IBAN must be configured before SEPA pain.008 export".to_owned()));
+        }
+        let xml = render_sepa_pain008_batch_xml(
+            b.msg_id.trim(), &col_date, &comp.name, cred_iban, b.creditor_scheme_id.trim(), &b.scheme, &b.sequence_type, &b.debits,
+        );
+        // Persist and ML-DSA-65-sign the ACTUAL pain.008 Direct Debit XML (never an inverted pain.001!).
+        let batch = db.persist_sepa_batch_xml(
+            cid,
+            current_period_id(),
+            &statera_store::slice8::SepaBatchRequest {
+                msg_id: b.msg_id.trim().to_owned(),
+                execution_date: col_date.clone(),
+                debtor_name: format!("{} debtors", b.debits.len()),
+                debtor_iban: b.debits.first().map_or("", |d| d.debtor_iban.as_str()).to_owned(),
+                creditor_name: comp.name.clone(),
+                creditor_iban: cred_iban.to_owned(),
+                amount_minor: total_minor,
+                remittance_info: format!("SEPA pain.008 direct debit ({} items)", b.debits.len()),
+                threshold_minor: 500_000,
+                passkey_cosigned: stepup_verified,
+            },
+            &xml,
+            "bank.sepa.pain008",
+        )?;
+        Ok((batch.id, batch.outcome, xml))
+    });
+    match res {
+        Ok((batch_id, SepaBatchOutcome::Admitted, xml)) => (StatusCode::OK, Json(json!({ "ok": true, "batch_id": batch_id, "count": b.debits.len(), "xml": xml }))).into_response(),
+        Ok((batch_id, outcome, _)) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "batch_id": batch_id, "outcome": outcome, "error": format!("SEPA pain.008 batch not approved ({outcome:?})") })),
+        ).into_response(),
+        Err(e) => store_err_response(&e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct MandateBody {
-    pub mandate_ref: String,
-    pub debtor_name: String,
-    pub debtor_iban: String,
-    #[serde(default = "default_core")]
-    pub scheme: String,
-    #[serde(default = "default_rcur")]
-    pub sequence_type: String,
+    pub mandate_ref: String, pub debtor_name: String, pub debtor_iban: String,
+    #[serde(default = "default_core")] pub scheme: String,
+    #[serde(default = "default_rcur")] pub sequence_type: String,
     pub signed_date: String,
 }
 
 pub async fn api_v3_upsert_sepa_mandate(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<MandateBody>,
+    State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<MandateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SEPA mandates") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        db.upsert_sepa_mandate(
-            cid,
-            &b.mandate_ref,
-            &b.debtor_name,
-            &b.debtor_iban,
-            &b.scheme,
-            &b.sequence_type,
-            &b.signed_date,
-        )
+        db.upsert_sepa_mandate(cid, &b.mandate_ref, &b.debtor_name, &b.debtor_iban, &b.scheme, &b.sequence_type, &b.signed_date)
     }) {
         Ok(m) => (StatusCode::OK, Json(json!({ "ok": true, "mandate": m }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v3_list_sepa_mandates(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+pub async fn api_v3_list_sepa_mandates(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_external_fiscal(&session, "SEPA mandates") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "SEPA mandates") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_sepa_mandates(cid)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "mandates": rows }))).into_response(),
@@ -407,65 +402,44 @@ pub struct ChartPresetBody {
     pub preset: String,
 }
 
-pub async fn api_v3_seed_chart_preset(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<ChartPresetBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+pub async fn api_v3_seed_chart_preset(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<ChartPresetBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "chart of accounts presets") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.seed_chart_preset(cid, b.preset.trim())) {
-        Ok(count) => {
-            (StatusCode::OK, Json(json!({ "ok": true, "preset": b.preset, "accounts_seeded": count })))
-                .into_response()
-        }
+        Ok(count) => (StatusCode::OK, Json(json!({ "ok": true, "preset": b.preset, "accounts_seeded": count }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PersonenkontoBody {
-    pub partner_name: String,
-    #[serde(default)]
-    pub is_creditor: bool,
-}
+pub struct PersonenkontoBody { pub partner_name: String, #[serde(default)] pub is_creditor: bool }
 
-pub async fn api_v3_allocate_personenkonto(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<PersonenkontoBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+pub async fn api_v3_allocate_personenkonto(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<PersonenkontoBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Personenkonto allocation") { return resp; }
     let cid = session.active_company_id;
-    match st
-        .pool
-        .write(|db| db.allocate_personenkonto(cid, b.is_creditor, &b.partner_name))
-    {
+    match st.pool.write(|db| db.allocate_personenkonto(cid, b.is_creditor, &b.partner_name)) {
         Ok(code) => (StatusCode::OK, Json(json!({ "ok": true, "account_code": code }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TaxGroupBody {
-    pub organtraeger_id: Option<u64>,
-}
+pub struct TaxGroupBody { pub organtraeger_id: Option<u64> }
 
 pub async fn api_v3_set_tax_group(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(subsidiary_id): AxumPath<u64>,
-    Json(b): Json<TaxGroupBody>,
+    State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(subsidiary_id): AxumPath<u64>, Json(b): Json<TaxGroupBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Organschaft tax group configuration") { return resp; }
     if !session.allowed_companies.contains(&subsidiary_id) {
         return json_err(StatusCode::FORBIDDEN, "subsidiary company not in user scope");
+    }
+    if let Some(oid) = b.organtraeger_id
+        && !session.allowed_companies.contains(&oid)
+    {
+        return json_err(StatusCode::FORBIDDEN, "Organträger company not in user scope");
     }
     match st
         .pool

@@ -29,27 +29,27 @@ pub struct BackupDownloadQuery {
     pub format: String, // "pq" (default ML-KEM-1024+X25519+AES-256-GCM) | "raw" (owner explicit sqlite)
 }
 
-fn require_full_instance_owner(
+pub(crate) fn require_full_instance_owner(
     st: &AppState,
     session: &statera_store::auth::AuthenticatedSession,
 ) -> Result<(), Response> {
-    if session.role != Role::Owner {
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
         return Err(json_err(
             StatusCode::FORBIDDEN,
-            "Only Owner role may export full multi-tenant database backups or recovery keys",
+            "Only unscoped Owner role may execute full-instance backup or host-global OTA operations",
         ));
     }
-    let all_ids: Vec<u64> = st
-        .pool
-        .read(|db| {
-            Ok(db
-                .list_company_entities()?
-                .into_iter()
-                .map(|c| c.id)
-                .collect())
-        })
-        .unwrap_or_default();
-    if all_ids.iter().any(|id| !session.allowed_companies.contains(id)) {
+    let all_ids: Vec<u64> = match st.pool.read(|db| {
+        Ok(db
+            .list_company_entities()?
+            .into_iter()
+            .map(|c| c.id)
+            .collect())
+    }) {
+        Ok(ids) => ids,
+        Err(e) => return Err(store_err_response(&e)),
+    };
+    if all_ids.is_empty() || all_ids.iter().any(|id| !session.allowed_companies.contains(id)) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
             "Full database backup requires Owner scope over every legal entity on this instance",
@@ -70,20 +70,32 @@ pub async fn api_v3_backup_download(
         return resp;
     }
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let nonce = random_token_hex(12).unwrap_or_else(|_| "fallback".to_owned());
+    let Ok(nonce) = random_token_hex(12) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "CSPRNG nonce generation failed");
+    };
     let vault_dir = vault_dir_for_db(&st.db_path);
     let tmp_dir = vault_dir.join("tmp-backups");
-    let _ = std::fs::create_dir_all(&tmp_dir);
+    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("tmp-backups dir failed: {e}"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)) {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("tmp-backups chmod 0700 failed: {e}"));
+        }
     }
     let tmp_path = tmp_dir.join(format!("statera-snap-{stamp}-{nonce}.sqlite"));
     let snap_res = st.pool.write(|db| {
         let ver = db.verify_all()?;
+        if !ver.ok {
+            return Err(statera_store::db::StoreError::Integrity(format!(
+                "refusing to sign backup while ledger/audit verify_all failed ({} issues)",
+                ver.issues.len()
+            )));
+        }
         db.snapshot_consistent(&tmp_path)?;
-        let kp = db.active_audit_keypair().ok();
+        let kp = db.active_audit_keypair()?;
         Ok((ver.ok, ver.audit_entries_verified, kp))
     });
     let (verify_ok, audit_links, audit_kp) = match snap_res {
@@ -133,12 +145,10 @@ pub async fn api_v3_backup_download(
     };
 
     let sha3_hex = sha3_256_hex(&body_bytes);
-    let pq_sig = audit_kp
-        .as_ref()
-        .and_then(|kp| sign_detached_in(SigDomain::Backup, kp, &body_bytes).ok());
-    let key_fp = audit_kp
-        .as_ref()
-        .map(|kp| sha3_256_hex(kp.public_key_hex.as_bytes()));
+    let Ok(pq_sig) = sign_detached_in(SigDomain::Backup, &audit_kp, &body_bytes) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "ML-DSA-65 backup signing failed");
+    };
+    let key_fp = sha3_256_hex(audit_kp.public_key_hex.as_bytes());
 
     let fname = format!("attachment; filename=\"statera-backup-{stamp}.{ext}\"");
     let mut resp = Response::new(axum::body::Body::from(body_bytes));
@@ -162,14 +172,10 @@ pub async fn api_v3_backup_download(
         "x-statera-backup-cipher",
         HeaderValue::from_static(cipher_label),
     );
-    if let Some(sig) = pq_sig
-        && let Ok(v) = HeaderValue::from_str(&sig)
-    {
+    if let Ok(v) = HeaderValue::from_str(&pq_sig) {
         h.insert("x-statera-ml-dsa-65-signature", v);
     }
-    if let Some(fp) = key_fp
-        && let Ok(v) = HeaderValue::from_str(&fp)
-    {
+    if let Ok(v) = HeaderValue::from_str(&key_fp) {
         h.insert("x-statera-ml-dsa-65-key-fp", v);
     }
     resp
@@ -188,11 +194,11 @@ pub async fn api_v3_backup_pq_key_download(
     if let Err(e) = load_or_create_pq_seal_keypair_0600(&key_path) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("PQ recovery key init failed: {e}"));
     }
-    let Ok(bytes) = std::fs::read(&key_path) else {
+    let Ok(bytes) = std::fs::read(&key_path).map(statera_pqc::Zeroizing::new) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "PQ recovery key unreadable");
     };
     let sha3 = sha3_256_hex(&bytes);
-    let mut resp = Response::new(axum::body::Body::from(bytes));
+    let mut resp = Response::new(axum::body::Body::from(bytes.to_vec()));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -230,6 +236,12 @@ pub async fn api_v3_onboarding_apply(
     AuthCtx(session): AuthCtx,
     Json(b): Json<OnboardingApplyBody>,
 ) -> impl IntoResponse {
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only unscoped Owner role may modify company legal profile & vertical onboarding",
+        );
+    }
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
         return resp;
     }
@@ -262,7 +274,7 @@ pub async fn api_v3_onboarding_apply(
                     .into_iter()
                     .find(|d| d.slug == det.matched_slug)
             {
-                let _ = db.install_bank_driver(cid, &manifest, "bundled", "", b"", true);
+                db.install_bank_driver(cid, &manifest, "bundled", "", b"", true)?;
                 detected_bank = Some(manifest.name);
             }
         }
@@ -272,9 +284,9 @@ pub async fn api_v3_onboarding_apply(
                 .into_iter()
                 .find(|s| s.slug == b.ai_provider_slug.trim())
         {
-            let _ = db.upsert_service_connector(
+            db.upsert_service_connector(
                 cid, &svc, "bundled", "", "{}", false, true, true,
-            );
+            )?;
             active_ai = Some(svc.name);
         }
         Ok((comp, applied_profile, detected_bank, active_ai))

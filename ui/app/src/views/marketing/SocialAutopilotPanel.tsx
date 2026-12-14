@@ -134,12 +134,12 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
   const publishPost = async (post: SocialPost) => {
     try {
       await postJson(`/api/v3/social-autopilot/posts/${post.id}/publish`, {
-        external_post_url: `https://social.example.de/${post.platform}/p/${post.id}`,
-        reach_count: 3400,
-        likes_count: 142,
-        comments_count: 19,
+        external_post_url: '',
+        reach_count: null,
+        likes_count: null,
+        comments_count: null,
       });
-      onNotify(`Post #${post.id} published & reach synced to Web Presence Hub`);
+      onNotify(`Post #${post.id} marked published (awaiting verified connector metrics)`);
       await load();
     } catch (err) {
       onNotify(String(err), true);

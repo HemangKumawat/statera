@@ -293,6 +293,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
         allowed_models: vec!["ledger.move".to_owned()],
         max_auto_commit_minor: 50_000,
         allow_live_commit: true,
+        effective_role: None,
     };
     let mcp_idor = dispatch_mcp_tool_call(&mut db, &cap, "statera_convert_deal_to_order", &json!({ "opportunity_id": co2_opp_id }));
     assert_eq!(mcp_idor["isError"], Value::Bool(true));
@@ -325,7 +326,11 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
         "expected step-up denial, got: {fake_cosign}"
     );
 
-    let mcp_hash = mcp_post_move_payload_hash(1, period, "mcp-cosign-02", 200_000);
+    let expected_lines = vec![
+        statera_core::ledger::JournalLine { company_id: 1, account_id: 1200, debit: 200_000, credit: 0, label: "Bank".to_owned() },
+        statera_core::ledger::JournalLine { company_id: 1, account_id: 8400, debit: 0, credit: 200_000, label: "Revenue".to_owned() },
+    ];
+    let mcp_hash = mcp_post_move_payload_hash(1, period, "mcp-cosign-02", "MCP-BIG-02", &expected_lines);
     let ch_mcp = db.mint_webauthn_challenge("owner@demo.local", "stepup", "mcp_post_move", &mcp_hash).expect("ch_mcp");
     let (ad_m, cd_m, sig_m) = sign_ed25519_assertion(&keypair, &ch_mcp, "https://statera.local", "statera.local", 2);
     let (mcp_tok, sc_m) = db

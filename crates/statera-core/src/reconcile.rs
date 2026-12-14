@@ -157,10 +157,11 @@ pub fn straight_line_schedule(base: MinorUnits, periods: u64) -> Vec<MinorUnits>
     if periods == 0 {
         return Vec::new();
     }
-    let q = base / periods;
-    let r = base % periods;
-    let mut out = Vec::new();
-    for _ in 0..(periods - 1) {
+    let capped = periods.min(1200);
+    let q = base / capped;
+    let r = base % capped;
+    let mut out = Vec::with_capacity(usize::try_from(capped).unwrap_or(1200));
+    for _ in 0..(capped - 1) {
         out.push(q);
     }
     out.push(q + r);

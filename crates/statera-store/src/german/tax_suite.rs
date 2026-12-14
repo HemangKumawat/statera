@@ -121,16 +121,34 @@ impl StateraDb {
         hebesatz_pct: u64,
         dauerfrist: bool,
     ) -> Result<TaxCockpitSnapshot, StoreError> {
+        self.compute_tax_cockpit_for_year(company_id, hebesatz_pct, dauerfrist, None)
+    }
+
+    pub fn compute_tax_cockpit_for_year(
+        &self,
+        company_id: CompanyId,
+        hebesatz_pct: u64,
+        dauerfrist: bool,
+        fiscal_year: Option<u32>,
+    ) -> Result<TaxCockpitSnapshot, StoreError> {
         let comp = self.get_company(company_id)?;
-        let tb = self.trial_balance(company_id)?;
+        let tb = self.trial_balance_for_year(company_id, fiscal_year)?;
         let moves = self.list_journal_moves(company_id)?;
         let filings = self.list_tax_filings(company_id)?;
 
-        // Map account_id -> posted source move IDs for exact provenance drill-down (drafts excluded)
+        // Map account_id -> posted source move IDs for exact provenance drill-down (drafts & other FYs excluded)
         let mut acct_moves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for m in &moves {
             if m.state != MoveState::Posted {
                 continue;
+            }
+            if let Some(y) = fiscal_year {
+                let y64 = u64::from(y);
+                let in_ym = (y64 * 100 + 1..=y64 * 100 + 12).contains(&m.period_id);
+                let in_ymd = (y64 * 10_000 + 101..=y64 * 10_000 + 1231).contains(&m.period_id);
+                if !in_ym && !in_ymd {
+                    continue;
+                }
             }
             for l in &m.lines {
                 let entry = acct_moves.entry(l.account_id).or_default();
@@ -173,14 +191,12 @@ impl StateraDb {
         }
         susa_rows.sort_by_key(|r| r.account_code);
 
-        let is_skr04 = comp.preset.to_ascii_lowercase().contains("skr04")
-            || by_code.contains_key(&3806)
-            || by_code.contains_key(&3801)
-            || by_code.contains_key(&1406)
-            || by_code.contains_key(&1401)
-            || (by_code.contains_key(&4400) && !by_code.contains_key(&8400));
+        let preset_lc = comp.preset.to_ascii_lowercase();
+        let is_skr42_or_uni = preset_lc.contains("skr42") || preset_lc.contains("drittmittel") || preset_lc.contains("ngo");
+        // Determine SKR04 strictly from declared company preset (never misclassify explicit de_skr03 on 4400 expense!).
+        let is_skr04 = is_skr42_or_uni || preset_lc.contains("skr04");
 
-        // Disjoint SKR03 vs SKR04 classification — never mixes SKR04 4400 revenue into SKR03 4xxx expenses!
+        // Disjoint SKR03 vs SKR04/SKR42/Drittmittel classification — never mixes 4xxx NGO/SKR04 revenue into SKR03 expenses!
         let (rev_19_code, rev_7_code, out_vat_19_code, out_vat_7_code, in_vst_19_code, in_vst_7_code) =
             if is_skr04 {
                 (4400_u64, 4300_u64, 3806_u64, 3801_u64, 1406_u64, 1401_u64)
@@ -188,16 +204,30 @@ impl StateraDb {
                 (8400_u64, 8300_u64, 1776_u64, 1771_u64, 1576_u64, 1571_u64)
             };
 
-        let rev_19 = -by_code.get(&rev_19_code).copied().unwrap_or(0);
-        let rev_7 = -by_code.get(&rev_7_code).copied().unwrap_or(0);
-        let rev_0 = if is_skr04 {
-            -by_code.get(&4100).copied().unwrap_or(0) - by_code.get(&4120).copied().unwrap_or(0)
+        let extra_rev19_code: Option<u64> = if preset_lc.contains("skr42") || preset_lc.contains("ngo") {
+            Some(4610)
+        } else if preset_lc.contains("drittmittel") {
+            Some(4130)
         } else {
-            -by_code.get(&8100).copied().unwrap_or(0)
-                - by_code.get(&8120).copied().unwrap_or(0)
-                - by_code.get(&8125).copied().unwrap_or(0)
+            None
         };
-        let total_rev = rev_19 + rev_7 + rev_0;
+        let rev_19 = (-by_code.get(&rev_19_code).copied().unwrap_or(0))
+            .saturating_add(extra_rev19_code.map_or(0, |c| -by_code.get(&c).copied().unwrap_or(0)));
+        let rev_7 = -by_code.get(&rev_7_code).copied().unwrap_or(0);
+        let rev_0 = if is_skr42_or_uni || is_skr04 {
+            by_code
+                .iter()
+                .filter(|&(&c, _)| (4000..=4999).contains(&c) && c != rev_19_code && c != rev_7_code && Some(c) != extra_rev19_code)
+                .map(|(_, &b)| b.saturating_neg())
+                .fold(0_i64, i64::saturating_add)
+        } else {
+            by_code
+                .iter()
+                .filter(|&(&c, _)| (8000..=8999).contains(&c) && c != rev_19_code && c != rev_7_code)
+                .map(|(_, &b)| b.saturating_neg())
+                .fold(0_i64, i64::saturating_add)
+        };
+        let total_rev = rev_19.saturating_add(rev_7).saturating_add(rev_0);
 
         let out_vat_19 = -by_code.get(&out_vat_19_code).copied().unwrap_or(0);
         let out_vat_7 = -by_code.get(&out_vat_7_code).copied().unwrap_or(0);
@@ -219,10 +249,10 @@ impl StateraDb {
             if is_skr04 {
                 match code {
                     1..=999 => fixed_assets += bal,
-                    1000..=1599 => inv_rec += bal,
+                    1000..=1599 | 10000..=69999 => inv_rec += bal,
                     1600..=1999 => cash_bank += bal,
                     2000..=2999 => equity -= bal,
-                    3000..=3999 => liabilities -= bal,
+                    3000..=3999 | 70000..=99999 => liabilities -= bal,
                     5000..=5999 => goods += bal,
                     6000..=6199 => personnel += bal,
                     6200..=7999 => rent_ops += bal,
@@ -231,12 +261,12 @@ impl StateraDb {
             } else {
                 match code {
                     1..=599 => fixed_assets += bal,
-                    600..=799 | 950..=999 | 1600..=1799 => liabilities -= bal,
+                    600..=799 | 950..=999 | 1600..=1799 | 70000..=99999 => liabilities -= bal,
                     800..=949 => equity -= bal,
                     1000..=1299 => cash_bank += bal,
-                    1300..=1599 | 1800..=1999 | 3960..=3989 => inv_rec += bal,
+                    1300..=1599 | 1800..=1999 | 3960..=3989 | 10000..=69999 => inv_rec += bal,
                     3000..=3959 => goods += bal,
-                    4000..=4099 | 4200..=4999 => rent_ops += bal,
+                    2000..=2999 | 4000..=4099 | 4200..=4999 => rent_ops += bal,
                     4100..=4199 => personnel += bal,
                     _ => {}
                 }

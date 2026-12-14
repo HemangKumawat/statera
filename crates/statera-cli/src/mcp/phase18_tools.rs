@@ -14,15 +14,15 @@ use statera_store::db::StateraDb;
 use statera_store::edge_tuning_store::{
     ApplyWifiPresetInput, CreateLegalHoldInput, UpsertCameraAlertRuleInput,
 };
-use statera_store::ota_store::{StageOtaReleaseInput, UpdateOtaPolicyInput};
 use statera_store::science_lab_store::{
     AutoSortDatasetInput, CreateSciBookingInput, RegisterSciHookInput, UpsertChemicalInput,
     UpsertExperimentInput,
 };
-use statera_store::staff_diag_store::{
-    CreateDiagnosticGrantInput, CreateFacilityTaskInput, CreateStaffLeaseInput,
-    ReportExternalOutageInput,
-};
+use statera_store::staff_diag_store::{CreateFacilityTaskInput, ReportExternalOutageInput};
+
+fn caller_email(cap: &AgentCapability) -> &str {
+    cap.agent_id.strip_prefix("http-mcp:").unwrap_or(&cap.agent_id)
+}
 
 fn ok_text(v: &impl serde::Serialize) -> Value {
     json!({
@@ -46,11 +46,9 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
                     "company_id": { "type": "integer", "default": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "upsert_experiment", "sign_experiment", "book_instrument", "add_chemical", "autosort_dataset", "register_hook"],
+                        "enum": ["overview", "upsert_experiment", "book_instrument", "add_chemical", "upsert_sample", "autosort_dataset", "register_hook"],
                         "default": "overview"
                     },
-                    "experiment_id": { "type": "integer" },
-                    "witness_email": { "type": "string" },
                     "payload": { "type": "object" }
                 }
             }
@@ -80,10 +78,9 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
                     "company_id": { "type": "integer", "default": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "create_lease", "revoke_lease", "grant_diag", "revoke_diag", "run_probe", "report_outage", "create_task"],
+                        "enum": ["overview", "run_probe", "report_outage", "create_task"],
                         "default": "overview"
                     },
-                    "id": { "type": "integer" },
                     "scope": { "type": "string" },
                     "payload": { "type": "object" }
                 }
@@ -91,23 +88,35 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_ota_manager",
-            "description": "Manage IWinter PQC-signed (ML-DSA-65) upstream security patch rollouts: update channel/maintenance window/hold policy, stage verified manifests, evaluate Lean-4 anti-rollback/canary/service-idle gates, execute pre-backup + atomic A/B swap or rollback.",
+            "description": "Inspect IWinter PQC-signed (ML-DSA-65) OTA rollout status and evaluate Lean-4 anti-rollback/canary/service-idle gates (policy/staging/apply/rollback require full-instance Owner passkey via UI/REST API).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "company_id": { "type": "integer", "default": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "update_policy", "stage_release", "evaluate", "apply", "rollback"],
+                        "enum": ["overview", "evaluate"],
                         "default": "overview"
                     },
-                    "release_id": { "type": "integer" },
-                    "owner_override": { "type": "boolean", "default": false },
-                    "payload": { "type": "object" }
+                    "release_id": { "type": "integer" }
                 }
             }
         }),
     ]
+}
+
+pub(super) fn resolve_http_mcp_role(db: &StateraDb, cap: &AgentCapability, cid: u64) -> Result<Option<Role>, String> {
+    let Some(actor) = cap.agent_id.strip_prefix("http-mcp:") else {
+        return Ok(cap.effective_role);
+    };
+    match db.get_auth_user_by_email(actor) {
+        Ok(Some(u)) if u.active && u.allowed_companies.contains(&cid) => {
+            // Never re-escalate a down-scoped bearer token back to `u.role`.
+            Ok(Some(cap.effective_role.unwrap_or(u.role)))
+        }
+        Ok(_) => Ok(Some(Role::AiAgent)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub(crate) fn handle_phase18_tool_call(
@@ -128,23 +137,41 @@ pub(crate) fn handle_phase18_tool_call(
         return Some(err_text(format!("company {cid} not authorized for agent {}", cap.agent_id)));
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
+    let is_read_only = matches!(action, "overview" | "evaluate");
+    if !is_read_only && !cap.allow_live_commit {
+        return Some(err_text("AgentGate: deny_commit_disabled"));
+    }
     let payload = args.get("payload").cloned().unwrap_or_else(|| args.clone());
+    let http_restricted_role = match resolve_http_mcp_role(db, cap, cid) {
+        Ok(r) => r,
+        Err(e) => return Some(err_text(e)),
+    };
 
     if name == "statera_science_lab" {
+        if let Some(r) = http_restricted_role
+            && statera_core::banking::eval_role_policy(
+                r,
+                statera_core::banking::Action::OperateLabSafety,
+                false,
+            ) != statera_core::banking::PolicyDecision::Allow
+        {
+            return Some(err_text("Forbidden: role is not permitted to access Science Lab Ops"));
+        }
         if !db.is_module_enabled(cid, "science-lab-ops").unwrap_or(false) {
             return Some(err_text("Module 'science-lab-ops' is disabled for this company"));
         }
         return Some(match action {
             "overview" => db.science_lab_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
             "upsert_experiment" => match serde_json::from_value::<UpsertExperimentInput>(payload) {
-                Ok(inp) => db.upsert_sci_experiment(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "experiment_id": id }))),
+                Ok(mut inp) => {
+                    caller_email(cap).clone_into(&mut inp.author_email);
+                    db.upsert_sci_experiment(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "experiment_id": id })))
+                }
                 Err(e) => err_text(format!("invalid experiment payload: {e}")),
             },
-            "sign_experiment" => {
-                let eid = args.get("experiment_id").and_then(Value::as_i64).unwrap_or(0);
-                let witness = args.get("witness_email").and_then(Value::as_str).unwrap_or(&cap.agent_id);
-                db.sign_sci_experiment(cid, eid, witness).map_or_else(|e| err_text(e.to_string()), |seal| ok_text(&json!({ "experiment_id": eid, "content_sha3_256": seal })))
-            }
+            "sign_experiment" => err_text(
+                "4-eyes witness lock requires an authenticated second human user via the Statera UI or REST API (MCP agents cannot witness-lock ELN entries)",
+            ),
             "book_instrument" => match serde_json::from_value::<CreateSciBookingInput>(payload) {
                 Ok(inp) => db.book_sci_instrument(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, cents)| ok_text(&json!({ "booking_id": id, "total_cents": cents }))),
                 Err(e) => err_text(format!("invalid booking payload: {e}")),
@@ -152,6 +179,10 @@ pub(crate) fn handle_phase18_tool_call(
             "add_chemical" => match serde_json::from_value::<UpsertChemicalInput>(payload) {
                 Ok(inp) => db.upsert_sci_chemical_lot(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, w)| ok_text(&json!({ "chemical_id": id, "trgs510_warnings": w }))),
                 Err(e) => err_text(format!("invalid chemical payload: {e}")),
+            },
+            "upsert_sample" => match serde_json::from_value::<statera_store::science_lab_store::UpsertSampleInput>(payload) {
+                Ok(inp) => db.upsert_sci_sample_aliquot(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "sample_id": id }))),
+                Err(e) => err_text(format!("invalid sample payload: {e}")),
             },
             "autosort_dataset" => match serde_json::from_value::<AutoSortDatasetInput>(payload) {
                 Ok(inp) => db.autosort_sci_dataset(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, d)| ok_text(&json!({ "dataset_id": id, "decision": d }))),
@@ -166,54 +197,62 @@ pub(crate) fn handle_phase18_tool_call(
     }
 
     if name == "statera_ota_manager" {
+        if let Some(r) = http_restricted_role
+            && !matches!(r, Role::Owner | Role::Manager | Role::Technician | Role::LabTechnician)
+        {
+            return Some(err_text("Forbidden: role is not permitted to inspect OTA fleet status"));
+        }
         let rid = args.get("release_id").and_then(Value::as_i64).unwrap_or(0);
-        let ovr = args.get("owner_override").and_then(Value::as_bool).unwrap_or(false);
         return Some(match action {
             "overview" => db.ota_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
-            "update_policy" => match serde_json::from_value::<UpdateOtaPolicyInput>(payload) {
-                Ok(inp) => db.upsert_ota_policy(cid, &inp).map_or_else(|e| err_text(e.to_string()), |p| ok_text(&p)),
-                Err(e) => err_text(format!("invalid ota policy payload: {e}")),
-            },
-            "stage_release" => match serde_json::from_value::<StageOtaReleaseInput>(payload) {
-                Ok(inp) => db.stage_ota_release(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sig)| ok_text(&json!({ "release_id": id, "sig_verified": sig }))),
-                Err(e) => err_text(format!("invalid ota release payload: {e}")),
-            },
-            "evaluate" => db.evaluate_ota_release(cid, rid, true, ovr).map_or_else(|e| err_text(e.to_string()), |ev| ok_text(&ev)),
-            "apply" => db.apply_ota_release(cid, rid, &cap.agent_id, ovr, false).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
-            "rollback" => db.manual_rollback_ota(cid, rid, &cap.agent_id, "MCP rollback request").map_or_else(|e| err_text(e.to_string()), |s| ok_text(&json!({ "active_slot": s }))),
+            "evaluate" => db.evaluate_ota_release(cid, rid, true, false).map_or_else(|e| err_text(e.to_string()), |ev| ok_text(&ev)),
+            "update_policy" | "stage_release" | "apply" | "rollback" => err_text(
+                "Full-instance Owner passkey required: OTA policy, staging, apply, and rollback must be executed via the Statera UI/REST API (never via MCP)",
+            ),
             other => err_text(format!("unknown statera_ota_manager action: {other}")),
         });
     }
 
     if name == "statera_staff_diagnostics" {
+        if action == "overview"
+            && let Some(r) = http_restricted_role
+            && !matches!(r, Role::Owner | Role::Manager)
+        {
+            return Some(err_text("Forbidden: company-wide staff diagnostics overview requires Owner or Manager role"));
+        }
+        if matches!(action, "report_outage" | "create_task")
+            && let Some(r) = http_restricted_role
+            && statera_core::banking::eval_role_policy(
+                r,
+                statera_core::banking::Action::FacilityTask,
+                false,
+            ) != statera_core::banking::PolicyDecision::Allow
+        {
+            return Some(err_text("Forbidden: role is not permitted to create facility tasks or report outages"));
+        }
         return Some(match action {
             "overview" => db.staff_diagnostics_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
-            "create_lease" => match serde_json::from_value::<CreateStaffLeaseInput>(payload) {
-                Ok(inp) => db.create_staff_access_lease(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "lease_id": id }))),
-                Err(e) => err_text(format!("invalid lease payload: {e}")),
-            },
-            "revoke_lease" => {
-                let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
-                db.revoke_staff_access_lease(cid, id, &cap.agent_id).map_or_else(|e| err_text(e.to_string()), |em| ok_text(&json!({ "revoked_email": em })))
-            }
-            "grant_diag" => match serde_json::from_value::<CreateDiagnosticGrantInput>(payload) {
-                Ok(inp) => db.grant_diagnostic_access(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sha)| ok_text(&json!({ "grant_id": id, "grant_sha3_256": sha }))),
-                Err(e) => err_text(format!("invalid grant payload: {e}")),
-            },
-            "revoke_diag" => {
-                let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
-                db.revoke_diagnostic_grant(cid, id, &cap.agent_id).map_or_else(|e| err_text(e.to_string()), |()| ok_text(&json!({ "revoked_grant_id": id })))
-            }
+            "create_lease" | "revoke_lease" | "grant_diag" | "revoke_diag" => err_text(
+                "Human passkey session required: staff access leases and break-glass diagnostic grants must be managed via the Statera UI/REST API with venue-scope enforcement",
+            ),
             "run_probe" => {
                 let sc_s = args.get("scope").and_then(Value::as_str).unwrap_or("diag_external_bridges");
                 let Some(sc) = DiagnosticScope::parse(sc_s) else {
                     return Some(err_text(format!("unknown diagnostic scope: {sc_s}")));
                 };
-                db.run_scoped_diagnostic_probe(cid, &cap.agent_id, Role::Owner, sc)
+                // Never synthesize Role::Manager from allow_live_commit: resolve live DB user role,
+                // defaulting non-human stdio agents to AiAgent (requires active Owner/Manager break-glass grant).
+                let actor = caller_email(cap);
+                let probe_role = match resolve_http_mcp_role(db, cap, cid) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => Role::AiAgent,
+                    Err(e) => return Some(err_text(e)),
+                };
+                db.run_scoped_diagnostic_probe(cid, actor, probe_role, sc)
                     .map_or_else(|e| err_text(e.to_string()), |p| ok_text(&p))
             }
             "report_outage" => match serde_json::from_value::<ReportExternalOutageInput>(payload) {
-                Ok(inp) => db.report_external_outage(cid, &cap.agent_id, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "outage_id": id }))),
+                Ok(inp) => db.report_external_outage(cid, caller_email(cap), &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "outage_id": id }))),
                 Err(e) => err_text(format!("invalid outage payload: {e}")),
             },
             "create_task" => match serde_json::from_value::<CreateFacilityTaskInput>(payload) {
@@ -224,6 +263,11 @@ pub(crate) fn handle_phase18_tool_call(
         });
     }
 
+    if let Some(r) = http_restricted_role
+        && !matches!(r, Role::Owner | Role::Manager | Role::Technician)
+    {
+        return Some(err_text("Forbidden: Edge Ops Tuning requires Owner, Manager, or Technician role"));
+    }
     if !db.is_module_enabled(cid, "venue-edge-ops").unwrap_or(false) {
         return Some(err_text("Module 'venue-edge-ops' is disabled for this company"));
     }
@@ -237,7 +281,10 @@ pub(crate) fn handle_phase18_tool_call(
             Err(e) => err_text(format!("invalid alert rule payload: {e}")),
         },
         "create_legal_hold" => match serde_json::from_value::<CreateLegalHoldInput>(payload) {
-            Ok(inp) => db.create_camera_legal_hold(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sha)| ok_text(&json!({ "hold_id": id, "clip_sha3_256": sha }))),
+            Ok(mut inp) => {
+                caller_email(cap).clone_into(&mut inp.locked_by_email);
+                db.create_camera_legal_hold(cid, &inp).map_or_else(|e| err_text(e.to_string()), |(id, sha)| ok_text(&json!({ "hold_id": id, "clip_sha3_256": sha })))
+            }
             Err(e) => err_text(format!("invalid legal hold payload: {e}")),
         },
         "apply_wifi_preset" => match serde_json::from_value::<ApplyWifiPresetInput>(payload) {

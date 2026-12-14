@@ -16,7 +16,7 @@ use statera_store::enterprise_acct::peppol_reports::{
 };
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct ConsolidationLinkBody {
@@ -31,8 +31,10 @@ pub async fn api_v3_consolidation_link(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ConsolidationLinkBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "HGB consolidation") { return resp; }
+    if !session.allowed_companies.contains(&b.child_company_id) {
+        return json_err(StatusCode::FORBIDDEN, "child company not in user scope");
     }
     match st.pool.write(|db| {
         db.upsert_consolidation_link(
@@ -60,8 +62,12 @@ pub async fn api_v3_consolidation_eliminate(
     AuthCtx(session): AuthCtx,
     Json(b): Json<EliminationBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "intercompany eliminations") { return resp; }
+    if !session.allowed_companies.contains(&b.seller_company_id)
+        || !session.allowed_companies.contains(&b.buyer_company_id)
+    {
+        return json_err(StatusCode::FORBIDDEN, "seller/buyer company not in user scope");
     }
     match st.pool.write(|db| {
         db.post_intercompany_elimination(
@@ -91,9 +97,8 @@ pub async fn api_v3_cash_basis_invoice(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CashBasisInvBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "cash-basis VAT invoicing") { return resp; }
     match st.pool.write(|db| {
         db.post_cash_basis_invoice(session.active_company_id, &b.invoice_ref, b.net_minor, b.vat_rate_bps)
     }) {
@@ -113,9 +118,8 @@ pub async fn api_v3_cash_basis_pay(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CashBasisPayBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "cash-basis VAT payments") { return resp; }
     match st.pool.write(|db| {
         db.record_cash_basis_payment(session.active_company_id, &b.invoice_ref, b.payment_minor)
     }) {
@@ -144,9 +148,8 @@ pub async fn api_v3_fx_reval(
     AuthCtx(session): AuthCtx,
     Json(b): Json<FxRevalBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "FX revaluation") { return resp; }
     match st.pool.write(|db| {
         db.revalue_fx_open_item(
             session.active_company_id,
@@ -167,9 +170,8 @@ pub async fn api_v3_peppol_bis3(
     AuthCtx(session): AuthCtx,
     Json(b): Json<PeppolInvoiceInput>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "PEPPOL BIS 3.0 export") { return resp; }
     match build_peppol_bis3_ubl(&b) {
         Ok(xml) => match validate_peppol_bis3_rules(&xml) {
             Ok(()) => (
@@ -189,9 +191,8 @@ pub async fn api_v3_declarative_report(
     AuthCtx(session): AuthCtx,
     AxumPath(kind): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company financial reports") { return resp; }
     match st.pool.read(|db| db.run_declarative_report(session.active_company_id, &kind)) {
         Ok(lines) => (StatusCode::OK, Json(json!({ "ok": true, "report": kind, "lines": lines }))).into_response(),
         Err(e) => store_err_response(&e),

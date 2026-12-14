@@ -18,7 +18,7 @@ use statera_core::omarchy_workflows::{
 
 use crate::cli::workflow_cli::fetch_omarchy_workflow_from_url;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, json_err, store_err_response};
 
 fn require_omarchy_module(st: &AppState, cid: u64) -> Result<(), axum::response::Response> {
     let enabled = st
@@ -38,8 +38,11 @@ pub async fn api_omarchy_workflows_list(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Custom workflows require Owner or Manager access");
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") {
+        return resp;
     }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {
@@ -111,6 +114,7 @@ pub async fn api_omarchy_workflow_upsert(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can install custom workflows");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {
         return resp;
@@ -141,6 +145,7 @@ pub async fn api_omarchy_workflow_toggle(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can toggle custom workflows");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {
         return resp;
@@ -162,6 +167,7 @@ pub async fn api_omarchy_workflow_delete(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can remove custom workflows");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {
         return resp;
@@ -193,6 +199,7 @@ pub async fn api_omarchy_workflow_test(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can test custom workflows");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {
         return resp;
@@ -219,7 +226,7 @@ pub async fn api_omarchy_workflow_test(
     {
         Ok(run) => {
             if !run.dry_run && run.outcome == "executed" {
-                st.emit_for(cid, "workflow", &format!("Executed Omarchy workflow '{}' ({} actions)", run.workflow_slug, run.actions_executed.len()));
+                st.emit_for(cid, "workflows", &format!("Executed Omarchy workflow '{}' ({} actions)", run.workflow_slug, run.actions_executed.len()));
             }
             (StatusCode::OK, Json(json!({ "ok": true, "run": run }))).into_response()
         }
@@ -232,10 +239,16 @@ pub async fn api_omarchy_workflow_export_toml(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if !matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor) {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Export requires Owner or Manager access");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflow export") {
+        return resp;
+    }
     let cid = session.active_company_id;
+    if let Err(resp) = require_omarchy_module(&st, cid) {
+        return resp;
+    }
     match st.pool.read(|db| db.get_omarchy_workflow(cid, &slug)) {
         Ok(wf) => (
             StatusCode::OK,
@@ -261,6 +274,9 @@ pub async fn api_omarchy_workflow_install_url(
 ) -> impl IntoResponse {
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can install remote workflows");
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") {
+        return resp;
     }
     let cid = session.active_company_id;
     if let Err(resp) = require_omarchy_module(&st, cid) {

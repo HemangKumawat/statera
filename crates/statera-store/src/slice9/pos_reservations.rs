@@ -20,16 +20,31 @@ impl StateraDb {
         company_id: CompanyId,
         spec: &NewTableReservation,
     ) -> Result<PosTableReservationRow, StoreError> {
+        let d_clean = spec.res_date.trim();
+        let s_clean = spec.start_time.trim();
+        let e_clean = spec.end_time.trim();
         if spec.guest_name.trim().is_empty()
-            || spec.res_date.trim().is_empty()
-            || spec.start_time.trim().is_empty()
-            || spec.end_time.trim() <= spec.start_time.trim()
+            || !crate::zenchef_store::waitlist_reviews::is_canonical_yyyy_mm_dd(d_clean)
         {
             return Err(StoreError::Integrity(
-                "Table reservation requires guest_name, res_date, and valid start_time < end_time".to_owned(),
+                "Table reservation requires guest_name and canonical YYYY-MM-DD res_date".to_owned(),
             ));
         }
-        let (today, _) = crate::slice9::pos_floor::berlin_today_and_hhmm();
+        let (Some(start_m), Some(end_m)) = (
+            crate::zenchef_store::hhmm_to_mins(s_clean),
+            crate::zenchef_store::hhmm_to_mins_end(e_clean),
+        ) else {
+            return Err(StoreError::Integrity(
+                "Table reservation requires zero-padded HH:MM start_time and end_time".to_owned(),
+            ));
+        };
+        if end_m <= start_m {
+            return Err(StoreError::Integrity(
+                "Table reservation requires start_time < end_time".to_owned(),
+            ));
+        }
+        let (today, now_hhmm) = crate::slice9::pos_floor::berlin_today_and_hhmm();
+        let now_m = crate::zenchef_store::hhmm_to_mins(&now_hhmm).unwrap_or(0);
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn_mut()
@@ -50,27 +65,39 @@ impl StateraDb {
                 spec.party_size, table_label, seats
             )));
         }
-        let overlap: Option<(i64, String, String, String)> = tx
-            .query_row(
-                "SELECT id, guest_name, start_time, end_time FROM pos_table_reservations
-                 WHERE company_id = ?1 AND table_id = ?2 AND res_date = ?3
-                   AND status IN ('booked', 'seated')
-                   AND start_time < ?5 AND end_time > ?4
-                 LIMIT 1",
-                params![
-                    to_i64(company_id)?,
-                    to_i64(spec.table_id)?,
-                    spec.res_date.trim(),
-                    spec.start_time.trim(),
-                    spec.end_time.trim()
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((_, _gname, s_t, e_t)) = overlap {
+        if d_clean == today
+            && cur_status == "occupied"
+            && start_m < now_m.saturating_add(120)
+            && now_m < end_m
+        {
             return Err(StoreError::Conflict(format!(
-                "Table '{table_label}' is already booked ({s_t}–{e_t})"
+                "Table '{table_label}' is currently occupied during the requested window"
             )));
+        }
+        {
+            let mut ostmt = tx.prepare(
+                "SELECT table_id, COALESCE(combined_table_ids_json, '[]'), start_time, end_time
+                 FROM pos_table_reservations
+                 WHERE company_id = ?1 AND res_date = ?2
+                   AND status IN ('booked', 'seated')
+                   AND start_time < ?4 AND end_time > ?3",
+            )?;
+            let rows = ostmt.query_map(
+                params![to_i64(company_id)?, spec.res_date.trim(), spec.start_time.trim(), spec.end_time.trim()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+            )?;
+            for row in rows {
+                let (tid_i, comb_raw, s_t, e_t) = row?;
+                let mut taken = vec![u64::try_from(tid_i).unwrap_or(0)];
+                if let Ok(extra) = serde_json::from_str::<Vec<u64>>(&comb_raw) {
+                    taken.extend(extra);
+                }
+                if taken.contains(&spec.table_id) {
+                    return Err(StoreError::Conflict(format!(
+                        "Table '{table_label}' is already booked ({s_t}–{e_t})"
+                    )));
+                }
+            }
         }
         tx.execute(
             "INSERT INTO pos_table_reservations
@@ -116,6 +143,7 @@ impl StateraDb {
             end_time: spec.end_time.trim().to_owned(),
             status: "booked".to_owned(),
             notes: spec.notes.trim().to_owned(),
+            dietary_tags: String::new(),
             created_at: now,
         })
     }
@@ -127,13 +155,15 @@ impl StateraDb {
     ) -> Result<Vec<PosTableReservationRow>, StoreError> {
         let sql = if date_filter.is_some() {
             "SELECT id, table_id, venue_name, table_label, guest_name, guest_email, guest_phone,
-                    party_size, res_date, start_time, end_time, status, notes, created_at
+                    party_size, res_date, start_time, end_time, status, notes, created_at,
+                    COALESCE(dietary_tags, '')
              FROM pos_table_reservations
              WHERE company_id = ?1 AND res_date = ?2
              ORDER BY res_date ASC, start_time ASC, id ASC"
         } else {
             "SELECT id, table_id, venue_name, table_label, guest_name, guest_email, guest_phone,
-                    party_size, res_date, start_time, end_time, status, notes, created_at
+                    party_size, res_date, start_time, end_time, status, notes, created_at,
+                    COALESCE(dietary_tags, '')
              FROM pos_table_reservations
              WHERE company_id = ?1 AND status IN ('booked', 'seated')
              ORDER BY res_date ASC, start_time ASC, id ASC"
@@ -155,6 +185,7 @@ impl StateraDb {
                 r.get::<_, String>(11)?,
                 r.get::<_, String>(12)?,
                 r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
             ))
         };
         let mut out = Vec::new();
@@ -165,7 +196,7 @@ impl StateraDb {
             stmt.query_map(params![to_i64(company_id)?], map_row)?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        for (id, tid, vn, tl, gn, ge, gp, ps, rd, st, et, status, notes, ca) in rows {
+        for (id, tid, vn, tl, gn, ge, gp, ps, rd, st, et, status, notes, ca, dt) in rows {
             out.push(PosTableReservationRow {
                 id: to_u64(id)?,
                 company_id,
@@ -181,6 +212,7 @@ impl StateraDb {
                 end_time: et,
                 status,
                 notes,
+                dietary_tags: dt,
                 created_at: ca,
             });
         }

@@ -51,18 +51,47 @@ async fn api_diag_overview(
     let cid = session.active_company_id;
     let role = session.role;
     let email = session.user_email;
-    match st.pool.read(|db| db.staff_diagnostics_overview(cid)) {
-        Ok(mut ov) => {
-            // Least-privilege filtering: Cleaner/Temp/Technician only see their own leases/grants & relevant tasks!
-            if !matches!(role, Role::Owner | Role::Manager) {
-                ov.leases.retain(|l| l.user_email.eq_ignore_ascii_case(&email));
-                ov.diagnostic_grants.retain(|g| g.grantee_email.eq_ignore_ascii_case(&email));
-                ov.diagnostic_audit.retain(|a| a.actor_email.eq_ignore_ascii_case(&email));
-                if role == Role::Cleaner {
-                    ov.external_health.clear();
-                    ov.outage_incidents.clear();
-                }
+    let allowed_venues = session.allowed_venues;
+    let read_res = st.pool.read(|db| {
+        let mut ov = db.staff_diagnostics_overview(cid)?;
+        if !matches!(role, Role::Owner | Role::Manager) {
+            ov.leases.retain(|l| l.user_email.eq_ignore_ascii_case(&email));
+            ov.diagnostic_grants.retain(|g| g.grantee_email.eq_ignore_ascii_case(&email));
+            ov.diagnostic_audit.retain(|a| a.actor_email.eq_ignore_ascii_case(&email));
+            let has_active_grant = ov.diagnostic_grants.iter().any(|g| !g.revoked && g.active_now);
+            if role == Role::Cleaner || (role == Role::TempWorker && !has_active_grant) {
+                ov.external_health.clear();
+                ov.outage_incidents.clear();
             }
+        }
+        if !allowed_venues.is_empty() {
+            let v_ok = |vn: &str| !vn.trim().is_empty() && allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(vn.trim()));
+            ov.facility_tasks.retain(|t| v_ok(&t.venue_name));
+            ov.outage_incidents.retain(|o| v_ok(&o.venue_name));
+            for h in &mut ov.external_health {
+                h.open_outages = ov.outage_incidents.iter().filter(|o| o.status == "open" && o.system_key == h.key).count();
+                if h.open_outages > 0 { "outage_fallback_active" } else { "healthy" }.clone_into(&mut h.status);
+            }
+            if matches!(role, Role::Owner | Role::Manager) {
+                let mut scoped_emails = std::collections::HashSet::new();
+                for u in db.list_app_users()? {
+                    if u.allowed_companies.contains(&cid)
+                        && let Some(au) = db.get_auth_user_by_email(&u.email)?
+                        && !au.allowed_venues.is_empty()
+                        && au.allowed_venues.iter().all(|v| v_ok(v))
+                    {
+                        scoped_emails.insert(u.email.to_ascii_lowercase());
+                    }
+                }
+                ov.leases.retain(|l| scoped_emails.contains(&l.user_email.to_ascii_lowercase()));
+                ov.diagnostic_grants.retain(|g| scoped_emails.contains(&g.grantee_email.to_ascii_lowercase()));
+                ov.diagnostic_audit.retain(|a| scoped_emails.contains(&a.actor_email.to_ascii_lowercase()));
+            }
+        }
+        Ok(ov)
+    });
+    match read_res {
+        Ok(ov) => {
             let scopes: Vec<_> = DiagnosticScope::ALL
                 .iter()
                 .map(|s| json!({ "key": s.as_str(), "label": s.label() }))
@@ -90,9 +119,30 @@ async fn api_create_staff_lease(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may issue staff/temp access leases");
     }
+    let mut inp = inp;
+    if !session.allowed_venues.is_empty() {
+        if inp.allowed_venues.is_empty() {
+            inp.allowed_venues.clone_from(&session.allowed_venues);
+        } else if !inp.allowed_venues.iter().all(|v| session.allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v))) {
+            return json_err(StatusCode::FORBIDDEN, "cannot issue staff lease for venues outside your scope");
+        }
+    }
     let cid = session.active_company_id;
     let actor = session.user_email;
-    match st.pool.write(|db| db.create_staff_access_lease(cid, &actor, &inp)) {
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        if db.get_auth_user_by_email(&inp.user_email)?.is_some() {
+            db.assert_can_manage_user_email(
+                &inp.user_email,
+                caller_role,
+                &caller_companies,
+                &caller_venues,
+            )?;
+        }
+        db.create_staff_access_lease(cid, &actor, &inp)
+    }) {
         Ok(id) => {
             st.emit_for(cid, "security", &format!("Issued access lease #{id} for {} ({})", inp.user_email, inp.role));
             (StatusCode::CREATED, Json(json!({ "ok": true, "lease_id": id }))).into_response()
@@ -111,7 +161,22 @@ async fn api_revoke_staff_lease(
     }
     let cid = session.active_company_id;
     let actor = session.user_email;
-    match st.pool.write(|db| db.revoke_staff_access_lease(cid, id, &actor)) {
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        let (target_email, target_venues) = db.get_staff_lease_target(cid, id)?;
+        db.assert_can_manage_user_email(&target_email, caller_role, &caller_companies, &caller_venues)?;
+        if !caller_venues.is_empty()
+            && (target_venues.is_empty()
+                || !target_venues.iter().all(|v| caller_venues.iter().any(|a| a.eq_ignore_ascii_case(v))))
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "cannot revoke staff lease spanning venues outside your scope".to_owned(),
+            ));
+        }
+        db.revoke_staff_access_lease(cid, id, &actor)
+    }) {
         Ok(email) => {
             st.emit_for(cid, "security", &format!("Revoked staff lease #{id} and sessions for {email}"));
             (StatusCode::OK, Json(json!({ "ok": true, "revoked_email": email }))).into_response()
@@ -130,7 +195,18 @@ async fn api_grant_diagnostic_access(
     }
     let cid = session.active_company_id;
     let actor = session.user_email;
-    match st.pool.write(|db| db.grant_diagnostic_access(cid, &actor, &inp)) {
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        if !caller_venues.is_empty() && db.get_auth_user_by_email(&inp.grantee_email)?.is_none() {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "venue-scoped manager can only grant diagnostics to existing staff in their venue".to_owned(),
+            ));
+        }
+        db.assert_can_manage_user_email(&inp.grantee_email, caller_role, &caller_companies, &caller_venues)?;
+        db.grant_diagnostic_access(cid, &actor, &inp)
+    }) {
         Ok((id, sha)) => {
             st.emit_for(cid, "security", &format!("Granted break-glass diagnostics #{id} to {}", inp.grantee_email));
             (StatusCode::CREATED, Json(json!({ "ok": true, "grant_id": id, "grant_sha3_256": sha }))).into_response()
@@ -149,7 +225,14 @@ async fn api_revoke_diagnostic_grant(
     }
     let cid = session.active_company_id;
     let actor = session.user_email;
-    match st.pool.write(|db| db.revoke_diagnostic_grant(cid, id, &actor)) {
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        let grantee = db.get_diagnostic_grant_grantee(cid, id)?;
+        db.assert_can_manage_user_email(&grantee, caller_role, &caller_companies, &caller_venues)?;
+        db.revoke_diagnostic_grant(cid, id, &actor)
+    }) {
         Ok(()) => {
             st.emit_for(cid, "security", &format!("Revoked break-glass diagnostic grant #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -182,6 +265,12 @@ async fn api_report_external_outage(
     Json(inp): Json<ReportExternalOutageInput>,
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::FacilityTask, false) { return r; }
+    if !session.allowed_venues.is_empty() {
+        let v = inp.venue_name.trim();
+        if v.is_empty() || !session.allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v)) {
+            return json_err(StatusCode::FORBIDDEN, "venue outside your allowed scope");
+        }
+    }
     let cid = session.active_company_id;
     let actor = session.user_email;
     match st.pool.write(|db| db.report_external_outage(cid, &actor, &inp)) {
@@ -200,7 +289,20 @@ async fn api_resolve_external_outage(
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::ManageMaintenance, false) { return r; }
     let cid = session.active_company_id;
-    match st.pool.write(|db| db.resolve_external_outage(cid, id)) {
+    let allowed_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        if !allowed_venues.is_empty() {
+            let venue = db.get_external_outage_venue(cid, id)?;
+            if venue.trim().is_empty()
+                || !allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(&venue))
+            {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "outage belongs to a venue outside your scope".to_owned(),
+                ));
+            }
+        }
+        db.resolve_external_outage(cid, id)
+    }) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -212,6 +314,12 @@ async fn api_create_facility_task(
     Json(inp): Json<CreateFacilityTaskInput>,
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::FacilityTask, false) { return r; }
+    if !session.allowed_venues.is_empty() {
+        let v = inp.venue_name.trim();
+        if v.is_empty() || !session.allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v)) {
+            return json_err(StatusCode::FORBIDDEN, "venue outside your allowed scope");
+        }
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.create_facility_task(cid, &inp)) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "ok": true, "task_id": id }))).into_response(),
@@ -227,7 +335,20 @@ async fn api_complete_facility_task(
     if let Err(r) = enforce_cedar(&session, Action::FacilityTask, false) { return r; }
     let cid = session.active_company_id;
     let actor = session.user_email;
-    match st.pool.write(|db| db.complete_facility_task(cid, id, &actor)) {
+    let allowed_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        if !allowed_venues.is_empty() {
+            let venue = db.get_facility_task_venue(cid, id)?;
+            if venue.trim().is_empty()
+                || !allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(&venue))
+            {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "facility task belongs to a venue outside your scope".to_owned(),
+                ));
+            }
+        }
+        db.complete_facility_task(cid, id, &actor)
+    }) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(e) => store_err_response(&e),
     }

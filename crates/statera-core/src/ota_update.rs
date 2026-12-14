@@ -198,34 +198,48 @@ pub fn render_ota_runner_bundle(
     watchdog_sec: i64,
     feed_url: &str,
 ) -> String {
+    let clean_line = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_control() && !matches!(c, '`' | '$' | ';' | '"' | '\''))
+            .collect()
+    };
+    let safe_start = clean_line(window_start);
+    let safe_end = clean_line(window_end);
+    let safe_feed = clean_line(feed_url);
     format!(
         "#!/usr/bin/env bash\n\
          # Statera Atomic A/B OTA Updater (IWinter PQC-Verified · Channel: {})\n\
-         # Maintenance window: {window_start}..{window_end} | Watchdog: {watchdog_sec}s\n\
-         # Feed: {feed_url}\n\
+         # Maintenance window: {safe_start}..{safe_end} | Watchdog: {watchdog_sec}s\n\
+         # Feed: {safe_feed}\n\
          set -euo pipefail\n\
          BASE=/opt/statera\n\
          DB=\"$BASE/data/statera.sqlite\"\n\
+         SEQ_FILE=\"$BASE/data/current_ota_seq\"\n\
+         MIN_SEQ=\"$(cat \"$SEQ_FILE\" 2>/dev/null || echo 0)\"\n\
          PREV_TARGET=\"$(readlink -f \"$BASE/current\")\"\n\
          NEXT_SLOT=\"$BASE/slot_b\"\n\
          [[ \"$PREV_TARGET\" == *slot_b* ]] && NEXT_SLOT=\"$BASE/slot_a\"\n\
          echo \"[1/5] Pre-update SQLite WAL backup + GoBD verification...\"\n\
          SNAP=\"$BASE/backups/pre-ota-$(date -u +%Y%m%dT%H%M%SZ).sqlite\"\n\
-         mkdir -p \"$BASE/backups\" \"$NEXT_SLOT\"\n\
-         sqlite3 \"$DB\" \".backup '$SNAP'\"\n\
-         echo \"[2/5] Verify ML-DSA-65 manifest + SHA3-256 + anti-rollback sequence...\"\n\
-         \"$BASE/current/statera\" ota verify-manifest --manifest \"$BASE/staged/ota-manifest.json\" --binary \"$NEXT_SLOT/statera\"\n\
+         mkdir -p \"$BASE/backups\" \"$NEXT_SLOT\" && chmod 0700 \"$BASE/backups\"\n\
+         sqlite3 \"$DB\" \".backup '$SNAP'\" && chmod 0600 \"$SNAP\"\n\
+         echo \"[2/5] Verify ML-DSA-65 pinned manifest + expiry + SHA3-256 + anti-rollback (seq > $MIN_SEQ)...\"\n\
+         NEW_SEQ=\"$(\"$BASE/current/statera\" ota verify-manifest --manifest \"$BASE/staged/ota-manifest.json\" --binary \"$NEXT_SLOT/statera\" --min-seq \"$MIN_SEQ\" | sed -n 's/.*\"release_seq\": *\\([0-9][0-9]*\\).*/\\1/p' | head -n1)\"\n\
+         [[ -n \"$NEW_SEQ\" && \"$NEW_SEQ\" -gt \"$MIN_SEQ\" ]]\n\
          echo \"[3/5] Atomic symlink swap -> $NEXT_SLOT & restart statera.service...\"\n\
          ln -sfn \"$NEXT_SLOT\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
          systemctl restart statera.service\n\
          echo \"[4/5] Probation health watchdog ({watchdog_sec}s)...\"\n\
          if ! timeout \"{watchdog_sec}\" bash -c 'until curl -fsS http://127.0.0.1:8080/up >/dev/null; do sleep 2; done'; then\n\
-           echo \"[ROLLBACK] Health failed — restoring $PREV_TARGET & $SNAP immediately!\" >&2\n\
+           echo \"[ROLLBACK] Health failed — stopping service & restoring $PREV_TARGET + $SNAP immediately!\" >&2\n\
+           systemctl stop statera.service || true\n\
            ln -sfn \"$PREV_TARGET\" \"$BASE/current.next\" && mv -Tf \"$BASE/current.next\" \"$BASE/current\"\n\
-           systemctl restart statera.service\n\
+           cp -f \"$SNAP\" \"$DB\" && rm -f \"${{DB}}-wal\" \"${{DB}}-shm\"\n\
+           systemctl start statera.service\n\
            exit 1\n\
          fi\n\
-         echo \"[5/5] Committed A/B slot $NEXT_SLOT cleanly.\"\n\
+         printf '%s\\n' \"$NEW_SEQ\" > \"${{SEQ_FILE}}.tmp\" && mv -f \"${{SEQ_FILE}}.tmp\" \"$SEQ_FILE\"\n\
+         echo \"[5/5] Committed A/B slot $NEXT_SLOT cleanly (anti-rollback floor=$NEW_SEQ).\"\n\
          \n\
          # --- Podman Quadlet Digest-Pinned Unit (~/.config/containers/systemd/statera.container) ---\n\
          # [Container]\n\

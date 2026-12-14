@@ -44,6 +44,7 @@ pub struct AppState {
     pub events: Arc<Mutex<LiveEventLog>>,
     pub tx_live: broadcast::Sender<LiveEvent>,
     pub blackbox_ring: blackbox_ring::BlackboxRing,
+    pub eric_sidecar_url: Option<Arc<String>>,
 }
 
 impl AppState {
@@ -64,20 +65,29 @@ impl AppState {
             events: Arc::new(Mutex::new(LiveEventLog::default())),
             tx_live,
             blackbox_ring: blackbox_ring::BlackboxRing::default(),
+            eric_sidecar_url: std::env::var("STATERA_ERIC_SIDECAR_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(Arc::new),
         })
     }
 
     pub fn emit(&self, topic: &str, summary: &str) {
-        self.emit_scoped(None, topic, summary);
+        self.emit_scoped(None, None, topic, summary);
     }
 
     pub fn emit_for(&self, company_id: u64, topic: &str, summary: &str) {
-        self.emit_scoped(Some(company_id), topic, summary);
+        self.emit_scoped(Some(company_id), None, topic, summary);
     }
 
-    fn emit_scoped(&self, company_id: Option<u64>, topic: &str, summary: &str) {
+    pub fn emit_for_venue(&self, company_id: u64, venue_name: &str, topic: &str, summary: &str) {
+        let vn = venue_name.trim();
+        self.emit_scoped(Some(company_id), (!vn.is_empty()).then_some(vn), topic, summary);
+    }
+
+    fn emit_scoped(&self, company_id: Option<u64>, venue_name: Option<&str>, topic: &str, summary: &str) {
         if let Ok(mut guard) = self.events.lock() {
-            let ev = guard.push(company_id, topic, summary);
+            let ev = guard.push_for_venue(company_id, venue_name.map(str::to_owned), topic, summary);
             let _ = self.tx_live.send(ev);
         }
     }
@@ -112,10 +122,10 @@ async fn health_up(State(st): State<AppState>) -> impl IntoResponse {
 }
 
 async fn api_verify(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    match st.pool.read(statera_store::db::StateraDb::verify_all) {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "company ledger verification") { return resp; }
+    let cid = session.active_company_id;
+    match st.pool.read(|db| db.verify_company(cid)) {
         Ok(rep) => (StatusCode::OK, Json(json!(rep))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -126,11 +136,14 @@ async fn api_connectors() -> impl IntoResponse {
 }
 
 async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    let rep = st.pool.read(statera_store::db::StateraDb::verify_all).ok();
-    Json(json!({
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "company ledger verification") { return resp; }
+    let cid = session.active_company_id;
+    let rep = match st.pool.read(|db| db.verify_company(cid)) {
+        Ok(r) => r,
+        Err(e) => return store_err_response(&e),
+    };
+    (StatusCode::OK, Json(json!({
         "product": "Statera",
         "version": env!("CARGO_PKG_VERSION"),
         "fiscal_mode": st.fiscal_mode.as_str(),
@@ -139,20 +152,16 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
         "mcp_entrypoint": "statera mcp",
         "thread_hook_route": "POST /threads/hooks/{source}",
         "auth_routes": [
-            "POST /api/v3/auth/login",
-            "POST /api/v3/auth/logout",
-            "GET /api/v3/auth/me",
-            "POST /api/v3/auth/switch-company",
-            "POST /api/v3/auth/webauthn/challenge",
-            "POST /api/v3/auth/webauthn/verify",
-            "POST /api/v3/auth/totp/stepup"
+            "POST /api/v3/auth/login", "POST /api/v3/auth/logout", "GET /api/v3/auth/me",
+            "POST /api/v3/auth/switch-company", "POST /api/v3/auth/webauthn/challenge",
+            "POST /api/v3/auth/webauthn/verify", "POST /api/v3/auth/totp/stepup"
         ],
         "stream_route": "GET /api/v3/stream",
         "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
         "lean_theorems": statera_core::LEAN_THEOREMS,
         "verification": rep,
-    }))
+    })))
     .into_response()
 }
 
@@ -192,14 +201,9 @@ async fn thread_webhook_ingest(
 }
 
 async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    if session.role != Role::Owner {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "Global webhook thread audit requires Owner role",
-        );
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Global webhook thread audit requires unscoped Owner role");
     }
     match st.pool.read(statera_store::db::StateraDb::list_thread_events) {
         Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
@@ -208,9 +212,9 @@ async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> i
 }
 
 async fn api_approvals(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = auth::deny_external_fiscal(&session, "workflow approvals") { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "workflow approvals") { return resp; }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_proposals_for_company(cid)) {
         Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
@@ -223,124 +227,75 @@ async fn api_approve_proposal(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "proposal approvals") { return resp; }
     let cid = session.active_company_id;
-    match st
-        .pool
-        .write(|db| db.approve_proposal_for_company(cid, id))
-    {
+    match st.pool.write(|db| db.approve_proposal_for_company(cid, id)) {
         Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 async fn odoo_json1_moves(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 journal moves") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_journal_moves(cid)) {
-        Ok(moves) => (
-            StatusCode::OK,
-            Json(json!({ "model": "account.move", "count": moves.len(), "records": moves })),
-        )
-            .into_response(),
+        Ok(moves) => (StatusCode::OK, Json(json!({ "model": "account.move", "count": moves.len(), "records": moves }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_trial_balance(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+async fn odoo_json1_trial_balance(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 trial balance") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.trial_balance(cid)) {
-        Ok(rows) => (
-            StatusCode::OK,
-            Json(json!({ "model": "account.trial_balance", "count": rows.len(), "records": rows })),
-        )
-            .into_response(),
+        Ok(rows) => (StatusCode::OK, Json(json!({ "model": "account.trial_balance", "count": rows.len(), "records": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_products(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+async fn odoo_json1_products(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 products") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_products(cid)) {
-        Ok(rows) => (
-            StatusCode::OK,
-            Json(json!({ "model": "product.product", "count": rows.len(), "records": rows })),
-        )
-            .into_response(),
+        Ok(rows) => (StatusCode::OK, Json(json!({ "model": "product.product", "count": rows.len(), "records": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 async fn odoo_json1_orders(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_sales_orders(cid)) {
-        Ok(rows) => (
-            StatusCode::OK,
-            Json(json!({ "model": "sale.order", "count": rows.len(), "records": rows })),
-        )
-            .into_response(),
+        Ok(rows) => (StatusCode::OK, Json(json!({ "model": "sale.order", "count": rows.len(), "records": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_pos_sessions(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+async fn odoo_json1_pos_sessions(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 POS sessions") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_pos_sessions(cid)) {
-        Ok(rows) => (
-            StatusCode::OK,
-            Json(json!({ "model": "pos.session", "count": rows.len(), "records": rows })),
-        )
-            .into_response(),
+        Ok(rows) => (StatusCode::OK, Json(json!({ "model": "pos.session", "count": rows.len(), "records": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_stock_quant(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+async fn odoo_json1_stock_quant(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 stock quants") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_stock_quants(cid)) {
         Ok(rows) => {
-            let records: Vec<_> = rows
-                .into_iter()
-                .map(|(product_id, location_id, qty)| {
-                    json!({ "product_id": product_id, "location_id": location_id, "quantity": qty })
-                })
-                .collect();
-            (
-                StatusCode::OK,
-                Json(json!({ "model": "stock.quant", "count": records.len(), "records": records })),
-            )
-                .into_response()
+            let records: Vec<_> = rows.into_iter().map(|(product_id, location_id, qty)| {
+                json!({ "product_id": product_id, "location_id": location_id, "quantity": qty })
+            }).collect();
+            (StatusCode::OK, Json(json!({ "model": "stock.quant", "count": records.len(), "records": records }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

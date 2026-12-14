@@ -6,6 +6,8 @@ mod commerce;
 mod pos;
 mod tokens;
 
+pub use tokens::VerifiedBearerToken;
+
 use serde::{Deserialize, Serialize};
 use statera_core::commerce::{OrderOutcome, OrderState};
 use statera_core::pos::{PaymentMethod, PosOutcome};

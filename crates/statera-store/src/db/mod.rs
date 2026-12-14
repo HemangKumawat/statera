@@ -2,11 +2,15 @@
 //! HGB § 290/§ 311 multi-entity governance, and self-verifying `GoBD` audit chain.
 
 mod companies;
-mod ledger;
+pub(crate) mod ledger;
 mod stock;
 mod verify;
 
+pub use ledger::ChartAccounts;
+
 use std::path::{Path, PathBuf};
+
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -107,12 +111,15 @@ pub struct PostResult {
     pub audit_seq: Option<u64>,
 }
 
+type PendingAnchors = Arc<Mutex<Vec<(u64, String, String, String)>>>;
+
 /// Snapshot of the external `ML-DSA-65` signing keypair used inside `SQLite` transactions.
 #[derive(Clone)]
 pub struct AuditSigner {
     pub key_id: String,
     pub keypair: AuditKeypair,
     pub anchor_path: Option<PathBuf>,
+    pub(crate) pending_anchors: PendingAnchors,
 }
 
 impl std::fmt::Debug for AuditSigner {
@@ -127,7 +134,7 @@ impl std::fmt::Debug for AuditSigner {
 impl AuditSigner {
     pub(crate) fn append_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &rusqlite::Connection,
         event_type: &str,
         payload: &[u8],
     ) -> Result<u64, StoreError> {
@@ -159,14 +166,10 @@ impl AuditSigner {
                 now
             ],
         )?;
-        if let Some(ap) = &self.anchor_path {
-            append_external_merkle_anchor(
-                ap,
-                entry.seq,
-                &entry.entry_hash_hex,
-                &self.keypair.public_key_hex,
-                &now,
-            )?;
+        if self.anchor_path.is_some()
+            && let Ok(mut buf) = self.pending_anchors.lock()
+        {
+            buf.push((entry.seq, entry.entry_hash_hex, self.keypair.public_key_hex.clone(), now));
         }
         Ok(entry.seq)
     }
@@ -177,6 +180,13 @@ pub struct StateraDb {
     key_path: Option<PathBuf>,
     anchor_path: Option<PathBuf>,
     active_key: Option<(String, AuditKeypair)>,
+    pending_anchors: PendingAnchors,
+}
+
+impl Drop for StateraDb {
+    fn drop(&mut self) {
+        self.flush_committed_anchors();
+    }
 }
 
 impl std::fmt::Debug for StateraDb {
@@ -258,6 +268,7 @@ impl StateraDb {
             key_path,
             anchor_path,
             active_key,
+            pending_anchors: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -271,6 +282,7 @@ impl StateraDb {
             key_path: None,
             anchor_path: None,
             active_key: None,
+            pending_anchors: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -283,6 +295,7 @@ impl StateraDb {
             key_path: None,
             anchor_path: None,
             active_key: None,
+            pending_anchors: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -297,7 +310,67 @@ impl StateraDb {
             key_id: key_id.clone(),
             keypair: keypair.clone(),
             anchor_path: self.anchor_path.clone(),
+            pending_anchors: Arc::clone(&self.pending_anchors),
         })
+    }
+
+    /// Flush buffered external Merkle anchors strictly AFTER SQLite commits, verifying each
+    /// `(seq, entry_hash_hex)` is durably present in `audit_chain` (zero phantom anchors on rollback).
+    pub fn flush_committed_anchors(&self) {
+        if !self.conn.is_autocommit() { return; }
+        let Some(ap) = &self.anchor_path else { return; };
+        let pending = match self.pending_anchors.lock() {
+            Ok(mut buf) => std::mem::take(&mut *buf),
+            Err(_) => return,
+        };
+        for (seq, hash, pk, ts) in pending {
+            let committed = to_i64(seq).ok().and_then(|s| {
+                self.conn.query_row(
+                    "SELECT 1 FROM audit_chain WHERE seq = ?1 AND entry_hash_hex = ?2",
+                    params![s, hash],
+                    |_| Ok(()),
+                ).optional().ok().flatten()
+            }).is_some();
+            if committed
+                && let Err(e) = append_external_merkle_anchor(ap, seq, &hash, &pk, &ts)
+            {
+                eprintln!("[statera][AUDIT_ANCHOR_ERR] failed to append external Merkle anchor seq={seq}: {e}");
+            }
+        }
+    }
+
+    /// Execute `f` atomically: starts `BEGIN IMMEDIATE` when autocommit, or a nested `SAVEPOINT` otherwise.
+    pub fn run_atomic_tx<T, F: FnOnce(&mut Self) -> Result<T, StoreError>>(
+        &mut self,
+        name: &str,
+        f: F,
+    ) -> Result<T, StoreError> {
+        let outer = self.conn.is_autocommit();
+        if outer {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        } else {
+            self.conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+        }
+        match f(self) {
+            Ok(v) => {
+                if outer {
+                    self.conn.execute_batch("COMMIT")?;
+                    self.flush_committed_anchors();
+                } else {
+                    self.conn.execute_batch(&format!("RELEASE SAVEPOINT {name}"))?;
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                if outer {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    if let Ok(mut buf) = self.pending_anchors.lock() { buf.clear(); }
+                } else {
+                    let _ = self.conn.execute_batch(&format!("ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}"));
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Initialize primary company (`id = 1`) with SKR03 accounts and an external `0600` `ML-DSA-65` key.
@@ -365,14 +438,10 @@ impl StateraDb {
                     now
                 ],
             )?;
-            if let Some(ap) = &self.anchor_path {
-                append_external_merkle_anchor(
-                    ap,
-                    entry.seq,
-                    &entry.entry_hash_hex,
-                    &kp.public_key_hex,
-                    &now,
-                )?;
+            if self.anchor_path.is_some()
+                && let Ok(mut buf) = self.pending_anchors.lock()
+            {
+                buf.push((entry.seq, entry.entry_hash_hex, kp.public_key_hex.clone(), now));
             }
             self.active_key = Some((kid.clone(), kp));
             kid
@@ -380,6 +449,7 @@ impl StateraDb {
             return Err(StoreError::Integrity("audit key init invariant violated".to_owned()));
         };
         tx.commit()?;
+        self.flush_committed_anchors();
         Ok((1, active_key_id))
     }
 

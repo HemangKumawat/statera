@@ -39,26 +39,57 @@ const LEAN_MODULES = [
   { name: 'WasmCapabilityConfinement.lean', theorems: 5, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
   { name: 'GrowthAndWorkflows.lean', theorems: 14, scope: 'GHL 58/77 workflow budget, DND halt, DSGVO consent, anti-storm reviews' },
   { name: 'AttributionAndCapi.lean', theorems: 12, scope: 'Write-once first-touch, CAPI consent gate, True Cash ROAS' },
-  { name: 'BankingAndSecurity.lean', theorems: 15, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + Betriebspruefer Z1 read-only' },
+  { name: 'BankingAndSecurity.lean', theorems: 17, scope: 'SEPA GiroCode, CAMT.053 dedupe, pain.001 Passkey dual-control, Cedar RBAC + Betriebspruefer Z1 read-only' },
   { name: 'HospitalityAndDocs.lean', theorems: 12, scope: '19%/7% German VAT, SKR03 1718 vouchers, GoBD vault immutability' },
   { name: 'TransportsAndPayments.lean', theorems: 12, scope: 'Webhook HMAC verification, outbox DND/answer retirement, persistent DAG restart safety' },
   { name: 'Reconcile, Valuation & Subscriptions (×3)', theorems: 30, scope: 'ReconcileAndLocks (10), ValuationAndMrp (10), SubscriptionsAndRental (10)' },
   { name: 'Ledger & Core Safety Suite (×10)', theorems: 62, scope: 'Ledger (8), Idempotency (6), PosTse (6), Commerce (6), Inventory (6), AgentGate (6), ApprovalAndUstva (6), BridgeSafety (6), ExtensionSafety (6), PonsStaticSafety (6)' },
-  { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 36 spec modules' },
+  { name: 'Lanyon Generated Spec-Synthesized Suite (×6)', theorems: 25, scope: 'AgentSpendGate (4), ArbzgMinijob (4), En16931Vat (5), HgbConsolidation (4), IntervalBooking (4), VoucherLiability (4)' },
+  { name: 'Oracle.lean (Differential Bridge · 0 Theorems)', theorems: 0, scope: '103/103 live Rust ↔ Lean differential executable oracle vectors directly importing all 45 spec modules (46 total)' },
 ];
 
 type TrustTab = 'modules' | 'edge' | 'science' | 'diagnostics' | 'ota' | 'workflows' | 'services' | 'setup' | 'v4' | 'security';
 
 export function TrustView({ data, activeRole, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
-  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
-  const scienceEnabled = Boolean(data.modules?.enabled_ids?.includes('science-lab-ops'));
+  const isUnscoped = (data.session?.allowed_venues?.length ?? 0) === 0;
+  const isAdmin = activeRole === 'owner' || activeRole === 'manager';
+  const isUnscopedAdmin = isAdmin && isUnscoped;
+  const isAuditor = activeRole === 'tax_advisor' || activeRole === 'betriebspruefer';
+  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops')) && (isAdmin || activeRole === 'technician');
+  const scienceEnabled = Boolean(data.modules?.enabled_ids?.includes('science-lab-ops')) && isUnscoped && (isAdmin || activeRole === 'lab_technician');
+  const omarchyEnabled = isUnscopedAdmin && (!data.modules?.enabled_ids || data.modules.enabled_ids.includes('omarchy-workflows'));
+  const canSeeDiagnostics = isAdmin || activeRole === 'cleaner' || activeRole === 'technician' || activeRole === 'lab_technician' || activeRole === 'temp_worker';
+  const canSeeSecurity = isAdmin || isAuditor || activeRole === 'ai_agent';
+  const defaultTab: TrustTab = isUnscopedAdmin
+    ? 'modules'
+    : (isAuditor || activeRole === 'ai_agent')
+      ? 'security'
+      : activeRole === 'lab_technician' && scienceEnabled
+        ? 'science'
+        : 'diagnostics';
+  const isTabAllowed = (t: TrustTab): boolean => {
+    if (t === 'modules' || t === 'ota' || t === 'services' || t === 'setup' || t === 'v4') return isUnscopedAdmin;
+    if (t === 'workflows') return omarchyEnabled;
+    if (t === 'edge') return edgeOpsEnabled;
+    if (t === 'science') return scienceEnabled;
+    if (t === 'diagnostics') return canSeeDiagnostics;
+    if (t === 'security') return canSeeSecurity;
+    return false;
+  };
   const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
-  const [tab, setTab] = useState<TrustTab>('modules');
+  const [tab, setTab] = useState<TrustTab>(() =>
+    initialTab && isTabAllowed(initialTab as TrustTab) ? (initialTab as TrustTab) : defaultTab
+  );
   useEffect(() => {
-    if (initialTab && ['modules', 'edge', 'science', 'diagnostics', 'ota', 'workflows', 'services', 'setup', 'v4', 'security'].includes(initialTab)) {
+    if (initialTab && isTabAllowed(initialTab as TrustTab)) {
       setTab(initialTab as TrustTab);
     }
-  }, [initialTab]);
+  }, [initialTab, isAdmin, isAuditor, edgeOpsEnabled, scienceEnabled, omarchyEnabled, canSeeDiagnostics, canSeeSecurity]);
+  useEffect(() => {
+    if (!isTabAllowed(tab)) {
+      setTab(defaultTab);
+    }
+  }, [tab, defaultTab, isAdmin, isAuditor, edgeOpsEnabled, scienceEnabled, omarchyEnabled, canSeeDiagnostics, canSeeSecurity]);
   const [role, setRole] = useState('order_taker');
   const [action, setAction] = useState('ring_pos');
   const [passkey, setPasskey] = useState(false);
@@ -95,9 +126,11 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="tabs" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
-        <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
-          <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 10})
-        </button>
+        {isUnscopedAdmin && (
+          <button type="button" className={`tab-btn ${tab === 'modules' ? 'active' : ''}`} onClick={() => setTab('modules')}>
+            <Boxes size={14} /> Modules &amp; Cartridges ({data.modules?.enabled_ids.length ?? 19})
+          </button>
+        )}
         {edgeOpsEnabled && (
           <button type="button" className={`tab-btn ${tab === 'edge' ? 'active' : ''}`} onClick={() => setTab('edge')} data-testid="tab-edge-ops">
             <Radio size={14} /> Edge Ops (CCTV &amp; Wi-Fi)
@@ -108,56 +141,75 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
             <Microscope size={14} /> Science Lab OS
           </button>
         )}
-        <button type="button" className={`tab-btn ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')} data-testid="tab-staff-diagnostics">
-          <Wrench size={14} /> Temp Access &amp; Diagnostics
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'ota' ? 'active' : ''}`} onClick={() => setTab('ota')} data-testid="tab-ota-updates">
-          <Download size={14} /> OTA &amp; IWinter Patches
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
-          <Code2 size={14} /> Omarchy Workflows (*.toml)
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
-          <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
-          <DatabaseBackup size={14} /> Setup Wizard &amp; Backups
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
-          <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
-        </button>
-        <button type="button" className={`tab-btn ${tab === 'security' ? 'active' : ''}`} onClick={() => setTab('security')}>
-          <ShieldCheck size={14} /> Security, RBAC &amp; {data.lean_theorems} Lean 4 Theorems
-        </button>
+        {canSeeDiagnostics && (
+          <button type="button" className={`tab-btn ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')} data-testid="tab-staff-diagnostics">
+            <Wrench size={14} /> Temp Access &amp; Diagnostics
+          </button>
+        )}
+        {isUnscopedAdmin && (
+          <button type="button" className={`tab-btn ${tab === 'ota' ? 'active' : ''}`} onClick={() => setTab('ota')} data-testid="tab-ota-updates">
+            <Download size={14} /> OTA &amp; IWinter Patches
+          </button>
+        )}
+        {omarchyEnabled && (
+          <button type="button" className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+            <Code2 size={14} /> Omarchy Workflows (*.toml)
+          </button>
+        )}
+        {isUnscopedAdmin && (
+          <button type="button" className={`tab-btn ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
+            <Bot size={14} /> AI, Services &amp; Agent Notes ({(data.agent_notes ?? []).filter((n) => n.status === 'open').length})
+          </button>
+        )}
+        {isUnscopedAdmin && (
+          <button type="button" className={`tab-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
+            <DatabaseBackup size={14} /> Setup Wizard &amp; Backups
+          </button>
+        )}
+        {isUnscopedAdmin && (
+          <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
+            <Sparkles size={14} /> v0.4 Enterprise &amp; Growth Console
+          </button>
+        )}
+        {canSeeSecurity && (
+          <button type="button" className={`tab-btn ${tab === 'security' ? 'active' : ''}`} onClick={() => setTab('security')}>
+            <ShieldCheck size={14} /> Security, RBAC &amp; {data.lean_theorems} Lean 4 Theorems
+          </button>
+        )}
       </div>
 
-      {tab === 'modules' && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'modules' && isUnscopedAdmin && <ModulesManagerPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
 
       {tab === 'edge' && edgeOpsEnabled && (
-        <VenueEdgeOpsPanel venues={venueNames} reorganiseMode={reorganiseMode} onNotify={onNotify} />
+        <VenueEdgeOpsPanel venues={venueNames} activeRole={activeRole} reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'science' && scienceEnabled && (
         <ScienceLabPanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
-      {tab === 'diagnostics' && (
-        <DiagnosticOutagePanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      {tab === 'diagnostics' && canSeeDiagnostics && (
+        <DiagnosticOutagePanel
+          activeRole={activeRole}
+          defaultVenue={data.session?.allowed_venues?.[0] || data.venues?.[0]?.venue_name || 'Seeblick Pavillon'}
+          reorganiseMode={reorganiseMode}
+          onNotify={onNotify}
+        />
       )}
 
-      {tab === 'ota' && (
-        <OtaUpdatesPanel reorganiseMode={reorganiseMode} onNotify={onNotify} />
+      {tab === 'ota' && isUnscopedAdmin && (
+        <OtaUpdatesPanel isOwner={activeRole === 'owner'} reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
-      {tab === 'workflows' && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'workflows' && omarchyEnabled && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'services' && <ServicesAndNotesPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'services' && isUnscopedAdmin && <ServicesAndNotesPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'setup' && <OwnerSetupAndBackupPanel data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+      {tab === 'setup' && isUnscopedAdmin && <OwnerSetupAndBackupPanel data={data} isOwner={activeRole === 'owner'} onRefresh={onRefresh} onNotify={onNotify} />}
 
-      {tab === 'v4' && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
+      {tab === 'v4' && isUnscopedAdmin && <V4CapabilitiesPanel data={data} onNotify={onNotify} />}
 
-      {tab === 'security' && (
+      {tab === 'security' && canSeeSecurity && (
         <>
           <div className="kpi-grid">
         <div className="card card-pad col-4">
@@ -232,13 +284,16 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
           </div>
         </div>
 
-        <div className="col-12">
-          <StaffPasskeyPanel data={data} onNotify={onNotify} />
-        </div>
+        {isAdmin && (
+          <div className="col-12">
+            <StaffPasskeyPanel data={data} activeRole={activeRole} onNotify={onNotify} />
+          </div>
+        )}
       </div>
 
       {/* Cedar Interactive Tester + Outbox Dispatch Log */}
       <div className="kpi-grid">
+        {activeRole !== 'betriebspruefer' && (
         <div className="card card-pad col-6">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
             <KeyRound size={16} style={{ color: 'var(--brand)' }} />
@@ -255,6 +310,10 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
                   <option value="order_taker">Order Taker (No Checkout / Void)</option>
                   <option value="kitchen_kds">Kitchen / Bar KDS</option>
                   <option value="host_desk">Host Desk (Zenchef Reservations)</option>
+                  <option value="cleaner">Cleaner / Sweeper (Housekeeping)</option>
+                  <option value="technician">Technician (Maintenance &amp; Diagnostics)</option>
+                  <option value="lab_technician">Lab Technician (ELN &amp; Safety)</option>
+                  <option value="temp_worker">Temp Worker / Contractor (Leased)</option>
                   <option value="tax_advisor">Steuerberater (Read-Only)</option>
                   <option value="betriebspruefer">Betriebsprüfer (GoBD Z1)</option>
                   <option value="ai_agent">Bounded AI Agent</option>
@@ -269,6 +328,10 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
                   <option value="view_kds">view_kds</option>
                   <option value="manage_menu_86">manage_menu_86 (Auto-86)</option>
                   <option value="book_table">book_table</option>
+                  <option value="facility_task">facility_task</option>
+                  <option value="manage_maintenance">manage_maintenance</option>
+                  <option value="operate_lab_safety">operate_lab_safety</option>
+                  <option value="run_diagnostics">run_diagnostics</option>
                   <option value="read_ledger">read_ledger</option>
                   <option value="export_pii">export_pii</option>
                   <option value="edit_crm">edit_crm</option>
@@ -285,9 +348,11 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
             </label>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="btn btn-primary btn-sm">Evaluate Cedar Policy</button>
-              <button type="button" className="btn btn-sm" onClick={() => void applySnapshot()}>
-                Apply Signed Hospitality Snapshot
-              </button>
+              {isAdmin && (
+                <button type="button" className="btn btn-sm" onClick={() => void applySnapshot()}>
+                  Apply Signed Hospitality Snapshot
+                </button>
+              )}
             </div>
           </form>
           {policyResult && (
@@ -296,8 +361,9 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
             </div>
           )}
         </div>
+        )}
 
-        <div className="card col-6">
+        <div className={`card ${activeRole === 'betriebspruefer' ? 'col-12' : 'col-6'}`}>
           <div className="card-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Mail size={16} style={{ color: 'var(--brand)' }} />
@@ -343,7 +409,7 @@ export function TrustView({ data, activeRole, initialTab, reorganiseMode = false
           <h3 className="card-title">
             Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · {data.lean_oracle_vectors ?? 103} Oracle Vectors)
           </h3>
-          <span className="badge badge-ok"><CheckCircle2 size={12} /> All {data.lean_modules ?? 37} Modules Passing</span>
+          <span className="badge badge-ok"><CheckCircle2 size={12} /> All {data.lean_modules ?? 46} Modules Passing</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">

@@ -25,6 +25,35 @@ fn match_odoo_triple(triple: &[Value], rec: &Value) -> bool {
     eval_domain_ast(&ast, rec)
 }
 
+/// Evaluate Odoo Polish-notation domain array (`"&"`, `"|"`, `"!"`, `[field, op, val]`).
+fn eval_odoo_polish_domain(arr: &[Value], rec: &Value) -> bool {
+    let mut stack: Vec<bool> = Vec::new();
+    for item in arr.iter().rev() {
+        if let Some(op) = item.as_str() {
+            match op {
+                "!" => {
+                    let a = stack.pop().unwrap_or(true);
+                    stack.push(!a);
+                }
+                "|" => {
+                    let a = stack.pop().unwrap_or(false);
+                    let b = stack.pop().unwrap_or(false);
+                    stack.push(a || b);
+                }
+                "&" => {
+                    let a = stack.pop().unwrap_or(true);
+                    let b = stack.pop().unwrap_or(true);
+                    stack.push(a && b);
+                }
+                _ => {}
+            }
+        } else if let Some(triple) = item.as_array() {
+            stack.push(match_odoo_triple(triple, rec));
+        }
+    }
+    stack.into_iter().all(|b| b)
+}
+
 /// Apply Odoo `domain`, `order`, `offset`, `limit`, and `fields` projection to JSON records.
 pub fn filter_and_project_records(records: Vec<Value>, body: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = records
@@ -35,9 +64,7 @@ pub fn filter_and_project_records(records: Vec<Value>, body: &Value) -> Vec<Valu
                     return eval_domain_ast(&ast, rec);
                 }
                 if let Some(arr) = dom.as_array() {
-                    return arr.iter().all(|item| {
-                        item.as_array().is_none_or(|t| match_odoo_triple(t, rec))
-                    });
+                    return eval_odoo_polish_domain(arr, rec);
                 }
             }
             true
@@ -128,7 +155,8 @@ pub fn execute_read_group(records: Vec<Value>, body: &Value) -> Vec<Value> {
         entry.0 += 1;
         for &sf in &sum_fields {
             if let Some(num) = rec.get(sf).and_then(Value::as_i64) {
-                *entry.1.entry(sf.to_owned()).or_insert(0) += num;
+                let slot = entry.1.entry(sf.to_owned()).or_insert(0);
+                *slot = slot.saturating_add(num);
             }
         }
     }
@@ -235,12 +263,12 @@ pub fn load_model_records(
             .into_iter()
             .map(|r| json!(r))
             .collect(),
-        "crm.contact" => db
+        "crm.contact" | "res.partner" => db
             .list_crm_contacts(company_id)?
             .into_iter()
             .map(|r| json!(r))
             .collect(),
-        "crm.opportunity" => db
+        "crm.opportunity" | "crm.lead" => db
             .list_crm_opportunities(company_id)?
             .into_iter()
             .map(|r| json!(r))
@@ -271,7 +299,7 @@ pub fn execute_json2_mutation(
 ) -> Result<Option<Value>, StoreError> {
     let vals = body.get("vals").or_else(|| body.get("values")).unwrap_or(body);
     match (model, method) {
-        ("crm.contact", "create") => {
+        ("crm.contact" | "res.partner", "create") => {
             let name = vals.get("name").and_then(Value::as_str).unwrap_or("Contact");
             let email = vals.get("email").and_then(Value::as_str).unwrap_or("");
             let phone = vals.get("phone").and_then(Value::as_str).unwrap_or("");

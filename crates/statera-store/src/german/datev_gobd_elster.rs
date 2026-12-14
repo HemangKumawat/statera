@@ -62,52 +62,45 @@ pub const GDPDU_01_08_2002_DTD: &str = r"<!ELEMENT DataSet (Version, DataSupplie
 <!ELEMENT Alias (From, To)>
 ";
 
-/// Render German `DATEV EXTF v700` Buchungsstapel CSV with full 31-field EXTF header,
-/// `BU-Schluessel` tax keys, German decimal commas, and `S`/`H` indicators.
+/// Render German `DATEV EXTF v700` Buchungsstapel CSV (`skr_code`: `"03"`, `"04"`, or `"42"`).
 pub fn render_datev_extf_csv(company_name: &str, moves: &[JournalMove]) -> String {
+    render_datev_extf_csv_for_skr(company_name, moves, "03")
+}
+
+pub fn render_datev_extf_csv_for_skr(company_name: &str, moves: &[JournalMove], skr_code: &str) -> String {
     let now_ts = Utc::now().format("%Y%m%d%H%M%S000");
     let year = Utc::now().format("%Y");
     let clean_name = company_name.replace('"', "'");
+    let skr = match skr_code.trim() { "04" => "04", "42" => "42", _ => "03" };
     let mut out = String::new();
-    // 31-field EXTF v700 header (version=700, category=21 Buchungsstapel, format_version=13)
-    let _ = writeln!(
-        out,
-        "\"EXTF\";700;21;\"Buchungsstapel\";13;{now_ts};;\"ST\";\"Statera\";\"\";10001;10001;{year}0101;4;{year}0101;{year}1231;\"{clean_name}\";\"ST\";1;0;0;\"EUR\";;;;\"\";03;;\"\";\"\""
-    );
-    out.push_str(
-        "Umsatz (ohne Soll/Haben-Kz);Soll/Haben-Kennzeichen;WKZ Umsatz;Kurs;Basis-Umsatz;WKZ Basis-Umsatz;Konto;Gegenkonto (ohne BU-Schluessel);BU-Schluessel;Belegdatum;Belegfeld 1;Belegfeld 2;Skonto;Buchungstext\n",
-    );
-    let belegdatum = Utc::now().format("%d%m");
-    for mv in moves {
-        if mv.state != MoveState::Posted {
-            continue;
-        }
+    let _ = writeln!(out, "\"EXTF\";700;21;\"Buchungsstapel\";13;{now_ts};;\"ST\";\"Statera\";\"\";10001;10001;{year}0101;4;{year}0101;{year}1231;\"{clean_name}\";\"ST\";1;0;0;\"EUR\";;;;\"\";{skr};;\"\";\"\"");
+    out.push_str("Umsatz (ohne Soll/Haben-Kz);Soll/Haben-Kennzeichen;WKZ Umsatz;Kurs;Basis-Umsatz;WKZ Basis-Umsatz;Konto;Gegenkonto (ohne BU-Schluessel);BU-Schluessel;Belegdatum;Belegfeld 1;Belegfeld 2;Skonto;Buchungstext\n");
+    for mv in moves.iter().filter(|m| m.state == MoveState::Posted) {
+        let belegdatum = if mv.period_id >= 10_000_000 {
+            let mm = ((mv.period_id / 100) % 100).clamp(1, 12);
+            let dd = (mv.period_id % 100).clamp(1, 31);
+            format!("{dd:02}{mm:02}")
+        } else {
+            format!("01{:02}", (mv.period_id % 100).clamp(1, 12))
+        };
+        let has_explicit_vat = mv.lines.iter().any(|l| matches!(l.account_id, 1776 | 1771 | 1576 | 1571 | 3806 | 3801 | 1406 | 1401));
         let primary_account: AccountId = mv.lines.first().map_or(1200, |l| l.account_id);
         for line in mv.lines.iter().skip(1) {
-            let (amt, sh) = if line.debit > 0 {
-                (line.debit, "S")
-            } else {
-                (line.credit, "H")
+            let (amt, sh) = if line.debit > 0 { (line.debit, "S") } else { (line.credit, "H") };
+            if amt == 0 { continue; }
+            let bu_key = if has_explicit_vat { "" } else {
+                match (skr, line.account_id) {
+                    ("03", 8400) | ("04" | "42", 4400) => "3",
+                    ("03", 8300) | ("04" | "42", 4300) => "2",
+                    ("03", 3400) | ("04" | "42", 5400) => "9",
+                    ("03", 3300) | ("04" | "42", 5300) => "8",
+                    _ => "",
+                }
             };
-            if amt == 0 {
-                continue;
-            }
-            let bu_key = match line.account_id {
-                1776 | 8400 => "3",
-                1771 | 8300 => "2",
-                1576 | 3400 => "9",
-                1571 | 3300 => "8",
-                _ => "",
-            };
-            let amount_de = format!("{},{:02}", amt / 100, amt % 100);
-            let _ = writeln!(
-                out,
-                "{amount_de};{sh};EUR;;;;{};{};{bu_key};{belegdatum};\"{}\";;;\"{}\"",
-                line.account_id,
-                primary_account,
-                mv.reference.replace('"', "'"),
-                line.label.replace('"', "'")
-            );
+            let clean_ref = mv.reference.replace([';', '\r', '\n'], " ").replace('"', "'");
+            let clean_lbl = line.label.replace([';', '\r', '\n'], " ").replace('"', "'");
+            let _ = writeln!(out, "{},{:02};{sh};EUR;;;;{};{};{bu_key};{belegdatum};\"{clean_ref}\";;;\"{clean_lbl}\"",
+                amt / 100, amt % 100, line.account_id, primary_account);
         }
     }
     out
@@ -260,24 +253,25 @@ pub fn build_gobd_z3_zip(db: &StateraDb, company_id: CompanyId) -> Result<Vec<u8
     let comp = db.get_company(company_id)?;
     let moves = db.list_journal_moves(company_id)?;
     let tb = db.trial_balance(company_id)?;
-    let ver = db.verify_all()?;
+    let ver = db.verify_company(company_id)?;
+    if !ver.ok {
+        return Err(StoreError::Integrity(format!(
+            "GoBD Z3 export aborted (fail-closed): ledger/audit verification failed ({})",
+            ver.issues.join("; ")
+        )));
+    }
 
+    let csv_cell = |s: &str| s.replace([';', '\r', '\n'], " ");
     let mut accounts_csv = String::new();
     for r in &tb {
-        let _ = writeln!(accounts_csv, "{};{};account", r.code, r.name.replace(';', ","));
+        let _ = writeln!(accounts_csv, "{};{};account", r.code, csv_cell(&r.name));
     }
     let mut moves_csv = String::new();
     let mut lines_csv = String::new();
-    let _ = ver;
-    for mv in &moves {
-        let state_s = match mv.state {
-            MoveState::Posted => "posted",
-            MoveState::Cancelled => "cancelled",
-            MoveState::Draft => "draft",
-        };
-        let _ = writeln!(moves_csv, "{};{};{};{state_s}", mv.id, mv.period_id, mv.reference.replace(';', ","));
+    for mv in moves.iter().filter(|m| m.state == MoveState::Posted) {
+        let _ = writeln!(moves_csv, "{};{};{};posted", mv.id, mv.period_id, csv_cell(&mv.reference));
         for l in &mv.lines {
-            let _ = writeln!(lines_csv, "{};{};{};{};{}", mv.id, l.account_id, l.debit, l.credit, l.label.replace(';', ","));
+            let _ = writeln!(lines_csv, "{};{};{};{};{}", mv.id, l.account_id, l.debit, l.credit, csv_cell(&l.label));
         }
     }
 
@@ -297,7 +291,7 @@ pub fn build_gobd_z3_zip(db: &StateraDb, company_id: CompanyId) -> Result<Vec<u8
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (seq, ev, hash, sig, ts) in audit_rows {
-        let _ = writeln!(audit_csv, "{seq};{};{hash};{sig};{ts}", ev.replace(';', ","));
+        let _ = writeln!(audit_csv, "{seq};{};{hash};{sig};{ts}", csv_cell(&ev));
     }
 
     let verfahren = db.render_verfahrensdokumentation_md(company_id)?;
@@ -346,6 +340,8 @@ pub fn render_elster_ustva_xml(
     let kz66 = format_signed_eur(ustva.kz66_input_vat_minor);
     let kz83 = format_signed_eur(ustva.zahllast_minor);
     let testmerker = if test_mode { "<Testmerker>700000004</Testmerker>" } else { "" };
+    let bufa_digits: String = steuernummer.chars().filter(char::is_ascii_digit).take(4).collect();
+    let empfaenger_bufa = if test_mode { "9198" } else if bufa_digits.len() == 4 { bufa_digits.as_str() } else { "" };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <Elster xmlns=\"http://www.elster.de/elsterxml/schema/v11\">\n\
@@ -359,7 +355,7 @@ pub fn render_elster_ustva_xml(
   </TransferHeader>\n\
   <DatenTeil>\n\
     <Nutzdatenblock>\n\
-      <NutzdatenHeader version=\"11\"><NutzdatenTicket>USTVA-{}</NutzdatenTicket><Empfaenger id=\"F\">9198</Empfaenger></NutzdatenHeader>\n\
+      <NutzdatenHeader version=\"11\"><NutzdatenTicket>USTVA-{}</NutzdatenTicket><Empfaenger id=\"F\">{empfaenger_bufa}</Empfaenger></NutzdatenHeader>\n\
       <Nutzdaten>\n\
         <Anmeldungssteuern art=\"UStVA\" version=\"{year}01\">\n\
           <Steuerfall>\n\

@@ -240,9 +240,14 @@ pub fn analyze_review_sentiment(
     rating_tenths: u16,
     preset: &str,
 ) -> SentimentAnalysis {
-    let clamped_rating = i32::from(rating_tenths.clamp(10, 50));
-    // 5.0★ (50) -> +100, 3.0★ (30) -> 0, 1.0★ (10) -> -100
-    let rating_base = (clamped_rating - 30) * 5;
+    // rating_tenths == 0 indicates an unrated social comment -> text-only polarity (base 0).
+    let rating_base = if rating_tenths == 0 {
+        0
+    } else {
+        let clamped_rating = i32::from(rating_tenths.clamp(10, 50));
+        // 5.0★ (50) -> +100, 3.0★ (30) -> 0, 1.0★ (10) -> -100
+        (clamped_rating - 30) * 5
+    };
     let lower = text.to_ascii_lowercase();
     let clauses: Vec<&str> = text
         .split(['.', '!', '?', ';', '\n'])

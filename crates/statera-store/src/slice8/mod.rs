@@ -262,7 +262,7 @@ mod tests {
             .expect("redeem");
         assert_eq!(ok_red.remaining_minor, 6000);
 
-        let camt = "<BkToCstmrStmt><Stmt><Ntry><Amt Ccy=\"EUR\">1485.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-08</Dt></BookgDt><AcctSvcrRef>SPK-2026-991</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>VOUCHER-GASTRO-XMAS-100</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt>";
+        let camt = "<BkToCstmrStmt><Stmt><Ntry><Sts>BOOK</Sts><Amt Ccy=\"EUR\">1485.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-08</Dt></BookgDt><AcctSvcrRef>SPK-2026-991</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>VOUCHER-GASTRO-XMAS-100</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt>";
         let imp1 = db
             .import_camt053_bank_statement(1, 202_612, "DE89370400440532013000", camt)
             .expect("camt 1");

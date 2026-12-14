@@ -25,7 +25,22 @@ pub enum EgressPolicy {
 
 fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            let segs = v6.segments();
+            // Deprecated IPv4-compatible IPv6 (::a.b.c.d, excluding :: and ::1)
+            // and RFC 6052 well-known NAT64 prefix (64:ff9b::/96)
+            let is_compat = segs[0..6] == [0; 6] && !(segs[6] == 0 && segs[7] <= 1);
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4];
+            if is_compat || is_nat64 {
+                let [o0, o1] = segs[6].to_be_bytes();
+                let [o2, o3] = segs[7].to_be_bytes();
+                return IpAddr::V4(std::net::Ipv4Addr::new(o0, o1, o2, o3));
+            }
+            IpAddr::V6(v6)
+        }
         IpAddr::V4(v4) => IpAddr::V4(v4),
     }
 }
@@ -41,7 +56,10 @@ fn is_cloud_metadata_or_unspecified(ip: IpAddr) -> bool {
         }
         IpAddr::V6(a) => {
             let s = a.segments()[0];
-            a.is_unspecified() || a.is_multicast() || (s & 0xffc0) == 0xfe80
+            a.is_unspecified()
+                || a.is_multicast()
+                || (s & 0xffc0) == 0xfe80 // link-local
+                || (s & 0xffc0) == 0xfec0 // deprecated site-local
         }
     }
 }
@@ -74,7 +92,13 @@ fn ip_allowed(ip: IpAddr, policy: EgressPolicy) -> bool {
     match policy {
         EgressPolicy::PublicHttps => !is_private_or_tailscale(norm),
         EgressPolicy::LoopbackOnly => norm.is_loopback(),
-        EgressPolicy::ConnectorOrLocal => true,
+        EgressPolicy::ConnectorOrLocal => {
+            if norm.is_loopback() || !is_private_or_tailscale(norm) {
+                return true;
+            }
+            // Allow Tailscale CGNAT (100.64.0.0/10); arbitrary RFC1918 LAN requires STATERA_EGRESS_ALLOW.
+            matches!(norm, IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
     }
 }
 
@@ -92,6 +116,34 @@ pub fn build_pqc_http_client(timeout: Duration, https_only: bool) -> Result<reqw
         b = b.https_only(true);
     }
     b.build().map_err(|e| format!("PQC HTTP client init failed: {e}"))
+}
+
+/// Synchronous syntax, scheme, and literal-IP validation against [`EgressPolicy`]
+/// for configuration save paths (full DNS-pinned enforcement runs in [`pqc_client_for_url`]).
+pub fn validate_egress_url(url_str: &str, policy: EgressPolicy) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url_str.trim())
+        .map_err(|e| format!("invalid URL '{url_str}': {e}"))?;
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err(format!("unsupported URL scheme '{scheme}'"));
+    }
+    if policy == EgressPolicy::PublicHttps && scheme != "https" {
+        return Err("public outbound connectors require https://".to_owned());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL missing host".to_owned())?
+        .trim_matches(|c| c == '[' || c == ']');
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "URL missing port".to_owned())?;
+    let allowlisted = is_operator_allowlisted(host, port);
+    if let Ok(ip) = host.parse::<IpAddr>()
+        && (is_cloud_metadata_or_unspecified(ip) || (!allowlisted && !ip_allowed(ip, policy)))
+    {
+        return Err(format!("host '{host}' blocked by {policy:?} egress policy"));
+    }
+    Ok(parsed)
 }
 
 /// Validate `url_str` against [`EgressPolicy`], resolve DNS upfront, pin vetted socket addresses
@@ -122,7 +174,10 @@ pub async fn pqc_client_for_url(
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("DNS lookup failed for {host}: {e}"))?
-        .filter(|addr| allowlisted || ip_allowed(addr.ip(), policy))
+        .filter(|addr| {
+            !is_cloud_metadata_or_unspecified(addr.ip())
+                && (allowlisted || ip_allowed(addr.ip(), policy))
+        })
         .collect();
     if resolved.is_empty() {
         return Err(format!(
@@ -155,6 +210,42 @@ pub async fn pqc_client_for_url(
     Ok((client, parsed))
 }
 
+/// Resolve `host:port`, filter strictly through [`EgressPolicy`] (never permitting cloud metadata
+/// or IPv4-compat/NAT64/site-local tunnels), and dial the pinned vetted socket address directly.
+pub async fn dial_pinned_tcp(
+    host: &str,
+    port: u16,
+    policy: EgressPolicy,
+) -> Result<tokio::net::TcpStream, String> {
+    let clean_host = host.trim().trim_matches(|c| c == '[' || c == ']');
+    if clean_host.is_empty() || clean_host.chars().any(char::is_control) {
+        return Err("invalid target host".to_owned());
+    }
+    let allowlisted = is_operator_allowlisted(clean_host, port);
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((clean_host, port))
+        .await
+        .map_err(|e| format!("DNS lookup failed for {clean_host}: {e}"))?
+        .filter(|addr| {
+            !is_cloud_metadata_or_unspecified(addr.ip())
+                && (allowlisted || ip_allowed(addr.ip(), policy))
+        })
+        .collect();
+    if resolved.is_empty() {
+        return Err(format!(
+            "host '{clean_host}:{port}' blocked by {policy:?} egress policy"
+        ));
+    }
+    let mut last_err = String::from("no reachable vetted address");
+    for addr in resolved {
+        match tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last_err = format!("TCP connect failed: {e}"),
+            Err(_) => "TCP connect timed out".clone_into(&mut last_err),
+        }
+    }
+    Err(last_err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,9 +256,17 @@ mod tests {
         let loopb: IpAddr = "127.0.0.1".parse().expect("ip");
         let pub_ip: IpAddr = "1.1.1.1".parse().expect("ip");
         let priv_ip: IpAddr = "10.0.0.5".parse().expect("ip");
+        let compat_meta: IpAddr = "::169.254.169.254".parse().expect("ip");
+        let compat_loop: IpAddr = "::127.0.0.1".parse().expect("ip");
+        let nat64_meta: IpAddr = "64:ff9b::169.254.169.254".parse().expect("ip");
+        let sitelocal: IpAddr = "fec0::1".parse().expect("ip");
 
         assert!(!ip_allowed(meta, EgressPolicy::PublicHttps));
         assert!(!ip_allowed(meta, EgressPolicy::ConnectorOrLocal));
+        assert!(!ip_allowed(compat_meta, EgressPolicy::ConnectorOrLocal));
+        assert!(!ip_allowed(compat_loop, EgressPolicy::PublicHttps));
+        assert!(!ip_allowed(nat64_meta, EgressPolicy::ConnectorOrLocal));
+        assert!(!ip_allowed(sitelocal, EgressPolicy::ConnectorOrLocal));
         assert!(!ip_allowed(loopb, EgressPolicy::PublicHttps));
         assert!(!ip_allowed(priv_ip, EgressPolicy::PublicHttps));
         assert!(ip_allowed(pub_ip, EgressPolicy::PublicHttps));

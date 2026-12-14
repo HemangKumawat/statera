@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Eraser, Highlighter, PenTool, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import { postJson } from '../api';
 import { type LocaleCode, t } from '../i18n';
 
 export interface InkPoint {
@@ -99,16 +100,13 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
     async (next: InkStroke[]) => {
       setSaving(true);
       try {
-        const res = await fetch(`/api/v3/ink/${encodeURIComponent(scopeKey)}`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ strokes_json: JSON.stringify(next) }),
+        await postJson(`/api/v3/ink/${encodeURIComponent(scopeKey)}`, {
+          strokes_json: JSON.stringify(next),
         });
-        if (res.ok) {
-          setStatusMsg(t(locale, 'ink.saved', { count: next.length }));
-          onSaved?.(next.length);
-        }
+        setStatusMsg(t(locale, 'ink.saved', { count: next.length }));
+        onSaved?.(next.length);
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : String(err));
       } finally {
         setSaving(false);
       }
@@ -179,7 +177,7 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
           gap: 6,
           padding: '6px 10px',
           borderRadius: 999,
-          background: 'var(--surface-raised, #fff)',
+          background: 'var(--surface, #fff)',
           border: '1px solid var(--border, #cbd5e1)',
           boxShadow: '0 8px 24px rgba(0,0,0,0.14)',
         }}

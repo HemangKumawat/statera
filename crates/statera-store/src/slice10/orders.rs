@@ -26,6 +26,9 @@ impl StateraDb {
         let mut inv_lines = Vec::new();
         let mut total_net = 0_u64;
         for l in lines {
+            if !matches!(l.vat_rate_bps, 0 | 700 | 1900) {
+                return Err(StoreError::Integrity(format!("unsupported German VAT rate {} bps (allowed: 0, 700, 1900)", l.vat_rate_bps)));
+            }
             let base = l.unit_net_minor.saturating_mul(l.qty.max(1));
             let disc = base.saturating_mul(l.discount_bps.min(10_000)) / 10_000;
             let net = base.saturating_sub(disc);
@@ -201,60 +204,30 @@ impl StateraDb {
                 .collect()
         };
         let summary = summarize_de_invoice(&inv_lines);
+        let is_skr04 = self.company_is_skr04(company_id)?;
+        let (ar_acc, rev19_acc, rev7_acc, rev0_acc, vat19_acc, vat7_acc) = if is_skr04 {
+            (1200_u64, 4400_u64, 4300_u64, 4100_u64, 3806_u64, 3801_u64)
+        } else {
+            (1400_u64, 8400_u64, 8300_u64, 8100_u64, 1776_u64, 1771_u64)
+        };
         let mut lines = Vec::new();
         if summary.net_19 > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 8400,
-                debit: summary.net_19,
-                credit: 0,
-                label: format!("Storno 19% {} ({reason})", ord.reference),
-            });
+            lines.push(JournalLine { company_id, account_id: rev19_acc, debit: summary.net_19, credit: 0, label: format!("Storno 19% {} ({reason})", ord.reference) });
         }
         if summary.vat_19 > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 1776,
-                debit: summary.vat_19,
-                credit: 0,
-                label: format!("USt 19% Storno {}", ord.reference),
-            });
+            lines.push(JournalLine { company_id, account_id: vat19_acc, debit: summary.vat_19, credit: 0, label: format!("USt 19% Storno {}", ord.reference) });
         }
         if summary.net_7 > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 8300,
-                debit: summary.net_7,
-                credit: 0,
-                label: format!("Storno 7% {} ({reason})", ord.reference),
-            });
+            lines.push(JournalLine { company_id, account_id: rev7_acc, debit: summary.net_7, credit: 0, label: format!("Storno 7% {} ({reason})", ord.reference) });
         }
         if summary.vat_7 > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 1771,
-                debit: summary.vat_7,
-                credit: 0,
-                label: format!("USt 7% Storno {}", ord.reference),
-            });
+            lines.push(JournalLine { company_id, account_id: vat7_acc, debit: summary.vat_7, credit: 0, label: format!("USt 7% Storno {}", ord.reference) });
         }
         if summary.net_0 > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 8100,
-                debit: summary.net_0,
-                credit: 0,
-                label: format!("Storno 0% {} ({reason})", ord.reference),
-            });
+            lines.push(JournalLine { company_id, account_id: rev0_acc, debit: summary.net_0, credit: 0, label: format!("Storno 0% {} ({reason})", ord.reference) });
         }
         if summary.gross_total > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: 1400,
-                debit: 0,
-                credit: summary.gross_total,
-                label: format!("Credit Note {}", ord.buyer_name),
-            });
+            lines.push(JournalLine { company_id, account_id: ar_acc, debit: 0, credit: summary.gross_total, label: format!("Credit Note {}", ord.buyer_name) });
         }
         let jm = JournalMove {
             id: 0,

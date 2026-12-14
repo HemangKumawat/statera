@@ -13,15 +13,8 @@ use statera_core::transports::{
 use statera_core::{CompanyId, MinorUnits};
 use statera_pqc::{constant_time_eq, sha3_256_hex, verify_hmac_sha256_hex};
 
-use crate::db::{StateraDb, StoreError, to_i64, to_u64};
+use crate::db::{ChartAccounts, StateraDb, StoreError, to_i64, to_u64};
 use crate::slice2::current_period_id;
-
-/// Standard SKR03 clearing/fee/chargeback accounts guaranteed for payment webhooks.
-const ACC_BANK_CLEARING: u64 = 1360;
-const ACC_AR_DEBTOR: u64 = 1400;
-const ACC_CHARGEBACK_REC: u64 = 1460;
-const ACC_PAYMENT_FEES: u64 = 4970;
-const ACC_SALES_REVENUE: u64 = 8400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaymentWebhookRow {
@@ -88,7 +81,7 @@ pub fn verify_stripe_signature(
     let Some(ts) = timestamp else {
         return false;
     };
-    if tolerance_secs > 0 && (now_unix - ts).abs() > tolerance_secs {
+    if tolerance_secs > 0 && now_unix.abs_diff(ts) > u64::try_from(tolerance_secs).unwrap_or(0) {
         return false;
     }
     let mut signed = format!("{ts}.").into_bytes();
@@ -109,20 +102,20 @@ pub fn verify_mollie_signature(secret: &[u8], sig_header: &str, raw_body: &[u8])
 }
 
 impl StateraDb {
-    fn ensure_payment_accounts(&self, company_id: CompanyId) -> Result<(), StoreError> {
+    fn ensure_payment_accounts(&self, company_id: CompanyId, ca: &ChartAccounts) -> Result<(), StoreError> {
         let cid = to_i64(company_id)?;
-        let defaults: &[(i64, &str, &str, &str)] = &[
-            (1360, "Payment Clearing (PSP)", "Geldtransit / Zahlungsdienstleister", "asset"),
-            (1400, "Accounts Receivable", "Forderungen aus Lieferungen", "asset"),
-            (1460, "Dispute / Chargeback Clearing", "Zweifelhafte Forderungen / Chargebacks", "asset"),
-            (4970, "Payment Processing Fees", "Nebenkosten des Geldverkehrs", "expense"),
-            (8400, "Revenue 19% VAT", "Erlöse 19% USt", "revenue"),
+        let defaults: &[(u64, &str, &str, &str)] = &[
+            (ca.bank_clearing, "Payment Clearing (PSP)", "Geldtransit / Zahlungsdienstleister", "asset"),
+            (ca.ar, "Accounts Receivable", "Forderungen aus Lieferungen", "asset"),
+            (ca.chargeback, "Dispute / Chargeback Clearing", "Zweifelhafte Forderungen / Chargebacks", "asset"),
+            (ca.fees, "Payment Processing Fees", "Nebenkosten des Geldverkehrs", "expense"),
+            (ca.rev19, "Revenue 19% VAT", "Erlöse 19% USt", "revenue"),
         ];
-        for (code, en, de, kind) in defaults {
+        for &(code, en, de, kind) in defaults {
             self.conn_ref().execute(
                 "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
                  VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
-                params![cid, code, en, de, kind],
+                params![cid, to_i64(code)?, en, de, kind],
             )?;
         }
         Ok(())
@@ -133,165 +126,194 @@ impl StateraDb {
         &mut self,
         req: &PaymentWebhookRequest<'_>,
     ) -> Result<PaymentWebhookOutcome, StoreError> {
-        let ev_key = format!("{}:{}", req.provider.as_str(), req.external_event_id.trim());
-        let existing_move: Option<Option<i64>> = self
-            .conn_ref()
-            .query_row(
-                "SELECT gl_move_id FROM payment_webhook_events WHERE external_event_id = ?1",
-                params![ev_key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let already_seen = existing_move.is_some();
-        let decision = evaluate_payment_webhook(
-            req.signature_valid,
-            already_seen,
-            req.event_kind,
-            req.gross_minor,
-            req.fee_minor,
-        );
+        let raw_ev_id = req.external_event_id.trim();
+        if raw_ev_id.is_empty() {
+            return Err(StoreError::Integrity("payment webhook external_event_id must not be empty".to_owned()));
+        }
+        if !req.currency.trim().eq_ignore_ascii_case("EUR") {
+            return Err(StoreError::Integrity(format!(
+                "non-EUR payment webhook currency '{}' rejected (EUR ledger requires explicit FX conversion)",
+                req.currency.trim()
+            )));
+        }
+        let cid_i = to_i64(req.company_id)?;
+        let oid_i = req.order_id.map(to_i64).transpose()?;
+        let gross_i = to_i64(req.gross_minor)?;
+        let fee_i = to_i64(req.fee_minor)?;
+        let ev_key = format!("c{}:{}:{raw_ev_id}", req.company_id, req.provider.as_str());
+        self.run_atomic_tx("payment_webhook", |db| {
+            let existing_move: Option<Option<i64>> = db
+                .conn_ref()
+                .query_row(
+                    "SELECT gl_move_id FROM payment_webhook_events WHERE company_id = ?1 AND external_event_id = ?2",
+                    params![cid_i, ev_key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let already_seen = existing_move.is_some();
+            let decision = evaluate_payment_webhook(
+                req.signature_valid, already_seen, req.event_kind, req.gross_minor, req.fee_minor,
+            );
+            match decision {
+                PaymentWebhookDecision::RejectedSignature
+                | PaymentWebhookDecision::RejectedInvalidAmount => Ok(PaymentWebhookOutcome {
+                    decision, gl_move_id: None, event_id: ev_key,
+                }),
+                PaymentWebhookDecision::DuplicateNoop => Ok(PaymentWebhookOutcome {
+                    decision,
+                    gl_move_id: existing_move.flatten().and_then(|v| u64::try_from(v).ok()),
+                    event_id: ev_key,
+                }),
+                PaymentWebhookDecision::Posted => {
+                    let ca = db.chart_accounts(req.company_id)?;
+                    db.ensure_payment_accounts(req.company_id, &ca)?;
+                    let period_id = current_period_id();
+                    let credit_target = if req.order_id.is_some() { ca.ar } else { ca.rev19 };
+                    let lines = match req.event_kind {
+                        PaymentEventKind::Capture => {
+                            let net_payout = req.gross_minor.saturating_sub(req.fee_minor);
+                            let mut ls = Vec::new();
+                            if net_payout > 0 {
+                                ls.push(JournalLine { company_id: req.company_id, account_id: ca.bank_clearing, debit: net_payout, credit: 0, label: format!("{} capture net {}", req.provider.as_str(), req.reference) });
+                            }
+                            if req.fee_minor > 0 {
+                                ls.push(JournalLine { company_id: req.company_id, account_id: ca.fees, debit: req.fee_minor, credit: 0, label: format!("{} fee {}", req.provider.as_str(), req.reference) });
+                            }
+                            ls.push(JournalLine { company_id: req.company_id, account_id: credit_target, debit: 0, credit: req.gross_minor, label: format!("{} gross {}", req.provider.as_str(), req.reference) });
+                            ls
+                        }
+                        PaymentEventKind::Refund => vec![
+                            JournalLine { company_id: req.company_id, account_id: credit_target, debit: req.gross_minor, credit: 0, label: format!("{} refund {}", req.provider.as_str(), req.reference) },
+                            JournalLine { company_id: req.company_id, account_id: ca.bank_clearing, debit: 0, credit: req.gross_minor, label: format!("{} refund payout {}", req.provider.as_str(), req.reference) },
+                        ],
+                        PaymentEventKind::Dispute => {
+                            let total_hold = req.gross_minor.saturating_add(req.fee_minor);
+                            let mut ls = vec![JournalLine { company_id: req.company_id, account_id: ca.chargeback, debit: req.gross_minor, credit: 0, label: format!("{} dispute hold {}", req.provider.as_str(), req.reference) }];
+                            if req.fee_minor > 0 {
+                                ls.push(JournalLine { company_id: req.company_id, account_id: ca.fees, debit: req.fee_minor, credit: 0, label: format!("{} dispute fee {}", req.provider.as_str(), req.reference) });
+                            }
+                            ls.push(JournalLine { company_id: req.company_id, account_id: ca.bank_clearing, debit: 0, credit: total_hold, label: format!("{} dispute clearing {}", req.provider.as_str(), req.reference) });
+                            ls
+                        }
+                    };
+                    let draft = JournalMove {
+                        id: 0, company_id: req.company_id, period_id, state: MoveState::Draft,
+                        reference: format!("{}-{}-{}", req.provider.as_str().to_ascii_uppercase(), req.event_kind.as_str().to_ascii_uppercase(), req.reference),
+                        lines,
+                    };
+                    let post_res = db.post_journal_move(&format!("paywh:{ev_key}"), &draft)?;
+                    let gl_move_id = post_res.move_id;
+                    let now = Utc::now().to_rfc3339();
+                    let raw_sha3 = sha3_256_hex(req.raw_payload);
+                    db.conn_ref().execute(
+                        "INSERT INTO payment_webhook_events
+                         (company_id, provider, external_event_id, event_kind, order_id, reference,
+                          gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![
+                            cid_i, req.provider.as_str(), ev_key, req.event_kind.as_str(), oid_i,
+                            req.reference, gross_i, fee_i, req.currency,
+                            gl_move_id.map(to_i64).transpose()?, raw_sha3, now
+                        ],
+                    )?;
+                    Ok(PaymentWebhookOutcome { decision: PaymentWebhookDecision::Posted, gl_move_id, event_id: ev_key })
+                }
+            }
+        })
+    }
 
-        match decision {
-            PaymentWebhookDecision::RejectedSignature
-            | PaymentWebhookDecision::RejectedInvalidAmount => Ok(PaymentWebhookOutcome {
-                decision,
+    pub fn stripe_booked_refund_sum_for_charge(
+        &self,
+        company_id: CompanyId,
+        charge_id: &str,
+    ) -> Result<u64, StoreError> {
+        let like_pat = format!("c{company_id}:stripe:stripe:ref:{charge_id}:%");
+        let total: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund'
+               AND (reference = ?2 OR external_event_id LIKE ?3)",
+            params![to_i64(company_id)?, charge_id.trim(), like_pat],
+            |r| r.get(0),
+        )?;
+        to_u64(total.max(0))
+    }
+
+    /// Reconcile a single Stripe `re_*` refund item against any already-booked bare `charge.refunded`
+    /// rows for `charge_id` inside the caller's atomic write transaction (prevents `charge.refunded` ->
+    /// `refund.updated` double-posting AND preserves exact `€0.00` GL sum on partial overlaps).
+    pub fn ingest_stripe_re_refund(
+        &mut self,
+        req: &PaymentWebhookRequest<'_>,
+        charge_id: Option<&str>,
+    ) -> Result<PaymentWebhookOutcome, StoreError> {
+        let ev_key = format!("c{}:stripe:{}", req.company_id, req.external_event_id.trim());
+        if req.gross_minor == 0 {
+            return Ok(PaymentWebhookOutcome {
+                decision: PaymentWebhookDecision::RejectedInvalidAmount,
                 gl_move_id: None,
                 event_id: ev_key,
-            }),
-            PaymentWebhookDecision::DuplicateNoop => Ok(PaymentWebhookOutcome {
-                decision,
-                gl_move_id: existing_move
-                    .flatten()
-                    .and_then(|v| u64::try_from(v).ok()),
-                event_id: ev_key,
-            }),
-            PaymentWebhookDecision::Posted => {
-                self.ensure_payment_accounts(req.company_id)?;
-                let period_id = current_period_id();
-                let credit_target = if req.order_id.is_some() {
-                    ACC_AR_DEBTOR
-                } else {
-                    ACC_SALES_REVENUE
-                };
-                let lines = match req.event_kind {
-                    PaymentEventKind::Capture => {
-                        let net_payout = req.gross_minor.saturating_sub(req.fee_minor);
-                        let mut ls = Vec::new();
-                        if net_payout > 0 {
-                            ls.push(JournalLine {
-                                company_id: req.company_id,
-                                account_id: ACC_BANK_CLEARING,
-                                debit: net_payout,
-                                credit: 0,
-                                label: format!("{} capture net {}", req.provider.as_str(), req.reference),
-                            });
-                        }
-                        if req.fee_minor > 0 {
-                            ls.push(JournalLine {
-                                company_id: req.company_id,
-                                account_id: ACC_PAYMENT_FEES,
-                                debit: req.fee_minor,
-                                credit: 0,
-                                label: format!("{} fee {}", req.provider.as_str(), req.reference),
-                            });
-                        }
-                        ls.push(JournalLine {
-                            company_id: req.company_id,
-                            account_id: credit_target,
-                            debit: 0,
-                            credit: req.gross_minor,
-                            label: format!("{} gross {}", req.provider.as_str(), req.reference),
-                        });
-                        ls
-                    }
-                    PaymentEventKind::Refund => vec![
-                        JournalLine {
-                            company_id: req.company_id,
-                            account_id: credit_target,
-                            debit: req.gross_minor,
-                            credit: 0,
-                            label: format!("{} refund {}", req.provider.as_str(), req.reference),
-                        },
-                        JournalLine {
-                            company_id: req.company_id,
-                            account_id: ACC_BANK_CLEARING,
-                            debit: 0,
-                            credit: req.gross_minor,
-                            label: format!("{} refund payout {}", req.provider.as_str(), req.reference),
-                        },
-                    ],
-                    PaymentEventKind::Dispute => {
-                        let total_hold = req.gross_minor.saturating_add(req.fee_minor);
-                        let mut ls = vec![JournalLine {
-                            company_id: req.company_id,
-                            account_id: ACC_CHARGEBACK_REC,
-                            debit: req.gross_minor,
-                            credit: 0,
-                            label: format!("{} dispute hold {}", req.provider.as_str(), req.reference),
-                        }];
-                        if req.fee_minor > 0 {
-                            ls.push(JournalLine {
-                                company_id: req.company_id,
-                                account_id: ACC_PAYMENT_FEES,
-                                debit: req.fee_minor,
-                                credit: 0,
-                                label: format!("{} dispute fee {}", req.provider.as_str(), req.reference),
-                            });
-                        }
-                        ls.push(JournalLine {
-                            company_id: req.company_id,
-                            account_id: ACC_BANK_CLEARING,
-                            debit: 0,
-                            credit: total_hold,
-                            label: format!("{} dispute clearing {}", req.provider.as_str(), req.reference),
-                        });
-                        ls
-                    }
-                };
-                let draft = JournalMove {
-                    id: 0,
-                    company_id: req.company_id,
-                    period_id,
-                    state: MoveState::Draft,
-                    reference: format!(
-                        "{}-{}-{}",
-                        req.provider.as_str().to_ascii_uppercase(),
-                        req.event_kind.as_str().to_ascii_uppercase(),
-                        req.reference
-                    ),
-                    lines,
-                };
-                let post_res = self.post_journal_move(&format!("paywh:{ev_key}"), &draft)?;
-                let gl_move_id = post_res.move_id;
-                let now = Utc::now().to_rfc3339();
-                let raw_sha3 = sha3_256_hex(req.raw_payload);
-                self.conn_ref().execute(
-                    "INSERT INTO payment_webhook_events
-                     (company_id, provider, external_event_id, event_kind, order_id, reference,
-                      gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![
-                        to_i64(req.company_id)?,
-                        req.provider.as_str(),
-                        ev_key,
-                        req.event_kind.as_str(),
-                        req.order_id.map(to_i64).transpose()?,
-                        req.reference,
-                        to_i64(req.gross_minor)?,
-                        to_i64(req.fee_minor)?,
-                        req.currency,
-                        gl_move_id.map(to_i64).transpose()?,
-                        raw_sha3,
-                        now
-                    ],
-                )?;
-                Ok(PaymentWebhookOutcome {
-                    decision: PaymentWebhookDecision::Posted,
-                    gl_move_id,
-                    event_id: ev_key,
-                })
-            }
+            });
         }
+        let seen: Option<Option<i64>> = self.conn_ref().query_row(
+            "SELECT gl_move_id FROM payment_webhook_events WHERE company_id = ?1 AND external_event_id = ?2",
+            params![to_i64(req.company_id)?, ev_key],
+            |r| r.get(0),
+        ).optional()?;
+        if let Some(m) = seen {
+            return Ok(PaymentWebhookOutcome {
+                decision: PaymentWebhookDecision::DuplicateNoop,
+                gl_move_id: m.and_then(|v| u64::try_from(v).ok()),
+                event_id: ev_key,
+            });
+        }
+        let cid_i = to_i64(req.company_id)?;
+        let Some(ch) = charge_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.ingest_payment_webhook(req);
+        };
+        let like_bare = format!("c{}:stripe:stripe:ref:{ch}:%", req.company_id);
+        let bare_sum: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund' AND external_event_id LIKE ?2",
+            params![cid_i, like_bare],
+            |r| r.get(0),
+        )?;
+        let covered_sum: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund_covered' AND reference = ?2",
+            params![cid_i, ch],
+            |r| r.get(0),
+        )?;
+        let rem_bare = to_u64(bare_sum.max(0))?.saturating_sub(to_u64(covered_sum.max(0))?);
+        let covered = rem_bare.min(req.gross_minor);
+        let net_to_post = req.gross_minor.saturating_sub(covered);
+        let now = Utc::now().to_rfc3339();
+        let raw_sha3 = sha3_256_hex(req.raw_payload);
+        if net_to_post == 0 {
+            self.conn_ref().execute(
+                "INSERT INTO payment_webhook_events
+                 (company_id, provider, external_event_id, event_kind, order_id, reference,
+                  gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
+                 VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
+                params![cid_i, ev_key, req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+            )?;
+            return Ok(PaymentWebhookOutcome {
+                decision: PaymentWebhookDecision::DuplicateNoop,
+                gl_move_id: None,
+                event_id: ev_key,
+            });
+        }
+        if covered > 0 {
+            self.conn_ref().execute(
+                "INSERT OR IGNORE INTO payment_webhook_events
+                 (company_id, provider, external_event_id, event_kind, order_id, reference,
+                  gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
+                 VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
+                params![cid_i, format!("{ev_key}:covered"), req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
+            )?;
+        }
+        let mut adj = req.clone();
+        adj.gross_minor = net_to_post;
+        self.ingest_payment_webhook(&adj)
     }
 
     pub fn list_payment_webhook_events(

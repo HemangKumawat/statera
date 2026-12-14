@@ -7,9 +7,33 @@ use base64::engine::general_purpose::STANDARD as B64;
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use statera_pqc::build_tls13_pqc_client_config;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+
+const MAIL_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_MAIL_LINE_BYTES: u64 = 64 * 1024;
+const MAX_SMTP_REPLY_LINES: usize = 128;
+const MAX_IMAP_REPLY_LINES: usize = 4096;
+
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    label: &str,
+) -> Result<Option<String>, String> {
+    let mut line = String::new();
+    let n = reader
+        .take(MAX_MAIL_LINE_BYTES + 1)
+        .read_line(&mut line)
+        .await
+        .map_err(|e| format!("{label} read failed: {e}"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if u64::try_from(n).unwrap_or(u64::MAX) > MAX_MAIL_LINE_BYTES {
+        return Err(format!("{label} line exceeded 64 KiB cap"));
+    }
+    Ok(Some(line))
+}
 
 #[derive(Clone)]
 pub struct SmtpEnvelope<'a> {
@@ -71,13 +95,7 @@ fn validate_envelope_addr(label: &str, value: &str) -> Result<(), String> {
 }
 
 fn plaintext_peer_allowed(tcp: &TcpStream) -> bool {
-    tcp.peer_addr().is_ok_and(|a| match a.ip() {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback() || v4.is_private() || (o[0] == 100 && (o[1] & 0xC0) == 64)
-        }
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
-    })
+    tcp.peer_addr().is_ok_and(|a| a.ip().is_loopback())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,28 +112,23 @@ async fn read_smtp_reply<R: AsyncRead + Unpin>(
 ) -> Result<(u16, String), String> {
     let mut full = String::new();
     let mut code = 0_u16;
-    loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| format!("SMTP read failed: {e}"))?;
-        if n == 0 {
+    for _ in 0..MAX_SMTP_REPLY_LINES {
+        let Some(line) = read_bounded_line(reader, "SMTP").await? else {
             return Err("SMTP connection closed unexpectedly".to_owned());
-        }
+        };
         full.push_str(&line);
         if line.len() >= 4 {
             if let Ok(c) = line[..3].parse::<u16>() {
                 code = c;
             }
             if line.as_bytes()[3] == b' ' {
-                break;
+                return Ok((code, full.trim().to_owned()));
             }
         } else {
-            break;
+            return Ok((code, full.trim().to_owned()));
         }
     }
-    Ok((code, full.trim().to_owned()))
+    Err("SMTP reply exceeded line limit".to_owned())
 }
 
 async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
@@ -136,7 +149,8 @@ async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| format!("SMTP {label} flush failed: {e}"))?;
     let (code, reply) = read_smtp_reply(stream).await?;
     if code / 100 != expected_prefix {
-        return Err(format!("SMTP {label} rejected ({code}): {reply}"));
+        let _ = reply;
+        return Err(format!("SMTP {label} rejected (code {code})"));
     }
     Ok(reply)
 }
@@ -167,9 +181,9 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     if already_greeted {
         let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     } else {
-        let (code, banner) = read_smtp_reply(&mut io).await?;
+        let (code, _banner) = read_smtp_reply(&mut io).await?;
         if code != 220 {
-            return Err(format!("SMTP banner rejected ({code}): {banner}"));
+            return Err(format!("SMTP banner rejected (code {code})"));
         }
         let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     }
@@ -192,9 +206,9 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
         .flush()
         .await
         .map_err(|e| format!("SMTP DATA flush failed: {e}"))?;
-    let (data_code, data_reply) = read_smtp_reply(&mut io).await?;
+    let (data_code, _data_reply) = read_smtp_reply(&mut io).await?;
     if data_code / 100 != 2 {
-        return Err(format!("SMTP DATA rejected ({data_code}): {data_reply}"));
+        return Err(format!("SMTP DATA rejected (code {data_code})"));
     }
     let _ = smtp_cmd(&mut io, "QUIT", "QUIT", 2).await;
     Ok(format!("<{}>", env.message_id))
@@ -207,51 +221,57 @@ pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
     validate_envelope_addr("to", env.to)?;
     validate_envelope_addr("message_id", env.message_id)?;
     let mode = MailTls::parse(env.tls_mode)?;
+    tokio::time::timeout(MAIL_IO_TIMEOUT, async move {
+        let policy = match mode {
+            MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
+            MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
+        };
+        let tcp = crate::egress::dial_pinned_tcp(env.host, env.port, policy)
+            .await
+            .map_err(|e| format!("SMTP egress/connect failed: {e}"))?;
 
-    let addr = format!("{}:{}", env.host, env.port);
-    let tcp = TcpStream::connect(&addr)
-        .await
-        .map_err(|e| format!("SMTP connect {addr} failed: {e}"))?;
-
-    match mode {
-        MailTls::Implicit => {
-            let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let server_name = ServerName::try_from(env.host.to_owned())
-                .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
-            let tls_stream = TlsConnector::from(tls_cfg)
-                .connect(server_name, tcp)
-                .await
-                .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
-            run_smtp_dialog(BufReader::new(tls_stream), env, false).await
-        }
-        MailTls::StartTls => {
-            let mut io = BufReader::new(tcp);
-            let (code, banner) = read_smtp_reply(&mut io).await?;
-            if code != 220 {
-                return Err(format!("SMTP banner rejected ({code}): {banner}"));
+        match mode {
+            MailTls::Implicit => {
+                let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+                let server_name = ServerName::try_from(env.host.to_owned())
+                    .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
+                let tls_stream = TlsConnector::from(tls_cfg)
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
+                run_smtp_dialog(BufReader::new(tls_stream), env, false).await
             }
-            let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
-            let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
-            let raw_tcp = io.into_inner();
-            let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let server_name = ServerName::try_from(env.host.to_owned())
-                .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
-            let tls_stream = TlsConnector::from(tls_cfg)
-                .connect(server_name, raw_tcp)
-                .await
-                .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
-            run_smtp_dialog(BufReader::new(tls_stream), env, true).await
-        }
-        MailTls::Plain => {
-            if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
-                return Err(
-                    "refusing plaintext SMTP AUTH to public internet host (use starttls or implicit)"
-                        .to_owned(),
-                );
+            MailTls::StartTls => {
+                let mut io = BufReader::new(tcp);
+                let (code, _banner) = read_smtp_reply(&mut io).await?;
+                if code != 220 {
+                    return Err(format!("SMTP banner rejected (code {code})"));
+                }
+                let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+                let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
+                let raw_tcp = io.into_inner();
+                let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+                let server_name = ServerName::try_from(env.host.to_owned())
+                    .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
+                let tls_stream = TlsConnector::from(tls_cfg)
+                    .connect(server_name, raw_tcp)
+                    .await
+                    .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
+                run_smtp_dialog(BufReader::new(tls_stream), env, true).await
             }
-            run_smtp_dialog(BufReader::new(tcp), env, false).await
+            MailTls::Plain => {
+                if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
+                    return Err(
+                        "refusing plaintext SMTP AUTH to public internet host (use starttls or implicit)"
+                            .to_owned(),
+                    );
+                }
+                run_smtp_dialog(BufReader::new(tcp), env, false).await
+            }
         }
-    }
+    })
+    .await
+    .map_err(|_| "SMTP operation timed out after 30s".to_owned())?
 }
 
 async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
@@ -272,25 +292,20 @@ async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
     let ok_prefix = format!("{tag} OK");
     let bad_prefix = format!("{tag} BAD");
     let no_prefix = format!("{tag} NO");
-    loop {
-        let mut line = String::new();
-        let n = io
-            .read_line(&mut line)
-            .await
-            .map_err(|e| format!("IMAP {label} read failed: {e}"))?;
-        if n == 0 {
+    for _ in 0..MAX_IMAP_REPLY_LINES {
+        let Some(line) = read_bounded_line(io, &format!("IMAP {label}")).await? else {
             break;
-        }
+        };
         let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
         if trimmed.starts_with(&ok_prefix) {
-            break;
+            return Ok(lines);
         }
         if trimmed.starts_with(&bad_prefix) || trimmed.starts_with(&no_prefix) {
-            return Err(format!("IMAP command '{label}' rejected: {trimmed}"));
+            return Err(format!("IMAP command '{label}' rejected by server"));
         }
         lines.push(trimmed);
     }
-    Ok(lines)
+    Err(format!("IMAP command '{label}' exceeded reply limit or closed early"))
 }
 
 fn extract_email_addr(raw: &str) -> String {
@@ -308,13 +323,14 @@ async fn run_imap_sync<S: AsyncRead + AsyncWrite + Unpin>(
     password: &str,
     limit: usize,
 ) -> Result<Vec<InboundImapMessage>, String> {
-    let mut greet = String::new();
-    let _ = io
-        .read_line(&mut greet)
-        .await
-        .map_err(|e| format!("IMAP greeting failed: {e}"))?;
+    let greet = read_bounded_line(&mut io, "IMAP greeting")
+        .await?
+        .unwrap_or_default();
     if !greet.contains("OK") {
-        return Err(format!("unexpected IMAP greeting: {greet}"));
+        return Err("unexpected IMAP server greeting".to_owned());
+    }
+    if username.chars().any(char::is_control) || password.chars().any(char::is_control) {
+        return Err("invalid IMAP credentials (control chars rejected)".to_owned());
     }
     let esc_user = username.replace('\\', "\\\\").replace('"', "\\\"");
     let esc_pass = password.replace('\\', "\\\\").replace('"', "\\\"");
@@ -399,23 +415,31 @@ pub async fn imap_fetch_unseen(
     password: &str,
     limit: usize,
 ) -> Result<Vec<InboundImapMessage>, String> {
-    let addr = format!("{host}:{port}");
-    let tcp = TcpStream::connect(&addr)
-        .await
-        .map_err(|e| format!("IMAP connect {addr} failed: {e}"))?;
-    if use_tls {
-        let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-        let server_name = ServerName::try_from(host.to_owned())
-            .map_err(|e| format!("invalid IMAP TLS host {host}: {e}"))?;
-        let tls_stream = TlsConnector::from(tls_cfg)
-            .connect(server_name, tcp)
+    tokio::time::timeout(MAIL_IO_TIMEOUT, async move {
+        let policy = if use_tls {
+            crate::egress::EgressPolicy::ConnectorOrLocal
+        } else {
+            crate::egress::EgressPolicy::LoopbackOnly
+        };
+        let tcp = crate::egress::dial_pinned_tcp(host, port, policy)
             .await
-            .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
-        run_imap_sync(BufReader::new(tls_stream), username, password, limit).await
-    } else {
-        if !plaintext_peer_allowed(&tcp) {
-            return Err("refusing plaintext IMAP LOGIN to public internet host (enable TLS)".to_owned());
+            .map_err(|e| format!("IMAP egress/connect failed: {e}"))?;
+        if use_tls {
+            let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+            let server_name = ServerName::try_from(host.to_owned())
+                .map_err(|e| format!("invalid IMAP TLS host {host}: {e}"))?;
+            let tls_stream = TlsConnector::from(tls_cfg)
+                .connect(server_name, tcp)
+                .await
+                .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
+            run_imap_sync(BufReader::new(tls_stream), username, password, limit).await
+        } else {
+            if !plaintext_peer_allowed(&tcp) {
+                return Err("refusing plaintext IMAP LOGIN to public internet host (enable TLS)".to_owned());
+            }
+            run_imap_sync(BufReader::new(tcp), username, password, limit).await
         }
-        run_imap_sync(BufReader::new(tcp), username, password, limit).await
-    }
+    })
+    .await
+    .map_err(|_| "IMAP operation timed out after 30s".to_owned())?
 }

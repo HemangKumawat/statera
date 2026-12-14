@@ -56,8 +56,9 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
   const triggerAgentScrape = async () => {
     setScraping(true);
     try {
+      const targetVenue = venue === 'ALL' ? (venues[0] ?? '') : venue;
       const res = await postJson<{ agent_note_id: number }>('/api/v3/reputation/presence/request-scrape', {
-        venue_name: venue,
+        venue_name: targetVenue,
       });
       onNotify(`Queued AI Agent scrape job #${res.agent_note_id} across all web places & event portals`);
     } catch (err) {

@@ -130,7 +130,7 @@ pub fn build_ebics_btu_request(
 
 /// Parse an `EBICS 3.0` XML response extracting technical & business return codes,
 /// `TransactionID`, and Base64-decoded (zlib-inflated if compressed) `OrderData`.
-pub fn parse_ebics_response(xml: &str) -> EbicsResponseSummary {
+pub fn parse_ebics_response(xml: &str) -> Result<EbicsResponseSummary, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
@@ -159,14 +159,23 @@ pub fn parse_ebics_response(xml: &str) -> EbicsResponseSummary {
                     "ReturnCode" => text.clone_into(&mut out.business_return_code),
                     "TransactionID" => text.clone_into(&mut out.transaction_id),
                     "OrderData" => {
-                        if let Ok(decoded) = STANDARD.decode(text.trim()) {
-                            let mut dec = ZlibDecoder::new(decoded.as_slice());
-                            let mut inflated = Vec::new();
-                            if dec.read_to_end(&mut inflated).is_ok() && !inflated.is_empty() {
-                                out.order_data = inflated;
-                            } else {
-                                out.order_data = decoded;
+                        const MAX_EBICS_INFLATED_BYTES: u64 = 16 * 1024 * 1024;
+                        let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                        if compact.is_empty() {
+                            return Err("malformed EBICS OrderData: empty payload".to_owned());
+                        }
+                        let decoded = STANDARD
+                            .decode(compact.as_bytes())
+                            .map_err(|e| format!("malformed EBICS OrderData base64: {e}"))?;
+                        let mut dec = ZlibDecoder::new(decoded.as_slice()).take(MAX_EBICS_INFLATED_BYTES + 1);
+                        let mut inflated = Vec::new();
+                        if dec.read_to_end(&mut inflated).is_ok() && !inflated.is_empty() {
+                            if u64::try_from(inflated.len()).unwrap_or(u64::MAX) > MAX_EBICS_INFLATED_BYTES {
+                                return Err("EBICS OrderData exceeds 16 MiB decompressed limit".to_owned());
                             }
+                            out.order_data = inflated;
+                        } else {
+                            out.order_data = decoded;
                         }
                     }
                     _ => {}
@@ -175,10 +184,11 @@ pub fn parse_ebics_response(xml: &str) -> EbicsResponseSummary {
             Ok(Event::End(_)) => {
                 let _ = path.pop();
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("malformed EBICS XML response: {e}")),
             _ => {}
         }
         buf.clear();
     }
-    out
+    Ok(out)
 }

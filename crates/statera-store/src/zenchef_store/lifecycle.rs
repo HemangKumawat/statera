@@ -105,7 +105,26 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if mapped_status == "seated" && target.status != "seated" {
+        // Re-read authoritative status inside Immediate transaction to prevent TOCTOU stage corruption.
+        let current_status: String = tx
+            .query_row(
+                "SELECT status FROM pos_table_reservations WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(reservation_id)?],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("reservation #{reservation_id}")))?;
+        if matches!(current_status.as_str(), "cancelled" | "no_show" | "completed") {
+            return Err(StoreError::Conflict(format!(
+                "Reservation #{reservation_id} is in terminal state '{current_status}' and cannot transition to '{norm}'"
+            )));
+        }
+        if current_status == "seated" && mapped_status == "booked" {
+            return Err(StoreError::Conflict(format!(
+                "Seated reservation #{reservation_id} cannot revert to '{norm}' (close or cancel check properly)"
+            )));
+        }
+        if mapped_status == "seated" && current_status != "seated" {
             for tid in &all_tids {
                 let st_row: Option<String> = tx
                     .query_row(
@@ -140,7 +159,7 @@ impl StateraDb {
                 } else {
                     format!("{} · {}", target.guest_name, target.dietary_tags)
                 };
-                if target.status == "seated" {
+                if current_status == "seated" {
                     tx.execute(
                         "UPDATE pos_table_checks SET guest_count = ?1, updated_at = ?2 WHERE company_id = ?3 AND table_id = ?4",
                         params![to_i64(covers)?, now, to_i64(company_id)?, to_i64(target.table_id)?],
@@ -162,8 +181,29 @@ impl StateraDb {
             }
             "cancelled" | "no_show" | "completed" => {
                 // Only touch live POS tables if this reservation was actively seated, or is a today-hold (never wipe a live occupied table when cancelling a future booking).
-                if target.status == "seated" {
+                if current_status == "seated" {
+                    // Block clearing a seated reservation if unpaid items remain on the POS check;
+                    // otherwise reset pos_table_checks so tables & live guest occupancy clear cleanly!
                     for tid in &all_tids {
+                        let existing_items: String = tx
+                            .query_row(
+                                "SELECT COALESCE(items_json, '[]') FROM pos_table_checks WHERE company_id = ?1 AND table_id = ?2",
+                                params![to_i64(company_id)?, to_i64(*tid)?],
+                                |r| r.get(0),
+                            )
+                            .optional()?
+                            .unwrap_or_else(|| "[]".to_owned());
+                        let parsed: Vec<serde_json::Value> = serde_json::from_str(&existing_items).unwrap_or_default();
+                        if !parsed.is_empty() {
+                            return Err(StoreError::Integrity(format!(
+                                "Table #{tid} still has open POS check items; checkout or GoBD Storno void items before marking reservation '{norm}'"
+                            )));
+                        }
+                        tx.execute(
+                            "UPDATE pos_table_checks SET guest_count = 0, note = '', items_json = '[]', updated_at = ?1
+                             WHERE company_id = ?2 AND table_id = ?3",
+                            params![now, to_i64(company_id)?, to_i64(*tid)?],
+                        )?;
                         tx.execute(
                             "UPDATE pos_tables SET status = 'free' WHERE company_id = ?1 AND id = ?2 AND status IN ('reserved', 'occupied')",
                             params![to_i64(company_id)?, to_i64(*tid)?],
@@ -234,7 +274,13 @@ impl StateraDb {
         let target_date = if new_date_opt.trim().is_empty() {
             existing.res_date.clone()
         } else {
-            new_date_opt.trim().to_owned()
+            let clean = new_date_opt.trim();
+            if !crate::zenchef_store::waitlist_reviews::is_canonical_yyyy_mm_dd(clean) {
+                return Err(StoreError::Integrity(
+                    "new_date must be canonical YYYY-MM-DD".to_owned(),
+                ));
+            }
+            clean.to_owned()
         };
         let avail = self.query_zenchef_availability_excluding(
             company_id,
@@ -272,6 +318,55 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let cur_status: String = tx
+                .query_row(
+                    "SELECT status FROM pos_table_reservations WHERE company_id = ?1 AND id = ?2",
+                    params![to_i64(company_id)?, to_i64(reservation_id)?],
+                    |r| r.get(0),
+                )
+                .map_err(|_| StoreError::NotFound(format!("reservation #{reservation_id}")))?;
+            if matches!(cur_status.as_str(), "seated" | "completed" | "cancelled" | "no_show") {
+                return Err(StoreError::Conflict(format!(
+                    "Cannot modify reservation in state '{cur_status}'"
+                )));
+            }
+            let mut cstmt = tx.prepare(
+                "SELECT id, table_id, combined_table_ids_json, party_size, start_time, end_time, venue_name
+                 FROM pos_table_reservations
+                 WHERE company_id = ?1 AND res_date = ?2 AND id != ?3
+                   AND status NOT IN ('cancelled', 'no_show', 'completed')",
+            )?;
+            let active_rows = cstmt.query_map(
+                params![to_i64(company_id)?, target_date, to_i64(reservation_id)?],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)),
+            )?;
+            let mut slot_covers: u64 = 0;
+            for row in active_rows {
+                let (_rid, tid_i, comb_raw, psize_i, st_s, en_s, vname) = row?;
+                if st_s.as_str() == slot.start.as_str() && vname.eq_ignore_ascii_case(&existing.venue_name) {
+                    slot_covers = slot_covers.saturating_add(u64::try_from(psize_i).unwrap_or(0));
+                }
+                if st_s.as_str() < slot.end.as_str() && slot.start.as_str() < en_s.as_str() {
+                    let mut taken = vec![u64::try_from(tid_i).unwrap_or(0)];
+                    if let Ok(extra) = serde_json::from_str::<Vec<u64>>(&comb_raw) {
+                        taken.extend(extra);
+                    }
+                    if new_combined.iter().any(|want| taken.contains(want)) {
+                        return Err(StoreError::Conflict(format!(
+                            "Selected table(s) were just booked for {}–{}; please refresh availability",
+                            slot.start, slot.end
+                        )));
+                    }
+                }
+            }
+            if slot_covers.saturating_add(party_size) > slot.max_covers_per_slot {
+                return Err(StoreError::Conflict(format!(
+                    "Service slot {} pacing capacity reached ({}/{})",
+                    slot.start, slot_covers, slot.max_covers_per_slot
+                )));
+            }
+        }
         tx.execute(
             "UPDATE pos_table_reservations
              SET table_id = ?1, table_label = ?2, combined_table_ids_json = ?3,
@@ -331,5 +426,38 @@ impl StateraDb {
         let list = self.list_zenchef_reservations(to_u64(cid)?, None, None)?;
         let rid_u = to_u64(rid)?;
         Ok(list.into_iter().find(|r| r.id == rid_u))
+    }
+
+    pub fn get_zenchef_reservation_venue(&self, company_id: CompanyId, id: u64) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM pos_table_reservations WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("reservation #{id}")))
+    }
+
+    pub fn get_waitlist_entry_venue(&self, company_id: CompanyId, id: u64) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM dining_waitlist WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("waitlist #{id}")))
+    }
+
+    pub fn get_dining_review_venue(&self, company_id: CompanyId, id: u64) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM dining_reviews WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("dining review #{id}")))
     }
 }

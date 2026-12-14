@@ -9,7 +9,7 @@ description: >
 
 Follow these exact steps when a business owner asks for a new custom module or feature pack:
 
-1. **Inspect active context first:** Run `statera --db <path> agent manifest` to confirm no existing vertical or extra pack (`28` built-in packs in `statera cartridges registry`) already covers the request.
+1. **Inspect active context first:** Run `statera --db <path> agent manifest` to confirm no existing vertical or extra pack (`50` built-in packs in `statera cartridges registry`) already covers the request.
 2. **Author a strict Ring-2 `manifest.toml`:**
    - `id`: lowercase ASCII `[a-z0-9-]`, `<= 64` chars (e.g. `bakery-sourdough-batches`)
    - `ring = 2` (mandatory — Ring 0/1 mutation is rejected by code & `ExtensionSafety.lean`)

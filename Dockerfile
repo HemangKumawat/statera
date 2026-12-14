@@ -18,8 +18,13 @@ COPY crates ./crates
 COPY cartridges ./cartridges
 COPY skills ./skills
 COPY --from=ui-builder /ui/dist ./ui/app/dist
-RUN RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --locked --bin statera \
-    && strip target/release/statera
+RUN TARGET="$(uname -m)-unknown-linux-musl" \
+    && CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static" \
+       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static" \
+       cargo build --release --locked --target "${TARGET}" --bin statera \
+    && strip "target/${TARGET}/release/statera" \
+    && cp "target/${TARGET}/release/statera" /src/statera-static \
+    && ! readelf -l /src/statera-static | grep -q INTERP
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.title="Statera" \
@@ -27,14 +32,13 @@ LABEL org.opencontainers.image.title="Statera" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.8.1"
+      org.opencontainers.image.version="0.8.2"
 RUN apk add --no-cache \
       age=1.4.0-r0 \
       ca-certificates=20261020-r0 \
-      libgcc=15.2.0-r9 \
     && adduser -D -u 1000 statera \
     && mkdir -p /storage /hooks && chown -R 1000:1000 /storage
-COPY --from=builder /src/target/release/statera /usr/local/bin/statera
+COPY --from=builder /src/statera-static /usr/local/bin/statera
 COPY cartridges/workflows /usr/local/share/statera/workflows
 COPY hooks/pre-backup /hooks/pre-backup
 COPY hooks/post-restore /hooks/post-restore
@@ -44,5 +48,5 @@ ENV STATERA_DB=/storage/statera.db
 ENV STATERA_FISCAL_MODE=de_prod
 ENV PORT=8080
 EXPOSE 8080
-HEALTHCHECK --interval=15s --timeout=3s CMD ["wget", "-qO-", "http://127.0.0.1:8080/up"]
-CMD ["/bin/sh", "-c", "if [ ! -f \"${STATERA_DB}\" ]; then /usr/local/bin/statera init --name \"${STATERA_COMPANY:-Statera GmbH}\" --country \"${STATERA_COUNTRY:-DE}\"; /usr/local/bin/statera auth invite --email \"${STATERA_OWNER_EMAIL:-owner@statera.local}\" --name \"Owner\" --role owner; fi; exec /usr/local/bin/statera serve --host 0.0.0.0 --port \"${PORT:-8080}\""]
+HEALTHCHECK --interval=15s --timeout=3s CMD ["/bin/sh", "-c", "wget -qO- \"http://127.0.0.1:${PORT:-8080}/up\""]
+CMD ["/bin/sh", "-eu", "-c", "if [ ! -f \"${STATERA_DB}\" ]; then /usr/local/bin/statera init --name \"${STATERA_COMPANY:-Statera GmbH}\" --country \"${STATERA_COUNTRY:-DE}\"; /usr/local/bin/statera auth invite --email \"${STATERA_OWNER_EMAIL:-owner@statera.local}\" --name \"Owner\" --role owner; fi; exec /usr/local/bin/statera serve --host 0.0.0.0 --port \"${PORT:-8080}\""]

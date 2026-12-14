@@ -421,7 +421,7 @@
   font-size: 12.5px;
   border-bottom: 1px solid var(--border);
   position: sticky;
-  top: 56px;
+  top: calc(var(--quick-dock-h, 34px) + 56px);
   z-index: 25;
 }
 

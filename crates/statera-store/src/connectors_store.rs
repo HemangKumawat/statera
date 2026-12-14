@@ -263,6 +263,14 @@ impl StateraDb {
         })
     }
 
+    pub fn clear_service_connector_secret_flag(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
+        self.conn_ref().execute(
+            "UPDATE installed_service_connectors SET has_secret = 0 WHERE company_id = ?1 AND slug = ?2",
+            params![to_i64(company_id)?, slug.trim().to_ascii_lowercase()],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_service_connector(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
         let changed = self.conn_ref().execute(
             "DELETE FROM installed_service_connectors WHERE company_id = ?1 AND slug = ?2",
@@ -382,7 +390,7 @@ impl StateraDb {
 
     /// Ground-truth 1-command self-diagnosis (`statera doctor`) for owners and coding agents.
     pub fn run_statera_doctor(&self, company_id: CompanyId) -> Result<DoctorReport, StoreError> {
-        let ver = self.verify_all()?;
+        let ver = self.verify_company(company_id)?;
         let mods = self.list_company_modules(company_id)?;
         let rails = self.list_bank_rail_configs(company_id).unwrap_or_default();
         let svcs = self.list_service_connectors_status(company_id)?;

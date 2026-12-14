@@ -7,6 +7,7 @@ interface ManifestSummary {
   enabled_modules?: string[];
   installed_cartridges?: Array<{ slug: string; provides_model: string }>;
   http_surfaces?: Array<{ method: string; path: string }>;
+  mcp_tools?: Array<{ name: string }>;
   json2_models?: string[];
   verification?: {
     lean_theorems?: number;
@@ -90,9 +91,9 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
           <h3 className="card-title">DHH × Omarchy AI-Native Control Plane (MCP · Manifest · Runtime Skills)</h3>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <span className="badge badge-ok">28 MCP Tools · 4 Resources</span>
+          <span className="badge badge-ok">{manifest?.mcp_tools?.length ?? 38} MCP Tools · 4 Resources</span>
           <span className="badge badge-info">
-            {manifest?.http_surfaces?.length ?? 0} Active Routes · {manifest?.json2_models?.length ?? 22} Models · {manifest?.verification?.lean_theorems ?? 311} Lean Proofs
+            {manifest?.http_surfaces?.length ?? 0} Active Routes · {manifest?.json2_models?.length ?? 22} Models · {manifest?.verification?.lean_theorems ?? 357} Lean Proofs
           </span>
         </div>
       </div>

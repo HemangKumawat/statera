@@ -26,6 +26,10 @@ const MAX_WATCHER_ENTRIES: usize = 1_500;
 pub struct ServerRingEntry {
     pub epoch_secs: i64,
     pub ts: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<u64>,
+    #[serde(skip_serializing)]
+    pub user_email: Option<String>,
     pub method: String,
     pub path: String,
     pub status: u16,
@@ -36,6 +40,7 @@ pub struct ServerRingEntry {
 struct PostWindowWatcher {
     report_id: u64,
     company_id: u64,
+    scope_user: Option<String>,
     start_epoch: i64,
     end_epoch: i64,
     captured: Vec<ServerRingEntry>,
@@ -111,25 +116,27 @@ pub fn sanitize_request_path(raw: &str) -> String {
             redact_next = false;
             continue;
         }
-        if matches!(seg, "enroll" | "sign" | "booking" | "r") {
+        if matches!(seg, "enroll" | "sign" | "booking" | "r" | "widget" | "confirm" | "manage" | "stream") {
             redact_next = true;
         }
         parts.push(seg);
     }
     let out = parts.join("/");
-    if out.len() > 160 {
-        out[..160].to_owned()
+    if out.chars().count() > 160 {
+        out.chars().take(160).collect()
     } else {
         out
     }
 }
 
 impl BlackboxRing {
-    pub fn record(&self, method: &str, raw_path: &str, status: u16, duration_ms: u64) {
+    pub fn record(&self, company_id: Option<u64>, user_email: Option<&str>, method: &str, raw_path: &str, status: u16, duration_ms: u64) {
         let now = now_epoch_secs();
         let entry = ServerRingEntry {
             epoch_secs: now,
             ts: Utc::now().to_rfc3339(),
+            company_id,
+            user_email: user_email.map(str::to_owned),
             method: method.to_owned(),
             path: sanitize_request_path(raw_path),
             status,
@@ -144,7 +151,15 @@ impl BlackboxRing {
                 g.entries.pop_front();
             }
             for w in &mut g.watchers {
-                if now >= w.start_epoch && now <= w.end_epoch && w.captured.len() < MAX_WATCHER_ENTRIES {
+                let user_ok = w.scope_user.as_deref().is_none_or(|su| {
+                    entry.user_email.as_deref().is_some_and(|eu| eu.eq_ignore_ascii_case(su))
+                });
+                if company_id == Some(w.company_id)
+                    && user_ok
+                    && now >= w.start_epoch
+                    && now <= w.end_epoch
+                    && w.captured.len() < MAX_WATCHER_ENTRIES
+                {
                     w.captured.push(entry.clone());
                 }
             }
@@ -155,21 +170,28 @@ impl BlackboxRing {
     }
 
     #[must_use]
-    pub fn snapshot_pre_window(&self, at_epoch: i64) -> Vec<ServerRingEntry> {
+    pub fn snapshot_pre_window(&self, company_id: u64, at_epoch: i64, scope_user: Option<&str>) -> Vec<ServerRingEntry> {
         let start = at_epoch.saturating_sub(RING_WINDOW_SECS);
         self.inner.lock().map_or_else(
             |_| Vec::new(),
             |g| {
                 g.entries
                     .iter()
-                    .filter(|e| e.epoch_secs >= start && e.epoch_secs <= at_epoch)
+                    .filter(|e| {
+                        e.company_id == Some(company_id)
+                            && e.epoch_secs >= start
+                            && e.epoch_secs <= at_epoch
+                            && scope_user.is_none_or(|su| {
+                                e.user_email.as_deref().is_some_and(|eu| eu.eq_ignore_ascii_case(su))
+                            })
+                    })
                     .cloned()
                     .collect()
             },
         )
     }
 
-    pub fn register_post_watcher(&self, report_id: u64, company_id: u64, start_epoch: i64) -> i64 {
+    pub fn register_post_watcher(&self, report_id: u64, company_id: u64, start_epoch: i64, scope_user: Option<&str>) -> i64 {
         let end_epoch = start_epoch.saturating_add(RING_WINDOW_SECS);
         if let Ok(mut g) = self.inner.lock() {
             if g.watchers.len() >= MAX_POST_WATCHERS {
@@ -178,6 +200,7 @@ impl BlackboxRing {
             g.watchers.push(PostWindowWatcher {
                 report_id,
                 company_id,
+                scope_user: scope_user.map(str::to_owned),
                 start_epoch,
                 end_epoch,
                 captured: Vec::new(),
@@ -197,7 +220,7 @@ impl BlackboxRing {
     }
 
     #[must_use]
-    pub fn stats(&self) -> BlackboxRingStats {
+    pub fn stats(&self, company_id: u64) -> BlackboxRingStats {
         let now = now_epoch_secs();
         self.inner.lock().map_or_else(
             |_| BlackboxRingStats {
@@ -212,22 +235,38 @@ impl BlackboxRing {
                 active_post_watchers: 0,
             },
             |g| {
-                let active_post_watchers = g.watchers.iter().filter(|w| w.end_epoch >= now).count();
-                let entry_bytes: usize = g
-                    .entries
+                let mut entry_count = 0usize;
+                let mut entry_bytes = 0usize;
+                let mut oldest_ts: Option<String> = None;
+                let mut newest_ts: Option<String> = None;
+                for e in g.entries.iter().filter(|e| e.company_id == Some(company_id)) {
+                    entry_count += 1;
+                    entry_bytes += 64 + e.ts.len() + e.method.len() + e.path.len();
+                    if oldest_ts.is_none() {
+                        oldest_ts = Some(e.ts.clone());
+                    }
+                    newest_ts = Some(e.ts.clone());
+                }
+                let active_post_watchers = g
+                    .watchers
                     .iter()
-                    .map(|e| 64 + e.ts.len() + e.method.len() + e.path.len())
+                    .filter(|w| w.company_id == company_id && w.end_epoch >= now)
+                    .count();
+                let watcher_bytes: usize = g
+                    .watchers
+                    .iter()
+                    .filter(|w| w.company_id == company_id)
+                    .map(|w| w.captured.len() * 112)
                     .sum();
-                let watcher_bytes: usize = g.watchers.iter().map(|w| w.captured.len() * 112).sum();
                 BlackboxRingStats {
                     ram_only: true,
                     ssd_writes_idle: 0,
                     window_seconds: RING_WINDOW_SECS,
-                    entry_count: g.entries.len(),
+                    entry_count,
                     max_entries: MAX_RING_ENTRIES,
                     approx_ram_bytes: entry_bytes + watcher_bytes,
-                    oldest_ts: g.entries.front().map(|e| e.ts.clone()),
-                    newest_ts: g.entries.back().map(|e| e.ts.clone()),
+                    oldest_ts,
+                    newest_ts,
                     active_post_watchers,
                 }
             },
@@ -293,11 +332,17 @@ pub async fn blackbox_ring_layer(
         || path == "/favicon.ico"
         || path == "/icon.svg"
         || path == "/api/v3/stream";
+    let (company_id, user_email) = if !skip && (path.starts_with("/api/") || path.starts_with("/json/")) {
+        crate::web::auth::resolve_session_from_headers(&st, req.headers())
+            .map_or((None, None), |s| (Some(s.active_company_id), Some(s.user_email)))
+    } else {
+        (None, None)
+    };
     let start = Instant::now();
     let resp = next.run(req).await;
     if !skip {
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        st.blackbox_ring.record(&method, &path, resp.status().as_u16(), ms);
+        st.blackbox_ring.record(company_id, user_email.as_deref(), &method, &path, resp.status().as_u16(), ms);
     }
     resp
 }

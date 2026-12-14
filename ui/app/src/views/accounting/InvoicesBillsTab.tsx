@@ -12,6 +12,7 @@ interface Props {
 }
 
 export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBill }: Props) {
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
   const [previewOrder, setPreviewOrder] = useState<SalesOrder | null>(null);
   const previewLines = previewOrder
     ? (data.order_lines ?? []).filter((l) => l.order_id === previewOrder.id)
@@ -50,7 +51,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                         </span>
                       </td>
                       <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {ord.state === 'draft' && (
+                        {canMutate && ord.state === 'draft' && (
                           <button
                             className="btn btn-sm"
                             onClick={async () => {
@@ -66,7 +67,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                             Confirm
                           </button>
                         )}
-                        {!ord.invoiced && ord.state !== 'draft' && (
+                        {canMutate && !ord.invoiced && ord.state !== 'draft' && (
                           <button
                             className="btn btn-sm btn-ok"
                             onClick={async () => {
@@ -82,7 +83,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                             Post Invoice
                           </button>
                         )}
-                        {ord.invoiced && (
+                        {canMutate && ord.invoiced && (
                           <button
                             className="btn btn-sm"
                             onClick={async () => {
@@ -121,9 +122,11 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
         <div className="card">
           <div className="card-head">
             <h3 className="card-title">Vendor Bills (Eingangsrechnungen · SKR03 3400 / 1571 / 1576 / 1600)</h3>
-            <button className="btn btn-primary btn-sm" onClick={onOpenNewBill}>
-              <Plus size={13} /> New Vendor Bill
-            </button>
+            {canMutate && (
+              <button className="btn btn-primary btn-sm" onClick={onOpenNewBill}>
+                <Plus size={13} /> New Vendor Bill
+              </button>
+            )}
           </div>
           <div className="table-wrap">
             <table className="data-table">
@@ -157,7 +160,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                         <span className="badge badge-ok">
                           <CheckCircle2 size={11} /> Posted GL #{b.move_id}
                         </span>
-                      ) : (
+                      ) : canMutate ? (
                         <button
                           className="btn btn-sm btn-ok"
                           onClick={async () => {
@@ -172,6 +175,8 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                         >
                           Post to SKR03
                         </button>
+                      ) : (
+                        <span className="badge badge-neutral">{b.state}</span>
                       )}
                     </td>
                   </tr>

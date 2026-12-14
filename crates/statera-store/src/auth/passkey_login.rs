@@ -332,7 +332,8 @@ impl StateraDb {
         signer.append_tx(&tx, "auth.passkey_login", audit.as_bytes())?;
         tx.commit()?;
 
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
+            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
         let active_cid = match proof.company_id {
             Some(cid) if allowed_companies.contains(&cid) => cid,
             Some(_) => {
@@ -340,9 +341,17 @@ impl StateraDb {
                     "company not in user allowed_companies".to_owned(),
                 ));
             }
-            None => default_cid,
+            None => {
+                if !allowed_companies.contains(&default_cid) {
+                    return Err(StoreError::Forbidden(
+                        "default company not in user allowed_companies".to_owned(),
+                    ));
+                }
+                default_cid
+            }
         };
-        let role = Role::parse(&role_s).unwrap_or(Role::OrderTaker);
+        let role = Role::parse(&role_s)
+            .ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
         let (tok, sess) = self.create_auth_session(
             to_u64(uid)?,
             &cred_email,

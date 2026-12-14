@@ -148,6 +148,9 @@ pub async fn public_widget_booking_reschedule(
         Ok(c) => c,
         Err(r) => return r,
     };
+    if !cfg.booking_actions_enabled {
+        return json_err(StatusCode::FORBIDDEN, "booking actions are disabled for this support widget");
+    }
     let cid = cfg.company_id;
     let Some(sess) = st
         .pool
@@ -198,6 +201,9 @@ pub async fn public_support_portal_host(State(st): State<AppState>, headers: Hea
     let Some(cfg) = cfg_opt else {
         return json_err(StatusCode::NOT_FOUND, "support portal not configured");
     };
+    if !cfg.portal_enabled {
+        return json_err(StatusCode::FORBIDDEN, "public support portal is disabled");
+    }
     render_portal_resp(&st, &cfg)
 }
 
@@ -209,6 +215,9 @@ pub async fn public_support_portal_slug(
     let Ok(Some(cfg)) = st.pool.read(|db| db.find_support_widget_by_slug(&slug)) else {
         return json_err(StatusCode::NOT_FOUND, "unknown support portal slug");
     };
+    if !cfg.portal_enabled {
+        return json_err(StatusCode::FORBIDDEN, "public support portal is disabled");
+    }
     render_portal_resp(&st, &cfg)
 }
 
@@ -232,6 +241,7 @@ pub async fn public_portal_host_resolve(State(st): State<AppState>, headers: Hea
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     match st.pool.read(|db| db.resolve_support_portal_by_host(host)) {
+        Ok(Some(cfg)) if !cfg.portal_enabled => json_err(StatusCode::NOT_FOUND, "support portal is disabled for this workspace"),
         Ok(Some(cfg)) => (
             StatusCode::OK,
             Json(json!({
@@ -267,6 +277,9 @@ pub async fn public_portal_list_tickets(
         Ok(c) => c,
         Err(r) => return r,
     };
+    if !cfg.portal_enabled {
+        return json_err(StatusCode::FORBIDDEN, "public support portal is disabled");
+    }
     let cid = cfg.company_id;
     let verified_email = if q.session_token.trim().is_empty() {
         None
@@ -284,11 +297,22 @@ pub async fn public_portal_list_tickets(
             .flatten()
     };
     match st.pool.read(|db| db.list_portal_tickets(cid, verified_email.as_deref())) {
-        Ok(tickets) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "verified_email": verified_email, "tickets": tickets })),
-        )
-            .into_response(),
+        Ok(mut tickets) => {
+            // Strip requester_email PII from public tickets unless belonging to the caller's OTP-verified email.
+            for t in &mut tickets {
+                let is_own = verified_email
+                    .as_deref()
+                    .is_some_and(|em| em.eq_ignore_ascii_case(&t.requester_email));
+                if !is_own {
+                    t.requester_email.clear();
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "verified_email": verified_email, "tickets": tickets })),
+            )
+                .into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -314,6 +338,9 @@ pub async fn public_portal_create_ticket(
         Ok(c) => c,
         Err(r) => return r,
     };
+    if !cfg.portal_enabled {
+        return json_err(StatusCode::FORBIDDEN, "Public support portal is disabled for this company");
+    }
     let cid = cfg.company_id;
     let Some(sess) = st
         .pool

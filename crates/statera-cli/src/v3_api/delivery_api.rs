@@ -94,6 +94,14 @@ pub async fn api_delivery_webhook_ingest(
     let (sig_hdr, key_hdr) = extract_platform_signature(platform, &headers);
     let sig_owned = sig_hdr.map(str::to_owned);
     let key_owned = key_hdr.map(str::to_owned);
+    // Read-first signature & enabled check BEFORE acquiring the writer lock; uniform 401 prevents store/state oracle.
+    let auth_ok = st
+        .pool
+        .read(|db| db.verify_delivery_webhook_auth(platform, &store_id, &body, sig_owned.as_deref(), key_owned.as_deref()))
+        .unwrap_or(false);
+    if !auth_ok {
+        return json_err(StatusCode::UNAUTHORIZED, "invalid delivery webhook signature");
+    }
     let fiscal = st.fiscal_mode;
     match st.pool.write(|db| {
         db.ingest_delivery_webhook(
@@ -206,7 +214,7 @@ pub async fn api_public_order_place(
                 Json(json!({
                     "ok": true,
                     "order": order,
-                    "commission_saved_minor": (order.gross_total_minor * 3000 + 5000) / 10_000,
+                    "commission_saved_minor": u64::try_from((u128::from(order.gross_total_minor) * 3000 + 5000) / 10_000).unwrap_or(u64::MAX),
                 })),
             )
                 .into_response()

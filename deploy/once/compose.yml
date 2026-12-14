@@ -1,10 +1,16 @@
 # ONCE-compatible rootless Compose stack for Statera (digest-pinned after each signed GHCR release).
 services:
   statera:
-    image: ghcr.io/hemangkumawat/statera:0.8.1
+    image: ghcr.io/hemangkumawat/statera:0.8.2
     user: "1000:1000"
     restart: unless-stopped
-    read_only: false
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     ports:
       - "127.0.0.1:${STATERA_PORT:-8432}:8080"
     environment:

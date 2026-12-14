@@ -196,7 +196,7 @@ pub enum ZppPacketOutcome {
 
 /// Mirror of `Statera.NgoOperations.evalZppPacket` (`attended * 5 >= total * 4`).
 #[must_use]
-pub const fn eval_zpp_packet(
+pub fn eval_zpp_packet(
     course_certified: bool,
     all_fields_present: bool,
     paid_fee_cents: u64,
@@ -211,7 +211,7 @@ pub const fn eval_zpp_packet(
         ZppPacketOutcome::DenyZeroFee
     } else if total_units == 0 {
         ZppPacketOutcome::DenyInvalidUnits
-    } else if attended_units.saturating_mul(5) < total_units.saturating_mul(4) {
+    } else if u128::from(attended_units) * 5 < u128::from(total_units) * 4 {
         ZppPacketOutcome::DenyUnder80PctAttendance
     } else {
         ZppPacketOutcome::Issue

@@ -17,41 +17,26 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomObjectRow {
-    pub id: u64,
-    pub namespace_prefix: String,
-    pub model_name: String,
-    pub label: String,
-    pub fields: Vec<String>,
+    pub id: u64, pub namespace_prefix: String, pub model_name: String,
+    pub label: String, pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FleetVehicleRow {
-    pub id: u64,
-    pub plate: String,
-    pub model_name: String,
-    pub odometer_km: u64,
-    pub driver_name: String,
-    pub status: String,
+    pub id: u64, pub plate: String, pub model_name: String,
+    pub odometer_km: u64, pub driver_name: String, pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepairOrderRow {
-    pub id: u64,
-    pub order_ref: String,
-    pub asset_name: String,
-    pub issue_summary: String,
-    pub parts_cost_minor: u64,
-    pub labor_cost_minor: u64,
-    pub under_warranty: bool,
-    pub state: String,
+    pub id: u64, pub order_ref: String, pub asset_name: String, pub issue_summary: String,
+    pub parts_cost_minor: u64, pub labor_cost_minor: u64, pub under_warranty: bool, pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WasmExecResult {
-    pub plugin_id: String,
-    pub verdict: WasmAdmitVerdict,
-    pub executed_runtime: bool,
-    pub output_i32: Option<i32>,
+    pub plugin_id: String, pub verdict: WasmAdmitVerdict,
+    pub executed_runtime: bool, pub output_i32: Option<i32>,
 }
 
 /// Inspect WebAssembly binary bytes: verify `\0asm` header AND reject any module declaring
@@ -124,16 +109,18 @@ impl StateraDb {
         label: &str,
         fields: &[String],
     ) -> Result<CustomObjectRow, StoreError> {
-        if is_protected_core_namespace(namespace_prefix) || !model_name.starts_with("x_") {
+        let ns = namespace_prefix.trim();
+        if is_protected_core_namespace(ns) {
             return Err(StoreError::Forbidden(format!(
-                "custom object '{model_name}' in namespace '{namespace_prefix}' violates core namespace isolation (must start with 'x_')"
+                "custom object '{model_name}' in namespace '{ns}' violates core namespace isolation"
             )));
         }
+        let model = Self::require_x_model(model_name)?;
         let existing: Option<(i64, String)> = self
             .conn
             .query_row(
                 "SELECT id, fields_json FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
-                params![to_i64(company_id)?, model_name],
+                params![to_i64(company_id)?, model],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -143,12 +130,12 @@ impl StateraDb {
             if dropped {
                 let rec_count: i64 = self.conn.query_row(
                     "SELECT COUNT(*) FROM custom_object_records WHERE company_id = ?1 AND model_name = ?2",
-                    params![to_i64(company_id)?, model_name],
+                    params![to_i64(company_id)?, model],
                     |r| r.get(0),
                 )?;
                 if rec_count > 0 {
                     return Err(StoreError::Forbidden(format!(
-                        "refusing destructive column drop on non-empty custom object '{model_name}' ({rec_count} records)"
+                        "refusing destructive column drop on non-empty custom object '{model}' ({rec_count} records)"
                     )));
                 }
             }
@@ -160,8 +147,8 @@ impl StateraDb {
              ON CONFLICT(company_id, model_name) DO UPDATE SET label = excluded.label, fields_json = excluded.fields_json",
             params![
                 to_i64(company_id)?,
-                namespace_prefix,
-                model_name,
+                ns,
+                model,
                 label,
                 fields_json,
                 Utc::now().to_rfc3339(),
@@ -169,16 +156,30 @@ impl StateraDb {
         )?;
         let id: i64 = self.conn.query_row(
             "SELECT id FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
-            params![to_i64(company_id)?, model_name],
+            params![to_i64(company_id)?, model],
             |r| r.get(0),
         )?;
         Ok(CustomObjectRow {
             id: to_u64(id)?,
-            namespace_prefix: namespace_prefix.to_owned(),
-            model_name: model_name.to_owned(),
+            namespace_prefix: ns.to_owned(),
+            model_name: model.to_owned(),
             label: label.to_owned(),
             fields: fields.to_vec(),
         })
+    }
+
+    fn require_x_model(model_name: &str) -> Result<&str, StoreError> {
+        let clean = model_name.trim();
+        if !clean.starts_with("x_")
+            || !clean
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            return Err(StoreError::Forbidden(format!(
+                "custom object records may only access namespaced x_* models (got '{model_name}')"
+            )));
+        }
+        Ok(clean)
     }
 
     pub fn create_custom_record(
@@ -187,11 +188,12 @@ impl StateraDb {
         model_name: &str,
         data: &Value,
     ) -> Result<u64, StoreError> {
+        let model = Self::require_x_model(model_name)?;
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO custom_object_records (company_id, model_name, data_json, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![to_i64(company_id)?, model_name, data.to_string(), now],
+            params![to_i64(company_id)?, model, data.to_string(), now],
         )?;
         to_u64(self.conn.last_insert_rowid())
     }
@@ -203,11 +205,12 @@ impl StateraDb {
         id: u64,
         patch: &Value,
     ) -> Result<bool, StoreError> {
+        let model = Self::require_x_model(model_name)?;
         let cur: Option<String> = self
             .conn
             .query_row(
                 "SELECT data_json FROM custom_object_records WHERE company_id = ?1 AND model_name = ?2 AND id = ?3",
-                params![to_i64(company_id)?, model_name, to_i64(id)?],
+                params![to_i64(company_id)?, model, to_i64(id)?],
                 |r| r.get(0),
             )
             .optional()?;
@@ -219,25 +222,27 @@ impl StateraDb {
             }
         }
         self.conn.execute(
-            "UPDATE custom_object_records SET data_json = ?1, updated_at = ?2 WHERE company_id = ?3 AND id = ?4",
-            params![obj.to_string(), Utc::now().to_rfc3339(), to_i64(company_id)?, to_i64(id)?],
+            "UPDATE custom_object_records SET data_json = ?1, updated_at = ?2 WHERE company_id = ?3 AND model_name = ?4 AND id = ?5",
+            params![obj.to_string(), Utc::now().to_rfc3339(), to_i64(company_id)?, model, to_i64(id)?],
         )?;
         Ok(true)
     }
 
     pub fn delete_custom_record(&self, company_id: CompanyId, model_name: &str, id: u64) -> Result<bool, StoreError> {
+        let model = Self::require_x_model(model_name)?;
         let n = self.conn.execute(
             "DELETE FROM custom_object_records WHERE company_id = ?1 AND model_name = ?2 AND id = ?3",
-            params![to_i64(company_id)?, model_name, to_i64(id)?],
+            params![to_i64(company_id)?, model, to_i64(id)?],
         )?;
         Ok(n > 0)
     }
 
     pub fn list_custom_records(&self, company_id: CompanyId, model_name: &str) -> Result<Vec<Value>, StoreError> {
+        let model = Self::require_x_model(model_name)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, data_json FROM custom_object_records WHERE company_id = ?1 AND model_name = ?2 ORDER BY id ASC",
         )?;
-        let rows = stmt.query_map(params![to_i64(company_id)?, model_name], |r| {
+        let rows = stmt.query_map(params![to_i64(company_id)?, model], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?;
         let mut out = Vec::new();

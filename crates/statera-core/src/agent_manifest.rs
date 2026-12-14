@@ -82,7 +82,8 @@ pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "agent", route: "statera agent make", summary: "Generate an Omarchy-style skill prompt & scaffold for a new cartridge, workflow or verified spec", args: "<cartridge|workflow|spec> [--slug <name>]", examples: "statera agent make cartridge --slug bakery-oven", safety: "draft", http_equivalent: "POST /api/v3/modules/cartridges/upload" },
     CliCommandMeta { group: "agent", route: "statera agent notes", summary: "List, add, or resolve items in the owner/agent task & bug queue", args: "[--company 1] [--add 'title|body'] [--resolve <id>]", examples: "statera --db app.sqlite agent notes --resolve 3", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/agent/notes" },
     CliCommandMeta { group: "agent", route: "statera agent look", summary: "Render a live Statera page in headless Chrome/Chromium, capture screenshot & fail on console errors", args: "<url> [--out /tmp/look.png] [--after 2000]", examples: "statera agent look http://127.0.0.1:18432/?mode=pro&view=trust", safety: "read", http_equivalent: "" },
-    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (28 tools + 4 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
+    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (38 tools + 4 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
+    CliCommandMeta { group: "ota", route: "statera ota sign-manifest|verify-manifest|export-runner", summary: "IWinter ML-DSA-65 OTA manifest signing/verification & atomic A/B updater/Quadlet export", args: "<subcommand> [args]", examples: "statera ota verify-manifest --manifest ota-manifest.json", safety: "admin", http_equivalent: "GET/POST /api/v3/ota/*" },
     CliCommandMeta { group: "module", route: "statera module list", summary: "List Ring-0/1 active modules, route labels & installed Ring-2 cartridges", args: "[--company 1]", examples: "statera --db app.sqlite module list", safety: "read", http_equivalent: "GET /api/v3/modules" },
     CliCommandMeta { group: "module", route: "statera module enable|disable", summary: "Toggle a Ring-1 module cleanly with DAG dependency validation", args: "<id> [--cascade] [--company 1]", examples: "statera --db app.sqlite module disable delivery-aggregators --cascade", safety: "admin", http_equivalent: "POST /api/v3/modules/{id}/toggle" },
     CliCommandMeta { group: "module", route: "statera module profile", summary: "Switch 1-click organization profile (hospitality-de, ngo-verein-de, university-lab-de, agency-crm, ...)", args: "<slug> [--company 1]", examples: "statera --db app.sqlite module profile ngo-verein-de", safety: "admin", http_equivalent: "POST /api/v3/modules/profile/{slug}" },
@@ -90,7 +91,7 @@ pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "module", route: "statera module install-url", summary: "Fetch over PQC TLS 1.3, validate Ring-2 & install a cartridge manifest.toml from GitHub", args: "<https://...> [--company 1] [--apply-profile]", examples: "statera --db app.sqlite module install-url https://github.com/HemangKumawat/statera/blob/main/cartridges/extra-odoo-plm/manifest.toml", safety: "admin", http_equivalent: "POST /api/v3/modules/cartridges/install-url" },
     CliCommandMeta { group: "cartridges", route: "statera cartridges registry", summary: "Search all 50 signed cartridges (8 verticals + 20 Odoo/StarLight/GHL/Zenchef extras + 14 SevaHub/Krishi packs + 8 Science Lab/Campus packs)", args: "[--query <q>] [--url <https://...>]", examples: "statera cartridges registry --query sci", safety: "read", http_equivalent: "GET /api/v3/modules/registry?q=" },
     CliCommandMeta { group: "cartridges", route: "statera cartridges verify", summary: "Verify ML-DSA-65 release signatures on all cartridges in a directory", args: "[--dir cartridges]", examples: "statera cartridges verify --dir cartridges", safety: "read", http_equivalent: "" },
-    CliCommandMeta { group: "workflow", route: "statera workflow list|init|load-dir|install", summary: "Manage Omarchy declarative *.toml automation workflows (Lean-bounded)", args: "<subcommand> [args]", examples: "statera --db app.sqlite workflow load-dir cartridges/workflows", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/omarchy-workflows" },
+    CliCommandMeta { group: "workflow", route: "statera workflow list|init|load-dir|install", summary: "Manage Omarchy declarative *.toml automation workflows (Lean-bounded)", args: "<subcommand> [args]", examples: "statera --db app.sqlite workflow load-dir cartridges/workflows", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/omarchy/workflows" },
 ];
 
 pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
@@ -102,7 +103,8 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "core-ledger", method: "POST", path: "/json/2/{model}/{search_read|read_group|create|write|unlink}", summary: "Universal Odoo-compatible query/aggregation/mutation engine across core + x_* models", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "POST", path: "/api/v3/accounts/chart-preset", summary: "Switch active entity chart of accounts (SKR03/SKR04/SKR42/Drittmittel)", safety: "admin" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET", path: "/api/v3/tax/steuerberater-pack.zip", summary: "Download ML-DSA-65 + SHA3-256 signed 6-file Steuerberater Sign-Off Pack", safety: "read" },
-    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/modules/cartridges/{upload|install-url|registry}", summary: "Browse 50 packs, upload .toml, or install over PQC TLS 1.3", safety: "admin" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET", path: "/api/v3/modules/registry", summary: "Browse and search all 50 signed Ring-2 cartridges (bundled + GitHub)", safety: "read" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "POST", path: "/api/v3/modules/cartridges/{upload|install-url}", summary: "Upload local .toml or install a Ring-2 cartridge over PQC TLS 1.3", safety: "admin" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST|DELETE", path: "/api/v3/modules/cartridges/{slug}/records", summary: "Live CRUD inside any installed Ring-2 x_* extra cartridge workspace", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "GET|POST", path: "/api/v3/calm-mail/*", summary: "Calm Mail Screener, Feed, Paper Trail & omnichannel inbox", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "POST", path: "/api/v3/ai/assist", summary: "Draft-only BYO-AI assistant (user's own CLI login / Ollama / vault key)", safety: "draft" },
@@ -110,8 +112,8 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/pos/tables/{id}/void-item", summary: "Immutable GoBD / KassenSichV Storno void audit entry", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "reservations-host", method: "POST", path: "/api/v3/zenchef/external-sync", summary: "Idempotent Zenchef / Reserve-with-Google table booking sync", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "delivery-aggregators", method: "GET|POST", path: "/api/v3/delivery/*", summary: "Lieferando, Wolt, Uber Eats & Direct /order webhook & store-pause controls", safety: "commit_gated" },
-    HttpSurfaceMeta { module_id: "banquet-events", method: "GET|POST", path: "/api/v3/banquet/*", summary: "Multi-venue hall Gantt, cross-entity overlap guard, 3-mode DIN 5008 quote PDF & BEO", safety: "commit_gated" },
-    HttpSurfaceMeta { module_id: "omarchy-workflows", method: "GET|POST", path: "/api/v3/omarchy-workflows/*", summary: "Declarative *.toml workflows: dry-run sandbox, toggle & GitHub raw-URL import", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "banquet-events", method: "GET|POST", path: "/api/v2/banquet/*", summary: "Multi-venue hall Gantt, cross-entity overlap guard, 3-mode DIN 5008 quote PDF & BEO", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "omarchy-workflows", method: "GET|POST", path: "/api/v3/omarchy/workflows/*", summary: "Declarative *.toml workflows: dry-run sandbox, toggle & GitHub raw-URL import", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "voice-blackbox", method: "GET|POST|PATCH", path: "/api/v3/blackbox/*", summary: "Opt-in RAM-only ±1h diagnostic ring log & 30s pre/post 480p@10fps voice issue/feature captures", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "reputation-reach", method: "GET|POST", path: "/api/v3/reputation/*", summary: "Adaptive aspect-level sentiment radar (Google Maps/TripAdvisor/Zenchef/Delivery) & agent-scraped consolidated Web Presence Reach hub", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "postiz-social-autopilot", method: "GET|POST", path: "/api/v3/social-autopilot/*", summary: "Postiz-style social publishing (SHA3-256 approval lock, 48h staleness, Postiz bridge) + comment->sentiment sync & 9-field complaint register", safety: "commit_gated" },
@@ -140,11 +142,11 @@ pub const JSON2_MODELS_CATALOG: &[&str] = &[
     "agent.note",
     "subscription.contract",
     "rental.reservation",
+    "crm.lead",
     "crm.contact",
     "crm.opportunity",
     "fleet.vehicle",
     "repair.order",
-    "x_* (any installed Ring-2 extra cartridge model)",
 ];
 
 #[must_use]

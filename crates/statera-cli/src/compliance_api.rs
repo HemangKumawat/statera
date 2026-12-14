@@ -22,16 +22,15 @@ use statera_store::compliance::{NewContractEntry, NewPropertyLease};
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 use crate::web::auth::{
-    AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response,
+    AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response,
 };
 
 pub async fn api_v3_compliance_radar(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "compliance radar") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.evaluate_compliance_radar(cid)) {
         Ok(cards) => (StatusCode::OK, Json(json!({ "ok": true, "cards": cards }))).into_response(),
@@ -43,9 +42,10 @@ pub async fn api_v3_list_contracts(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager | statera_core::banking::Role::TaxAdvisor) {
+        return json_err(StatusCode::FORBIDDEN, "Contracts register requires Owner, Manager, or TaxAdvisor role");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "contracts register") { return resp; }
     match st.pool.read(|db| db.list_contract_entries(session.active_company_id)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "contracts": rows }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -57,9 +57,8 @@ pub async fn api_v3_add_contract(
     AuthCtx(session): AuthCtx,
     Json(b): Json<NewContractEntry>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "contracts register") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.add_contract_entry(cid, &b)) {
         Ok(row) => (StatusCode::OK, Json(json!({ "ok": true, "contract": row }))).into_response(),
@@ -78,9 +77,10 @@ pub async fn api_v3_list_leases(
     AuthCtx(session): AuthCtx,
     Query(q): Query<LeaseQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager | statera_core::banking::Role::TaxAdvisor) {
+        return json_err(StatusCode::FORBIDDEN, "Property leases register requires Owner, Manager, or TaxAdvisor role");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "property leases register") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -96,9 +96,8 @@ pub async fn api_v3_add_lease(
     AuthCtx(session): AuthCtx,
     Json(b): Json<NewPropertyLease>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "property leases register") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.add_property_lease(cid, &b)) {
         Ok(row) => (StatusCode::OK, Json(json!({ "ok": true, "lease": row }))).into_response(),
@@ -111,9 +110,8 @@ pub async fn api_v3_bridge_lightspeed(
     AuthCtx(session): AuthCtx,
     Json(b): Json<LightspeedDailySummary>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Lightspeed GL bridge") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_lightspeed_daily_gl(cid, &b)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
@@ -126,9 +124,8 @@ pub async fn api_v3_bridge_bluepos(
     AuthCtx(session): AuthCtx,
     Json(b): Json<BlueposZReport>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Bluepos Z-report bridge") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_bluepos_z_report(cid, &b)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
@@ -141,9 +138,8 @@ pub async fn api_v3_bridge_portal_payout(
     AuthCtx(session): AuthCtx,
     Json(b): Json<PortalPayoutSpec>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "portal payout reconciliation") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.reconcile_portal_payout(cid, &b)) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
@@ -200,9 +196,8 @@ pub async fn api_v3_bridge_ocr_batch(
     AuthCtx(session): AuthCtx,
     Json(b): Json<OcrBatchBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "OCR scan batch ingest") { return resp; }
     let mut decoded = Vec::with_capacity(b.files.len());
     for f in b.files {
         let Ok(raw) = STANDARD.decode(f.content_b64.trim()) else {

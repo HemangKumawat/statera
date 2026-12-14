@@ -347,11 +347,18 @@ async fn phase1_gate3_payments_smtp_imap_retire_and_persistent_dag_restart() {
     // 4. Persistent Branching DAG (`if_else` -> 1s `wait` -> `tag` + `email`) surviving full restart!
     let (dag_rule_id, dag_contact_id) = state.pool.write(|db| {
         let c = db.upsert_crm_contact(1, "Max VIP", "max@vip.de", "+49170999", "web", None)?;
+        db.record_crm_consent(
+            c.id,
+            statera_core::growth::Channel::Email,
+            statera_core::growth::ConsentBasis::Consent,
+            true,
+            "vip-dag-optin",
+        )?;
         let dag_json = json!([
             { "id": "start", "kind": "if_else", "field": "tier", "op": "eq", "value": "vip", "then_next": "wait1", "else_next": "done" },
             { "id": "wait1", "kind": "wait", "seconds": 1, "next": "tag_vip" },
-            { "id": "tag_vip", "kind": "tag", "tag": "vip_confirmed", "next": "send_offer" },
-            { "id": "send_offer", "kind": "email", "subject": "VIP Offer", "body": "VIP Offer Ready", "next": "done" },
+            { "id": "tag_vip", "kind": "tag", "tag": "vip_confirmed", "next": "score_vip" },
+            { "id": "score_vip", "kind": "score", "delta": 15, "next": "done" },
             { "id": "done", "kind": "goal" }
         ])
         .to_string();

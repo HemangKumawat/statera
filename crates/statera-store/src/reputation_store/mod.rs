@@ -199,12 +199,22 @@ fn clean_status(raw: &str, nap_ok: bool) -> &'static str {
 }
 
 impl StateraDb {
-    /// Idempotently ingest a review from Google Maps, `TripAdvisor`, Zenchef, Lieferando, Wolt,
-    /// Uber Eats, `EventInc`, etc. Automatically scores domain aspects unless agent supplied them.
-    pub fn upsert_sentiment_review(
+    /// Compute the canonical `external_id` used for `sentiment_reviews` conflict deduplication.
+    pub fn canonical_review_ext_id(platform: &str, author: &str, external_id: &str, reviewed_at: &str) -> String {
+        let p = clean_platform(platform);
+        if external_id.trim().is_empty() {
+            format!("{p}:{}:{}", author.trim(), reviewed_at.trim())
+        } else {
+            external_id.trim().to_owned()
+        }
+    }
+
+    /// Idempotently ingest a review enforcing optional `allowed_venues` anti-hijack ownership check.
+    pub fn upsert_sentiment_review_scoped(
         &self,
         company_id: CompanyId,
         input: &IngestReviewInput,
+        allowed_venues: &[String],
     ) -> Result<u64, StoreError> {
         let author = input.author_name.trim();
         if author.is_empty() {
@@ -212,30 +222,70 @@ impl StateraDb {
         }
         let platform = clean_platform(&input.platform);
         let now = Utc::now().to_rfc3339();
-        let reviewed_at = if input.reviewed_at.trim().is_empty() {
-            now.clone()
-        } else {
-            input.reviewed_at.trim().to_owned()
-        };
-        let ext_id = if input.external_id.trim().is_empty() {
-            format!("{platform}:{author}:{reviewed_at}")
-        } else {
-            input.external_id.trim().to_owned()
-        };
+        let reviewed_at = if input.reviewed_at.trim().is_empty() { now.clone() } else { input.reviewed_at.trim().to_owned() };
+        let ext_id = Self::canonical_review_ext_id(&platform, author, &input.external_id, &reviewed_at);
+        if !allowed_venues.is_empty()
+            && let Some(prev_vn) = self.find_sentiment_review_venue_by_ext(company_id, &platform, &ext_id)?
+            && !allowed_venues.iter().any(|a| a.trim().eq_ignore_ascii_case(prev_vn.trim()))
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Review belongs to venue '{prev_vn}' outside your allowed venue scope"
+            )));
+        }
+        self.upsert_sentiment_review_inner(company_id, input, &platform, author, &now, &reviewed_at, &ext_id)
+    }
+
+    /// Idempotently ingest a review from Google Maps, `TripAdvisor`, Zenchef, Lieferando, Wolt,
+    /// Uber Eats, `EventInc`, etc. Automatically scores domain aspects unless agent supplied them.
+    pub fn upsert_sentiment_review(
+        &self,
+        company_id: CompanyId,
+        input: &IngestReviewInput,
+    ) -> Result<u64, StoreError> {
+        self.upsert_sentiment_review_scoped(company_id, input, &[])
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal normalized review fields")]
+    fn upsert_sentiment_review_inner(
+        &self,
+        company_id: CompanyId,
+        input: &IngestReviewInput,
+        platform: &str,
+        author: &str,
+        now: &str,
+        reviewed_at: &str,
+        ext_id: &str,
+    ) -> Result<u64, StoreError> {
         let preset = if input.preset.trim().is_empty() {
             self.get_company(company_id)
                 .map_or_else(|_| "hospitality".to_owned(), |c| c.preset)
         } else {
             input.preset.clone()
         };
-        let rating = input.rating_tenths.clamp(10, 50);
+        let clean_source_url = input.source_url.trim();
+        if !clean_source_url.is_empty()
+            && !clean_source_url.starts_with("https://")
+            && !clean_source_url.starts_with("http://")
+        {
+            return Err(StoreError::Integrity(
+                "source_url must start with https:// or http://".to_owned(),
+            ));
+        }
+        let rating = if input.rating_tenths == 0 { 0 } else { input.rating_tenths.clamp(10, 50) };
         let mut analysis = analyze_review_sentiment(&input.review_text, rating, &preset);
         if let Some(ref custom) = input.aspects_override
             && !custom.is_empty()
         {
-            analysis.aspects.clone_from(custom);
-            let avg = custom.iter().map(|a| a.score).sum::<i32>()
-                / i32::try_from(custom.len()).unwrap_or(1);
+            analysis.aspects = custom
+                .iter()
+                .cloned()
+                .map(|mut a| {
+                    a.score = a.score.clamp(-100, 100);
+                    a
+                })
+                .collect();
+            let avg = analysis.aspects.iter().fold(0_i32, |acc, a| acc.saturating_add(a.score))
+                / i32::try_from(analysis.aspects.len()).unwrap_or(1);
             analysis.overall_score = avg.clamp(-100, 100);
             let next_lbl = if analysis.overall_score >= 25 {
                 "positive"
@@ -314,19 +364,49 @@ impl StateraDb {
         Ok(n > 0)
     }
 
-    /// Idempotently upsert any external web listing, event page, social profile, or delivery
-    /// storefront scraped by an AI agent.
-    pub fn upsert_web_presence_listing(
+    /// Idempotently upsert any external web listing enforcing optional `allowed_venues` anti-hijack check.
+    pub fn upsert_web_presence_listing_scoped(
         &self,
         company_id: CompanyId,
         input: &UpsertListingInput,
+        allowed_venues: &[String],
     ) -> Result<u64, StoreError> {
         let url = input.url.trim();
         let title = input.title.trim();
         if url.is_empty() || title.is_empty() {
             return Err(StoreError::Integrity("listing title and url required".to_owned()));
         }
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err(StoreError::Integrity("listing url must start with https:// or http://".to_owned()));
+        }
         let platform = clean_platform(&input.platform);
+        if !allowed_venues.is_empty()
+            && let Some(prev_vn) = self.find_web_presence_venue_by_url(company_id, &platform, url)?
+            && !allowed_venues.iter().any(|a| a.trim().eq_ignore_ascii_case(prev_vn.trim()))
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Listing URL belongs to venue '{prev_vn}' outside your allowed venue scope"
+            )));
+        }
+        self.upsert_web_presence_listing_inner(company_id, input, &platform, title, url)
+    }
+
+    pub fn upsert_web_presence_listing(
+        &self,
+        company_id: CompanyId,
+        input: &UpsertListingInput,
+    ) -> Result<u64, StoreError> {
+        self.upsert_web_presence_listing_scoped(company_id, input, &[])
+    }
+
+    fn upsert_web_presence_listing_inner(
+        &self,
+        company_id: CompanyId,
+        input: &UpsertListingInput,
+        platform: &str,
+        title: &str,
+        url: &str,
+    ) -> Result<u64, StoreError> {
         let kind = clean_kind(&input.kind);
         let status = clean_status(&input.status, input.nap_hours_ok);
         let now = Utc::now().to_rfc3339();
@@ -388,5 +468,32 @@ impl StateraDb {
             |r| r.get(0),
         )?;
         Ok(u64::try_from(id).unwrap_or(0))
+    }
+
+    pub fn get_sentiment_review_venue(&self, company_id: CompanyId, review_id: u64) -> Result<String, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row(
+            "SELECT venue_name FROM sentiment_reviews WHERE company_id = ?1 AND id = ?2",
+            params![to_i64(company_id)?, to_i64(review_id)?],
+            |r| r.get::<_, String>(0),
+        ).optional()?.ok_or_else(|| StoreError::NotFound(format!("sentiment review #{review_id}")))
+    }
+
+    pub fn find_sentiment_review_venue_by_ext(&self, company_id: CompanyId, platform: &str, external_id: &str) -> Result<Option<String>, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row(
+            "SELECT venue_name FROM sentiment_reviews WHERE company_id = ?1 AND platform = ?2 AND external_id = ?3",
+            params![to_i64(company_id)?, clean_platform(platform), external_id.trim()],
+            |r| r.get::<_, String>(0),
+        ).optional().map_err(StoreError::from)
+    }
+
+    pub fn find_web_presence_venue_by_url(&self, company_id: CompanyId, platform: &str, url: &str) -> Result<Option<String>, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        self.conn.query_row(
+            "SELECT venue_name FROM web_presence_listings WHERE company_id = ?1 AND platform = ?2 AND url = ?3",
+            params![to_i64(company_id)?, clean_platform(platform), url.trim()],
+            |r| r.get::<_, String>(0),
+        ).optional().map_err(StoreError::from)
     }
 }

@@ -86,13 +86,18 @@ export function OverviewView({
         prompt: 'Summarize today for the owner.',
       });
       setAiBrief(res);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), true);
     } finally {
       setBriefBusy(false);
     }
   };
 
-  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
-  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops'));
+  const allowedRoutes = data.modules?.allowed_routes;
+  const canNav = (r: AppRoute) => !allowedRoutes || allowedRoutes.includes(r);
+  const canAiBrief = session.role === 'owner' || session.role === 'manager';
+  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach')) && canAiBrief;
+  const edgeOpsEnabled = Boolean(data.modules?.enabled_ids?.includes('venue-edge-ops')) && (canAiBrief || session.role === 'technician');
 
   const tiles = useMemo<BentoTileSpec[]>(
     () => [
@@ -178,9 +183,9 @@ export function OverviewView({
                 Option &amp; Bestätigt across {data.venues.length} halls
               </div>
             </div>
-            <button className="btn btn-sm" style={{ marginTop: 14, width: '100%' }} onClick={() => onNavigate('banquet')}>
-              Open Banquet Gantt
-            </button>
+            {canNav('banquet') && (
+              <button className="btn btn-sm" style={{ marginTop: 14, width: '100%' }} onClick={() => onNavigate('banquet')}>Open Banquet Gantt</button>
+            )}
           </div>
         ),
       },
@@ -189,36 +194,32 @@ export function OverviewView({
         title: 'Needs Attention',
         render: () => (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }}
-                disabled={briefBusy}
-                onClick={() => void runOwnerBrief()}
-              >
-                <Sparkles size={11} /> {briefBusy ? 'Briefing…' : 'AI Brief'}
+            {canAiBrief && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }} disabled={briefBusy} onClick={() => void runOwnerBrief()}>
+                  <Sparkles size={11} /> {briefBusy ? 'Briefing…' : 'AI Brief'}
+                </button>
+              </div>
+            )}
+            {canNav('accounting') && (
+              <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('accounting')}>
+                <span>Bank lines to reconcile</span>
+                <span className={`badge ${data.kpis.unmatched_bank_count > 0 ? 'badge-warn' : 'badge-ok'}`}>{data.kpis.unmatched_bank_count}</span>
               </button>
-            </div>
-            <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('accounting')}>
-              <span>Bank lines to reconcile</span>
-              <span className={`badge ${data.kpis.unmatched_bank_count > 0 ? 'badge-warn' : 'badge-ok'}`}>
-                {data.kpis.unmatched_bank_count}
-              </span>
-            </button>
-            <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('sign')}>
-              <span>Pending signatures</span>
-              <span className={`badge ${data.kpis.pending_sign_count > 0 ? 'badge-info' : 'badge-ok'}`}>
-                {data.kpis.pending_sign_count}
-              </span>
-            </button>
-            <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('documents')}>
-              <span>Missing GoBD receipts</span>
-              <span className={`badge ${(data.ops_pulse?.missing_receipts.length ?? 0) > 0 ? 'badge-danger' : 'badge-ok'}`}>
-                {data.ops_pulse?.missing_receipts.length ?? 0}
-              </span>
-            </button>
-            {data.ops_pulse && (
+            )}
+            {canNav('sign') && (
+              <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('sign')}>
+                <span>Pending signatures</span>
+                <span className={`badge ${data.kpis.pending_sign_count > 0 ? 'badge-info' : 'badge-ok'}`}>{data.kpis.pending_sign_count}</span>
+              </button>
+            )}
+            {canNav('documents') && (
+              <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('documents')}>
+                <span>Missing GoBD receipts</span>
+                <span className={`badge ${(data.ops_pulse?.missing_receipts.length ?? 0) > 0 ? 'badge-danger' : 'badge-ok'}`}>{data.ops_pulse?.missing_receipts.length ?? 0}</span>
+              </button>
+            )}
+            {data.ops_pulse && canNav('team') && (
               <button className="btn btn-sm" style={{ justifyContent: 'space-between' }} onClick={() => onNavigate('team')}>
                 <span>Live Labor Cost %</span>
                 <span className={`badge ${data.ops_pulse.labor_health === 'high' ? 'badge-danger' : data.ops_pulse.labor_health === 'watch' ? 'badge-warn' : 'badge-ok'} num`}>
@@ -239,9 +240,7 @@ export function OverviewView({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-muted)' }}>
                 <TrendingUp size={14} style={{ color: 'var(--brand)' }} /> Live deal stages
               </span>
-              <button className="btn btn-sm" onClick={() => onNavigate('pipeline')}>
-                Open Kanban <ArrowRight size={12} />
-              </button>
+              {canNav('pipeline') && <button className="btn btn-sm" onClick={() => onNavigate('pipeline')}>Open Kanban <ArrowRight size={12} /></button>}
             </div>
             {stageStats.map((st) => (
               <div key={st.stage} style={{ display: 'grid', gridTemplateColumns: '98px minmax(0, 1fr) 98px', alignItems: 'center', gap: 10 }}>
@@ -294,9 +293,7 @@ export function OverviewView({
         badge: `${bookings.length}`,
         render: () => (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button className="btn btn-sm" onClick={() => onNavigate('banquet')}>View all</button>
-            </div>
+            {canNav('banquet') && <div style={{ display: 'flex', justifyContent: 'flex-end' }}><button className="btn btn-sm" onClick={() => onNavigate('banquet')}>View all</button></div>}
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -345,9 +342,7 @@ export function OverviewView({
         badge: `${data.inbox_messages.length}`,
         render: () => (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button className="btn btn-sm" onClick={() => onNavigate('inbox')}>Open 3-Pane Inbox</button>
-            </div>
+            {canNav('inbox') && <div style={{ display: 'flex', justifyContent: 'flex-end' }}><button className="btn btn-sm" onClick={() => onNavigate('inbox')}>Open 3-Pane Inbox</button></div>}
             {data.inbox_messages.slice(0, 5).map((m) => {
               const contact = data.contacts.find((c) => c.id === m.contact_id);
               return (
@@ -357,9 +352,9 @@ export function OverviewView({
                     padding: '9px 11px',
                     borderRadius: 'var(--radius-sm)',
                     border: '1px solid var(--border)',
-                    cursor: 'pointer',
+                    cursor: canNav('inbox') ? 'pointer' : 'default',
                   }}
-                  onClick={() => onNavigate('inbox')}
+                  onClick={() => { if (canNav('inbox')) onNavigate('inbox'); }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
                     <span className="badge badge-brand">{m.channel.toUpperCase()}</span>
@@ -379,7 +374,7 @@ export function OverviewView({
         ),
       },
     ],
-    [bookings, briefBusy, data, maxStageVal, onNavigate, openDeals.length, postedRevenue, reputationReachEnabled, roasRatio, selectedVenue, stageStats, totalSpend, venueStats]
+    [bookings, briefBusy, data, edgeOpsEnabled, maxStageVal, onNavigate, openDeals.length, postedRevenue, reputationReachEnabled, roasRatio, selectedVenue, stageStats, totalSpend, venueStats]
   );
 
   return (
@@ -451,7 +446,7 @@ export function OverviewView({
         route="overview"
         companyId={session.active_company_id}
         userEmail={session.user_email}
-        canSaveCompanyLayout={session.role === 'owner' || session.role === 'manager'}
+        canSaveCompanyLayout={(session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0}
         viewport={viewport}
         tiles={tiles}
         defaultLayouts={OVERVIEW_DEFAULT_LAYOUTS}
@@ -460,6 +455,7 @@ export function OverviewView({
         onNotify={onNotify}
       />
 
+      {canNav('sign') && (
       <div className="card card-pad" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <FileSignature size={20} style={{ color: 'var(--brand)' }} />
@@ -471,15 +467,12 @@ export function OverviewView({
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn" disabled={briefBusy} onClick={() => void runOwnerBrief()}>
-            <Sparkles size={14} /> {briefBusy ? 'Briefing…' : 'AI Owner Brief'}
-          </button>
+          {canAiBrief && <button type="button" className="btn" disabled={briefBusy} onClick={() => void runOwnerBrief()}><Sparkles size={14} /> {briefBusy ? 'Briefing…' : 'AI Owner Brief'}</button>}
           <button className="btn" onClick={() => onNavigate('sign')}>Open E-Sign</button>
-          <a className="btn btn-primary" href="/forms/banquet-enquiry" target="_blank" rel="noreferrer">
-            Open Public Banquet Form
-          </a>
+          <a className="btn btn-primary" href="/forms/banquet-enquiry" target="_blank" rel="noreferrer">Open Public Banquet Form</a>
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -110,15 +110,75 @@ impl StateraDb {
                 now
             ],
         )?;
-        // Password change immediately invalidates existing sessions for this user.
+        // Password change immediately invalidates existing sessions and bearer tokens for this user.
         if new_hash.is_some() {
             self.conn_ref().execute(
                 "UPDATE auth_sessions SET revoked = 1 WHERE user_email = ?1",
                 params![email_norm],
             )?;
+            self.conn_ref().execute(
+                "UPDATE auth_tokens SET revoked = 1 WHERE user_email = ?1",
+                params![email_norm],
+            )?;
         }
         self.get_auth_user_by_email(&email_norm)?
             .ok_or_else(|| StoreError::NotFound(format!("user {email_norm}")))
+    }
+
+    /// Enforce tenant-ownership, venue-scope, and upward-privilege guards before an HTTP caller mutates or revokes an account.
+    pub fn assert_can_manage_user_email(
+        &self,
+        email: &str,
+        caller_role: Role,
+        caller_allowed_companies: &[CompanyId],
+        caller_allowed_venues: &[String],
+    ) -> Result<(), StoreError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        let existing: Option<(String, String, String)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT role, allowed_companies_json, COALESCE(allowed_venues_json, '[]') FROM app_users WHERE email = ?1",
+                params![email_norm],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((ex_role_s, ex_comps_json, ex_venues_json)) = existing {
+            let ex_comps: Vec<CompanyId> = serde_json::from_str(&ex_comps_json).map_err(|_| {
+                StoreError::Forbidden(format!(
+                    "account '{email_norm}' has unreadable company scope (fail-closed)"
+                ))
+            })?;
+            if ex_comps.is_empty() || !ex_comps.iter().all(|c| caller_allowed_companies.contains(c)) {
+                return Err(StoreError::Forbidden(format!(
+                    "account '{email_norm}' belongs to a company outside your authority"
+                )));
+            }
+            if !caller_allowed_venues.is_empty() {
+                let ex_venues: Vec<String> = serde_json::from_str(&ex_venues_json).unwrap_or_default();
+                if ex_venues.is_empty()
+                    || !ex_venues
+                        .iter()
+                        .all(|v| caller_allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v)))
+                {
+                    return Err(StoreError::Forbidden(format!(
+                        "account '{email_norm}' spans venues outside your venue scope"
+                    )));
+                }
+            }
+            if caller_role != Role::Owner {
+                let ex_role = Role::parse(&ex_role_s);
+                if matches!(
+                    ex_role,
+                    Some(Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer)
+                ) {
+                    return Err(StoreError::Forbidden(format!(
+                        "role '{}' cannot modify privileged account '{email_norm}' ({ex_role_s})",
+                        caller_role.as_str()
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn set_user_totp_secret(&mut self, email: &str, secret_hex: &str) -> Result<(), StoreError> {
@@ -151,20 +211,20 @@ impl StateraDb {
                     let def_c: i64 = r.get(6)?;
                     let pk: i64 = r.get(7)?;
                     let act: i64 = r.get(8)?;
-                    let allowed_companies: Vec<u64> =
-                        serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
-                    let allowed_venues: Vec<String> =
-                        serde_json::from_str(&ven_j).unwrap_or_default();
+                    let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
+                    })?;
+                    let allowed_venues: Vec<String> = serde_json::from_str(&ven_j).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+                    })?;
+                    let role = Role::parse(&role_s).ok_or_else(|| {
+                        let io_err = std::io::Error::new(std::io::ErrorKind::InvalidData, format!("corrupt role '{role_s}'"));
+                        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(io_err))
+                    })?;
                     Ok(AuthUserRow {
-                        id: u64::try_from(id).unwrap_or(0),
-                        email: em,
-                        display_name: name,
-                        role: Role::parse(&role_s).unwrap_or(Role::WaiterPos),
-                        allowed_companies,
-                        allowed_venues,
-                        default_company_id: u64::try_from(def_c).unwrap_or(1),
-                        passkey_enabled: pk != 0,
-                        active: act != 0,
+                        id: u64::try_from(id).unwrap_or(0), email: em, display_name: name, role,
+                        allowed_companies, allowed_venues, default_company_id: u64::try_from(def_c).unwrap_or(1),
+                        passkey_enabled: pk != 0, active: act != 0,
                     })
                 },
             )
@@ -199,7 +259,8 @@ impl StateraDb {
         let Some((uid, role_s, pw_hash, comps_j, def_c, active)) = row else {
             return Ok(None);
         };
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_default();
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
+            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
         Ok(Some((
             to_u64(uid)?,
             role_s,
@@ -242,7 +303,8 @@ impl StateraDb {
         if active == 0 || pw_hash.is_empty() || !verify_password_argon2(password_plain, &pw_hash) {
             return Err(StoreError::Forbidden("invalid credentials".to_owned()));
         }
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
+            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
         let active_company_id = match requested_company_id {
             Some(cid) if allowed_companies.contains(&cid) => cid,
             Some(_) => {
@@ -250,9 +312,16 @@ impl StateraDb {
                     "company not in user allowed_companies".to_owned(),
                 ));
             }
-            None => to_u64(def_c)?,
+            None => {
+                let def = to_u64(def_c)?;
+                if !allowed_companies.contains(&def) {
+                    return Err(StoreError::Forbidden("default company not in allowed_companies".to_owned()));
+                }
+                def
+            }
         };
-        let role = Role::parse(&role_s).unwrap_or(Role::WaiterPos);
+        let role = Role::parse(&role_s)
+            .ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
         self.create_auth_session(
             to_u64(uid)?,
             &email_norm,
@@ -296,16 +365,19 @@ impl StateraDb {
                 expires.to_rfc3339()
             ],
         )?;
-        let allowed_venues: Vec<String> = self
+        let allowed_venues_raw: Option<String> = self
             .conn_ref()
             .query_row(
                 "SELECT allowed_venues_json FROM app_users WHERE id = ?1",
                 params![to_i64(user_id)?],
                 |r| r.get::<_, String>(0),
             )
-            .optional()?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_default();
+            .optional()?;
+        let allowed_venues: Vec<String> = match allowed_venues_raw {
+            Some(j) => serde_json::from_str(&j)
+                .map_err(|_| StoreError::Integrity("corrupt allowed_venues_json".to_owned()))?,
+            None => Vec::new(),
+        };
         Ok((
             raw_token,
             AuthenticatedSession {
@@ -367,9 +439,11 @@ impl StateraDb {
         let Ok(allowed_companies) = serde_json::from_str::<Vec<u64>>(&comps_j) else {
             return Ok(None);
         };
-        let allowed_venues: Vec<String> = serde_json::from_str(&ven_j).unwrap_or_default();
+        let Ok(allowed_venues) = serde_json::from_str::<Vec<String>>(&ven_j) else {
+            return Ok(None);
+        };
         let active_cid = to_u64(cid)?;
-        if !allowed_companies.is_empty() && !allowed_companies.contains(&active_cid) {
+        if !allowed_companies.contains(&active_cid) {
             return Ok(None);
         }
         Ok(Some(AuthenticatedSession {

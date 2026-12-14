@@ -68,7 +68,7 @@ pub enum AuthAction {
         credential_id: String,
         #[arg(long)]
         email: String,
-        #[arg(long, default_value = "admin")]
+        #[arg(long, default_value = "owner")]
         role: String,
         #[arg(long)]
         public_key_hex: String,
@@ -76,7 +76,7 @@ pub enum AuthAction {
     MintToken {
         #[arg(long)]
         email: String,
-        #[arg(long, default_value = "admin")]
+        #[arg(long, default_value = "owner")]
         role: String,
         #[arg(long)]
         token: String,
@@ -355,13 +355,13 @@ pub enum BankAction {
     ImportCamt {
         #[arg(long)]
         file: PathBuf,
-        #[arg(long, default_value = "DE89370400440532013000")]
+        #[arg(long, default_value = "")]
         account: String,
         #[arg(long, default_value_t = 202_612)]
         period: u64,
     },
     Girocode {
-        #[arg(long, default_value = "BELADEBEXXX")]
+        #[arg(long, default_value = "")]
         bic: String,
         #[arg(long)]
         name: String,

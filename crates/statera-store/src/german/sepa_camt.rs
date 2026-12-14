@@ -23,23 +23,24 @@ pub struct Camt053Entry {
     pub remittance_info: String,
 }
 
-fn parse_decimal_minor(s: &str) -> Option<MinorUnits> {
-    let cleaned = s.trim().replace(',', ".");
+pub(crate) fn parse_decimal_minor(s: &str) -> Option<MinorUnits> {
+    let raw = s.trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',') {
+        return None;
+    }
+    if raw.bytes().filter(|&b| b == b'.' || b == b',').count() > 1 {
+        return None;
+    }
+    let cleaned = raw.replace(',', ".");
     if let Some((whole, frac)) = cleaned.split_once('.') {
-        if !frac.is_ascii() {
+        if whole.is_empty() || frac.len() > 2 || !whole.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let w: u64 = whole.parse().ok()?;
-        let f_padded = match frac.len() {
-            0 => "00".to_owned(),
-            1 => format!("{frac}0"),
-            _ => frac.get(..2)?.to_owned(),
-        };
-        let f: u64 = f_padded.parse().ok()?;
+        let f: u64 = match frac.len() { 0 => 0, 1 => frac.parse::<u64>().ok()? * 10, _ => frac.parse().ok()? };
         w.checked_mul(100)?.checked_add(f)
     } else {
-        let w: u64 = cleaned.parse().ok()?;
-        w.checked_mul(100)
+        cleaned.parse::<u64>().ok()?.checked_mul(100)
     }
 }
 
@@ -53,7 +54,7 @@ fn local_name_str(raw: &[u8]) -> String {
 /// - Handles arbitrary XML namespace prefixes (e.g. `camt:Ntry` or default namespace).
 /// - Strictly skips `<Sts>PDNG</Sts>` / `<Sts><Cd>PDNG</Cd></Sts>` pending entries and imports
 ///   only booked (`BOOK`) or unspecified-status entries.
-pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
+pub fn parse_camt053_entries(xml: &str) -> Result<Vec<Camt053Entry>, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
@@ -63,7 +64,11 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
     let mut in_ntry = false;
 
     let mut amt_minor: u64 = 0;
+    let mut amt_ok = false;
+    let mut amt_err = false;
     let mut is_credit = false;
+    let mut cdt_dbt_seen = false;
+    let mut ccy_non_eur = false;
     let mut status = String::new();
     let mut acct_svcr_ref = String::new();
     let mut end_to_end_id = String::new();
@@ -76,13 +81,20 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "Ntry" {
                     in_ntry = true;
-                    amt_minor = 0;
-                    is_credit = false;
-                    status.clear();
-                    acct_svcr_ref.clear();
-                    end_to_end_id.clear();
-                    booking_date.clear();
-                    remittance_parts.clear();
+                    amt_minor = 0; amt_ok = false; amt_err = false;
+                    is_credit = false; cdt_dbt_seen = false; ccy_non_eur = false;
+                    status.clear(); acct_svcr_ref.clear(); end_to_end_id.clear();
+                    booking_date.clear(); remittance_parts.clear();
+                } else if in_ntry && tag == "Amt" {
+                    for attr in e.attributes().flatten() {
+                        if local_name_str(attr.key.as_ref()) == "Ccy"
+                            && let Ok(val) = attr.unescape_value()
+                            && !val.trim().is_empty()
+                            && !val.trim().eq_ignore_ascii_case("EUR")
+                        {
+                            ccy_non_eur = true;
+                        }
+                    }
                 }
                 path.push(tag);
             }
@@ -91,18 +103,19 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
                 let cur = path.last().map_or("", String::as_str);
                 let parent = path.len().checked_sub(2).and_then(|i| path.get(i)).map_or("", String::as_str);
                 match cur {
-                    "Amt" if parent == "Ntry" || amt_minor == 0 => {
-                        if let Some(m) = parse_decimal_minor(&text) {
-                            amt_minor = m;
-                        }
-                    }
+                    "Amt" if parent == "Ntry" || !amt_ok => match parse_decimal_minor(&text) {
+                        Some(m) => { amt_minor = m; amt_ok = true; }
+                        None => { amt_err = true; }
+                    },
                     "CdtDbtInd" if parent == "Ntry" => {
-                        is_credit = text.eq_ignore_ascii_case("CRDT");
+                        if text.trim().eq_ignore_ascii_case("CRDT") { is_credit = true; cdt_dbt_seen = true; }
+                        else if text.trim().eq_ignore_ascii_case("DBIT") { is_credit = false; cdt_dbt_seen = true; }
+                        else { cdt_dbt_seen = false; }
                     }
                     "Sts" if parent == "Ntry" => {
                         text.trim().clone_into(&mut status);
                     }
-                    "Cd" if parent == "Sts" => {
+                    "Cd" if parent == "Sts" && path.len() >= 3 && path[path.len() - 3] == "Ntry" => {
                         text.trim().clone_into(&mut status);
                     }
                     "AcctSvcrRef" if acct_svcr_ref.is_empty() => {
@@ -130,9 +143,21 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
             Ok(Event::End(e)) => {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "Ntry" && in_ntry {
-                    let is_pending = status.eq_ignore_ascii_case("PDNG")
-                        || status.eq_ignore_ascii_case("INFO");
-                    if !is_pending && amt_minor > 0 {
+                    // Strict BOOK allowlist matching proof/FintsEbicsIdempotency.lean (admitBankLine):
+                    // rejects PDNG, INFO, CANC, FUTR, PRPD, and missing-status entries.
+                    let is_booked = status.eq_ignore_ascii_case("BOOK");
+                    if is_booked {
+                        if ccy_non_eur {
+                            return Err("CAMT.053 <Ntry> non-EUR currency is not supported for 1:1 EUR booking".to_owned());
+                        }
+                        if amt_err || !amt_ok {
+                            return Err("CAMT.053 <Ntry> has missing or malformed <Amt>".to_owned());
+                        }
+                        if !cdt_dbt_seen {
+                            return Err("CAMT.053 <Ntry> missing valid <CdtDbtInd> (CRDT or DBIT)".to_owned());
+                        }
+                    }
+                    if is_booked && amt_minor > 0 {
                         let ref_is_usable = |r: &str| -> bool {
                             !r.is_empty()
                                 && !r.eq_ignore_ascii_case("NONREF")
@@ -170,12 +195,13 @@ pub fn parse_camt053_entries(xml: &str) -> Vec<Camt053Entry> {
                 }
                 let _ = path.pop();
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("malformed CAMT.053 XML: {e}")),
             _ => {}
         }
         buf.clear();
     }
-    entries
+    Ok(entries)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,7 +225,7 @@ pub fn render_sepa_pain001_batch_xml(
     transfers: &[SepaCreditTransfer],
 ) -> String {
     let nb = transfers.len();
-    let total_minor: u64 = transfers.iter().map(|t| t.amount_minor).sum();
+    let total_minor: u64 = transfers.iter().fold(0_u64, |acc, t| acc.saturating_add(t.amount_minor));
     let ctrl_sum = format_eur(total_minor);
     let clean_debtor_iban = debtor_iban.replace(' ', "").to_ascii_uppercase();
 
@@ -298,7 +324,7 @@ pub fn render_sepa_pain008_batch_xml(
     debits: &[SepaDirectDebitItem],
 ) -> String {
     let nb = debits.len();
-    let total_minor: u64 = debits.iter().map(|d| d.amount_minor).sum();
+    let total_minor: u64 = debits.iter().fold(0_u64, |acc, d| acc.saturating_add(d.amount_minor));
     let ctrl_sum = format_eur(total_minor);
     let clean_iban = creditor_iban.replace(' ', "").to_ascii_uppercase();
     let lcl_instrm = if scheme.eq_ignore_ascii_case("B2B") { "B2B" } else { "CORE" };
@@ -372,28 +398,16 @@ pub fn render_sepa_pain008_batch_xml(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SepaMandateRow {
-    pub id: u64,
-    pub company_id: CompanyId,
-    pub mandate_ref: String,
-    pub debtor_name: String,
-    pub debtor_iban: String,
-    pub scheme: String,
-    pub sequence_type: String,
-    pub signed_date: String,
-    pub active: bool,
+    pub id: u64, pub company_id: CompanyId, pub mandate_ref: String, pub debtor_name: String,
+    pub debtor_iban: String, pub scheme: String, pub sequence_type: String,
+    pub signed_date: String, pub active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StandingOrderRow {
-    pub id: u64,
-    pub company_id: CompanyId,
-    pub creditor_name: String,
-    pub creditor_iban: String,
-    pub amount_minor: MinorUnits,
-    pub remittance: String,
-    pub day_of_month: u32,
-    pub next_exec_date: String,
-    pub active: bool,
+    pub id: u64, pub company_id: CompanyId, pub creditor_name: String, pub creditor_iban: String,
+    pub amount_minor: MinorUnits, pub remittance: String, pub day_of_month: u32,
+    pub next_exec_date: String, pub active: bool,
 }
 
 impl StateraDb {
@@ -425,15 +439,10 @@ impl StateraDb {
             |r| r.get(0),
         )?;
         Ok(SepaMandateRow {
-            id: to_u64(id)?,
-            company_id,
-            mandate_ref: mandate_ref.trim().to_owned(),
-            debtor_name: debtor_name.trim().to_owned(),
-            debtor_iban: clean_iban,
-            scheme: scheme.to_owned(),
-            sequence_type: sequence_type.to_owned(),
-            signed_date: signed_date.to_owned(),
-            active: true,
+            id: to_u64(id)?, company_id, mandate_ref: mandate_ref.trim().to_owned(),
+            debtor_name: debtor_name.trim().to_owned(), debtor_iban: clean_iban,
+            scheme: scheme.to_owned(), sequence_type: sequence_type.to_owned(),
+            signed_date: signed_date.to_owned(), active: true,
         })
     }
 
@@ -459,15 +468,9 @@ impl StateraDb {
         )?;
         let id = to_u64(self.conn_ref().last_insert_rowid())?;
         Ok(StandingOrderRow {
-            id,
-            company_id,
-            creditor_name: creditor_name.trim().to_owned(),
-            creditor_iban: clean_iban,
-            amount_minor,
-            remittance: remittance.trim().to_owned(),
-            day_of_month: dom,
-            next_exec_date: next_exec_date.to_owned(),
-            active: true,
+            id, company_id, creditor_name: creditor_name.trim().to_owned(), creditor_iban: clean_iban,
+            amount_minor, remittance: remittance.trim().to_owned(), day_of_month: dom,
+            next_exec_date: next_exec_date.to_owned(), active: true,
         })
     }
 
@@ -476,23 +479,14 @@ impl StateraDb {
             "SELECT id, mandate_ref, debtor_name, debtor_iban, scheme, sequence_type, signed_date, active
              FROM sepa_mandates WHERE company_id = ?1 AND active = 1 ORDER BY id ASC",
         )?;
-        let rows = stmt
-            .query_map(params![to_i64(company_id)?], |r| {
-                let id: i64 = r.get(0)?;
-                let act: i64 = r.get(7)?;
-                Ok(SepaMandateRow {
-                    id: u64::try_from(id).unwrap_or(0),
-                    company_id,
-                    mandate_ref: r.get(1)?,
-                    debtor_name: r.get(2)?,
-                    debtor_iban: r.get(3)?,
-                    scheme: r.get(4)?,
-                    sequence_type: r.get(5)?,
-                    signed_date: r.get(6)?,
-                    active: act != 0,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        stmt.query_map(params![to_i64(company_id)?], |r| {
+            let id: i64 = r.get(0)?;
+            let act: i64 = r.get(7)?;
+            Ok(SepaMandateRow {
+                id: u64::try_from(id).unwrap_or(0), company_id, mandate_ref: r.get(1)?,
+                debtor_name: r.get(2)?, debtor_iban: r.get(3)?, scheme: r.get(4)?,
+                sequence_type: r.get(5)?, signed_date: r.get(6)?, active: act != 0,
+            })
+        })?.collect::<Result<Vec<_>, _>>().map_err(StoreError::from)
     }
 }

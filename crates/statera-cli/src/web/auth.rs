@@ -84,9 +84,26 @@ pub fn deny_betriebspruefer(session: &AuthenticatedSession, scope: &str) -> Resu
     Ok(())
 }
 
-/// Statutory German fiscal export gate (DATEV, `GoBD` Z3, ELSTER, `DSFinV-K`): permits Owner, Manager, `TaxAdvisor` & `Betriebspruefer` (denies `AiAgent` & floor roles).
+/// Block both external fiscal roles (`Betriebspruefer` and `TaxAdvisor`) from non-fiscal operational areas.
+pub fn deny_external_fiscal(session: &AuthenticatedSession, scope: &str) -> Result<(), Response> {
+    if matches!(session.role, Role::Betriebspruefer | Role::TaxAdvisor) {
+        return Err(json_err(StatusCode::FORBIDDEN, format!("External fiscal role '{}' cannot access {scope}", session.role.as_str())));
+    }
+    Ok(())
+}
+
+/// Fail-closed guard for company-wide administration routes: venue-scoped staff cannot alter global company settings.
+pub fn deny_venue_scoped(session: &AuthenticatedSession, scope: &str) -> Result<(), Response> {
+    if !session.allowed_venues.is_empty() {
+        return Err(json_err(StatusCode::FORBIDDEN, format!("Venue-scoped staff cannot access company-wide {scope}")));
+    }
+    Ok(())
+}
+
+/// Statutory German fiscal export gate (DATEV, `GoBD` Z3, ELSTER, `DSFinV-K`): permits unscoped Owner, Manager, `TaxAdvisor` & `Betriebspruefer` (denies `AiAgent`, floor, and venue-scoped roles).
 pub fn enforce_fiscal_export(session: &AuthenticatedSession) -> Result<(), Response> {
     enforce_cedar(session, Action::ReadLedger, false)?;
+    deny_venue_scoped(session, "statutory fiscal exports")?;
     if matches!(session.role, Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer) {
         return Ok(());
     }
@@ -124,18 +141,15 @@ pub fn resolve_session_from_headers(
             if let Some(sess) = db.verify_auth_session(&raw)? {
                 return Ok(Some(sess));
             }
-            if let Some((email, role_s, cid)) = db.verify_bearer_token(&raw)? {
-                let Some(role) = Role::parse(&role_s) else {
-                    return Ok(None);
-                };
-                // Bearer API tokens are strictly scoped to their issued company_id.
+            if let Some((email, role_s, cid, allowed_venues)) = db.verify_bearer_token_scoped(&raw)? {
+                let Some(role) = Role::parse(&role_s) else { return Ok(None); };
                 return Ok(Some(AuthenticatedSession {
                     user_id: 0,
                     user_email: email,
                     role,
                     active_company_id: cid,
                     allowed_companies: vec![cid],
-                    allowed_venues: Vec::new(),
+                    allowed_venues,
                     expires_at: String::new(),
                 }));
             }
@@ -237,7 +251,7 @@ pub async fn security_and_csrf_layer(req: Request<Body>, next: Next) -> Response
     out.entry("referrer-policy")
         .or_insert(HeaderValue::from_static("no-referrer"));
     out.entry("content-security-policy").or_insert(HeaderValue::from_static(
-        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
     ));
     resp
 }
@@ -249,41 +263,26 @@ pub async fn api_auth_login(
     State(st): State<AppState>,
     Json(b): Json<LoginBody>,
 ) -> impl IntoResponse {
-    // Progressive Passkey Auto-Seal (Lean-4-proved `Statera.PasskeyAndHospitality.effectivePasskeyOnly`):
-    // Open-Kitchen Mode while `master_passkeys == 0` outside `de_prod`; auto-seals unconditionally
-    // to passkey-only the exact instant the first Master/Owner/Chef passkey is registered.
-    let (stored_passkey_only, master_passkeys) = st
-        .pool
-        .read(|db| {
-            Ok((
-                db.get_auth_policy(1)?.passkey_only,
-                db.count_master_passkeys(1)?,
-            ))
-        })
-        .unwrap_or((true, 1));
-    let policy_passkey_only = effective_passkey_only(
-        st.fiscal_mode == FiscalMode::DeProd,
-        stored_passkey_only,
-        master_passkeys,
-    );
-    if eval_login_policy(policy_passkey_only, true, false, false, LoginMethod::Password)
-        == LoginOutcome::DenyPasskeyOnly
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "ok": false,
-                "code": "passkey_only_policy",
-                "error": "Passkey-only authentication is enforced for every account. Use Sign in with Passkey or redeem an owner QR invite.",
-            })),
-        )
-            .into_response();
-    }
     let email_norm = b.email.trim().to_ascii_lowercase();
     let cand = match st.pool.read(|db| db.load_login_candidate(&email_norm)) {
         Ok(c) => c,
         Err(e) => return store_err_response(&e),
     };
+    let policy_cid = b.company_id.or_else(|| cand.as_ref().map(|c| c.4)).unwrap_or(1);
+    let (stored_passkey_only, master_passkeys) = st
+        .pool
+        .read(|db| {
+            let p1 = db.get_auth_policy(1)?.passkey_only;
+            let pc = if policy_cid == 1 { p1 } else { db.get_auth_policy(policy_cid)?.passkey_only };
+            let m = db.count_master_passkeys(1)?.max(db.count_master_passkeys(policy_cid)?);
+            Ok((p1 || pc, m))
+        })
+        .unwrap_or((true, 1));
+    if eval_login_policy(effective_passkey_only(st.fiscal_mode == FiscalMode::DeProd, stored_passkey_only, master_passkeys), true, false, false, LoginMethod::Password)
+        == LoginOutcome::DenyPasskeyOnly
+    {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "code": "passkey_only_policy", "error": "Passkey-only authentication is enforced for every account. Use Sign in with Passkey or redeem an owner QR invite." }))).into_response();
+    }
     let hash_to_check = cand
         .as_ref()
         .filter(|(_, _, pw_hash, _, _, active)| *active && !pw_hash.is_empty())
@@ -339,8 +338,10 @@ pub async fn api_auth_logout(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Some(raw) = extract_session_token(&headers) {
-        let _ = st.pool.write(|db| db.revoke_auth_session(&raw));
+    if let Some(raw) = extract_session_token(&headers)
+        && let Err(e) = st.pool.write(|db| db.revoke_auth_session(&raw))
+    {
+        return store_err_response(&e);
     }
     let clear = format_session_cookie("", 0, st.tls_enabled);
     let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
@@ -444,14 +445,10 @@ pub async fn api_auth_webauthn_verify(
     AuthCtx(session): AuthCtx,
     Json(proof): Json<WebAuthnStepupProof>,
 ) -> impl IntoResponse {
-    let origin_hdr = headers
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let host_rp = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(|h| h.split(':').next().unwrap_or(h).to_owned());
+    let (origin_hdr, host_rp) = match crate::web::passkey_routes::validated_webauthn_origin_rp(&st, &headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     match st.pool.write(|db| {
         db.verify_webauthn_and_mint_stepup_bound(
             &proof,

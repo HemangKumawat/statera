@@ -48,14 +48,14 @@ pub async fn api_delivery_overview(
     AuthCtx(session): AuthCtx,
     Query(q): Query<DeliveryOverviewQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = crate::web::auth::deny_betriebspruefer(&session, "delivery operations") {
-        return resp;
+    if matches!(session.role, Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent) {
+        return json_err(StatusCode::FORBIDDEN, "External fiscal / AI agent scope excludes delivery customer PII");
     }
     if enforce_cedar(&session, Action::TakeOrder, false).is_err()
         && enforce_cedar(&session, Action::ViewKds, false).is_err()
-        && enforce_cedar(&session, Action::ReadLedger, false).is_err()
+        && enforce_cedar(&session, Action::ExportPii, false).is_err()
     {
-        return json_err(StatusCode::FORBIDDEN, "Delivery hub requires POS, KDS, or Owner access");
+        return json_err(StatusCode::FORBIDDEN, "Delivery hub requires POS, KDS, or Owner/Manager access");
     }
     let cid = session.active_company_id;
     if let Err(resp) = require_delivery_module(&st, cid) {
@@ -76,8 +76,8 @@ pub async fn api_delivery_overview(
     match st.pool.read(|db| {
         let mut channels = db.list_delivery_channels(cid)?;
         let mut orders = db.list_delivery_orders(cid, plat_f.as_deref(), 100)?;
-        let outbox = db.list_delivery_outbox(cid, 40)?;
-        let settlements = if can_see_finance {
+        let mut outbox = db.list_delivery_outbox(cid, 40)?;
+        let settlements = if can_see_finance && allowed_venues.is_empty() {
             db.list_delivery_settlements(cid)?
         } else {
             Vec::new()
@@ -85,6 +85,8 @@ pub async fn api_delivery_overview(
         if !allowed_venues.is_empty() {
             channels.retain(|c| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&c.venue_name)));
             orders.retain(|o| allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(&o.venue_name)));
+            let allowed_ch_ids: std::collections::HashSet<u64> = channels.iter().map(|c| c.id).collect();
+            outbox.retain(|ob| allowed_ch_ids.contains(&ob.channel_id));
         }
         if let Some(ref vf) = venue_f {
             channels.retain(|c| c.venue_name.eq_ignore_ascii_case(vf));
@@ -98,18 +100,15 @@ pub async fn api_delivery_overview(
         let total_gross: u64 = orders
             .iter()
             .filter(|o| !matches!(o.status.as_str(), "rejected" | "cancelled"))
-            .map(|o| o.gross_total_minor)
-            .sum();
+            .fold(0_u64, |acc, o| acc.saturating_add(o.gross_total_minor));
         let total_comm: u64 = orders
             .iter()
             .filter(|o| !matches!(o.status.as_str(), "rejected" | "cancelled"))
-            .map(|o| o.commission_minor + o.commission_vat_minor)
-            .sum();
+            .fold(0_u64, |acc, o| acc.saturating_add(o.commission_minor.saturating_add(o.commission_vat_minor)));
         let direct_gross: u64 = orders
             .iter()
             .filter(|o| o.platform == "direct" && !matches!(o.status.as_str(), "rejected" | "cancelled"))
-            .map(|o| o.gross_total_minor)
-            .sum();
+            .fold(0_u64, |acc, o| acc.saturating_add(o.gross_total_minor));
         Ok((
             channels,
             orders,
@@ -150,7 +149,7 @@ pub async fn api_delivery_overview(
                     "total_gross_minor": if can_see_finance { total_gross } else { 0 },
                     "total_commission_minor": if can_see_finance { total_comm } else { 0 },
                     "direct_gross_minor": if can_see_finance { direct_gross } else { 0 },
-                    "direct_commission_saved_minor": if can_see_finance { (direct_gross * 3000 + 5000) / 10_000 } else { 0 },
+                    "direct_commission_saved_minor": if can_see_finance { u64::try_from((u128::from(direct_gross) * 3000 + 5000) / 10_000).unwrap_or(u64::MAX) } else { 0 },
                 }
             })),
         )
@@ -166,6 +165,9 @@ pub async fn api_delivery_upsert_channel(
 ) -> impl IntoResponse {
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can configure delivery platforms");
+    }
+    if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &req.venue_name) {
+        return resp;
     }
     let cid = session.active_company_id;
     if let Err(resp) = require_delivery_module(&st, cid) {
@@ -200,14 +202,18 @@ pub async fn api_delivery_pause_channels(
         return json_err(StatusCode::FORBIDDEN, "Pausing delivery channels requires Kitchen, Waiter POS, or Manager role");
     }
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     if !session.allowed_venues.is_empty() {
         let Some(ch_id) = b.channel_id else {
             return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff may only pause a specific channel in their venue");
         };
-        if let Ok(chs) = st.pool.read(|db| db.list_delivery_channels(cid))
-            && let Some(ch) = chs.into_iter().find(|c| c.id == ch_id)
-            && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &ch.venue_name)
-        {
+        let venue = match st.pool.read(|db| db.get_delivery_channel_venue(cid, ch_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
             return resp;
         }
     }
@@ -220,7 +226,15 @@ pub async fn api_delivery_pause_channels(
         .pool
         .write(|db| db.pause_delivery_channels(cid, b.channel_id, b.pause_mins, reason))
     {
-        Ok(channels) => {
+        Ok(mut channels) => {
+            if !session.allowed_venues.is_empty() {
+                channels.retain(|c| {
+                    session
+                        .allowed_venues
+                        .iter()
+                        .any(|v| v.trim().eq_ignore_ascii_case(c.venue_name.trim()))
+                });
+            }
             let msg = if b.pause_mins == 0 {
                 "Resumed delivery channels".to_owned()
             } else {
@@ -242,12 +256,17 @@ pub async fn api_delivery_sync_menu(
         return json_err(StatusCode::FORBIDDEN, "Master Menu Push requires Owner, Manager, or Waiter POS role");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(chs) = st.pool.read(|db| db.list_delivery_channels(cid))
-        && let Some(ch) = chs.into_iter().find(|c| c.id == channel_id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &ch.venue_name)
-    {
+    if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
+    }
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_delivery_channel_venue(cid, channel_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -292,12 +311,14 @@ pub async fn api_delivery_accept_order(
     if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty()
-        && let Ok(ords) = st.pool.read(|db| db.list_delivery_orders(cid, None, 200))
-        && let Some(o) = ords.into_iter().find(|x| x.id == order_id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &o.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_delivery_order_venue(cid, order_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     let fiscal = st.fiscal_mode;
     match st
@@ -335,12 +356,17 @@ pub async fn api_delivery_advance_status(
         return json_err(StatusCode::FORBIDDEN, "Updating delivery status requires KDS or POS access");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(ords) = st.pool.read(|db| db.list_delivery_orders(cid, None, 200))
-        && let Some(o) = ords.into_iter().find(|x| x.id == order_id)
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &o.venue_name)
-    {
+    if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
+    }
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_delivery_order_venue(cid, order_id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -364,6 +390,9 @@ pub async fn api_delivery_simulate_webhook(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Delivery webhook simulator requires Owner or Manager role");
     }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "delivery webhook simulator") {
+        return resp;
+    }
     if st.fiscal_mode != FiscalMode::DevSandbox {
         return json_err(StatusCode::FORBIDDEN, "Delivery webhook simulator is disabled in de_prod mode");
     }
@@ -371,6 +400,9 @@ pub async fn api_delivery_simulate_webhook(
         return json_err(StatusCode::BAD_REQUEST, format!("Unknown platform '{platform_slug}'"));
     };
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     let fiscal = st.fiscal_mode;
     match st.pool.write(|db| {
         let (store_id, secret) = db.get_channel_raw_secret_for_sandbox(cid, plat)?;
@@ -398,7 +430,13 @@ pub async fn api_delivery_reconcile(
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Payout reconciliation requires Owner or Manager role");
     }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company-wide delivery payout reconciliation") {
+        return resp;
+    }
     let cid = session.active_company_id;
+    if let Err(resp) = require_delivery_module(&st, cid) {
+        return resp;
+    }
     match st.pool.write(|db| db.reconcile_delivery_settlement(cid, &req)) {
         Ok(settlement) => {
             st.emit_for(

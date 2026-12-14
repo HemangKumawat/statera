@@ -66,13 +66,28 @@ pub enum WorkflowAction {
 }
 
 /// Rewrite standard GitHub blob URLs to `raw.githubusercontent.com` and enforce strict
-/// HTTPS + non-private/non-loopback host validation (zero SSRF).
+/// GitHub-only HTTPS host allowlist (zero SSRF).
 pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err("Workflow URL is required".to_owned());
     }
+    if trimmed.contains(['?', '#']) {
+        return Err("Remote recipe/cartridge URLs must not contain query strings or fragments".to_owned());
+    }
     validate_custom_delivery_endpoint(trimmed)?;
+    let authority = trimmed
+        .strip_prefix("https://")
+        .unwrap_or("")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if host != "github.com" && host != "raw.githubusercontent.com" {
+        return Err(format!(
+            "Remote recipe/cartridge URLs must come from github.com or raw.githubusercontent.com (got '{host}')"
+        ));
+    }
     if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
         let parts: Vec<&str> = rest.split('/').collect();
         if parts.len() >= 5 && parts[2] == "blob" {
@@ -87,8 +102,24 @@ pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+async fn read_capped_utf8(mut resp: reqwest::Response, label: &str) -> Result<String, String> {
+    if let Some(cl) = resp.content_length()
+        && u64::try_from(MAX_REMOTE_WORKFLOW_BYTES).is_ok_and(|max| cl > max)
+    {
+        return Err(format!("{label} exceeds maximum size ({cl} > {MAX_REMOTE_WORKFLOW_BYTES} bytes)"));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("failed reading {label}: {e}"))? {
+        if buf.len().saturating_add(chunk.len()) > MAX_REMOTE_WORKFLOW_BYTES {
+            return Err(format!("{label} exceeds maximum size ({MAX_REMOTE_WORKFLOW_BYTES} bytes)"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in {label}: {e}"))
+}
+
 /// Download a remote Omarchy `workflow.toml` over Post-Quantum TLS 1.3 (`X25519MLKEM768`),
-/// enforce size cap (`<= 64 KiB`), and validate against the Lean-proved safety envelope.
+/// enforce streaming size cap (`<= 64 KiB`), and validate against the Lean-proved safety envelope.
 pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, String), String> {
     let resolved = normalize_workflow_source_url(raw_url)?;
     let (client, pinned_url) = crate::egress::pqc_client_for_url(
@@ -106,22 +137,12 @@ pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, S
     if !resp.status().is_success() {
         return Err(format!("Remote host returned HTTP {} for {resolved}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("failed reading workflow body: {e}"))?;
-    if bytes.len() > MAX_REMOTE_WORKFLOW_BYTES {
-        return Err(format!(
-            "Workflow recipe exceeds maximum size ({} > {MAX_REMOTE_WORKFLOW_BYTES} bytes)",
-            bytes.len()
-        ));
-    }
-    let text = String::from_utf8(bytes.to_vec()).map_err(|e| format!("invalid UTF-8: {e}"))?;
+    let text = read_capped_utf8(resp, "workflow recipe").await?;
     let _ = parse_omarchy_workflow_toml(&text)?;
     Ok((resolved, text))
 }
 
-/// Fetch a UTF-8 TOML file (`<= 64 KiB`) from a validated public HTTPS URL over PQC TLS 1.3 (`X25519MLKEM768`).
+/// Fetch a UTF-8 TOML file (`<= 64 KiB`) from a validated GitHub HTTPS URL over PQC TLS 1.3 (`X25519MLKEM768`).
 pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String), String> {
     let resolved = normalize_workflow_source_url(raw_url)?;
     let (client, pinned_url) = crate::egress::pqc_client_for_url(
@@ -139,29 +160,29 @@ pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String
     if !resp.status().is_success() {
         return Err(format!("Remote host returned HTTP {} for {resolved}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("read failed: {e}"))?;
-    if bytes.len() > MAX_REMOTE_WORKFLOW_BYTES {
-        return Err(format!("Remote manifest exceeds {MAX_REMOTE_WORKFLOW_BYTES} bytes"));
-    }
-    let text = String::from_utf8(bytes.to_vec()).map_err(|e| format!("invalid UTF-8: {e}"))?;
+    let text = read_capped_utf8(resp, "remote manifest").await?;
     Ok((resolved, text))
 }
 
-/// Download & Ring-2 validate a remote cartridge `manifest.toml` over PQC TLS 1.3 and check optional
-/// sibling `signature.hex` against Statera's compile-time pinned `ML-DSA-65` release key.
+/// Download & Ring-2 validate a remote cartridge `manifest.toml` over PQC TLS 1.3 and check sibling
+/// `signature.hex` against Statera's compile-time pinned `ML-DSA-65` release key (fail-closed if tampered).
 pub async fn fetch_cartridge_manifest_from_url(
     raw_url: &str,
 ) -> Result<(String, String, ParsedCartridgeManifest, bool), String> {
     let (resolved, text) = fetch_public_toml_from_url(raw_url).await?;
     let parsed = parse_and_validate_cartridge_manifest(&text)?;
-    let sig_verified = if let Some(sig_url) = resolved.strip_suffix("manifest.toml").map(|p| format!("{p}signature.hex")) {
-        match fetch_public_toml_from_url(&sig_url).await {
-            Ok((_, sig_hex)) => statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false),
-            Err(_) => false,
-        }
-    } else {
-        false
-    };
+    let clean_url = resolved.split(['?', '#']).next().unwrap_or("");
+    let sig_url = clean_url
+        .strip_suffix("manifest.toml")
+        .map(|p| format!("{p}signature.hex"))
+        .ok_or_else(|| "Remote cartridge URL must end with manifest.toml so sibling ML-DSA-65 signature.hex can be verified".to_owned())?;
+    let (_, sig_hex) = fetch_public_toml_from_url(&sig_url)
+        .await
+        .map_err(|e| format!("Mandatory sibling ML-DSA-65 signature.hex required for remote cartridge install: {e}"))?;
+    if !statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false) {
+        return Err("Remote cartridge signature.hex failed ML-DSA-65 verification against pinned release key".to_owned());
+    }
+    let sig_verified = true;
     Ok((resolved, text, parsed, sig_verified))
 }
 
@@ -356,10 +377,8 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
         ModuleAction::InstallUrl { url, company, apply_profile } => {
             let (resolved, raw, parsed, sig_ok) = fetch_cartridge_manifest_from_url(&url).await?;
             let mut db = StateraDb::open(db_path)?;
-            let row = db.install_cartridge(company, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-            if apply_profile && let Some(ref prof) = parsed.profile {
-                let _ = db.apply_vertical_profile(company, prof);
-            }
+            let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
+            let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
             json!({ "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok, "cartridge": row })
         }
         other => {
@@ -373,9 +392,17 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
                 ModuleAction::Upload { path, company, apply_profile } => {
                     let raw = fs::read_to_string(&path)?;
                     let parsed = parse_and_validate_cartridge_manifest(&raw)?;
-                    let sig_ok = path.parent().map(|d| d.join("signature.hex")).filter(|p| p.is_file()).and_then(|p| fs::read_to_string(p).ok()).is_some_and(|s| statera_pqc::verify_pinned_release(raw.as_bytes(), s.trim()).unwrap_or(false));
-                    let row = db.install_cartridge(company, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-                    if apply_profile && let Some(ref prof) = parsed.profile { let _ = db.apply_vertical_profile(company, prof); }
+                    let sig_ok = if let Some(sig_path) = path.parent().map(|d| d.join("signature.hex")).filter(|p| p.is_file()) {
+                        let sig_hex = fs::read_to_string(sig_path)?;
+                        if !statera_pqc::verify_pinned_release(raw.as_bytes(), sig_hex.trim()).unwrap_or(false) {
+                            return Err("Sibling signature.hex failed ML-DSA-65 verification against pinned release key".into());
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
+                    let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
                     json!({ "ok": true, "path": path, "ml_dsa_65_verified": sig_ok, "fields": parsed.fields, "cartridge": row })
                 }
                 ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }

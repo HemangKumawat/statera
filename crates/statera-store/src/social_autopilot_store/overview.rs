@@ -116,7 +116,9 @@ impl StateraDb {
         venue_filter: Option<&str>,
     ) -> Result<SocialAutopilotOverview, StoreError> {
         let now = Utc::now().to_rfc3339();
-        let vf = venue_filter.map(str::trim).filter(|s| !s.is_empty());
+        let vf = venue_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
         let mut cstmt = self.conn.prepare(
             "SELECT id, company_id, venue_name, platform, handle, provider, external_integration_id,
                     auto_publish_enabled, status, missing_reason, followers_count, last_posted_at, last_synced_at
@@ -206,7 +208,7 @@ impl StateraDb {
         let awaiting_approval_count = posts.iter().filter(|p| p.status == "draft" || p.status == "in_review").count();
         let scheduled_count = posts.iter().filter(|p| p.status == "scheduled" || p.status == "approved").count();
         let published_count = posts.iter().filter(|p| p.status == "published").count();
-        let total_post_reach = posts.iter().filter_map(|p| p.reach_count).sum();
+        let total_post_reach = posts.iter().filter_map(|p| p.reach_count).fold(0_i64, i64::saturating_add);
 
         Ok(SocialAutopilotOverview {
             channels,

@@ -193,7 +193,8 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
     };
 
     // Strict German DeProd mode!
-    let state = AppState::open(ws.db_path.clone(), secret.to_owned(), FiscalMode::DeProd, false).expect("state");
+    let mut state = AppState::open(ws.db_path.clone(), secret.to_owned(), FiscalMode::DeProd, false).expect("state");
+    state.eric_sidecar_url = Some(std::sync::Arc::new(mock_base.clone()));
     let app = build_router(state.clone());
     let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
 
@@ -315,18 +316,18 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
     let (s_tg, _, _) = send_req(&app, Method::POST, &format!("/api/v3/companies/{sub_id}/tax-group"), &[("cookie", &cookie)], Some(json!({ "organtraeger_id": 1 }))).await;
     assert_eq!(s_tg, StatusCode::OK);
 
-    let (s_ust, ust_xml_bytes, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/export/elster/ustva.xml?organschaft=true&test=true", &[("cookie", &cookie)], vec![]).await;
+    let (s_ust, ust_xml_bytes, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/export/elster/ustva.xml?organschaft=true&test=true&steuernummer=11/210/81508", &[("cookie", &cookie)], vec![]).await;
     assert_eq!(s_ust, StatusCode::OK);
     let ust_xml = String::from_utf8(ust_xml_bytes).expect("utf8");
     assert!(ust_xml.contains("<Testmerker>700000004</Testmerker>"));
 
-    // Ring-3 ERiC companion validation over HMAC-signed JSON
+    // Ring-3 ERiC companion validation over HMAC-signed JSON (server-configured URL only; caller URL ignored)
     let (s_eric, b_eric, _) = send_req(
         &app,
         Method::POST,
         "/api/v3/elster/eric/validate",
         &[("cookie", &cookie)],
-        Some(json!({ "datenart": "UStVA", "xml_payload": ust_xml, "test_mode": true, "sidecar_url": mock_base })),
+        Some(json!({ "datenart": "UStVA", "xml_payload": ust_xml, "test_mode": true })),
     )
     .await;
     assert_eq!(s_eric, StatusCode::OK, "eric: {b_eric}");

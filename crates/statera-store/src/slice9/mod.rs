@@ -159,6 +159,8 @@ pub struct PosTableReservationRow {
     pub end_time: String,
     pub status: String,
     pub notes: String,
+    #[serde(default)]
+    pub dietary_tags: String,
     pub created_at: String,
 }
 

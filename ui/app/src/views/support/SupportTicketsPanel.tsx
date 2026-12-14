@@ -61,6 +61,11 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
     try {
       await postJson(`/api/v3/support/sessions/${activeSession.id}/reply`, { body: liveReply.trim() });
       setLiveReply('');
+      const r = await fetch(`/api/v3/support/sessions/${activeSession.id}/messages`, { credentials: 'same-origin' });
+      if (r.ok) {
+        const j = (await r.json()) as { messages?: SupportMessage[] };
+        setSessionMsgs(j.messages ?? []);
+      }
       onNotify('Reply pushed live to visitor widget via SSE & logged to Unified Inbox');
       await onReload();
     } catch (err) {
@@ -260,8 +265,12 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
                   value={t.status}
                   onClick={(e) => e.stopPropagation()}
                   onChange={async (e) => {
-                    await postJson(`/api/v3/support/tickets/${t.id}/status`, { status: e.target.value });
-                    await onReload();
+                    try {
+                      await postJson(`/api/v3/support/tickets/${t.id}/status`, { status: e.target.value });
+                      await onReload();
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : String(err), true);
+                    }
                   }}
                 >
                   <option value="open">open</option>

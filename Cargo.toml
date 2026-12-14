@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/HemangKumawat/statera"
@@ -73,3 +73,6 @@ flate2 = "1"
 webpki-roots = "0.26"
 wasmi = "0.40"
 tokio-postgres = "0.7"
+
+[profile.release]
+overflow-checks = true

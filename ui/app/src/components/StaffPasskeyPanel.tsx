@@ -50,10 +50,21 @@ const ROLE_OPTIONS = [
 
 interface Props {
   data: BootstrapPayload;
+  activeRole?: string;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function StaffPasskeyPanel({ data, onNotify }: Props) {
+const FLOOR_ROLES = new Set([
+  'order_taker', 'waiter_pos', 'kitchen_kds', 'host_desk',
+  'cleaner', 'technician', 'lab_technician', 'temp_worker',
+]);
+
+export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Props) {
+  const isOwner = activeRole === 'owner';
+  const visibleRoles = useMemo(
+    () => (isOwner ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => FLOOR_ROLES.has(r.value))),
+    [isOwner]
+  );
   const [staff, setStaff] = useState<StaffAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [passkeyOnly, setPasskeyOnly] = useState(true);
@@ -158,7 +169,7 @@ export function StaffPasskeyPanel({ data, onNotify }: Props) {
               <div>
                 <label className="field-label">Software Access Tier (Lean-4 Cedar RBAC)</label>
                 <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
-                  {ROLE_OPTIONS.map((opt) => (
+                  {visibleRoles.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
@@ -256,15 +267,17 @@ export function StaffPasskeyPanel({ data, onNotify }: Props) {
                             <span className="badge badge-neutral mono" style={{ fontSize: 10 }}>
                               {pk.alg} · #{pk.sign_count}
                             </span>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ padding: '1px 6px', fontSize: 10.5, color: 'var(--danger)' }}
-                              onClick={() => void handleRevoke(pk.id, pk.label)}
-                              title="Revoke lost device immediately"
-                            >
-                              <Trash2 size={10} /> Revoke
-                            </button>
+                            {(isOwner || FLOOR_ROLES.has(acc.role)) && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ padding: '1px 6px', fontSize: 10.5, color: 'var(--danger)' }}
+                                onClick={() => void handleRevoke(pk.id, pk.label)}
+                                title="Revoke lost device immediately"
+                              >
+                                <Trash2 size={10} /> Revoke
+                              </button>
+                            )}
                           </div>
                         ))}
                         {acc.passkey_count === 0 && (
@@ -275,18 +288,20 @@ export function StaffPasskeyPanel({ data, onNotify }: Props) {
                       </div>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setEmail(acc.email);
-                          setDisplayName(acc.display_name);
-                          setRole(acc.role);
-                          setVenueLock(acc.allowed_venues[0] ?? '');
-                        }}
-                      >
-                        <QrCode size={12} /> Re-Invite
-                      </button>
+                      {(isOwner || FLOOR_ROLES.has(acc.role)) && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setEmail(acc.email);
+                            setDisplayName(acc.display_name);
+                            setRole(acc.role);
+                            setVenueLock(acc.allowed_venues[0] ?? '');
+                          }}
+                        >
+                          <QrCode size={12} /> Re-Invite
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

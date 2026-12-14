@@ -6,11 +6,12 @@ import { AgentNativeDiscoveryCard } from './AgentNativeDiscoveryCard';
 
 interface Props {
   data: BootstrapPayload;
+  isOwner?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
+export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNotify }: Props) {
   const services = data.service_connectors ?? [];
   const notes = data.agent_notes ?? [];
 
@@ -232,7 +233,7 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
                   >
                     <Activity size={11} /> Test
                   </button>
-                  {s.manifest.auth_mode === 'cli_login' || s.manifest.auth_mode === 'local_no_auth' ? (
+                  {isOwner && (s.manifest.auth_mode === 'cli_login' || s.manifest.auth_mode === 'local_no_auth' ? (
                     <button
                       type="button"
                       className={`btn btn-sm ${s.is_active_default ? '' : 'btn-primary'}`}
@@ -251,8 +252,8 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
                     >
                       <KeyRound size={12} /> {s.has_secret ? 'Update Key' : 'Plug Key'}
                     </button>
-                  )}
-                  {s.installed && (
+                  ))}
+                  {isOwner && s.installed && (
                     <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
                       <Trash2 size={12} />
                     </button>
@@ -319,10 +320,12 @@ export function ServicesAndNotesPanel({ data, onRefresh, onNotify }: Props) {
                   <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void testService(s.manifest.slug)}>
                     <Activity size={11} /> Test
                   </button>
-                  <button type="button" className="btn btn-sm" onClick={() => { setSelectedSvc(s); setModelOrUrl(s.manifest.endpoint_url); }}>
-                    {s.installed ? 'Configure' : 'Plug In'}
-                  </button>
-                  {s.installed && (
+                  {isOwner && (
+                    <button type="button" className="btn btn-sm" onClick={() => { setSelectedSvc(s); setModelOrUrl(s.manifest.endpoint_url); }}>
+                      {s.installed ? 'Configure' : 'Plug In'}
+                    </button>
+                  )}
+                  {isOwner && s.installed && (
                     <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
                       <Trash2 size={12} />
                     </button>

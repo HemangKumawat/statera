@@ -183,9 +183,11 @@ impl StateraDb {
                 company_id: to_u64(cid)?,
                 user_email: em,
                 display_name: dn,
-                role: Role::parse(&role_s).unwrap_or(Role::OrderTaker),
-                allowed_companies: serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]),
-                allowed_venues: serde_json::from_str(&ven_j).unwrap_or_default(),
+                role: Role::parse(&role_s).ok_or_else(|| StoreError::Integrity("corrupt user role".to_owned()))?,
+                allowed_companies: serde_json::from_str(&comps_j)
+                    .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?,
+                allowed_venues: serde_json::from_str(&ven_j)
+                    .map_err(|_| StoreError::Integrity("corrupt allowed_venues_json".to_owned()))?,
                 created_by: by,
                 created_at: ca,
                 expires_at: exp,
@@ -365,11 +367,13 @@ impl StateraDb {
         let now_s = Utc::now().to_rfc3339();
         let mut out = Vec::new();
         for (id, email, dn, role_s, comps_j, ven_j, active) in users {
-            let comps: Vec<u64> = serde_json::from_str(&comps_j).unwrap_or_else(|_| vec![1]);
+            let comps: Vec<u64> = serde_json::from_str(&comps_j)
+                .map_err(|_| StoreError::Integrity(format!("corrupt allowed_companies_json for '{email}'")))?;
             if !comps.contains(&company_id) {
                 continue;
             }
-            let venues: Vec<String> = serde_json::from_str(&ven_j).unwrap_or_default();
+            let venues: Vec<String> = serde_json::from_str(&ven_j)
+                .map_err(|_| StoreError::Integrity(format!("corrupt allowed_venues_json for '{email}'")))?;
             let mut pk_stmt = self.conn_ref().prepare(
                 "SELECT id, credential_id, user_email, label, role, alg, sign_count,
                         device_hint, last_used_at, revoked, created_at
@@ -407,7 +411,7 @@ impl StateraDb {
                 id: to_u64(id)?,
                 email,
                 display_name: dn,
-                role: Role::parse(&role_s).unwrap_or(Role::OrderTaker),
+                role: Role::parse(&role_s).ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?,
                 allowed_companies: comps,
                 allowed_venues: venues,
                 active: active != 0,
@@ -419,7 +423,35 @@ impl StateraDb {
         Ok(out)
     }
 
-    /// Revoke a passkey credential immediately and terminate active sessions for that user.
+    /// Revoke a passkey credential with strict company/venue/role scoping and terminate sessions + bearer tokens.
+    pub fn revoke_passkey_credential_scoped(
+        &mut self,
+        company_id: CompanyId,
+        credential_db_id: u64,
+        actor_email: &str,
+        caller_role: Role,
+        caller_allowed_companies: &[CompanyId],
+        caller_allowed_venues: &[String],
+    ) -> Result<String, StoreError> {
+        let found: Option<(String, i64)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT user_email, company_id FROM passkey_credentials WHERE id = ?1",
+                params![to_i64(credential_db_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((target_email, cred_cid)) = found else {
+            return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
+        };
+        if to_u64(cred_cid)? != company_id && !caller_allowed_companies.contains(&to_u64(cred_cid)?) {
+            return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
+        }
+        self.assert_can_manage_user_email(&target_email, caller_role, caller_allowed_companies, caller_allowed_venues)?;
+        self.revoke_passkey_credential(company_id, credential_db_id, actor_email)
+    }
+
+    /// Revoke a passkey credential immediately and terminate active sessions + bearer tokens for that user.
     pub fn revoke_passkey_credential(
         &mut self,
         company_id: CompanyId,
@@ -432,8 +464,8 @@ impl StateraDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found: Option<(String, String)> = tx
             .query_row(
-                "SELECT user_email, credential_id FROM passkey_credentials WHERE id = ?1",
-                params![to_i64(credential_db_id)?],
+                "SELECT user_email, credential_id FROM passkey_credentials WHERE id = ?1 AND company_id = ?2",
+                params![to_i64(credential_db_id)?, to_i64(company_id)?],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -441,11 +473,15 @@ impl StateraDb {
             return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
         };
         tx.execute(
-            "UPDATE passkey_credentials SET revoked = 1 WHERE id = ?1",
-            params![to_i64(credential_db_id)?],
+            "UPDATE passkey_credentials SET revoked = 1 WHERE id = ?1 AND company_id = ?2",
+            params![to_i64(credential_db_id)?, to_i64(company_id)?],
         )?;
         tx.execute(
             "UPDATE auth_sessions SET revoked = 1 WHERE user_email = ?1",
+            params![user_email],
+        )?;
+        tx.execute(
+            "UPDATE auth_tokens SET revoked = 1 WHERE user_email = ?1",
             params![user_email],
         )?;
         let audit = format!(

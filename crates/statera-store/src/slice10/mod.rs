@@ -170,6 +170,8 @@ pub struct AppUserRow {
     pub role: String,
     pub passkey_enabled: bool,
     pub active: bool,
+    #[serde(default)]
+    pub allowed_companies: Vec<CompanyId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

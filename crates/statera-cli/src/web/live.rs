@@ -8,6 +8,8 @@ pub struct LiveEvent {
     pub seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub company_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub venue_name: Option<String>,
     pub topic: String,
     pub summary: String,
     pub ts: String,
@@ -21,6 +23,16 @@ pub struct LiveEventLog {
 
 impl LiveEventLog {
     pub fn push(&mut self, company_id: Option<u64>, topic: &str, summary: &str) -> LiveEvent {
+        self.push_for_venue(company_id, None, topic, summary)
+    }
+
+    pub fn push_for_venue(
+        &mut self,
+        company_id: Option<u64>,
+        venue_name: Option<String>,
+        topic: &str,
+        summary: &str,
+    ) -> LiveEvent {
         self.seq = self.seq.saturating_add(1);
         let ts_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -28,6 +40,7 @@ impl LiveEventLog {
         let ev = LiveEvent {
             seq: self.seq,
             company_id,
+            venue_name,
             topic: topic.to_owned(),
             summary: summary.to_owned(),
             ts: ts_secs.to_string(),

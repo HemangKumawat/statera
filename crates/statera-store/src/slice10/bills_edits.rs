@@ -1,7 +1,7 @@
 //! Vendor bills (SKR03 3400/1576/1571/1600) and inline record edits (`D2`, `D6`).
 
 use chrono::Utc;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use statera_core::CompanyId;
 use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
@@ -18,6 +18,12 @@ impl StateraDb {
         company_id: CompanyId,
         spec: &NewVendorBill,
     ) -> Result<VendorBillRow, StoreError> {
+        if !matches!(spec.vat_rate_bps, 0 | 700 | 1900) {
+            return Err(StoreError::Integrity(format!(
+                "Unsupported German VAT rate {} bps on vendor bill (allowed: 0, 700, 1900)",
+                spec.vat_rate_bps
+            )));
+        }
         let summary = summarize_de_invoice(&[InvoiceLine {
             description: spec.reference.clone(),
             net_minor: spec.net_minor,
@@ -67,59 +73,40 @@ impl StateraDb {
         company_id: CompanyId,
         bill_id: u64,
     ) -> Result<VendorBillRow, StoreError> {
-        let bill = self
-            .list_vendor_bills(company_id)?
-            .into_iter()
-            .find(|b| b.id == bill_id)
-            .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))?;
-        if bill.state == "posted" {
-            return Ok(bill);
-        }
-        let vat = bill.gross_minor.saturating_sub(bill.net_minor);
-        let input_vat_acct = if bill.vat_rate_bps == 700 { 1571 } else { 1576 };
-        let mut lines = vec![
-            JournalLine {
-                company_id,
-                account_id: 3400,
-                debit: bill.net_minor,
-                credit: 0,
-                label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference),
-            },
-            JournalLine {
-                company_id,
-                account_id: 1600,
-                debit: 0,
-                credit: bill.gross_minor,
-                label: format!("Verbindlichkeit {}", bill.supplier_name),
-            },
-        ];
-        if vat > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: input_vat_acct,
-                debit: vat,
-                credit: 0,
-                label: format!("Vorsteuer {}", bill.reference),
-            });
-        }
-        let jm = JournalMove {
-            id: 0,
-            company_id,
-            period_id: current_period_id(),
-            state: MoveState::Draft,
-            reference: format!("BILL-{}", bill.reference),
-            lines,
-        };
-        let post = self.post_journal_move(&format!("vendor-bill:{company_id}:{bill_id}"), &jm)?;
-        let mid = post.move_id.unwrap_or(0);
-        self.conn_ref().execute(
-            "UPDATE vendor_bills SET state = 'posted', move_id = ?1 WHERE company_id = ?2 AND id = ?3",
-            params![to_i64(mid)?, to_i64(company_id)?, to_i64(bill_id)?],
-        )?;
-        self.list_vendor_bills(company_id)?
-            .into_iter()
-            .find(|b| b.id == bill_id)
-            .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))
+        self.run_atomic_tx("post_vendor_bill", |db| {
+            let bill = db
+                .list_vendor_bills(company_id)?
+                .into_iter()
+                .find(|b| b.id == bill_id)
+                .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))?;
+            if bill.state == "posted" {
+                return Ok(bill);
+            }
+            let vat = bill.gross_minor.saturating_sub(bill.net_minor);
+            let ca = db.chart_accounts(company_id)?;
+            let input_vat_acct = if bill.vat_rate_bps == 700 { ca.input_vat7 } else { ca.input_vat19 };
+            let mut lines = vec![
+                JournalLine { company_id, account_id: ca.cogs, debit: bill.net_minor, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
+                JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
+            ];
+            if vat > 0 {
+                lines.push(JournalLine { company_id, account_id: input_vat_acct, debit: vat, credit: 0, label: format!("Vorsteuer {}", bill.reference) });
+            }
+            let jm = JournalMove {
+                id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
+                reference: format!("BILL-{}", bill.reference), lines,
+            };
+            let post = db.post_journal_move(&format!("vendor-bill:{company_id}:{bill_id}"), &jm)?;
+            let mid = post.move_id.unwrap_or(0);
+            db.conn_ref().execute(
+                "UPDATE vendor_bills SET state = 'posted', move_id = ?1 WHERE company_id = ?2 AND id = ?3",
+                params![to_i64(mid)?, to_i64(company_id)?, to_i64(bill_id)?],
+            )?;
+            db.list_vendor_bills(company_id)?
+                .into_iter()
+                .find(|b| b.id == bill_id)
+                .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))
+        })
     }
 
     pub fn list_vendor_bills(&self, company_id: CompanyId) -> Result<Vec<VendorBillRow>, StoreError> {
@@ -231,9 +218,7 @@ impl StateraDb {
     ) -> Result<crate::slice6::CrmContactRow, StoreError> {
         let email_lower = email.trim().to_ascii_lowercase();
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         let n = tx.execute(
             "UPDATE crm_contacts SET name = ?1, email_lower = ?2, phone_e164 = ?3, source_utm = ?4
              WHERE company_id = ?5 AND id = ?6",
@@ -270,12 +255,14 @@ impl StateraDb {
                 return Err(StoreError::Integrity(format!("unknown banquet state '{other}'")));
             }
         };
-        if upd.occ_until <= upd.occ_from {
+        let occ_from = crate::slice9::chatter_banquet::canonicalize_banquet_ts(&upd.occ_from)?;
+        let occ_until = crate::slice9::chatter_banquet::canonicalize_banquet_ts(&upd.occ_until)?;
+        if occ_until <= occ_from {
             return Err(StoreError::Integrity("End time must be after start time".to_owned()));
         }
-        let evt_start = if upd.event_start.trim().is_empty() { upd.occ_from.as_str() } else { upd.event_start.as_str() };
-        let evt_end = if upd.event_end.trim().is_empty() { upd.occ_until.as_str() } else { upd.event_end.as_str() };
-        if evt_end <= evt_start || evt_start < upd.occ_from.as_str() || evt_end > upd.occ_until.as_str() {
+        let evt_start = if upd.event_start.trim().is_empty() { occ_from.clone() } else { crate::slice9::chatter_banquet::canonicalize_banquet_ts(&upd.event_start)? };
+        let evt_end = if upd.event_end.trim().is_empty() { occ_until.clone() } else { crate::slice9::chatter_banquet::canonicalize_banquet_ts(&upd.event_end)? };
+        if evt_end <= evt_start || evt_start < occ_from || evt_end > occ_until {
             return Err(StoreError::Integrity("Guest event window must satisfy occ_from <= event_start < event_end <= occ_until".to_owned()));
         }
         let blocking = matches!(norm_state, "option" | "bestaetigt");
@@ -294,8 +281,8 @@ impl StateraDb {
                 Some(to_i64(booking_id)?),
                 &upd.venue_name,
                 &upd.room_name,
-                &upd.occ_from,
-                &upd.occ_until,
+                &occ_from,
+                &occ_until,
             )?
         {
             return Err(StoreError::Conflict(format!(
@@ -317,8 +304,8 @@ impl StateraDb {
                 upd.contact_name,
                 upd.event_type,
                 to_i64(upd.guests)?,
-                upd.occ_from,
-                upd.occ_until,
+                occ_from,
+                occ_until,
                 evt_start,
                 evt_end,
                 norm_state,
@@ -349,6 +336,26 @@ impl StateraDb {
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let lock_row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT gobd_locked, COALESCE(ml_dsa_sig_hex, '') FROM doc_vault WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(doc_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((locked_i, sig_hex)) = lock_row else {
+            return Err(StoreError::NotFound(format!("doc {doc_id}")));
+        };
+        if statera_core::docvault::evaluate_doc_mutation(
+            locked_i != 0,
+            !sig_hex.trim().is_empty(),
+            statera_core::docvault::DocMutation::Overwrite,
+        ) != statera_core::docvault::DocMutationOutcome::Allowed
+        {
+            return Err(StoreError::Forbidden(
+                "GoBD immutability: locked or ML-DSA-65 signed fiscal document metadata cannot be altered in-place".to_owned(),
+            ));
+        }
         let n = tx.execute(
             "UPDATE doc_vault
              SET folder=?1, venue=?2, counterparty=?3, doc_date=?4, doc_ref=?5, amount_minor=?6, summary=?7
@@ -388,10 +395,14 @@ impl StateraDb {
         shift_id: u64,
         employee_id: u64,
     ) -> Result<(), StoreError> {
-        self.conn_ref().execute(
+        let _ = self.get_staff_employee_venue(company_id, employee_id)?;
+        let n = self.conn_ref().execute(
             "UPDATE staff_shifts SET employee_id = ?1 WHERE company_id = ?2 AND id = ?3",
             params![to_i64(employee_id)?, to_i64(company_id)?, to_i64(shift_id)?],
         )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("staff shift #{shift_id}")));
+        }
         Ok(())
     }
 }

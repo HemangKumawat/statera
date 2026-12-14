@@ -199,7 +199,7 @@ pub fn build_kassennachschau_zip(
     let comp = db.get_company(company_id)?;
     let regs = db.list_fiscal_registers(company_id)?;
     let txs = db.list_tse_transactions(company_id)?;
-    let ver = db.verify_all()?;
+    let ver = db.verify_company(company_id)?;
     let dsfinvk = build_dsfinvk_zip(db, company_id)?;
 
     let mut manifest = format!(

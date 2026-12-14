@@ -13,9 +13,11 @@ Environment:
   AQBANKING_PINFILE        Optional path to AqBanking pinfile
 """
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import csv, hashlib, hmac, io, json, os, subprocess, tempfile
+import csv, hashlib, hmac, io, json, os, re, subprocess, tempfile
 
 SECRET = os.environ.get("STATERA_WEBHOOK_SECRET", "").encode("utf-8")
+BANK_CODE_RE = re.compile(r"^[0-9]{4,12}$")
+IBAN_RE = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
 
 
 def verify_sig(raw: bytes, sig_hdr: str) -> bool:
@@ -28,9 +30,9 @@ def verify_sig(raw: bytes, sig_hdr: str) -> bool:
 
 def run_aqbanking_fetch(req: dict) -> dict:
     bank_code = str(req.get("bank_code", "")).strip()
-    iban = str(req.get("iban", "")).replace(" ", "").strip()
-    if not bank_code or not iban:
-        raise ValueError("bank_code and iban are required")
+    iban = str(req.get("iban", "")).replace(" ", "").strip().upper()
+    if not BANK_CODE_RE.match(bank_code) or not IBAN_RE.match(iban):
+        raise ValueError("bank_code must be 4-12 digits and iban must match strict IBAN syntax")
     pinfile = os.environ.get("AQBANKING_PINFILE", "").strip()
     with tempfile.TemporaryDirectory(prefix="statera-aqb-") as td:
         ctx = os.path.join(td, "tx.ctx")
@@ -64,10 +66,20 @@ def run_aqbanking_fetch(req: dict) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(min(length, 2_000_000))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 2_000_000:
+                raise ValueError("invalid Content-Length")
+        except ValueError:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"invalid Content-Length header"}')
+            return
+        raw = self.rfile.read(length)
         if not verify_sig(raw, self.headers.get("X-Statera-Signature", "")):
             self.send_response(401)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"ok":false,"error":"invalid HMAC signature"}')
             return
@@ -76,12 +88,24 @@ class Handler(BaseHTTPRequestHandler):
             action = body.get("action", "fetch_transactions")
             if action == "fetch_transactions":
                 res = run_aqbanking_fetch(body)
+                status = 200
             elif action == "sepa_transfer":
-                res = {"ok": True, "bridge": "aqbanking-cli", "queued": True, "msg_id": body.get("msg_id", ""), "note": "Approve via AqBanking/Hibiscus photoTAN/pushTAN"}
+                res = {
+                    "ok": False,
+                    "bridge": "aqbanking-cli",
+                    "error": "Direct SEPA execution via AqBanking bridge is not implemented; upload the signed pain.001 XML in Hibiscus/AqBanking or your bank portal for photoTAN/pushTAN approval",
+                }
+                status = 501
             else:
                 raise ValueError(f"unsupported action: {action}")
             out = json.dumps(res).encode("utf-8")
-            self.send_response(200)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(out)
+        except ValueError as exc:
+            out = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+            self.send_response(400)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(out)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Replayer, type eventWithTime } from 'rrweb';
 import { Play, Pause, RefreshCw, X } from 'lucide-react';
+import { patchJson } from '../api';
 import { calc480pDimensions } from '../layout/useViewportProfile';
 
 export interface BlackboxReportSummaryRow {
@@ -34,11 +35,12 @@ interface BlackboxDetailRow extends BlackboxReportSummaryRow {
 
 interface Props {
   open: boolean;
+  canTriage?: boolean;
   onClose: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function BlackboxReplayModal({ open, onClose, onNotify }: Props) {
+export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify }: Props) {
   const [reports, setReports] = useState<BlackboxReportSummaryRow[]>([]);
   const [selected, setSelected] = useState<BlackboxDetailRow | null>(null);
   const [logTab, setLogTab] = useState<'pre_server' | 'post_server' | 'pre_client' | 'post_client'>('pre_server');
@@ -114,13 +116,7 @@ export function BlackboxReplayModal({ open, onClose, onNotify }: Props) {
 
   const setStatus = async (id: number, status: string) => {
     try {
-      const res = await fetch(`/api/v3/blackbox/reports/${id}`, {
-        method: 'PATCH',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (!res.ok) throw new Error(`Failed (${res.status})`);
+      await patchJson(`/api/v3/blackbox/reports/${id}`, { status });
       onNotify(`Report #${id} marked ${status}`);
       await loadList();
       if (selected?.id === id) setSelected({ ...selected, status });
@@ -226,18 +222,20 @@ export function BlackboxReplayModal({ open, onClose, onNotify }: Props) {
                       {selected.user_email} ({selected.user_role}) · Viewport {vpW}×{vpH} → 480p replay {target480.width}×{target480.height} @ 10fps
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {(['open', 'triaged', 'in_progress', 'resolved'] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        className={`btn btn-sm ${selected.status === st ? 'btn-primary' : ''}`}
-                        onClick={() => void setStatus(selected.id, st)}
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
+                  {canTriage && (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {(['open', 'triaged', 'in_progress', 'resolved'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          className={`btn btn-sm ${selected.status === st ? 'btn-primary' : ''}`}
+                          onClick={() => void setStatus(selected.id, st)}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {selected.transcript && (
@@ -260,7 +258,7 @@ export function BlackboxReplayModal({ open, onClose, onNotify }: Props) {
                   <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 8, background: 'var(--surface-2)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                        In-App DOM Replay ({Math.round(selected.replay_bytes / 1024)} KB · 10fps · scaled {target480.width}×{target480.height})
+                        In-App DOM Replay ({Math.round(((selected.replay_bytes ?? selected.replay_json.length) || 0) / 1024)} KB · 10fps · scaled {target480.width}×{target480.height})
                       </span>
                       <button type="button" className="btn btn-sm btn-primary" onClick={togglePlay}>
                         {playing ? <Pause size={12} /> : <Play size={12} />}

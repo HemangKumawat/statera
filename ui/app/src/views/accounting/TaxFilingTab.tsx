@@ -112,7 +112,11 @@ const CITY_HEBESAETZE = [
 ];
 
 export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
+  const canMutate = Boolean(data.capabilities?.mutate_ledger);
+  const canFiscalExport = data.session?.role !== 'ai_agent';
+  const canAuditReadiness = data.session?.role !== 'betriebspruefer' && data.session?.role !== 'ai_agent';
   const [hebesatz, setHebesatz] = useState(410);
+  const [steuernummer, setSteuernummer] = useState('11/222/33333');
   const [dauerfrist, setDauerfrist] = useState(false);
   const [cockpit, setCockpit] = useState<TaxCockpit | null>(null);
   const [stmtView, setStmtView] = useState<'ustva' | 'bwa' | 'euer' | 'bilanz' | 'susa'>('ustva');
@@ -158,6 +162,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
       const res = await postJson<{ filing: TaxFilingRow }>('/api/v3/tax/filings/prepare', {
         filing_kind: kind,
         hebesatz,
+        steuernummer: steuernummer.trim(),
       });
       onNotify(`Staged ${kind.toUpperCase()} #${res.filing.id} — review XML & confirm Step 2 to seal/submit`);
       await loadCockpit();
@@ -201,6 +206,16 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {canMutate && (
+              <input
+                className="input mono"
+                style={{ width: 138, minHeight: 30, fontSize: 12 }}
+                aria-label="Steuernummer"
+                placeholder="Steuernummer"
+                value={steuernummer}
+                onChange={(e) => setSteuernummer(e.target.value)}
+              />
+            )}
             <select
               className="select"
               style={{ width: 165, minHeight: 30, fontSize: 12 }}
@@ -287,19 +302,27 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
               ))}
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void stageFiling('ustva')}>
-                <FileCheck2 size={13} /> Stage UStVA (Step 1)
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void stageFiling('euer')}>
-                Stage EÜR
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void stageFiling('ebilanz')}>
-                Stage E-Bilanz
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/export/elster/ustva.xml', 'statera-ustva.xml', 'UStVA XML')}><Download size={12} /> UStVA.xml</button>
-              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/euer.xml', 'statera-anlage-euer.xml', 'Anlage EÜR XML')}><Download size={12} /> EÜR.xml</button>
-              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/ebilanz.xbrl.xml', 'statera-ebilanz-xbrl.xml', 'E-Bilanz XBRL')}><Download size={12} /> E-Bilanz XBRL</button>
-              <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/susa.csv', 'statera-susa.csv', 'SuSa CSV')}><Download size={12} /> SuSa.csv</button>
+              {canMutate && (
+                <>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void stageFiling('ustva')}>
+                    <FileCheck2 size={13} /> Stage UStVA (Step 1)
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void stageFiling('euer')}>
+                    Stage EÜR
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void stageFiling('ebilanz')}>
+                    Stage E-Bilanz
+                  </button>
+                </>
+              )}
+              {canFiscalExport && (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/export/elster/ustva.xml', 'statera-ustva.xml', 'UStVA XML')}><Download size={12} /> UStVA.xml</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/euer.xml', 'statera-anlage-euer.xml', 'Anlage EÜR XML')}><Download size={12} /> EÜR.xml</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/ebilanz.xbrl.xml', 'statera-ebilanz-xbrl.xml', 'E-Bilanz XBRL')}><Download size={12} /> E-Bilanz XBRL</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport('/api/v3/tax/export/susa.csv', 'statera-susa.csv', 'SuSa CSV')}><Download size={12} /> SuSa.csv</button>
+                </>
+              )}
             </div>
           </div>
 
@@ -414,11 +437,17 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/filings/${f.id}/xml`, `statera-${f.filing_kind}-${f.id}.xml`, `${f.filing_kind.toUpperCase()} #${f.id} XML`)}>XML</button>
+                      {canFiscalExport && (
+                        <button type="button" className="btn btn-sm" onClick={() => void downloadTaxExport(`/api/v3/tax/filings/${f.id}/xml`, `statera-${f.filing_kind}-${f.id}.xml`, `${f.filing_kind.toUpperCase()} #${f.id} XML`)}>XML</button>
+                      )}
                       {!finalized ? (
-                        <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void confirmSubmit(f.id)}>
-                          <Send size={12} /> Confirm &amp; Seal (Step 2)
-                        </button>
+                        canMutate ? (
+                          <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void confirmSubmit(f.id)}>
+                            <Send size={12} /> Confirm &amp; Seal (Step 2)
+                          </button>
+                        ) : (
+                          <span className="badge badge-warn">Staged (Step 1)</span>
+                        )
                       ) : (
                         <span className="badge badge-ok">
                           <CheckCircle2 size={11} /> {f.status === 'submitted' ? 'Submitted' : 'Sealed for ELSTER'}
@@ -446,7 +475,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
       </div>
 
       {/* 4. Betriebsprüfungs-Simulator (§ 193 AO) & Auto-Generated GoBD Verfahrensdokumentation */}
-      <TaxAuditReadinessCard ledgerVersion={data.journal_moves.length} onNotify={onNotify} />
+      {canAuditReadiness && <TaxAuditReadinessCard ledgerVersion={data.journal_moves.length} onNotify={onNotify} />}
 
       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
         <ShieldCheck size={13} />

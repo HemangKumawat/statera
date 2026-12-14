@@ -32,15 +32,8 @@ async fn api_v3_calm_mail_summary(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
-    if session.role == statera_core::banking::Role::Betriebspruefer {
-        return crate::web::auth::json_err(
-            StatusCode::FORBIDDEN,
-            "GoBD Z1 Betriebspruefer scope excludes private email inbox",
-        );
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail inbox") { return resp; }
     let cid = session.active_company_id;
     let summary_res = match st.pool.read(|db| db.calm_mail_summary_readonly(cid)) {
         Ok(Some(s)) => Ok(s),
@@ -74,9 +67,8 @@ async fn api_v3_calm_mail_screen(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ScreenSenderBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail screening") { return resp; }
     let cid = session.active_company_id;
     let bucket = MailBucket::parse(&b.bucket);
     let actor = session.user_email;
@@ -116,9 +108,8 @@ async fn api_v3_calm_mail_block(
     AuthCtx(session): AuthCtx,
     Json(b): Json<BlockSenderBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail sender blocking") { return resp; }
     let cid = session.active_company_id;
     let unblock_bucket = MailBucket::parse(&b.unblock_bucket);
     let actor = session.user_email;
@@ -149,9 +140,8 @@ async fn api_v3_calm_mail_workflow(
     AuthCtx(session): AuthCtx,
     Json(b): Json<WorkflowBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail workflow flags") { return resp; }
     let cid = session.active_company_id;
     let flag = CalmWorkflowFlag::parse(&b.flag);
     let actor = session.user_email;

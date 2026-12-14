@@ -95,10 +95,12 @@ CREATE TABLE IF NOT EXISTS stock_valuation_layers (
 );
 
 CREATE TABLE IF NOT EXISTS seen_commands (
-    idempotency_key TEXT PRIMARY KEY,
+    company_id INTEGER NOT NULL,
     kind TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
     result_id INTEGER NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (company_id, kind, idempotency_key)
 );
 
 CREATE TABLE IF NOT EXISTS audit_keys (

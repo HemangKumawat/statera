@@ -33,6 +33,14 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
         },
     )?;
 
+    // Pin the demo instance's local ML-DSA-65 pubkey on sandbox policy so staged demo releases verify cleanly
+    if let Ok(kp) = db.active_audit_keypair() {
+        db.conn.execute(
+            "UPDATE ota_policy SET pinned_pubkey_hex = ?1 WHERE company_id = ?2",
+            rusqlite::params![kp.public_key_hex, to_i64(company_id)?],
+        )?;
+    }
+
     let _ = db.stage_ota_release(
         company_id,
         &StageOtaReleaseInput {
@@ -46,8 +54,8 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
                 "libsqlite3-sys 0.40.0 -> 0.40.1 (upstream)".to_owned(),
                 "undici 8.14.1 -> 8.14.2 (upstream)".to_owned(),
             ],
-            amd64_sha3_256: String::new(),
-            arm64_sha3_256: String::new(),
+            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.8.1-sec1-seq9"),
+            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.8.1-sec1-seq9"),
             container_digest: "ghcr.io/hemangkumawat/statera@sha256:7d3a9f18c4b1e2058821d0c9a3f7e8124b6a1f02d93e7c44110b8a2f9e1c3d55".to_owned(),
             schema_reversible: true,
             expires_utc: String::new(),
@@ -66,8 +74,8 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
             severity: "feature_release".to_owned(),
             cves_fixed: vec![],
             upstream_patches: vec!["Feature minor release (blocked automatically on security_only channel)".to_owned()],
-            amd64_sha3_256: String::new(),
-            arm64_sha3_256: String::new(),
+            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.9.0-seq10"),
+            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.9.0-seq10"),
             container_digest: "ghcr.io/hemangkumawat/statera@sha256:9f21b844e0c6a12d558b99c4e71a0322b58e4c11a8d2f6003c7e1a5b9d4c2e11".to_owned(),
             schema_reversible: true,
             expires_utc: String::new(),

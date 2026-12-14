@@ -74,7 +74,9 @@ impl DbPool {
             .unwrap_or_else(PoisonError::into_inner);
         // Clean up any dangling transaction left by a panicked closure before starting new work.
         let _ = guard.conn_ref().execute_batch("ROLLBACK");
-        f(&mut guard)
+        let res = f(&mut guard);
+        guard.flush_committed_anchors();
+        res
     }
 
     /// Non-blocking liveness probe for `GET /up` to verify writer mutex is not wedged.

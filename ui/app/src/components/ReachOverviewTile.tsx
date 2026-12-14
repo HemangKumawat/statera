@@ -11,22 +11,42 @@ const fmtNum = (n: number) => new Intl.NumberFormat('de-DE').format(n);
 
 export function ReachOverviewTile({ venue, onOpenMarketing }: Props) {
   const [ov, setOv] = useState<ReputationOverviewPayload | null>(null);
+  const [err, setErr] = useState('');
 
   useEffect(() => {
     let active = true;
-    void fetch(`/api/v3/reputation/overview?venue=${encodeURIComponent(venue)}`, {
+    const qs = venue && venue !== 'ALL' ? `?venue=${encodeURIComponent(venue)}` : '';
+    void fetch(`/api/v3/reputation/overview${qs}`, {
       credentials: 'same-origin',
     })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((body: { overview?: ReputationOverviewPayload } | null) => {
-        if (active && body?.overview) setOv(body.overview);
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
       })
-      .catch(() => {});
+      .then((body: { overview?: ReputationOverviewPayload } | null) => {
+        if (active && body?.overview) {
+          setOv(body.overview);
+          setErr('');
+        }
+      })
+      .catch((e) => {
+        if (active) setErr(e instanceof Error ? e.message : String(e));
+      });
     return () => {
       active = false;
     };
   }, [venue]);
 
+  if (err && !ov) {
+    return (
+      <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <span>Web Reach &amp; Sentiment unavailable ({err})</span>
+        <button type="button" className="btn btn-sm" onClick={onOpenMarketing}>
+          Open Sentiment Radar &amp; All Places <ArrowRight size={12} />
+        </button>
+      </div>
+    );
+  }
   if (!ov) {
     return <div className="skeleton" style={{ height: 150, width: '100%' }} />;
   }

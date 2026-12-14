@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::idempotency::ApplyOutcome;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::pos::{
@@ -27,9 +27,7 @@ impl StateraDb {
     ) -> Result<PosSession, StoreError> {
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "INSERT INTO pos_sessions (company_id, state, opening_cash_minor, opened_at)
              VALUES (?1, 'opened', ?2, ?3)",
@@ -91,6 +89,7 @@ impl StateraDb {
         vat_rate_bps: u64,
         input: &PosReceiptInput,
     ) -> Result<(PosSession, PosOutcome), StoreError> {
+        crate::db::ledger::validate_de_vat_rate_bps(vat_rate_bps)?;
         let existing: Option<i64> = self
             .conn_ref()
             .query_row(
@@ -128,9 +127,7 @@ impl StateraDb {
         };
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         tx.execute(
             "INSERT INTO pos_receipts
              (session_id, idempotency_key, amount_minor, method, vat_rate_bps, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
@@ -174,132 +171,100 @@ impl StateraDb {
         session_id: u64,
         period_id: PeriodId,
     ) -> Result<PosCloseResult, StoreError> {
-        let session_company_id = to_u64(self.conn_ref().query_row(
-            "SELECT company_id FROM pos_sessions WHERE id = ?1",
-            params![to_i64(session_id)?],
-            |r| r.get::<_, i64>(0),
-        )?)?;
-        let current = self.get_pos_session(session_id)?;
-        let (closed, outcome) = close_session(&current);
-        if outcome != PosOutcome::ClosedAndBooked {
-            let existing_mid: Option<i64> = self
-                .conn_ref()
-                .query_row(
-                    "SELECT z_report_move_id FROM pos_sessions WHERE id = ?1",
-                    params![to_i64(session_id)?],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            return Ok(PosCloseResult {
-                session_id,
-                outcome,
-                expected_drawer_cash_minor: expected_drawer_cash(&closed),
-                total_sales_minor: total_session_sales(&closed),
-                z_report_move_id: existing_mid.map(to_u64).transpose()?,
-            });
-        }
-
-        let tot = total_session_sales(&closed);
-        let mut z_move_id = None;
-        if tot > 0 {
-            let mut vat_stmt = self.conn_ref().prepare(
-                "SELECT vat_rate_bps, COALESCE(SUM(amount_minor), 0)
-                 FROM pos_receipts WHERE session_id = ?1 GROUP BY vat_rate_bps",
-            )?;
-            let buckets: Vec<(u64, u64)> = vat_stmt
-                .query_map(params![to_i64(session_id)?], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .map(|(b, a)| Ok((to_u64(b)?, to_u64(a)?)))
-                .collect::<Result<Vec<_>, StoreError>>()?;
-            drop(vat_stmt);
-
-            let mut lines = Vec::new();
-            if closed.cash_sales_minor > 0 {
-                lines.push(JournalLine {
-                    company_id: session_company_id,
-                    account_id: 1000,
-                    debit: closed.cash_sales_minor,
-                    credit: 0,
-                    label: format!("POS Session #{session_id} Cash"),
+        self.run_atomic_tx("close_pos_session", |db| {
+            let session_company_id = to_u64(db.conn_ref().query_row(
+                "SELECT company_id FROM pos_sessions WHERE id = ?1",
+                params![to_i64(session_id)?],
+                |r| r.get::<_, i64>(0),
+            )?)?;
+            let current = db.get_pos_session(session_id)?;
+            let (closed, outcome) = close_session(&current);
+            if outcome != PosOutcome::ClosedAndBooked {
+                let existing_mid: Option<i64> = db
+                    .conn_ref()
+                    .query_row(
+                        "SELECT z_report_move_id FROM pos_sessions WHERE id = ?1",
+                        params![to_i64(session_id)?],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                return Ok(PosCloseResult {
+                    session_id,
+                    outcome,
+                    expected_drawer_cash_minor: expected_drawer_cash(&closed),
+                    total_sales_minor: total_session_sales(&closed),
+                    z_report_move_id: existing_mid.map(to_u64).transpose()?,
                 });
             }
-            if closed.card_sales_minor > 0 {
-                lines.push(JournalLine {
-                    company_id: session_company_id,
-                    account_id: 1200,
-                    debit: closed.card_sales_minor,
-                    credit: 0,
-                    label: format!("POS Session #{session_id} Card"),
-                });
-            }
-            let effective_buckets = if buckets.is_empty() {
-                vec![(1900_u64, tot)]
-            } else {
-                buckets
-            };
-            for (bps, gross_b) in effective_buckets {
-                if gross_b == 0 {
-                    continue;
+
+            let tot = total_session_sales(&closed);
+            let mut z_move_id = None;
+            if tot > 0 {
+                let mut vat_stmt = db.conn_ref().prepare(
+                    "SELECT vat_rate_bps, COALESCE(SUM(amount_minor), 0)
+                     FROM pos_receipts WHERE session_id = ?1 GROUP BY vat_rate_bps",
+                )?;
+                let buckets: Vec<(u64, u64)> = vat_stmt
+                    .query_map(params![to_i64(session_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .map(|(b, a)| Ok((to_u64(b)?, to_u64(a)?)))
+                    .collect::<Result<Vec<_>, StoreError>>()?;
+                drop(vat_stmt);
+
+                let ca = db.chart_accounts(session_company_id)?;
+                let mut lines = Vec::new();
+                if closed.cash_sales_minor > 0 {
+                    lines.push(JournalLine { company_id: session_company_id, account_id: ca.cash, debit: closed.cash_sales_minor, credit: 0, label: format!("POS Session #{session_id} Cash") });
                 }
-                let denom = 10_000_u128 + u128::from(bps);
-                let net_u128 = (u128::from(gross_b) * 10_000 + (denom / 2)) / denom;
-                let net = u64::try_from(net_u128).map_err(|_| StoreError::IntConv)?;
-                let vat = gross_b.saturating_sub(net);
-                let (rev_acct, vat_acct) = match bps {
-                    700 => (8300_u64, 1771_u64),
-                    0 => (8100_u64, 1776_u64),
-                    _ => (8400_u64, 1776_u64),
+                if closed.card_sales_minor > 0 {
+                    lines.push(JournalLine { company_id: session_company_id, account_id: ca.bank, debit: closed.card_sales_minor, credit: 0, label: format!("POS Session #{session_id} Card") });
+                }
+                let effective_buckets = if buckets.is_empty() { vec![(1900_u64, tot)] } else { buckets };
+                for (bps, gross_b) in effective_buckets {
+                    if gross_b == 0 { continue; }
+                    crate::db::ledger::validate_de_vat_rate_bps(bps)?;
+                    let denom = 10_000_u128 + u128::from(bps);
+                    let net_u128 = (u128::from(gross_b) * 10_000 + (denom / 2)) / denom;
+                    let net = u64::try_from(net_u128).map_err(|_| StoreError::IntConv)?;
+                    let vat = gross_b.saturating_sub(net);
+                    let (rev_acct, vat_acct) = match bps {
+                        700 => (ca.rev7, ca.output_vat7),
+                        0 => (ca.rev0, ca.output_vat19),
+                        _ => (ca.rev19, ca.output_vat19),
+                    };
+                    if net > 0 {
+                        lines.push(JournalLine { company_id: session_company_id, account_id: rev_acct, debit: 0, credit: net, label: format!("POS Z-Report #{session_id} Net {bps}bps") });
+                    }
+                    if vat > 0 {
+                        lines.push(JournalLine { company_id: session_company_id, account_id: vat_acct, debit: 0, credit: vat, label: format!("POS Z-Report #{session_id} USt {bps}bps") });
+                    }
+                }
+                let draft = JournalMove {
+                    id: 0, company_id: session_company_id, period_id, state: MoveState::Draft,
+                    reference: format!("POS-Z-{session_id}"), lines,
                 };
-                if net > 0 {
-                    lines.push(JournalLine {
-                        company_id: session_company_id,
-                        account_id: rev_acct,
-                        debit: 0,
-                        credit: net,
-                        label: format!("POS Z-Report #{session_id} Net {bps}bps"),
-                    });
-                }
-                if vat > 0 {
-                    lines.push(JournalLine {
-                        company_id: session_company_id,
-                        account_id: vat_acct,
-                        debit: 0,
-                        credit: vat,
-                        label: format!("POS Z-Report #{session_id} USt {bps}bps"),
-                    });
+                let PostResult { move_id, outcome: po, .. } =
+                    db.post_journal_move(&format!("pos:session:{session_id}:zreport"), &draft)?;
+                if po == ApplyOutcome::Committed || po == ApplyOutcome::DuplicateNoop {
+                    z_move_id = move_id;
                 }
             }
-            let draft = JournalMove {
-                id: 0,
-                company_id: session_company_id,
-                period_id,
-                state: MoveState::Draft,
-                reference: format!("POS-Z-{session_id}"),
-                lines,
-            };
-            let PostResult { move_id, outcome: po, .. } =
-                self.post_journal_move(&format!("pos:session:{session_id}:zreport"), &draft)?;
-            if po == ApplyOutcome::Committed || po == ApplyOutcome::DuplicateNoop {
-                z_move_id = move_id;
-            }
-        }
 
-        let now = Utc::now().to_rfc3339();
-        self.conn_ref().execute(
-            "UPDATE pos_sessions SET state = 'closed', z_report_posted = 1, z_report_move_id = ?1, closed_at = ?2 WHERE id = ?3",
-            params![z_move_id.map(to_i64).transpose()?, now, to_i64(session_id)?],
-        )?;
+            let now = Utc::now().to_rfc3339();
+            db.conn_ref().execute(
+                "UPDATE pos_sessions SET state = 'closed', z_report_posted = 1, z_report_move_id = ?1, closed_at = ?2 WHERE id = ?3",
+                params![z_move_id.map(to_i64).transpose()?, now, to_i64(session_id)?],
+            )?;
 
-        Ok(PosCloseResult {
-            session_id,
-            outcome: PosOutcome::ClosedAndBooked,
-            expected_drawer_cash_minor: expected_drawer_cash(&closed),
-            total_sales_minor: tot,
-            z_report_move_id: z_move_id,
+            Ok(PosCloseResult {
+                session_id,
+                outcome: PosOutcome::ClosedAndBooked,
+                expected_drawer_cash_minor: expected_drawer_cash(&closed),
+                total_sales_minor: tot,
+                z_report_move_id: z_move_id,
+            })
         })
     }
 

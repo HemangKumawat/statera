@@ -27,6 +27,15 @@ impl StateraDb {
         company_id: CompanyId,
         venue_filter: Option<&str>,
     ) -> Result<ReputationReachOverview, StoreError> {
+        self.reputation_and_reach_overview_scoped(company_id, venue_filter, &[])
+    }
+
+    pub fn reputation_and_reach_overview_scoped(
+        &self,
+        company_id: CompanyId,
+        venue_filter: Option<&str>,
+        allowed_venues: &[String],
+    ) -> Result<ReputationReachOverview, StoreError> {
         let preset = self
             .get_company(company_id)
             .map_or_else(|_| "hospitality".to_owned(), |c| c.preset);
@@ -73,8 +82,11 @@ impl StateraDb {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        if !allowed_venues.is_empty() {
+            reviews.retain(|r| !r.venue_name.trim().is_empty() && allowed_venues.iter().any(|a| a.trim().eq_ignore_ascii_case(r.venue_name.trim())));
+        }
         if let Some(v) = vf {
-            reviews.retain(|r| r.venue_name.is_empty() || r.venue_name.eq_ignore_ascii_case(v));
+            reviews.retain(|r| (allowed_venues.is_empty() && r.venue_name.is_empty()) || r.venue_name.eq_ignore_ascii_case(v));
         }
 
         let mut l_stmt = self.conn.prepare(
@@ -122,8 +134,11 @@ impl StateraDb {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        if !allowed_venues.is_empty() {
+            listings.retain(|l| !l.venue_name.trim().is_empty() && allowed_venues.iter().any(|a| a.trim().eq_ignore_ascii_case(l.venue_name.trim())));
+        }
         if let Some(v) = vf {
-            listings.retain(|l| l.venue_name.is_empty() || l.venue_name.eq_ignore_ascii_case(v));
+            listings.retain(|l| (allowed_venues.is_empty() && l.venue_name.is_empty()) || l.venue_name.eq_ignore_ascii_case(v));
         }
 
         let mut aspect_acc: BTreeMap<String, AspectAcc> = BTreeMap::new();
@@ -132,7 +147,7 @@ impl StateraDb {
                 let e = aspect_acc
                     .entry(hit.aspect.clone())
                     .or_insert_with(|| AspectAcc { label: hit.label.clone(), ..AspectAcc::default() });
-                e.sum += i64::from(hit.score);
+                e.sum = e.sum.saturating_add(i64::from(hit.score));
                 e.cnt += 1;
                 if hit.score >= 20 {
                     e.pos += 1;
@@ -163,16 +178,21 @@ impl StateraDb {
         aspects.sort_by(|a, b| b.mentions.cmp(&a.mentions).then_with(|| a.aspect.cmp(&b.aspect)));
 
         let review_count = reviews.len();
-        let avg_rating_tenths = if review_count == 0 {
+        let rated_ratings: Vec<u64> = reviews
+            .iter()
+            .filter(|r| r.rating_tenths > 0)
+            .map(|r| u64::from(r.rating_tenths))
+            .collect();
+        let avg_rating_tenths = if rated_ratings.is_empty() {
             0
         } else {
-            let s: u64 = reviews.iter().map(|r| u64::from(r.rating_tenths)).sum();
-            u16::try_from(s / u64::try_from(review_count).unwrap_or(1)).unwrap_or(0)
+            let s: u64 = rated_ratings.iter().copied().fold(0_u64, u64::saturating_add);
+            u16::try_from(s / u64::try_from(rated_ratings.len()).unwrap_or(1)).unwrap_or(0)
         };
         let overall_sentiment_score = if review_count == 0 {
             0
         } else {
-            let s: i64 = reviews.iter().map(|r| i64::from(r.overall_score)).sum();
+            let s: i64 = reviews.iter().map(|r| i64::from(r.overall_score)).fold(0_i64, i64::saturating_add);
             i32::try_from(s / i64::try_from(review_count).unwrap_or(1)).unwrap_or(0)
         };
         let positive_count = reviews.iter().filter(|r| r.sentiment_label == "positive").count();
@@ -204,13 +224,13 @@ impl StateraDb {
                 .iter()
                 .filter(|l| !l.nap_hours_ok || l.status == "drift_detected" || l.status == "stale")
                 .count(),
-            total_reach_30d: listings.iter().map(|l| l.reach_30d).sum(),
-            total_impressions_30d: listings.iter().map(|l| l.impressions_30d).sum(),
-            total_clicks_30d: listings.iter().map(|l| l.clicks_30d).sum(),
-            total_enquiries_30d: listings.iter().map(|l| l.enquiries_30d).sum(),
-            total_followers: listings.iter().map(|l| l.followers_count).sum(),
+            total_reach_30d: listings.iter().map(|l| l.reach_30d).fold(0_u64, u64::saturating_add),
+            total_impressions_30d: listings.iter().map(|l| l.impressions_30d).fold(0_u64, u64::saturating_add),
+            total_clicks_30d: listings.iter().map(|l| l.clicks_30d).fold(0_u64, u64::saturating_add),
+            total_enquiries_30d: listings.iter().map(|l| l.enquiries_30d).fold(0_u64, u64::saturating_add),
+            total_followers: listings.iter().map(|l| l.followers_count).fold(0_u64, u64::saturating_add),
             weighted_rating_tenths,
-            total_platform_reviews: listings.iter().map(|l| l.review_count).sum(),
+            total_platform_reviews: listings.iter().map(|l| l.review_count).fold(0_u64, u64::saturating_add),
         };
 
         Ok(ReputationReachOverview {

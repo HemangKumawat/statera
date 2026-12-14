@@ -15,7 +15,7 @@ use statera_store::slice2::current_period_id;
 use statera_store::slice10::{NewOrderLine, NewVendorBill};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct MultiLineOrderBody {
@@ -31,9 +31,8 @@ pub async fn api_v3_create_multiline_order(
     AuthCtx(session): AuthCtx,
     Json(b): Json<MultiLineOrderBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "multi-line sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_multiline_order(
@@ -69,9 +68,8 @@ pub async fn api_v3_credit_note(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<CreditNoteBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "credit notes") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -98,9 +96,8 @@ pub async fn api_v3_order_invoice_pdf(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "order invoice PDFs") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool
@@ -156,9 +153,8 @@ pub async fn api_v3_create_vendor_bill(
     AuthCtx(session): AuthCtx,
     Json(b): Json<VendorBillBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "vendor bills") { return resp; }
     let cid = session.active_company_id;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let due = (Utc::now() + chrono::Duration::days(14))
@@ -192,9 +188,8 @@ pub async fn api_v3_post_vendor_bill(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "vendor bill posting") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.post_vendor_bill(cid, id)) {
         Ok(bill) => {
@@ -227,8 +222,10 @@ pub async fn api_v3_create_asset(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AssetCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "fixed assets") { return resp; }
+    if b.periods_total == 0 || b.periods_total > 1200 {
+        return crate::web::auth::json_err(StatusCode::BAD_REQUEST, "periods_total must be between 1 and 1200 monthly periods");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
@@ -237,7 +234,7 @@ pub async fn api_v3_create_asset(
             b.name.trim(),
             b.acquisition_minor,
             b.salvage_minor,
-            b.periods_total.max(1),
+            b.periods_total,
         )
     }) {
         Ok(asset) => {
@@ -253,9 +250,8 @@ pub async fn api_v3_depreciate_asset(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "asset depreciation") { return resp; }
     let cid = session.active_company_id;
     let period = current_period_id();
     match st
@@ -284,9 +280,8 @@ pub async fn api_v3_create_subscription(
     AuthCtx(session): AuthCtx,
     Json(b): Json<SubscriptionCreateBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "subscriptions") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         db.create_subscription(
@@ -318,9 +313,8 @@ pub async fn api_v3_bill_subscription(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<SubBillBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "subscription billing") { return resp; }
     let cid = session.active_company_id;
     let period = b.period_id.unwrap_or_else(current_period_id);
     match st
@@ -340,9 +334,8 @@ pub async fn api_v3_approve_proposal(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "proposal approvals") { return resp; }
     let cid = session.active_company_id;
     match st
         .pool

@@ -30,8 +30,9 @@ use crate::db::{StateraDb, StoreError, to_i64};
 
 pub use datev_gobd_elster::{
     ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, build_gobd_z3_zip,
-    lint_datev_extf_csv, render_datev_extf_csv, render_elster_kasse_146a_xml,
-    render_elster_oss_xml, render_elster_ustva_xml, render_elster_zm_xml, render_gobd_index_xml,
+    lint_datev_extf_csv, render_datev_extf_csv, render_datev_extf_csv_for_skr,
+    render_elster_kasse_146a_xml, render_elster_oss_xml, render_elster_ustva_xml,
+    render_elster_zm_xml, render_gobd_index_xml,
 };
 pub use pades::{PadesSignSpec, render_pades_signed_pdf};
 pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
@@ -42,7 +43,7 @@ pub use sepa_camt::{
 };
 pub use xrechnung::{
     DeInvoiceExtended, render_facturx_cii_xml, render_xrechnung_ubl_extended,
-    render_xrechnung_ubl_xml,
+    render_xrechnung_ubl_xml, validate_xrechnung_br_de,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +82,7 @@ pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
         acc(1590, None, "Transit Items", "Durchlaufende Posten", "asset_current"),
         acc(1600, None, "Accounts Payable", "Verbindlichkeiten aus Lieferungen und Leistungen", "liability_payable"),
         acc(1718, Some(1710), "Gift Vouchers & Customer Deposits", "Erhaltene Anzahlungen und Gutscheine", "liability_current"),
-        acc(1740, Some(1740), "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
+        acc(1740, None, "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
         acc(1741, Some(1740), "Wage Tax Payable", "Verbindlichkeiten aus Lohn- und Kirchensteuer", "liability_current"),
         acc(1742, Some(1740), "Social Security Payable", "Verbindlichkeiten im Rahmen der sozialen Sicherheit", "liability_current"),
         acc(1771, Some(1770), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
@@ -201,61 +202,47 @@ pub fn build_de_invoice_move(
     period_id: PeriodId,
     spec: &DeInvoiceSpec,
 ) -> (JournalMove, DocumentTaxSummary) {
+    build_de_invoice_move_for_preset(move_id, company_id, period_id, spec, false)
+}
+
+/// Chart-aware EN 16931 sales invoice move builder supporting both SKR03 and SKR04/SKR42.
+pub fn build_de_invoice_move_for_preset(
+    move_id: u64,
+    company_id: CompanyId,
+    period_id: PeriodId,
+    spec: &DeInvoiceSpec,
+    is_skr04: bool,
+) -> (JournalMove, DocumentTaxSummary) {
+    let (ar_code, r19, u19, r7, u7, r0) = if is_skr04 {
+        (1200, 4400, 3806, 4300, 3801, 4100)
+    } else {
+        (1400, 8400, 1776, 8300, 1771, 8100)
+    };
     let summary = summarize_de_invoice(&spec.lines);
     let mut lines = Vec::new();
     if summary.gross_total > 0 {
         lines.push(JournalLine {
             company_id,
-            account_id: 1400,
+            account_id: ar_code,
             debit: summary.gross_total,
             credit: 0,
             label: format!("AR {} ({})", spec.invoice_number, spec.buyer_name),
         });
     }
     if summary.net_19 > 0 {
-        lines.push(JournalLine {
-            company_id,
-            account_id: 8400,
-            debit: 0,
-            credit: summary.net_19,
-            label: "Revenue 19%".to_owned(),
-        });
+        lines.push(JournalLine { company_id, account_id: r19, debit: 0, credit: summary.net_19, label: "Revenue 19%".to_owned() });
     }
     if summary.vat_19 > 0 {
-        lines.push(JournalLine {
-            company_id,
-            account_id: 1776,
-            debit: 0,
-            credit: summary.vat_19,
-            label: "USt 19%".to_owned(),
-        });
+        lines.push(JournalLine { company_id, account_id: u19, debit: 0, credit: summary.vat_19, label: "USt 19%".to_owned() });
     }
     if summary.net_7 > 0 {
-        lines.push(JournalLine {
-            company_id,
-            account_id: 8300,
-            debit: 0,
-            credit: summary.net_7,
-            label: "Revenue 7%".to_owned(),
-        });
+        lines.push(JournalLine { company_id, account_id: r7, debit: 0, credit: summary.net_7, label: "Revenue 7%".to_owned() });
     }
     if summary.vat_7 > 0 {
-        lines.push(JournalLine {
-            company_id,
-            account_id: 1771,
-            debit: 0,
-            credit: summary.vat_7,
-            label: "USt 7%".to_owned(),
-        });
+        lines.push(JournalLine { company_id, account_id: u7, debit: 0, credit: summary.vat_7, label: "USt 7%".to_owned() });
     }
     if summary.net_0 > 0 {
-        lines.push(JournalLine {
-            company_id,
-            account_id: 8100,
-            debit: 0,
-            credit: summary.net_0,
-            label: "Revenue 0%".to_owned(),
-        });
+        lines.push(JournalLine { company_id, account_id: r0, debit: 0, credit: summary.net_0, label: "Revenue 0%".to_owned() });
     }
     let mv = JournalMove {
         id: move_id,
@@ -342,16 +329,25 @@ impl StateraDb {
         if next_code > max_c {
             return Err(StoreError::Integrity("Personenkonto range exhausted".to_owned()));
         }
+        let preset_lc = match self.get_company(company_id) {
+            Ok(c) => c.preset.to_ascii_lowercase(),
+            Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
+            Err(e) => return Err(e),
+        };
+        let is_skr04 = preset_lc.contains("skr04")
+            || preset_lc.contains("skr42")
+            || preset_lc.contains("drittmittel")
+            || preset_lc.contains("ngo");
+        let parent_code: i64 = match (is_skr04, is_creditor) {
+            (true, true) => 3300,
+            (true, false) => 1200,
+            (false, true) => 1600,
+            (false, false) => 1400,
+        };
         self.conn_ref().execute(
             "INSERT INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
              VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-            params![
-                cid,
-                next_code,
-                if is_creditor { 1600_i64 } else { 1400_i64 },
-                partner_name.trim(),
-                kind
-            ],
+            params![cid, next_code, parent_code, partner_name.trim(), kind],
         )?;
         Ok(u64::try_from(next_code).unwrap_or(10_000))
     }

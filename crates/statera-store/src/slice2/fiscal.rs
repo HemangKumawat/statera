@@ -11,7 +11,7 @@ use statera_core::ledger::MoveState;
 use statera_core::{CompanyId, PeriodId};
 
 use crate::db::{StateraDb, StoreError, to_i64};
-use crate::german::{UstvaReturn, render_gobd_index_xml};
+use crate::german::{GDPDU_01_08_2002_DTD, UstvaReturn, render_gobd_index_xml};
 
 use super::{GobdExportReport, Odoo20ExportBundle, OdooImportReport};
 
@@ -27,7 +27,9 @@ impl StateraDb {
                 "SELECT COALESCE(SUM(l.debit_minor), 0), COALESCE(SUM(l.credit_minor), 0)
                  FROM journal_lines l
                  JOIN journal_moves m ON m.id = l.move_id
-                 WHERE m.company_id = ?1 AND m.period_id = ?2 AND m.state = 'posted' AND l.account_id = ?3",
+                 WHERE m.company_id = ?1
+                   AND (m.period_id = ?2 OR (m.period_id >= 10000000 AND CAST(m.period_id / 100 AS INTEGER) = ?2))
+                   AND m.state = 'posted' AND l.account_id = ?3",
                 params![to_i64(company_id)?, to_i64(period_id)?, to_i64(code)?],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
@@ -37,12 +39,33 @@ impl StateraDb {
                 Ok(i128::from(deb) - i128::from(cred))
             }
         };
-        let kz81_net19_minor = net_acct(8400, true)?;
-        let kz86_net7_minor = net_acct(8300, true)?;
-        let out19 = net_acct(1776, true)?;
-        let out7 = net_acct(1771, true)?;
-        let in19 = net_acct(1576, false)?;
-        let in7 = net_acct(1571, false)?;
+        // Respect company's German chart of accounts (never sum SKR03 + SKR04 codes together!).
+        let preset_lc = match self.get_company(company_id) {
+            Ok(c) => c.preset.to_ascii_lowercase(),
+            Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
+            Err(e) => return Err(e),
+        };
+        let is_skr04 = preset_lc.contains("skr04")
+            || preset_lc.contains("skr42")
+            || preset_lc.contains("drittmittel")
+            || preset_lc.contains("ngo");
+        let (r19, r7, u19, u7, v19, v7) = if is_skr04 {
+            (4400, 4300, 3806, 3801, 1406, 1401)
+        } else {
+            (8400, 8300, 1776, 1771, 1576, 1571)
+        };
+        let mut kz81_net19_minor = net_acct(r19, true)?;
+        if preset_lc.contains("skr42") || preset_lc.contains("ngo") {
+            kz81_net19_minor += net_acct(4610, true)?;
+        }
+        if preset_lc.contains("drittmittel") {
+            kz81_net19_minor += net_acct(4130, true)?;
+        }
+        let kz86_net7_minor = net_acct(r7, true)?;
+        let out19 = net_acct(u19, true)?;
+        let out7 = net_acct(u7, true)?;
+        let in19 = net_acct(v19, false)?;
+        let in7 = net_acct(v7, false)?;
         let output_vat_minor = out19 + out7;
         let kz66_input_vat_minor = in19 + in7;
         let zahllast_minor = output_vat_minor - kz66_input_vat_minor;
@@ -56,33 +79,52 @@ impl StateraDb {
         })
     }
 
-    /// Export a self-contained German `GoBD` / `GDPdU` Z3 audit bundle to `out_dir`.
+    /// Export a self-contained German `GoBD` / `GDPdU` Z3 audit bundle to `out_dir`
+    /// with fail-closed `verify_all()` and 1-to-1 `index.xml` DTD/CSV column parity.
     pub fn export_gobd_dir(
         &self,
         company_id: CompanyId,
         out_dir: &Path,
     ) -> Result<GobdExportReport, StoreError> {
+        let ver = self.verify_all()?;
+        if !ver.ok {
+            return Err(StoreError::Integrity(format!(
+                "GoBD export aborted (fail-closed): ledger/audit verification failed ({})",
+                ver.issues.join("; ")
+            )));
+        }
         fs::create_dir_all(out_dir)
             .map_err(|e| StoreError::Integrity(format!("create gobd dir: {e}")))?;
         let company = self.company_name(company_id)?;
+        fs::write(out_dir.join("gdpdu-01-08-2002.dtd"), GDPDU_01_08_2002_DTD)
+            .map_err(|e| StoreError::Integrity(format!("write gdpdu-01-08-2002.dtd: {e}")))?;
         fs::write(out_dir.join("index.xml"), render_gobd_index_xml(&company))
             .map_err(|e| StoreError::Integrity(format!("write index.xml: {e}")))?;
 
-        let moves = self.list_journal_moves(company_id)?;
-        let mut moves_csv = String::from("move_id;company_id;period_id;state;reference\n");
-        let mut lines_csv = String::from("move_id;account_id;debit_minor;credit_minor;label\n");
+        let csv_cell = |s: &str| s.replace([';', '\r', '\n'], " ");
+        let tb = self.trial_balance(company_id)?;
+        let mut accounts_csv = String::new();
+        for r in &tb {
+            let _ = writeln!(accounts_csv, "{};{};account", r.code, csv_cell(&r.name));
+        }
+        fs::write(out_dir.join("accounts.csv"), accounts_csv)
+            .map_err(|e| StoreError::Integrity(format!("write accounts.csv: {e}")))?;
+
+        let moves: Vec<_> = self
+            .list_journal_moves(company_id)?
+            .into_iter()
+            .filter(|m| m.state == MoveState::Posted)
+            .collect();
+        let mut moves_csv = String::new();
+        let mut lines_csv = String::new();
         let mut lines_count = 0_u64;
         for mv in &moves {
-            let _ = writeln!(
-                moves_csv,
-                "{};{};{};{:?};{}",
-                mv.id, mv.company_id, mv.period_id, mv.state, mv.reference
-            );
+            let _ = writeln!(moves_csv, "{};{};{};posted", mv.id, mv.period_id, csv_cell(&mv.reference));
             for l in &mv.lines {
                 let _ = writeln!(
                     lines_csv,
                     "{};{};{};{};{}",
-                    mv.id, l.account_id, l.debit, l.credit, l.label
+                    mv.id, l.account_id, l.debit, l.credit, csv_cell(&l.label)
                 );
                 lines_count += 1;
             }
@@ -92,9 +134,9 @@ impl StateraDb {
         fs::write(out_dir.join("journal_lines.csv"), lines_csv)
             .map_err(|e| StoreError::Integrity(format!("write journal_lines.csv: {e}")))?;
 
-        let mut audit_csv = String::from("seq;key_id;prev_hash_hex;payload_hash_hex;entry_hash_hex;sig_alg;event_type;created_at;signature_hex\n");
+        let mut audit_csv = String::new();
         let mut stmt = self.conn_ref().prepare(
-            "SELECT seq, key_id, prev_hash_hex, payload_hash_hex, entry_hash_hex, sig_alg, event_type, created_at, signature_hex
+            "SELECT seq, event_type, entry_hash_hex, signature_hex, created_at
              FROM audit_chain ORDER BY seq ASC",
         )?;
         let mut audit_count = 0_u64;
@@ -105,19 +147,19 @@ impl StateraDb {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
             ))
         })?;
         for r in rows {
-            let (seq, kid, prev, pay, eh, alg, ev, ts, sig) = r?;
-            let _ = writeln!(audit_csv, "{seq};{kid};{prev};{pay};{eh};{alg};{ev};{ts};{sig}");
+            let (seq, ev, eh, sig, ts) = r?;
+            let _ = writeln!(audit_csv, "{seq};{};{eh};{sig};{ts}", csv_cell(&ev));
             audit_count += 1;
         }
         fs::write(out_dir.join("audit_chain.csv"), audit_csv)
             .map_err(|e| StoreError::Integrity(format!("write audit_chain.csv: {e}")))?;
+
+        let verfahren = self.render_verfahrensdokumentation_md(company_id)?;
+        fs::write(out_dir.join("Verfahrensdokumentation.md"), verfahren)
+            .map_err(|e| StoreError::Integrity(format!("write Verfahrensdokumentation.md: {e}")))?;
 
         let pub_hex: String = self
             .conn_ref()

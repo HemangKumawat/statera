@@ -20,16 +20,35 @@ interface Props {
 type MktTab = 'workflows' | 'campaigns' | 'forms' | 'social' | 'reputation' | 'presence' | 'roas' | 'links';
 
 export function MarketingView({ data, initialTab, reorganiseMode = false, onRefresh, onNotify }: Props) {
-  const reputationReachEnabled = Boolean(data.modules?.enabled_ids?.includes('reputation-reach'));
-  const socialAutopilotEnabled = Boolean(data.modules?.enabled_ids?.includes('postiz-social-autopilot'));
-  const [tab, setTab] = useState<MktTab>(
-    socialAutopilotEnabled ? 'social' : reputationReachEnabled ? 'presence' : 'workflows'
-  );
+  const enabledIds = data.modules?.enabled_ids;
+  const growthEnabled = !enabledIds || enabledIds.includes('growth-automation');
+  const omarchyEnabled = !enabledIds || enabledIds.includes('omarchy-workflows');
+  const reputationReachEnabled = Boolean(enabledIds?.includes('reputation-reach'));
+  const socialAutopilotEnabled = Boolean(enabledIds?.includes('postiz-social-autopilot'));
+  const isTabAllowed = (t: MktTab): boolean => {
+    if (t === 'social') return socialAutopilotEnabled;
+    if (t === 'presence') return reputationReachEnabled;
+    if (t === 'reputation') return reputationReachEnabled || growthEnabled;
+    if (t === 'workflows') return growthEnabled || omarchyEnabled;
+    return growthEnabled;
+  };
+  const fallbackTab: MktTab = socialAutopilotEnabled
+    ? 'social'
+    : reputationReachEnabled
+      ? 'presence'
+      : growthEnabled || omarchyEnabled
+        ? 'workflows'
+        : 'reputation';
+  const [tab, setTab] = useState<MktTab>(fallbackTab);
   useEffect(() => {
     if (initialTab && ['workflows', 'campaigns', 'forms', 'social', 'reputation', 'presence', 'roas', 'links'].includes(initialTab)) {
-      setTab(initialTab as MktTab);
+      const want = initialTab as MktTab;
+      if (isTabAllowed(want)) setTab(want);
     }
-  }, [initialTab]);
+  }, [initialTab, growthEnabled, omarchyEnabled, reputationReachEnabled, socialAutopilotEnabled]);
+  useEffect(() => {
+    if (!isTabAllowed(tab)) setTab(fallbackTab);
+  }, [tab, fallbackTab, growthEnabled, omarchyEnabled, reputationReachEnabled, socialAutopilotEnabled]);
   const venueNames = Array.from(new Set(data.venues.map((v) => v.venue_name)));
   const [linkSlug, setLinkSlug] = useState('');
   const [linkName, setLinkName] = useState('');
@@ -58,15 +77,21 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
   return (
     <div>
       <div className="tabs" style={{ flexWrap: 'wrap' }}>
-        <button className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
-          <GitBranch size={14} /> Automations &amp; Omarchy
-        </button>
-        <button className={`tab-btn ${tab === 'campaigns' ? 'active' : ''}`} onClick={() => setTab('campaigns')}>
-          <Mail size={14} /> Broadcast Campaigns ({(data.campaigns ?? []).length})
-        </button>
-        <button className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
-          <FileInput size={14} /> Form Builder &amp; /book ({(data.custom_forms ?? []).length})
-        </button>
+        {(growthEnabled || omarchyEnabled) && (
+          <button className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+            <GitBranch size={14} /> Automations &amp; Omarchy
+          </button>
+        )}
+        {growthEnabled && (
+          <button className={`tab-btn ${tab === 'campaigns' ? 'active' : ''}`} onClick={() => setTab('campaigns')}>
+            <Mail size={14} /> Broadcast Campaigns ({(data.campaigns ?? []).length})
+          </button>
+        )}
+        {growthEnabled && (
+          <button className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
+            <FileInput size={14} /> Form Builder &amp; /book ({(data.custom_forms ?? []).length})
+          </button>
+        )}
         {socialAutopilotEnabled && (
           <button className={`tab-btn ${tab === 'social' ? 'active' : ''}`} onClick={() => setTab('social')} data-testid="tab-social-autopilot">
             <Send size={14} /> Social Autopilot
@@ -80,27 +105,35 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
         <button className={`tab-btn ${tab === 'reputation' ? 'active' : ''}`} onClick={() => setTab('reputation')} data-testid="tab-sentiment-reviews">
           <Star size={14} /> Sentiment &amp; Reviews ({reviews.length})
         </button>
-        <button className={`tab-btn ${tab === 'roas' ? 'active' : ''}`} onClick={() => setTab('roas')}>
-          <TrendingUp size={14} /> Cash ROAS &amp; CAPI
-        </button>
-        <button className={`tab-btn ${tab === 'links' ? 'active' : ''}`} onClick={() => setTab('links')}>
-          <Link2 size={14} /> Trigger Links ({data.trigger_links.length})
-        </button>
+        {growthEnabled && (
+          <button className={`tab-btn ${tab === 'roas' ? 'active' : ''}`} onClick={() => setTab('roas')}>
+            <TrendingUp size={14} /> Cash ROAS &amp; CAPI
+          </button>
+        )}
+        {growthEnabled && (
+          <button className={`tab-btn ${tab === 'links' ? 'active' : ''}`} onClick={() => setTab('links')}>
+            <Link2 size={14} /> Trigger Links ({data.trigger_links.length})
+          </button>
+        )}
       </div>
 
-      {tab === 'workflows' && (
+      {tab === 'workflows' && (growthEnabled || omarchyEnabled) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-sm" onClick={() => setShowLegacyRules((v) => !v)}>
-              {showLegacyRules ? 'Hide Legacy Trigger Rules' : `Legacy Rules (${data.workflow_rules.length})`}
-            </button>
-          </div>
-          {showLegacyRules && <WorkflowsTab data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+          {omarchyEnabled && <OmarchyWorkflowsPanel onRefresh={onRefresh} onNotify={onNotify} />}
+          {growthEnabled && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-sm" onClick={() => setShowLegacyRules((v) => !v)}>
+                  {showLegacyRules ? 'Hide Legacy Trigger Rules' : `Legacy Rules (${data.workflow_rules.length})`}
+                </button>
+              </div>
+              {showLegacyRules && <WorkflowsTab data={data} onRefresh={onRefresh} onNotify={onNotify} />}
+            </>
+          )}
         </div>
       )}
 
-      {(tab === 'campaigns' || tab === 'forms') && (
+      {(tab === 'campaigns' || tab === 'forms') && growthEnabled && (
         <CampaignsFormsTab mode={tab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
       )}
 

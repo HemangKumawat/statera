@@ -139,7 +139,10 @@ async fn phase13_sodi_adoption_concerns_and_universal_modularity() {
         StatusCode::FORBIDDEN,
         "SEPA bridge dispatch without Passkey step-up must be denied"
     );
-    let payload_hash = statera_cli::v2_api::commerce_bank::sepa_batch_payload_hash(1, "MSG-AQB-1", "DE44500105175407324931", 250_000);
+    let xml_hash = statera_pqc::sha3_256_hex(b"<Document/>");
+    let payload_hash = statera_pqc::sha3_256_hex(
+        format!("sepa-bridge|1|MSG-AQB-1|DE44500105175407324931|250000|{xml_hash}").as_bytes(),
+    );
     let stepup_tok = {
         use aws_lc_rs::digest::{SHA256, digest};
         use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};

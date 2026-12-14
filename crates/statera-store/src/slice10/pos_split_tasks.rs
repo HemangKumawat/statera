@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use statera_core::pos::{PaymentMethod, PosOutcome, PosReceiptInput, SessionState, TseProviderKind, TseStamp};
 use statera_core::{CompanyId, MinorUnits};
 use statera_pqc::sha3_256_hex;
@@ -65,22 +65,38 @@ impl StateraDb {
                 "Select at least one check item for split-bill settlement".to_owned(),
             ));
         }
+        if tip_minor > 100_000 {
+            return Err(StoreError::Integrity("POS tip exceeds maximum (€1,000)".to_owned()));
+        }
+        let split_subtotal: u64 = selected
+            .iter()
+            .try_fold(0_u64, |acc, i| i.unit_minor.checked_mul(i.qty).and_then(|g| acc.checked_add(g)))
+            .ok_or_else(|| StoreError::Integrity("split checkout subtotal overflow".to_owned()))?;
+        let gross_before_voucher = split_subtotal
+            .checked_add(tip_minor)
+            .ok_or_else(|| StoreError::Integrity("split checkout total overflow".to_owned()))?;
+        if gross_before_voucher == 0 {
+            return Err(StoreError::Integrity("Split checkout requires a positive subtotal or tip".to_owned()));
+        }
+        let mut voucher_to_redeem: Option<(String, u64)> = None;
+        let mut payable = gross_before_voucher;
+        if let Some(code) = voucher_code && !code.trim().is_empty() {
+            let v = self.list_gift_vouchers(company_id)?.into_iter()
+                .find(|v| v.code.eq_ignore_ascii_case(code.trim()) && v.balance_minor > 0)
+                .ok_or_else(|| StoreError::Integrity(format!("Gift voucher '{}' not found or has zero balance", code.trim())))?;
+            let redeem = payable.min(v.balance_minor);
+            if redeem > 0 {
+                voucher_to_redeem = Some((v.code, redeem));
+                payable = payable.saturating_sub(redeem);
+            }
+        }
+        let expected_tse_gross = if payable > 0 { payable } else { gross_before_voucher };
         let (is_german_fiscal, resolved_stamp) = match fiscal_mode {
             FiscalMode::DeProd => {
                 let Some(stamp) = certified_tse else {
-                    return Err(StoreError::Forbidden(
-                        "German KassenSichV de_prod mode requires a certified BSI TSE stamp".to_owned(),
-                    ));
+                    return Err(StoreError::Forbidden("German KassenSichV de_prod mode requires a certified BSI TSE stamp".to_owned()));
                 };
-                if !stamp.certified_bsi
-                    || stamp.provider == TseProviderKind::SandboxUnverified
-                    || stamp.tse_serial.trim().is_empty()
-                    || stamp.signature_counter == 0
-                {
-                    return Err(StoreError::Forbidden(
-                        "Uncertified or sandbox TSE stamp rejected in de_prod mode".to_owned(),
-                    ));
-                }
+                self.verify_server_certified_tse_stamp(company_id, &stamp, expected_tse_gross)?;
                 (true, stamp)
             }
             FiscalMode::DevSandbox => {
@@ -88,149 +104,99 @@ impl StateraDb {
                 let stamp = certified_tse.unwrap_or_else(|| {
                     let serial = "SANDBOX-UNVERIFIED-SPLIT".to_owned();
                     let sig = sha3_256_hex(format!("sandbox-split|{table_id}|{now_ms}").as_bytes());
-                    TseStamp {
-                        provider: TseProviderKind::SandboxUnverified,
-                        tse_serial: serial,
-                        transaction_number: now_ms,
-                        signature_counter: now_ms,
-                        signature_value: sig,
-                        certified_bsi: false,
-                    }
+                    TseStamp { provider: TseProviderKind::SandboxUnverified, tse_serial: serial, transaction_number: now_ms, signature_counter: now_ms, signature_value: sig, certified_bsi: false }
                 });
                 (false, stamp)
             }
         };
 
-        let split_subtotal: u64 = selected
-            .iter()
-            .map(|i| i.unit_minor.saturating_mul(i.qty))
-            .sum();
-        let mut payable = split_subtotal.saturating_add(tip_minor);
-        if let Some(code) = voucher_code
-            && !code.trim().is_empty()
-        {
-            let vouchers = self.list_gift_vouchers(company_id)?;
-            if let Some(v) = vouchers
-                .into_iter()
-                .find(|v| v.code.eq_ignore_ascii_case(code.trim()) && v.balance_minor > 0)
-            {
-                let redeem = payable.min(v.balance_minor);
-                if redeem > 0 {
-                    let _ = self.redeem_gift_voucher(
-                        company_id,
-                        current_period_id(),
-                        &v.code,
-                        redeem,
-                        &table.venue_name,
-                    )?;
-                    payable = payable.saturating_sub(redeem);
-                }
-            }
-        }
-
         let open_session_id = {
             let sessions = self.list_pos_sessions(company_id)?;
-            if let Some(open) = sessions
-                .into_iter()
-                .find(|s| s.state == SessionState::Opened)
-            {
+            if let Some(open) = sessions.into_iter().find(|s| s.state == SessionState::Opened) {
                 open.id
             } else {
                 self.open_pos_session(company_id, 20_000)?.id
             }
         };
-
         let now_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
-        let mut primary_vat_bps = 1900_u64;
-        if payable > 0 {
-            let mut raw_buckets: BTreeMap<u64, u64> = BTreeMap::new();
-            for item in &selected {
-                let line_gross = item.unit_minor.saturating_mul(item.qty);
-                if line_gross > 0 {
-                    *raw_buckets.entry(u64::from(item.vat_bps)).or_insert(0) += line_gross;
-                }
-            }
-            if tip_minor > 0 {
-                *raw_buckets.entry(0).or_insert(0) += tip_minor;
-            }
-            let total_raw: u64 = raw_buckets.values().copied().sum();
-            let mut scaled = Vec::new();
-            if total_raw > 0 {
-                let mut allocated = 0_u64;
-                let keys: Vec<u64> = raw_buckets.keys().copied().collect();
-                for (idx, bps) in keys.iter().enumerate() {
-                    let raw = raw_buckets[bps];
-                    let part = if idx + 1 == keys.len() {
-                        payable.saturating_sub(allocated)
-                    } else {
-                        u64::try_from((u128::from(raw) * u128::from(payable)) / u128::from(total_raw))
-                            .unwrap_or(0)
-                    };
-                    allocated = allocated.saturating_add(part);
-                    if part > 0 {
-                        scaled.push((*bps, part));
-                    }
-                }
-            }
-            if scaled.is_empty() {
-                scaled.push((1900, payable));
-            }
-            primary_vat_bps = scaled
-                .iter()
-                .max_by_key(|(_, amt)| *amt)
-                .map_or(1900, |(bps, _)| *bps);
-            for (idx, (bps, bucket_minor)) in scaled.into_iter().enumerate() {
-                let key = format!("pos-split-{table_id}-{now_ms}-vat{bps}-{idx}");
-                let (_sess, outcome) = self.record_pos_sale(
-                    open_session_id,
-                    &key,
-                    bps,
-                    &PosReceiptInput {
-                        amount_minor: bucket_minor,
-                        method,
-                        is_german_fiscal,
-                        tse: Some(resolved_stamp.clone()),
-                    },
-                )?;
-                if outcome != PosOutcome::Recorded {
-                    return Err(StoreError::Integrity(format!(
-                        "Split POS sale rejected by Lean invariant: {outcome:?}"
-                    )));
-                }
-            }
-        }
-
-        // Smart split-seat departure: if specific seat(s) settled all of their items and no
-        // longer appear in `remaining`, decrement live table guest_count accordingly.
+        let nonce = statera_pqc::random_token_hex(6)?;
         let mut paid_seats = std::collections::BTreeSet::new();
-        for it in &selected {
-            if let Some(s) = it.seat_no {
-                paid_seats.insert(s);
-            }
-        }
+        for it in &selected { if let Some(s) = it.seat_no { paid_seats.insert(s); } }
         let mut remaining_seats = std::collections::BTreeSet::new();
-        for it in &remaining {
-            if let Some(s) = it.seat_no {
-                remaining_seats.insert(s);
-            }
-        }
+        for it in &remaining { if let Some(s) = it.seat_no { remaining_seats.insert(s); } }
         let departed = u64::try_from(paid_seats.difference(&remaining_seats).count()).unwrap_or(0);
         let next_guest_count = table.guest_count.saturating_sub(departed).max(1);
 
-        self.save_pos_table_check(
-            company_id,
-            table_id,
-            next_guest_count,
-            &table.check_note,
-            &remaining,
-        )?;
+        let primary_vat_bps = self.run_atomic_tx("pos_split_checkout", |db| {
+            if is_german_fiscal {
+                db.mark_tse_stamp_consumed(company_id, &resolved_stamp)?;
+            }
+            if let Some((vcode, redeem)) = voucher_to_redeem {
+                let vres = db.redeem_gift_voucher(company_id, current_period_id(), &vcode, redeem, &table.venue_name)?;
+                if !matches!(vres.outcome, statera_core::hospitality::VoucherRedeemOutcome::Redeemed { .. }) {
+                    return Err(StoreError::Conflict(format!(
+                        "Gift voucher '{vcode}' could not be redeemed concurrently ({:?})", vres.outcome
+                    )));
+                }
+            }
+            let mut primary_vat = 1900_u64;
+            if payable > 0 {
+                let mut raw_buckets: BTreeMap<u64, u128> = BTreeMap::new();
+                for item in &selected {
+                    let line_gross = u128::from(item.unit_minor) * u128::from(item.qty);
+                    if line_gross > 0 { *raw_buckets.entry(u64::from(item.vat_bps)).or_insert(0) += line_gross; }
+                }
+                if tip_minor > 0 { *raw_buckets.entry(0).or_insert(0) += u128::from(tip_minor); }
+                let total_raw: u128 = raw_buckets.values().copied().sum();
+                let mut scaled = Vec::new();
+                if total_raw > 0 {
+                    let mut allocated = 0_u64;
+                    let keys: Vec<u64> = raw_buckets.keys().copied().collect();
+                    for (idx, bps) in keys.iter().enumerate() {
+                        let raw = raw_buckets[bps];
+                        let part = if idx + 1 == keys.len() { payable.saturating_sub(allocated) } else {
+                            (raw * u128::from(payable)).checked_div(total_raw).and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
+                        };
+                        allocated = allocated.saturating_add(part);
+                        if part > 0 { scaled.push((*bps, part)); }
+                    }
+                }
+                if scaled.is_empty() { scaled.push((1900, payable)); }
+                primary_vat = scaled.iter().max_by_key(|(_, amt)| *amt).map_or(1900, |(bps, _)| *bps);
+                for (idx, (bps, bucket_minor)) in scaled.into_iter().enumerate() {
+                    let key = format!("pos-split-{table_id}-{now_ms}-{nonce}-vat{bps}-{idx}");
+                    let (_sess, outcome) = db.record_pos_sale(
+                        open_session_id, &key, bps,
+                        &PosReceiptInput { amount_minor: bucket_minor, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) },
+                    )?;
+                    if outcome != PosOutcome::Recorded {
+                        return Err(StoreError::Integrity(format!("Split POS sale rejected by Lean invariant: {outcome:?}")));
+                    }
+                }
+            }
+            db.save_pos_table_check_for_checkout(company_id, table_id, next_guest_count, &table.check_note, &remaining)?;
+            Ok(primary_vat)
+        })?;
+        let real_receipt_id: u64 = if payable > 0 {
+            self.conn_ref()
+                .query_row(
+                    "SELECT id FROM pos_receipts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
+                    params![to_i64(open_session_id)?],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .and_then(|v| to_u64(v).ok())
+                .unwrap_or(now_ms)
+        } else {
+            now_ms
+        };
         Ok(crate::slice34::PosReceiptRow {
-            id: now_ms,
+            id: real_receipt_id,
             session_id: open_session_id,
             amount_minor: payable,
             method,
             vat_rate_bps: primary_vat_bps,
-            tse_serial: if payable == 0 {
+            tse_serial: if payable == 0 && !is_german_fiscal {
                 "VOUCHER-SETTLED".to_owned()
             } else {
                 resolved_stamp.tse_serial

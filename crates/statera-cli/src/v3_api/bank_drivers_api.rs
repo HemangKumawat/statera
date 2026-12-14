@@ -35,6 +35,9 @@ fn valid_github_repo(repo: &str) -> bool {
         && parts.iter().all(|p| {
             !p.is_empty()
                 && p.len() <= 80
+                && *p != "."
+                && *p != ".."
+                && !p.contains("..")
                 && p.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
         })
@@ -43,6 +46,10 @@ fn valid_github_repo(repo: &str) -> bool {
 fn valid_branch(branch: &str) -> bool {
     !branch.is_empty()
         && branch.len() <= 64
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.contains("..")
+        && !branch.contains("//")
         && branch
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')
@@ -138,6 +145,9 @@ async fn resolve_bank_driver(
                 return Ok((m, "github".to_owned(), url, raw, sig_ok, None));
             }
             Err(err) => {
+                if err.contains("signature verification FAILED") {
+                    return Err(err);
+                }
                 github_note = Some(err);
             }
         }
@@ -163,7 +173,10 @@ pub async fn api_v3_list_bank_drivers(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Bank drivers and connected rail configs require Owner or Manager role");
+    }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company banking drivers and rails") {
         return resp;
     }
     let cid = session.active_company_id;
@@ -220,8 +233,8 @@ pub async fn api_v3_install_bank_driver(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InstallBankDriverBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install bank driver manifests");
     }
     let cid = session.active_company_id;
     let resolved = resolve_bank_driver(
@@ -235,10 +248,10 @@ pub async fn api_v3_install_bank_driver(
         Ok(r) => r,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };
-    if source_kind == "github" && !sig_ok && !b.allow_unsigned {
+    if source_kind == "github" && !sig_ok {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Refused unsigned remote GitHub bank driver manifest (missing/invalid pinned ML-DSA-65 .sig; pass allow_unsigned=true to override)",
+            "Refused unsigned remote GitHub bank driver manifest (valid pinned ML-DSA-65 .sig required)",
         );
     }
     match st.pool.write(|db| {
@@ -265,8 +278,8 @@ pub async fn api_v3_remove_bank_driver(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install bank driver manifests");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.remove_bank_driver(cid, &slug)) {
@@ -297,6 +310,8 @@ pub struct ConnectBankBody {
     pub prefer_github: bool,
     #[serde(default)]
     pub github_repo: Option<String>,
+    #[serde(default)]
+    pub allow_unsigned: bool,
 }
 
 /// One-click German bank onboarding: detects bank from IBAN, auto-downloads/installs its
@@ -306,8 +321,13 @@ pub async fn api_v3_connect_bank_account(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ConnectBankBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install bank driver manifests");
+    }
+    if let Some(ep) = b.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Err(msg) = statera_core::delivery::validate_custom_delivery_endpoint(ep)
+    {
+        return json_err(StatusCode::BAD_REQUEST, format!("Invalid bank rail endpoint: {msg}"));
     }
     let cid = session.active_company_id;
     let detected = detect_german_bank_from_iban(&b.iban);
@@ -329,6 +349,12 @@ pub async fn api_v3_connect_bank_account(
         Ok(r) => r,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };
+    if source_kind == "github" && !sig_ok {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Refused unsigned remote GitHub bank.toml manifest (valid pinned ML-DSA-65 .sig required)",
+        );
+    }
 
     match st.pool.write(|db| {
         let driver_row =

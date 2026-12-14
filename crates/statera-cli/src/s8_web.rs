@@ -21,7 +21,7 @@ use statera_core::docvault::ClassifierHint;
 use statera_store::slice8::DocIngestRequest;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, store_err_response};
 
 fn vault_dir_for_db(db_path: &std::path::Path) -> PathBuf {
     db_path
@@ -42,12 +42,21 @@ fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
         let Ok(chunk_len) = usize::from_str_radix(size_clean, 16) else {
             break;
         };
-        pos += rel_crlf + 2;
-        if chunk_len == 0 || pos + chunk_len > raw.len() {
+        pos = match pos.checked_add(rel_crlf + 2) {
+            Some(p) => p,
+            None => break,
+        };
+        let Some(end) = pos.checked_add(chunk_len) else {
+            break;
+        };
+        if chunk_len == 0 || end > raw.len() {
             break;
         }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len + 2;
+        out.extend_from_slice(&raw[pos..end]);
+        pos = match end.checked_add(2) {
+            Some(p) => p,
+            None => break,
+        };
     }
     out
 }
@@ -131,16 +140,26 @@ pub async fn api_docs_list(
     AuthCtx(session): AuthCtx,
     Query(q): Query<DocSearchQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
     let cid = session.active_company_id;
+    let strip_non_fiscal_pii = matches!(
+        session.role,
+        statera_core::banking::Role::Betriebspruefer
+            | statera_core::banking::Role::TaxAdvisor
+            | statera_core::banking::Role::AiAgent
+    );
     match st.pool.read(|db| db.search_doc_vault(cid, &q.q)) {
-        Ok(rows) => (
-            StatusCode::OK,
-            Json(json!({ "count": rows.len(), "documents": rows })),
-        )
-            .into_response(),
+        Ok(mut rows) => {
+            if strip_non_fiscal_pii {
+                rows.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"));
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "count": rows.len(), "documents": rows })),
+            )
+                .into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -158,9 +177,8 @@ pub async fn api_docs_ingest(
     AuthCtx(session): AuthCtx,
     Json(body): Json<ApiDocIngestBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault ingest") { return resp; }
     let cid = session.active_company_id;
     let vault_root = vault_dir_for_db(&st.db_path);
     let ollama_url = std::env::var("STATERA_OLLAMA_URL").ok();
@@ -215,9 +233,8 @@ pub async fn order_girocode_svg(
     AuthCtx(session): AuthCtx,
     AxumPath(order_id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "order SEPA GiroCode QR") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| {
         let comp = db.get_company(cid).ok();
@@ -230,13 +247,19 @@ pub async fn order_girocode_svg(
     let company = comp
         .as_ref()
         .map_or_else(|| "Statera Company".to_owned(), |c| c.name.clone());
-    let iban = comp
+    let Some(iban) = comp
         .as_ref()
         .map(|c| c.iban.trim().replace(' ', ""))
         .filter(|s| s.len() >= 15)
-        .or_else(|| std::env::var("STATERA_COMPANY_IBAN").ok())
-        .unwrap_or_else(|| "DE89370400440532013000".to_owned());
-    let bic = std::env::var("STATERA_COMPANY_BIC").unwrap_or_else(|_| "BELADEBEXXX".to_owned());
+        .or_else(|| std::env::var("STATERA_COMPANY_IBAN").ok().map(|s| s.trim().replace(' ', "")).filter(|s| s.len() >= 15))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Company IBAN must be configured before generating SEPA GiroCode QR",
+        )
+            .into_response();
+    };
+    let bic = std::env::var("STATERA_COMPANY_BIC").unwrap_or_default();
     let Some(order) = orders.into_iter().find(|o| o.id == order_id) else {
         return (StatusCode::NOT_FOUND, "Sales order not found").into_response();
     };

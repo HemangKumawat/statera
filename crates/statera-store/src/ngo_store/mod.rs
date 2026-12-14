@@ -448,7 +448,13 @@ impl StateraDb {
             aeo_held_count: query_u64(c, "SELECT COUNT(*) FROM ngo_aeo_articles WHERE company_id = ?1 AND publish_outcome != 'publish'", company_i64)?,
             watch_items_count: query_u64(c, "SELECT COUNT(*) FROM ngo_watch_items WHERE company_id = ?1", company_i64)?,
             legal_reviews_open: query_u64(c, "SELECT COUNT(*) FROM ngo_legal_reviews WHERE company_id = ?1 AND lower(compliance_status) NOT IN ('approved', 'closed', 'resolved')", company_i64)?,
-            field_devices_outage: query_u64(c, "SELECT COUNT(*) FROM ngo_field_devices WHERE company_id = ?1 AND health = 'outage_alert'", company_i64)?,
+            field_devices_outage: u64::try_from(
+                self.ngo_list_field_devices(cid)?
+                    .into_iter()
+                    .filter(|d| d.health == FieldDeviceHealth::OutageAlert)
+                    .count(),
+            )
+            .unwrap_or(0),
         })
     }
 }

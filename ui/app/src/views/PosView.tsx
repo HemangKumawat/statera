@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bike, CalendarCheck2, ChefHat, Gift, Plus, Printer, Receipt, ShieldAlert, ShieldCheck, Users, UtensilsCrossed } from 'lucide-react';
 import type { BootstrapPayload, MenuItem, PosCheckItem, PosTable } from '../types';
 import { fmtEur, parseEurToMinor, postJson } from '../api';
@@ -11,11 +11,12 @@ import { PosZenchefTab } from './pos/PosZenchefTab';
 interface Props {
   data: BootstrapPayload;
   selectedVenue: string;
+  initialTab?: string;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
+export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }: Props) {
   const role = data.session?.role ?? 'owner';
   const caps = data.capabilities;
   const canTakeOrder = caps?.take_order ?? role !== 'host_desk';
@@ -33,6 +34,13 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const defaultTab: 'floor' | 'reservations' | 'delivery' | 'kds' | 'sessions' | 'vouchers' =
     role === 'kitchen_kds' ? 'kds' : role === 'host_desk' ? 'reservations' : 'floor';
   const [subTab, setSubTab] = useState<'floor' | 'reservations' | 'delivery' | 'kds' | 'sessions' | 'vouchers'>(defaultTab);
+  useEffect(() => {
+    if (!initialTab) return;
+    if (initialTab === 'reservations' && canBookTable) setSubTab('reservations');
+    else if (initialTab === 'delivery' && canDelivery) setSubTab('delivery');
+    else if (initialTab === 'kds' && canKds) setSubTab('kds');
+    else if (initialTab === 'floor') setSubTab('floor');
+  }, [initialTab, canBookTable, canDelivery, canKds]);
   const floors = useMemo(() => {
     const tables =
       selectedVenue === 'ALL'
@@ -352,6 +360,7 @@ export function PosView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               activeTable={activeTable}
               floorTables={floorTables}
               selectedItemIdx={selectedItemIdx}
+              soldOutMenuIds={new Set(data.menu_items.filter((m) => m.sold_out).map((m) => m.id))}
               canTakeOrder={canTakeOrder}
               canCheckout={canCheckout}
               canVoid={canVoid}

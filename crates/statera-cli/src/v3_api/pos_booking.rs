@@ -6,10 +6,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, store_err_response};
+use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct SeatReservationBody {
@@ -23,11 +23,12 @@ fn check_res_venue(
     cid: u64,
     id: u64,
 ) -> Result<(), axum::response::Response> {
-    if !session.allowed_venues.is_empty()
-        && let Ok(list) = st.pool.read(|db| db.list_zenchef_reservations(cid, None, None))
-        && let Some(target) = list.into_iter().find(|r| r.id == id)
-    {
-        enforce_venue_access(session, &target.venue_name)?;
+    if !session.allowed_venues.is_empty() {
+        let vn = st
+            .pool
+            .read(|db| db.get_zenchef_reservation_venue(cid, id))
+            .map_err(|e| store_err_response(&e))?;
+        enforce_venue_access(session, &vn)?;
     }
     Ok(())
 }
@@ -38,6 +39,9 @@ pub async fn api_v3_seat_table_reservation(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<SeatReservationBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -62,6 +66,9 @@ pub async fn api_v3_cancel_table_reservation(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }

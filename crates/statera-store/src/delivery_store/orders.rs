@@ -165,6 +165,21 @@ impl StateraDb {
             .ok_or_else(|| StoreError::NotFound(format!("delivery order {order_id}")))
     }
 
+    /// Read-only pre-flight auth check (uniform `false` for unknown store, disabled channel, or bad signature).
+    pub fn verify_delivery_webhook_auth(
+        &self,
+        platform: DeliveryPlatform,
+        external_store_id: &str,
+        raw_body: &[u8],
+        sig_header: Option<&str>,
+        api_key_header: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let Ok(ch) = self.get_channel_secret_by_store(platform, external_store_id) else {
+            return Ok(false);
+        };
+        Ok(ch.row.enabled && verify_channel_auth(&ch, raw_body, sig_header, api_key_header))
+    }
+
     /// Ingest a real Lieferando / Wolt / Uber Eats / Glovo / Bolt Food / Deliveroo webhook.
     pub fn ingest_delivery_webhook(
         &mut self,
@@ -175,16 +190,12 @@ impl StateraDb {
         api_key_header: Option<&str>,
         fiscal_mode: FiscalMode,
     ) -> Result<(DeliveryOrderRow, bool), StoreError> {
-        let ch = self.get_channel_secret_by_store(platform, external_store_id)?;
+        let Ok(ch) = self.get_channel_secret_by_store(platform, external_store_id) else {
+            return Err(StoreError::Forbidden("invalid delivery webhook signature".to_owned()));
+        };
         let sig_valid = verify_channel_auth(&ch, raw_body, sig_header, api_key_header);
-        if !ch.row.enabled {
-            return Err(StoreError::Forbidden("Delivery channel is disabled".to_owned()));
-        }
-        if !sig_valid {
-            return Err(StoreError::Forbidden(format!(
-                "Invalid {} webhook signature/API key",
-                platform.as_str()
-            )));
+        if !ch.row.enabled || !sig_valid {
+            return Err(StoreError::Forbidden("invalid delivery webhook signature".to_owned()));
         }
         let raw_val: serde_json::Value = serde_json::from_slice(raw_body)
             .map_err(|e| StoreError::Integrity(format!("Invalid webhook JSON: {e}")))?;
@@ -269,11 +280,13 @@ impl StateraDb {
             "gross_total_minor": settle.booked_gross_revenue,
             "venue_name": ch.row.venue_name,
         });
-        let _ = self.fire_omarchy_workflows_for_event(
+        if let Err(e) = self.fire_omarchy_workflows_for_event(
             ch.row.company_id,
             "delivery.order.received",
             &ev_payload,
-        );
+        ) {
+            eprintln!("[statera][workflow] delivery.order.received dispatch failed (company={}): {e}", ch.row.company_id);
+        }
 
         if can_auto_accept_delivery(ch.row.enabled, ch.row.auto_accept, now_unix_u64(), ch.row.paused_until_unix)
             && fiscal_mode == FiscalMode::DevSandbox
@@ -300,11 +313,26 @@ impl StateraDb {
         if req.customer_name.trim().is_empty() || req.items.is_empty() {
             return Err(StoreError::Integrity("Customer name and at least 1 dish required".to_owned()));
         }
-        let ch = self
+        if req.items.len() > 200 {
+            return Err(StoreError::Integrity("Direct order exceeds maximum 200 line items".to_owned()));
+        }
+        if req.tip_minor > 100_000 {
+            return Err(StoreError::Integrity("tip_minor exceeds maximum allowed €1,000.00".to_owned()));
+        }
+        let req_venue = req.venue_name.trim();
+        let all_direct: Vec<_> = self
             .list_delivery_channels(company_id)?
             .into_iter()
-            .find(|c| c.platform == "direct")
-            .ok_or_else(|| StoreError::NotFound("Direct webshop channel".to_owned()))?;
+            .filter(|c| c.platform == "direct")
+            .collect();
+        let ch = if req_venue.is_empty() {
+            all_direct.into_iter().next()
+        } else {
+            all_direct
+                .into_iter()
+                .find(|c| c.venue_name.eq_ignore_ascii_case(req_venue))
+        }
+        .ok_or_else(|| StoreError::NotFound("Direct webshop channel".to_owned()))?;
         if !ch.enabled || now_unix_u64() < ch.paused_until_unix {
             return Err(StoreError::Conflict(
                 "Online ordering is temporarily paused while the kitchen catches up".to_owned(),
@@ -317,10 +345,16 @@ impl StateraDb {
             if line.qty == 0 {
                 continue;
             }
+            if line.qty > 1_000 {
+                return Err(StoreError::Integrity("Order line quantity exceeds maximum 1,000".to_owned()));
+            }
             let m = menu
                 .iter()
                 .find(|x| x.id == line.menu_item_id)
                 .ok_or_else(|| StoreError::NotFound(format!("menu item {}", line.menu_item_id)))?;
+            if !m.venue_name.trim().is_empty() && !m.venue_name.trim().eq_ignore_ascii_case(ch.venue_name.trim()) {
+                return Err(StoreError::NotFound(format!("menu item {} not available for venue '{}'", line.menu_item_id, ch.venue_name)));
+            }
             if m.sold_out {
                 return Err(StoreError::Conflict(format!("'{}' is currently 86'd (sold out)", m.name)));
             }
@@ -353,6 +387,9 @@ impl StateraDb {
             .saturating_add(drinks_19)
             .saturating_add(delivery_fee)
             .saturating_add(req.tip_minor);
+        if gross > 50_000_000 {
+            return Err(StoreError::Integrity("direct order gross total exceeds €500,000 limit".to_owned()));
+        }
         let settle = compute_delivery_settlement(gross, 0, 0, CommissionTaxRegime::DirectZero);
         let code = format!("DIR-{}", statera_pqc::random_token_hex(3)?.to_ascii_uppercase());
         let now = Utc::now().to_rfc3339();
@@ -397,5 +434,27 @@ impl StateraDb {
             return self.accept_delivery_order(company_id, id, ch.default_prep_mins, fiscal_mode, None);
         }
         self.get_delivery_order(company_id, id)
+    }
+
+    pub fn get_delivery_order_venue(&self, company_id: CompanyId, order_id: u64) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM delivery_orders WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(order_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("delivery order #{order_id}")))
+    }
+
+    pub fn get_delivery_channel_venue(&self, company_id: CompanyId, channel_id: u64) -> Result<String, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT venue_name FROM delivery_channels WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(channel_id)?],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("delivery channel #{channel_id}")))
     }
 }

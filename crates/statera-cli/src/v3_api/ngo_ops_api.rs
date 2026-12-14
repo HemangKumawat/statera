@@ -133,9 +133,7 @@ async fn api_ngo_create_promo_drop(
     AuthCtx(session): AuthCtx,
     Json(mut inp): Json<CreatePromoDropInput>,
 ) -> impl IntoResponse {
-    if inp.created_by.trim().is_empty() {
-        inp.created_by.clone_from(&session.user_email);
-    }
+    inp.created_by.clone_from(&session.user_email);
     let msg = format!("Created NGO event promo drop '{}'", inp.event_title.trim());
     run_ngo_item(&st, &session, MOD_SOCIAL, &msg, |db, cid| db.ngo_create_promo_drop(cid, &inp))
 }
@@ -230,8 +228,6 @@ async fn api_ngo_submit_media_approval(
 
 #[derive(Debug, Deserialize)]
 struct ApproveMediaBody {
-    #[serde(default)]
-    approved_by: String,
     #[serde(default, alias = "approved_hash")]
     expected_hash: String,
 }
@@ -242,11 +238,7 @@ async fn api_ngo_approve_media(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ApproveMediaBody>,
 ) -> impl IntoResponse {
-    let approved_by = if b.approved_by.trim().is_empty() {
-        session.user_email.clone()
-    } else {
-        b.approved_by
-    };
+    let approved_by = session.user_email.clone();
     let inp = ApproveMediaInput {
         approved_by,
         expected_hash: b.expected_hash,

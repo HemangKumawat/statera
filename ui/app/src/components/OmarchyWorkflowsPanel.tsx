@@ -103,6 +103,7 @@ template = "Custom rule fired for {{display_code}} ({{customer_name}})"
 
 export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
   const [data, setData] = useState<WorkflowsRes | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [toml, setToml] = useState(STARTER_CUSTOM_TOML);
   const [githubUrl, setGithubUrl] = useState('');
   const [saving, setSaving] = useState(false);
@@ -110,8 +111,14 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
   const [lastDryRun, setLastDryRun] = useState<WorkflowRun | null>(null);
 
   const load = useCallback(async () => {
-    const res = await fetch('/api/v3/omarchy/workflows', { credentials: 'same-origin' });
-    if (res.ok) setData((await res.json()) as WorkflowsRes);
+    try {
+      const res = await fetch('/api/v3/omarchy/workflows', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`Omarchy workflows unavailable (${res.status})`);
+      setData((await res.json()) as WorkflowsRes);
+      setLoadErr('');
+    } catch (e) {
+      setLoadErr(e instanceof Error ? e.message : String(e));
+    }
   }, []);
 
   useEffect(() => {
@@ -186,6 +193,14 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
     }
   };
 
+  if (loadErr && !data) {
+    return (
+      <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <span><strong>Omarchy Workflows error:</strong> {loadErr}</span>
+        <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+      </div>
+    );
+  }
   if (!data) {
     return (
       <div className="kpi-grid">

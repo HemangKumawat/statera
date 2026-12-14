@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS ngo_watch_items (
     url TEXT NOT NULL DEFAULT '',
     sentiment_side TEXT NOT NULL DEFAULT 'neutral',
     urgent_votes INTEGER NOT NULL DEFAULT 0,
+    alert_kind TEXT NOT NULL DEFAULT 'daily_brief',
     alert_outcome TEXT NOT NULL,
     created_at TEXT NOT NULL
 );

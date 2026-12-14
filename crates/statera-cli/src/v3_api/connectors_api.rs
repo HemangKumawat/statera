@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_core::service_connectors::{
     ServiceConnectorManifest, builtin_service_connectors, validate_service_manifest,
 };
@@ -21,7 +21,7 @@ use crate::egress::build_pqc_http_client;
 use crate::v2_api::vault_dir_for_db;
 use crate::v3_api::ai_runner::{probe_service_connector, run_byo_ai_draft};
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 const DEFAULT_GITHUB_REPO: &str = "HemangKumawat/statera";
 
@@ -31,6 +31,9 @@ fn valid_repo(repo: &str) -> bool {
         && parts.iter().all(|p| {
             !p.is_empty()
                 && p.len() <= 80
+                && *p != "."
+                && *p != ".."
+                && !p.contains("..")
                 && p.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
         })
@@ -97,9 +100,8 @@ pub async fn api_v3_list_services(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company service connectors") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_service_connectors_status(cid)) {
         Ok(services) => (
@@ -134,8 +136,8 @@ pub async fn api_v3_install_service(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InstallServiceBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Installing or updating service connectors requires unscoped Owner role");
     }
     let cid = session.active_company_id;
     let slug = b.slug.trim().to_ascii_lowercase();
@@ -149,15 +151,18 @@ pub async fn api_v3_install_service(
     let (manifest, source_kind, source_url, sig_ok) = if b.prefer_github {
         match fetch_service_from_github(repo, &slug).await {
             Ok((m, url, sv)) => {
-                if !sv && !b.allow_unsigned {
+                if !sv {
                     return json_err(
                         StatusCode::FORBIDDEN,
-                        "Refused unsigned remote GitHub service manifest (missing/invalid pinned ML-DSA-65 .sig; pass allow_unsigned=true to override)",
+                        "Refused unsigned remote GitHub service manifest (pinned ML-DSA-65 .sig required)",
                     );
                 }
                 (m, "github".to_owned(), url, sv)
             }
             Err(err) => {
+                if err.contains("signature check FAILED") {
+                    return json_err(StatusCode::FORBIDDEN, err);
+                }
                 github_note = Some(err);
                 let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) else {
                     return json_err(StatusCode::BAD_REQUEST, github_note.unwrap_or_default());
@@ -184,13 +189,21 @@ pub async fn api_v3_install_service(
     let vault_dir = vault_dir_for_db(&st.db_path);
     let secret_opt = b.secret_value.as_ref().filter(|s| !s.is_empty());
     match st.pool.write(|db| {
-        let has_secret = if let Some(sec) = secret_opt {
+        let prev = db.list_service_connectors_status(cid)?.into_iter().find(|s| s.installed && s.manifest.slug == manifest.slug);
+        let endpoint_or_cat_changed = prev.as_ref().is_some_and(|p| {
+            p.manifest.endpoint_url.trim() != manifest.endpoint_url.trim()
+                || p.manifest.category != manifest.category
+        });
+        let (has_secret, wipe_prev_secret) = if let Some(sec) = secret_opt {
             save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec.expose())?;
-            true
+            (true, false)
+        } else if endpoint_or_cat_changed {
+            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, "")?;
+            (false, true)
         } else {
-            false
+            (false, false)
         };
-        db.upsert_service_connector(
+        let row = db.upsert_service_connector(
             cid,
             &manifest,
             &source_kind,
@@ -199,7 +212,11 @@ pub async fn api_v3_install_service(
             has_secret,
             b.set_as_ai_default,
             sig_ok,
-        )
+        )?;
+        if wipe_prev_secret {
+            db.clear_service_connector_secret_flag(cid, &manifest.slug)?;
+        }
+        Ok(row)
     }) {
         Ok(row) => {
             st.emit_for(cid, "security", &format!("Configured service connector '{}'", row.manifest.slug));
@@ -218,14 +235,14 @@ pub async fn api_v3_remove_service(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+    if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Removing service connectors requires unscoped Owner role");
     }
     let cid = session.active_company_id;
     let vault_dir = vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| {
         db.remove_service_connector(cid, &slug)?;
-        let _ = save_connector_secret_0600(&vault_dir, cid, &slug, "");
+        save_connector_secret_0600(&vault_dir, cid, &slug, "")?;
         Ok(())
     }) {
         Ok(()) => {
@@ -241,8 +258,10 @@ pub async fn api_v3_test_service(
     AuthCtx(session): AuthCtx,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager)
+        || !session.allowed_venues.is_empty()
+    {
+        return json_err(StatusCode::FORBIDDEN, "Service connector probes require unscoped Owner or Manager role");
     }
     let cid = session.active_company_id;
     let found = st.pool.read(|db| {
@@ -273,9 +292,10 @@ pub async fn api_v3_ai_assist(
     AuthCtx(session): AuthCtx,
     Json(b): Json<AiAssistBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "BYO-AI assist requires Owner or Manager role");
     }
+    if let Err(resp) = deny_venue_scoped(&session, "company BYO-AI assist") { return resp; }
     let cid = session.active_company_id;
     let ctx_data = st.pool.read(|db| {
         let svcs = db.list_service_connectors_status(cid)?;
@@ -290,7 +310,7 @@ pub async fn api_v3_ai_assist(
     let active = b
         .provider_slug
         .as_deref()
-        .and_then(|s| svcs.iter().find(|r| r.manifest.slug == s))
+        .and_then(|s| svcs.iter().find(|r| r.manifest.slug == s && r.manifest.category.starts_with("ai_")))
         .or_else(|| svcs.iter().find(|r| r.installed && r.is_active_default && r.manifest.category.starts_with("ai_")))
         .or_else(|| svcs.iter().find(|r| r.installed && r.manifest.category.starts_with("ai_")));
 
@@ -318,8 +338,8 @@ pub async fn api_v3_agent_doctor(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may access agent doctor diagnostics");
     }
     match st.pool.read(|db| db.run_statera_doctor(session.active_company_id)) {
         Ok(report) => (StatusCode::OK, Json(json!({ "ok": true, "doctor": report }))).into_response(),
@@ -331,8 +351,8 @@ pub async fn api_v3_list_agent_notes(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may view company agent notes");
     }
     match st.pool.read(|db| db.list_agent_notes(session.active_company_id)) {
         Ok(notes) => (StatusCode::OK, Json(json!({ "ok": true, "notes": notes }))).into_response(),
@@ -361,8 +381,8 @@ pub async fn api_v3_create_agent_note(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CreateAgentNoteBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may create agent ops notes");
     }
     let cid = session.active_company_id;
     let author = session.user_email;
@@ -380,31 +400,19 @@ pub struct ResolveAgentNoteBody {
     pub resolved_commit: String,
 }
 
-pub async fn api_v3_resolve_agent_note(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-    Json(b): Json<ResolveAgentNoteBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
+pub async fn api_v3_resolve_agent_note(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>, Json(b): Json<ResolveAgentNoteBody>) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may resolve agent ops notes");
     }
-    match st
-        .pool
-        .write(|db| db.resolve_agent_note(session.active_company_id, id, &b.resolved_commit))
-    {
+    match st.pool.write(|db| db.resolve_agent_note(session.active_company_id, id, &b.resolved_commit)) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "resolved_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v3_list_learned_rules(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
-        return resp;
-    }
+pub async fn api_v3_list_learned_rules(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company learned accounting rules") { return resp; }
     match st.pool.read(|db| db.list_learned_rules(session.active_company_id)) {
         Ok(rules) => (StatusCode::OK, Json(json!({ "ok": true, "rules": rules }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -425,27 +433,11 @@ pub struct PromoteRuleBody {
 fn default_rule_kind() -> String { "bank_vendor_account".to_owned() }
 fn default_auto_band() -> String { "auto".to_owned() }
 
-pub async fn api_v3_promote_learned_rule(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(b): Json<PromoteRuleBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
-    let cid = session.active_company_id;
-    let actor = session.user_email;
-    match st.pool.write(|db| {
-        db.promote_learned_rule(
-            cid,
-            &b.rule_kind,
-            &b.match_pattern,
-            &b.target_value,
-            &b.niche_note,
-            &b.assurance_band,
-            &actor,
-        )
-    }) {
+pub async fn api_v3_promote_learned_rule(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<PromoteRuleBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company learned accounting rules") { return resp; }
+    let (cid, actor) = (session.active_company_id, session.user_email);
+    match st.pool.write(|db| db.promote_learned_rule(cid, &b.rule_kind, &b.match_pattern, &b.target_value, &b.niche_note, &b.assurance_band, &actor)) {
         Ok(rule) => {
             st.emit_for(cid, "security", &format!("Promoted learned rule '{}' -> '{}'", rule.match_pattern, rule.target_value));
             (StatusCode::OK, Json(json!({ "ok": true, "rule": rule }))).into_response()
@@ -460,19 +452,10 @@ pub struct QuarantineRuleBody {
     pub reason: String,
 }
 
-pub async fn api_v3_quarantine_learned_rule(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-    Json(b): Json<QuarantineRuleBody>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) {
-        return resp;
-    }
-    match st
-        .pool
-        .write(|db| db.quarantine_learned_rule(session.active_company_id, id, &b.reason))
-    {
+pub async fn api_v3_quarantine_learned_rule(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>, Json(b): Json<QuarantineRuleBody>) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company learned accounting rules") { return resp; }
+    match st.pool.write(|db| db.quarantine_learned_rule(session.active_company_id, id, &b.reason)) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "quarantined_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }

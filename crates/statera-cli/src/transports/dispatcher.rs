@@ -32,7 +32,7 @@ pub struct DispatchBatchReport {
     pub blocked_dnd: u64,
     pub retrying: u64,
     pub dead_lettered: u64,
-    pub dead_letters: Vec<(u64, String)>,
+    pub dead_letters: Vec<(u64, u64, String)>,
 }
 
 /// Build an outbound `reqwest::Client` strictly enforcing `TLS 1.3` + `X25519MLKEM768` FIRST.
@@ -56,7 +56,7 @@ fn parse_host_port(endpoint: &str, default_port: u16) -> (String, u16) {
 }
 
 async fn send_live_channel(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     cfg: &TransportConfigRow,
     job: &OutboxJobRow,
     webhook_secret: &str,
@@ -106,13 +106,21 @@ async fn send_live_channel(
                 .get("provider")
                 .and_then(Value::as_str)
                 .unwrap_or("openwa");
+            let policy = if provider.eq_ignore_ascii_case("cloud_api") {
+                crate::egress::EgressPolicy::PublicHttps
+            } else {
+                crate::egress::EgressPolicy::ConnectorOrLocal
+            };
+            let (pinned_client, parsed_url) =
+                crate::egress::pqc_client_for_url(&cfg.endpoint, policy, Duration::from_secs(20))
+                    .await?;
             let text = payload
                 .get("body")
                 .and_then(Value::as_str)
                 .unwrap_or(&job.payload_json);
             let req = if provider.eq_ignore_ascii_case("cloud_api") {
-                client
-                    .post(&cfg.endpoint)
+                pinned_client
+                    .post(parsed_url)
                     .bearer_auth(&cfg.secret_ref)
                     .json(&json!({
                         "messaging_product": "whatsapp",
@@ -125,7 +133,7 @@ async fn send_live_channel(
                     .get("session")
                     .and_then(Value::as_str)
                     .unwrap_or("business");
-                let mut r = client.post(&cfg.endpoint).json(&json!({
+                let mut r = pinned_client.post(parsed_url).json(&json!({
                     "session": session,
                     "chatId": job.destination,
                     "text": text
@@ -140,52 +148,30 @@ async fn send_live_channel(
                 .await
                 .map_err(|e| format!("WhatsApp HTTP failed: {e}"))?;
             let status = resp.status();
-            let resp_body = resp.text().await.unwrap_or_default();
             if !status.is_success() {
-                return Err(format!("WhatsApp HTTP {status}: {resp_body}"));
+                return Err(format!("WhatsApp HTTP {status}"));
             }
             Ok(format!("wa:{status}"))
         }
         "sms" => {
-            let text = payload
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or(&job.payload_json);
-            let mut req = client.post(&cfg.endpoint).json(&json!({
-                "from": cfg.from_address,
-                "to": job.destination,
-                "text": text
-            }));
+            let (pinned_client, parsed_url) = crate::egress::pqc_client_for_url(&cfg.endpoint, crate::egress::EgressPolicy::PublicHttps, Duration::from_secs(20)).await?;
+            let text = payload.get("body").and_then(Value::as_str).unwrap_or(&job.payload_json);
+            let mut req = pinned_client.post(parsed_url).json(&json!({ "from": cfg.from_address, "to": job.destination, "text": text }));
             if !cfg.username.is_empty() {
                 req = req.basic_auth(&cfg.username, Some(&cfg.secret_ref));
             } else if !cfg.secret_ref.is_empty() {
                 req = req.bearer_auth(&cfg.secret_ref);
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("BYO SMS HTTP failed: {e}"))?;
-            let status = resp.status();
-            let resp_body = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("BYO SMS HTTP {status}: {resp_body}"));
-            }
+            let status = req.send().await.map_err(|e| format!("BYO SMS HTTP failed: {e}"))?.status();
+            if !status.is_success() { return Err(format!("BYO SMS HTTP {status}")); }
             Ok(format!("sms:{status}"))
         }
         "meta_capi" | "google_ads" | "ga4_mp" => {
-            let mut req = client.post(&cfg.endpoint).json(&payload);
-            if !cfg.secret_ref.is_empty() {
-                req = req.bearer_auth(&cfg.secret_ref);
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("{} HTTP failed: {e}", job.channel))?;
-            let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("{} HTTP {status}: {txt}", job.channel));
-            }
+            let (pinned_client, parsed_url) = crate::egress::pqc_client_for_url(&cfg.endpoint, crate::egress::EgressPolicy::PublicHttps, Duration::from_secs(20)).await?;
+            let mut req = pinned_client.post(parsed_url).json(&payload);
+            if !cfg.secret_ref.is_empty() { req = req.bearer_auth(&cfg.secret_ref); }
+            let status = req.send().await.map_err(|e| format!("{} HTTP failed: {e}", job.channel))?.status();
+            if !status.is_success() { return Err(format!("{} HTTP {status}", job.channel)); }
             Ok(format!("{}:{status}", job.channel))
         }
         "webhook" => {
@@ -196,19 +182,18 @@ async fn send_live_channel(
             } else {
                 cfg.endpoint.as_str()
             };
-            let egress_policy = if job.thread_key.starts_with("omarchy:") {
-                crate::egress::EgressPolicy::PublicHttps
-            } else {
-                crate::egress::EgressPolicy::ConnectorOrLocal
-            };
             let (pinned_client, parsed_url) = crate::egress::pqc_client_for_url(
                 target,
-                egress_policy,
+                crate::egress::EgressPolicy::PublicHttps,
                 Duration::from_secs(20),
             )
             .await?;
+            // Domain-separated per-tenant fallback secret so outbound webhooks can NEVER forge inbound Mollie/Stripe HMACs.
+            let derived_fallback = statera_pqc::sha3_256_hex(
+                format!("statera-outbound-webhook-v1:{}:{webhook_secret}", job.company_id).as_bytes(),
+            );
             let secret = if cfg.secret_ref.is_empty() {
-                webhook_secret
+                derived_fallback.as_str()
             } else {
                 cfg.secret_ref.as_str()
             };
@@ -230,9 +215,8 @@ async fn send_live_channel(
                 .await
                 .map_err(|e| format!("webhook HTTP failed: {e}"))?;
             let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
             if !status.is_success() {
-                return Err(format!("webhook HTTP {status}: {txt}"));
+                return Err(format!("webhook HTTP {status}"));
             }
             Ok(format!("webhook:{status}"))
         }
@@ -301,8 +285,19 @@ pub async fn dispatch_outbox_with_vault(
     base_backoff_secs: u64,
     vault_dir: Option<&Path>,
 ) -> Result<DispatchBatchReport, String> {
+    dispatch_outbox_with_vault_scoped(pool, client, webhook_secret, base_backoff_secs, vault_dir, None).await
+}
+
+pub async fn dispatch_outbox_with_vault_scoped(
+    pool: &Arc<DbPool>,
+    client: &reqwest::Client,
+    webhook_secret: &str,
+    base_backoff_secs: u64,
+    vault_dir: Option<&Path>,
+    company_filter: Option<u64>,
+) -> Result<DispatchBatchReport, String> {
     let due = pool
-        .read(|db| db.list_due_outbox_jobs(50))
+        .read(|db| db.list_due_outbox_jobs_scoped(company_filter, 50))
         .map_err(|e| e.to_string())?;
     let mut rep = DispatchBatchReport::default();
 
@@ -314,35 +309,38 @@ pub async fn dispatch_outbox_with_vault(
 
         match guard {
             OutboxDecision::CancelledAnswered => {
-                let _ = pool.write(|db| {
+                pool.write(|db| {
                     db.mark_outbox_status(
                         job.id,
                         "cancelled_answered",
                         "",
                         "retired: inbound reply received",
                     )
-                });
+                })
+                .map_err(|e| e.to_string())?;
                 rep.cancelled_answered += 1;
                 continue;
             }
             OutboxDecision::BlockedDnd => {
-                let _ = pool.write(|db| {
-                    db.mark_outbox_status(job.id, "blocked_dnd", "", "blocked by global DND")
-                });
+                pool.write(|db| {
+                    db.mark_outbox_status(job.id, "blocked_dnd", "", "blocked by DND or UWG consent")
+                })
+                .map_err(|e| e.to_string())?;
                 rep.blocked_dnd += 1;
                 continue;
             }
             OutboxDecision::DeadLetter => {
-                let _ = pool.write(|db| {
+                pool.write(|db| {
                     db.mark_outbox_status(
                         job.id,
                         "dead_letter",
                         "",
                         "max retry attempts exhausted",
                     )
-                });
+                })
+                .map_err(|e| e.to_string())?;
                 rep.dead_lettered += 1;
-                rep.dead_letters.push((job.id, job.channel.clone()));
+                rep.dead_letters.push((job.company_id, job.id, job.channel.clone()));
                 continue;
             }
             OutboxDecision::DispatchNow => {}
@@ -360,9 +358,7 @@ pub async fn dispatch_outbox_with_vault(
 
         let cfg_resolved = if let Some(cfg) = cfg_opt {
             Some(cfg)
-        } else if job.channel == "webhook"
-            && (job.destination.starts_with("http://") || job.destination.starts_with("https://"))
-        {
+        } else if job.channel == "webhook" && job.destination.starts_with("https://") {
             Some(TransportConfigRow {
                 id: 0,
                 company_id: job.company_id,
@@ -370,7 +366,7 @@ pub async fn dispatch_outbox_with_vault(
                 mode: "live".to_owned(),
                 endpoint: job.destination.clone(),
                 username: String::new(),
-                secret_ref: webhook_secret.to_owned(),
+                secret_ref: String::new(),
                 from_address: String::new(),
                 extra_json: "{}".to_owned(),
                 active: true,
@@ -378,7 +374,8 @@ pub async fn dispatch_outbox_with_vault(
             })
         } else {
             // Push skipped safe_outbox job forward 300s to eliminate head-of-line queue stalls.
-            let _ = pool.write(|db| db.defer_outbox_job(job.id, 300));
+            pool.write(|db| db.defer_outbox_job(job.id, 300))
+                .map_err(|e| e.to_string())?;
             rep.safe_outbox_skipped += 1;
             None
         };
@@ -418,7 +415,7 @@ pub async fn dispatch_outbox_with_vault(
                     .map_err(|e| e.to_string())?;
                 if st == "dead_letter" {
                     rep.dead_lettered += 1;
-                    rep.dead_letters.push((job.id, err_msg));
+                    rep.dead_letters.push((job.company_id, job.id, err_msg));
                 } else {
                     rep.retrying += 1;
                 }
@@ -461,19 +458,11 @@ pub fn spawn_background_workers(state: AppState) {
             .await
             {
                 Ok(rep) => {
-                    for (job_id, reason) in &rep.dead_letters {
-                        state.emit(
+                    for (cid, job_id, reason) in &rep.dead_letters {
+                        state.emit_for(
+                            *cid,
                             "transports",
                             &format!("DEAD LETTER outbox job #{job_id}: {reason}"),
-                        );
-                    }
-                    if rep.sent > 0 || rep.dead_lettered > 0 {
-                        state.emit(
-                            "transports",
-                            &format!(
-                                "outbox dispatched sent={} dead_letter={} retired={}",
-                                rep.sent, rep.dead_lettered, rep.cancelled_answered
-                            ),
                         );
                     }
                 }

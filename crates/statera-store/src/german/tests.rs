@@ -40,13 +40,28 @@ fn xrechnung_facturx_zugferd_and_pades_roundtrip() {
             },
         ],
     };
-    let ubl = render_xrechnung_ubl_xml(&spec);
-    assert!(ubl.contains("xrechnung_3.0"));
-    assert!(ubl.contains("<cbc:DueDate>2026-12-09</cbc:DueDate>"));
-    assert!(ubl.contains("<cbc:EndpointID schemeID=\"EM\">"));
-    assert!(ubl.contains("<cbc:PayableAmount currencyID=\"EUR\">1725.00</cbc:PayableAmount>"));
+    let ubl_bare = render_xrechnung_ubl_xml(&spec);
+    assert!(ubl_bare.contains("xrechnung_3.0"));
+    assert!(ubl_bare.contains("<cbc:DueDate>2026-12-09</cbc:DueDate>"));
+    assert!(!ubl_bare.contains("<cbc:EndpointID schemeID=\"EM\"></cbc:EndpointID>"), "must not emit blank EndpointID");
+    let mut no_vat_spec = spec.clone();
+    no_vat_spec.seller_vat_id.clear();
+    assert!(!render_xrechnung_ubl_xml(&no_vat_spec).contains("<cbc:CompanyID></cbc:CompanyID>"));
+    let cii_bare = render_facturx_cii_xml(&DeInvoiceExtended::from_base(no_vat_spec));
+    assert!(!cii_bare.contains("<ram:PostcodeCode></ram:PostcodeCode>"));
+    assert!(!cii_bare.contains("<ram:IBANID></ram:IBANID>"));
+    assert!(!cii_bare.contains("<ram:SpecifiedTaxRegistration>"));
+    assert!(crate::german::validate_xrechnung_br_de(&DeInvoiceExtended::from_base(spec.clone())).is_err());
 
-    let ext = DeInvoiceExtended::from_base(spec.clone());
+    let mut ext = DeInvoiceExtended::from_base(spec.clone());
+    ext.seller_contact_email = "billing@alpine-gastro.de".to_owned();
+    ext.buyer_email = "ap@musterkunde.de".to_owned();
+    ext.seller_city = "Berlin".to_owned();
+    ext.seller_iban = "DE89370400440532013000".to_owned();
+    crate::german::validate_xrechnung_br_de(&ext).expect("complete BR-DE fields valid");
+    let ubl = crate::german::render_xrechnung_ubl_extended(&ext);
+    assert!(ubl.contains("<cbc:EndpointID schemeID=\"EM\">billing@alpine-gastro.de</cbc:EndpointID>"));
+    assert!(ubl.contains("<cbc:PayableAmount currencyID=\"EUR\">1725.00</cbc:PayableAmount>"));
     let cii = render_facturx_cii_xml(&ext);
     assert!(cii.contains("CrossIndustryInvoice"));
     assert!(cii.contains("urn:cen.eu:en16931:2017"));
@@ -115,7 +130,8 @@ fn camt053_namespaced_pdng_filter_and_sepa_batches() {
     </camt:Stmt>
   </camt:BkToCstmrStmt>
 </camt:Document>"#;
-    let entries = parse_camt053_entries(xml);
+    let entries = parse_camt053_entries(xml).expect("valid camt053");
+    assert!(parse_camt053_entries("<Document><Broken").is_err());
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].bank_tx_id, "BANK-BOOK-001");
     assert_eq!(entries[0].amount_minor, 172_500);

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. 0.1.2)"
+        description: "Image tag (e.g. 0.8.2)"
         required: true
-        default: "0.1.2"
+        default: "0.8.2"
 
 permissions:
   contents: write
@@ -41,11 +41,18 @@ jobs:
 
       - name: Determine version
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.tag }}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${INPUT_TAG#v}"
           else
             VER="${GITHUB_REF_NAME#v}"
+          fi
+          if ! printf '%s' "${VER}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid version tag: ${VER}" >&2
+            exit 1
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
 
@@ -97,29 +104,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create & push multi-arch manifest list
-        id: manifest
+      - name: Trivy Zero-CVE Gate on ALL Architectures BEFORE publishing tags
         run: |
-          VER="${{ needs.build.outputs.version }}"
-          DIGESTS=$(ls /tmp/digests | sed "s|^|${{ env.IMAGE }}@sha256:|" | tr '\n' ' ')
+          set -euo pipefail
+          HASHES=$(ls /tmp/digests)
+          if [ -z "${HASHES}" ]; then
+            echo "No built image digests found" >&2
+            exit 1
+          fi
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.62.1
+          for H in ${HASHES}; do
+            REF="${IMAGE}@sha256:${H}"
+            echo "::group::Trivy Zero-CVE Scan (${REF})"
+            trivy image --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 "${REF}"
+            echo "::endgroup::"
+          done
+
+      - name: Create & push multi-arch manifest list (only after Trivy 0-CVE PASS)
+        id: manifest
+        env:
+          VER: ${{ needs.build.outputs.version }}
+        run: |
+          DIGESTS=$(ls /tmp/digests | sed "s|^|${IMAGE}@sha256:|" | tr '\n' ' ')
           EXTRA_TAGS=""
           case "${VER}" in
             *-*) ;;
-            *) EXTRA_TAGS="-t ${{ env.IMAGE }}:latest" ;;
+            *) EXTRA_TAGS="-t ${IMAGE}:latest" ;;
           esac
-          echo "Merging digests into ${{ env.IMAGE }}:${VER} ${EXTRA_TAGS} -> ${DIGESTS}"
-          docker buildx imagetools create -t "${{ env.IMAGE }}:${VER}" ${EXTRA_TAGS} ${DIGESTS}
-          FINAL_DIGEST=$(docker buildx imagetools inspect "${{ env.IMAGE }}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "Merging digests into ${IMAGE}:${VER} ${EXTRA_TAGS} -> ${DIGESTS}"
+          docker buildx imagetools create -t "${IMAGE}:${VER}" ${EXTRA_TAGS} ${DIGESTS}
+          FINAL_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "FINAL_IMAGE=${{ env.IMAGE }}:${VER}@${FINAL_DIGEST}"
-
-      - name: Trivy Zero-CVE Gate on published multi-arch image
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: "${{ env.IMAGE }}:${{ needs.build.outputs.version }}"
-          scanners: vuln,secret
-          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          exit-code: "1"
+          echo "FINAL_IMAGE=${IMAGE}:${VER}@${FINAL_DIGEST}"
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v4.2.2
@@ -135,33 +151,73 @@ jobs:
           format: cyclonedx
           output: /tmp/statera-sbom.cdx.json
 
-      - name: Publish SBOM & Digest-Pinned OTA Feed Metadata to GitHub Release
+      - name: Publish SBOM, Multi-Arch Binaries & Digest-Pinned OTA Feed to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATERA_OTA_SIGNING_KEY_JSON: ${{ secrets.STATERA_OTA_SIGNING_KEY_JSON }}
+          VER: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
         run: |
           set -euo pipefail
-          VER="${{ needs.build.outputs.version }}"
           RELEASE_TAG="v${VER#v}"
-          DIGEST="${{ steps.manifest.outputs.digest }}"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           EXP="$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)"
           SEV="feature_release"
           case "$VER" in *sec*|*patch*) SEV="security_patch" ;; esac
-          cat > /tmp/ota-manifest.json <<EOF
-          {
-            "version": "${VER}",
-            "severity": "${SEV}",
-            "container_image": "${{ env.IMAGE }}:${VER}",
-            "container_digest": "${{ env.IMAGE }}@${DIGEST}",
-            "schema_reversible": true,
-            "published_utc": "${NOW}",
-            "expires_utc": "${EXP}",
-            "trivy_cves": 0,
-            "sbom_asset": "statera-sbom.cdx.json"
-          }
-          EOF
-          gh release upload "${RELEASE_TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            /tmp/ota-manifest.json /tmp/statera-sbom.cdx.json \
-            --clobber
+          RELEASE_SEQ="$(python3 -c 'import re,sys; s=sys.argv[1]; m=re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-sec(\d+))?", s); print((int(m.group(1))*1000000 + int(m.group(2))*10000 + int(m.group(3))*100 + int(m.group(4) or 0)) if m else 80200)' "${VER}")"
+
+          # Extract true static ELF binaries from the immutable digest-pinned manifest list
+          OTA_DIR="$(mktemp -d)"
+          trap 'rm -rf "${OTA_DIR}"' EXIT
+          CID_AMD64="$(docker create --platform linux/amd64 "${{ env.IMAGE }}@${DIGEST}")"
+          docker cp "${CID_AMD64}:/usr/local/bin/statera" "${OTA_DIR}/statera-linux-amd64"
+          docker rm -f "${CID_AMD64}" >/dev/null
+          chmod +x "${OTA_DIR}/statera-linux-amd64"
+          CID_ARM64="$(docker create --platform linux/arm64 "${{ env.IMAGE }}@${DIGEST}")"
+          docker cp "${CID_ARM64}:/usr/local/bin/statera" "${OTA_DIR}/statera-linux-arm64"
+          docker rm -f "${CID_ARM64}" >/dev/null
+          chmod +x "${OTA_DIR}/statera-linux-arm64"
+          ! readelf -l "${OTA_DIR}/statera-linux-amd64" | grep -q INTERP
+          ! readelf -l "${OTA_DIR}/statera-linux-arm64" | grep -q INTERP
+          "${OTA_DIR}/statera-linux-amd64" --version
+
+          if [ -z "${STATERA_OTA_SIGNING_KEY_JSON:-}" ]; then
+            echo "ERROR: STATERA_OTA_SIGNING_KEY_JSON is required to sign & publish OTA release manifests (fail-closed for tags and workflow_dispatch)." >&2
+            exit 1
+          fi
+          (
+            umask 077
+            printf '%s' "${STATERA_OTA_SIGNING_KEY_JSON}" > "${OTA_DIR}/ota-key.json"
+          )
+          # Match host UID:GID so container can read mode-0600 keyfile & write manifest without EACCES
+          docker run --rm --platform linux/amd64 \
+            --user "$(id -u):$(id -g)" \
+            -v "${OTA_DIR}:/ota" \
+            "${{ env.IMAGE }}@${DIGEST}" \
+            /usr/local/bin/statera ota sign-manifest \
+              --version "${VER}" \
+              --seq "${RELEASE_SEQ}" \
+              --severity "${SEV}" \
+              --binary /ota/statera-linux-amd64 \
+              --arm64-binary /ota/statera-linux-arm64 \
+              --keyfile /ota/ota-key.json \
+              --container-digest "${{ env.IMAGE }}@${DIGEST}" \
+              --out /ota/ota-manifest.json >/dev/null
+          rm -f "${OTA_DIR}/ota-key.json"
+          "${OTA_DIR}/statera-linux-amd64" ota verify-manifest \
+            --manifest "${OTA_DIR}/ota-manifest.json" \
+            --binary "${OTA_DIR}/statera-linux-amd64"
+          ASSETS=("${OTA_DIR}/ota-manifest.json" /tmp/statera-sbom.cdx.json "${OTA_DIR}/statera-linux-amd64" "${OTA_DIR}/statera-linux-arm64")
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              "${ASSETS[@]}" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Statera ${RELEASE_TAG}" \
+              --notes "Automated multi-arch hardened Alpine release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, binary SHA3-256 OTA manifest)." \
+              "${ASSETS[@]}"
+          fi

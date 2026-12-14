@@ -1,14 +1,14 @@
 //! Zenchef Service-Shift Weekday Matching, Waitlist Auto-Promotion & Verified Dining Reviews.
 
 use chrono::{Datelike, NaiveDate, Utc, Weekday};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use statera_core::CompanyId;
 use statera_core::passkey_hospitality::{WaitlistPromoteOutcome, decide_waitlist_promotion};
 use statera_pqc::random_token_hex;
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::zenchef_store::{
-    DiningReviewRow, DiningWaitlistRow, ZenchefReservationRow, hhmm_to_mins, mins_to_hhmm,
+    DiningReviewRow, DiningWaitlistRow, ZenchefReservationRow, hhmm_to_mins, mins_to_hhmm, mins_to_hhmm_end,
 };
 
 fn weekday_idx(tok: &str) -> Option<u8> {
@@ -24,14 +24,28 @@ fn weekday_idx(tok: &str) -> Option<u8> {
     }
 }
 
+/// Strict canonical ASCII `YYYY-MM-DD` date validator (rejects signs, whitespace, non-padded dates).
+pub(crate) fn is_canonical_yyyy_mm_dd(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
+
 /// Evaluate `days_mask` (`"Mon-Sun"`, `"Tue-Sat"`, `"Sat,Sun"`, `"Sun"`, `"*"`) against `YYYY-MM-DD`.
 pub(crate) fn shift_matches_date(days_mask: &str, res_date: &str) -> bool {
+    let d_clean = res_date.trim();
+    if !is_canonical_yyyy_mm_dd(d_clean) {
+        return false;
+    }
     let mask = days_mask.trim();
     if mask.is_empty() || mask == "*" || mask.eq_ignore_ascii_case("mon-sun") || mask.eq_ignore_ascii_case("daily") {
         return true;
     }
-    let Ok(date) = NaiveDate::parse_from_str(res_date.trim(), "%Y-%m-%d") else {
-        return true;
+    let Ok(date) = NaiveDate::parse_from_str(d_clean, "%Y-%m-%d") else {
+        return false;
     };
     let day_num: u8 = match date.weekday() {
         Weekday::Mon => 0,
@@ -86,6 +100,15 @@ impl StateraDb {
                 "waitlist requires guest_name and party_size > 0".to_owned(),
             ));
         }
+        let d_clean = res_date.trim();
+        let t_clean = desired_time.trim();
+        if !is_canonical_yyyy_mm_dd(d_clean) {
+            return Err(StoreError::Integrity("waitlist res_date must be canonical YYYY-MM-DD".to_owned()));
+        }
+        let mins = hhmm_to_mins(t_clean).ok_or_else(|| {
+            StoreError::Integrity("waitlist desired_time must be zero-padded HH:MM".to_owned())
+        })?;
+        let norm_time = mins_to_hhmm(mins);
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO dining_waitlist
@@ -95,8 +118,8 @@ impl StateraDb {
             params![
                 to_i64(company_id)?,
                 venue_name.trim(),
-                res_date.trim(),
-                desired_time.trim(),
+                d_clean,
+                norm_time,
                 guest_name.trim(),
                 guest_email.trim(),
                 guest_phone.trim(),
@@ -110,8 +133,8 @@ impl StateraDb {
             id,
             company_id,
             venue_name: venue_name.trim().to_owned(),
-            res_date: res_date.trim().to_owned(),
-            desired_time: desired_time.trim().to_owned(),
+            res_date: d_clean.to_owned(),
+            desired_time: norm_time,
             guest_name: guest_name.trim().to_owned(),
             guest_email: guest_email.trim().to_owned(),
             guest_phone: guest_phone.trim().to_owned(),
@@ -198,17 +221,57 @@ impl StateraDb {
                 entry.party_size, table.label, table.seats, decision.as_str()
             )));
         }
-        let end_time = hhmm_to_mins(&entry.desired_time)
-            .map_or_else(|| "22:00".to_owned(), |m| mins_to_hhmm(m + 120));
+        let start_m = hhmm_to_mins(&entry.desired_time).ok_or_else(|| {
+            StoreError::Integrity("waitlist entry has invalid desired_time (expected HH:MM)".to_owned())
+        })?;
+        let start_norm = mins_to_hhmm(start_m);
+        let end_time = mins_to_hhmm_end(start_m + 120);
         let manage_token = random_token_hex(16)?;
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE dining_waitlist SET status = 'seated' WHERE company_id = ?1 AND id = ?2",
+        let live_st: Option<String> = tx
+            .query_row(
+                "SELECT status FROM pos_tables WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(table_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if live_st.as_deref() != Some("free") {
+            return Err(StoreError::Conflict(format!(
+                "Table '{}' is no longer free",
+                table.label
+            )));
+        }
+        let mut ov_stmt = tx.prepare(
+            "SELECT table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+             WHERE company_id = ?1 AND res_date = ?2 AND status IN ('booked','seated')
+               AND start_time < ?4 AND end_time > ?3",
+        )?;
+        let overlaps = ov_stmt
+            .query_map(
+                params![to_i64(company_id)?, entry.res_date, start_norm, end_time],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(ov_stmt);
+        let tid_i = to_i64(table_id)?;
+        if overlaps.iter().any(|(ot, cj)| {
+            *ot == tid_i || serde_json::from_str::<Vec<u64>>(cj).is_ok_and(|ids| ids.contains(&table_id))
+        }) {
+            return Err(StoreError::Conflict(format!(
+                "Table '{}' already has an overlapping booking for {}-{}",
+                table.label, entry.desired_time, end_time
+            )));
+        }
+        let changed = tx.execute(
+            "UPDATE dining_waitlist SET status = 'seated' WHERE company_id = ?1 AND id = ?2 AND status IN ('waiting','notified')",
             params![to_i64(company_id)?, to_i64(waitlist_id)?],
         )?;
+        if changed == 0 {
+            return Err(StoreError::Conflict("Waitlist entry already seated or cancelled".to_owned()));
+        }
         tx.execute(
             "INSERT INTO pos_table_reservations
              (company_id, table_id, venue_name, table_label, guest_name, guest_email, guest_phone,
@@ -218,7 +281,7 @@ impl StateraDb {
             params![
                 to_i64(company_id)?, to_i64(table_id)?, table.venue_name, table.label,
                 entry.guest_name, entry.guest_email, entry.guest_phone, to_i64(entry.party_size)?,
-                entry.res_date, entry.desired_time, end_time, entry.notes, now, manage_token,
+                entry.res_date, start_norm, end_time, entry.notes, now, manage_token,
                 format!("[{table_id}]")
             ],
         )?;
@@ -263,40 +326,60 @@ impl StateraDb {
         if !venue_name.is_empty() && !table.venue_name.eq_ignore_ascii_case(venue_name) {
             return Ok(None);
         }
-        let next = self
+        let candidates: Vec<DiningWaitlistRow> = self
             .list_waitlist(company_id, Some(res_date))?
             .into_iter()
-            .find(|w| {
+            .filter(|w| {
                 w.status == "waiting"
                     && (w.venue_name.is_empty() || w.venue_name.eq_ignore_ascii_case(&table.venue_name))
                     && decide_waitlist_promotion(w.party_size, table.seats, true)
                         == WaitlistPromoteOutcome::Promote
-            });
-        let Some(entry) = next else {
-            return Ok(None);
-        };
-        let end_time = hhmm_to_mins(&entry.desired_time)
-            .map_or_else(|| "22:00".to_owned(), |m| mins_to_hhmm(m + 120));
-        let day_res = self.list_zenchef_reservations(company_id, Some(res_date), Some(&table.venue_name))?;
-        let slot_busy = day_res.iter().any(|r| {
-            !matches!(r.status.as_str(), "cancelled" | "no_show" | "completed")
-                && (r.table_id == table_id || r.combined_table_ids.contains(&table_id))
-                && r.start_time.as_str() < end_time.as_str()
-                && entry.desired_time.as_str() < r.end_time.as_str()
-        });
-        if slot_busy {
+            })
+            .collect();
+        if candidates.is_empty() {
             return Ok(None);
         }
         let manage_token = random_token_hex(16)?;
         let now = Utc::now().to_rfc3339();
         let (today, _) = crate::slice9::pos_floor::berlin_today_and_hhmm();
+        let tid_i = to_i64(table_id)?;
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE dining_waitlist SET status = 'notified' WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, to_i64(entry.id)?],
-        )?;
+        let mut chosen: Option<(DiningWaitlistRow, String, String)> = None;
+        for cand in candidates {
+            let Some(m) = hhmm_to_mins(&cand.desired_time) else { continue; };
+            let start_norm = mins_to_hhmm(m);
+            let end_time = mins_to_hhmm_end(m + 120);
+            let mut ov_stmt = tx.prepare(
+                "SELECT table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+                 WHERE company_id = ?1 AND res_date = ?2 AND status IN ('booked','seated')
+                   AND start_time < ?4 AND end_time > ?3",
+            )?;
+            let overlaps = ov_stmt
+                .query_map(
+                    params![to_i64(company_id)?, res_date, start_norm, end_time],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(ov_stmt);
+            if overlaps.iter().any(|(ot, cj)| {
+                *ot == tid_i || serde_json::from_str::<Vec<u64>>(cj).is_ok_and(|ids| ids.contains(&table_id))
+            }) {
+                continue;
+            }
+            let changed = tx.execute(
+                "UPDATE dining_waitlist SET status = 'notified' WHERE company_id = ?1 AND id = ?2 AND status = 'waiting'",
+                params![to_i64(company_id)?, to_i64(cand.id)?],
+            )?;
+            if changed == 1 {
+                chosen = Some((cand, start_norm, end_time));
+                break;
+            }
+        }
+        let Some((entry, start_norm, end_time)) = chosen else {
+            return Ok(None);
+        };
         tx.execute(
             "INSERT INTO pos_table_reservations
              (company_id, table_id, venue_name, table_label, guest_name, guest_email, guest_phone,
@@ -306,7 +389,7 @@ impl StateraDb {
             params![
                 to_i64(company_id)?, to_i64(table_id)?, table.venue_name, table.label,
                 entry.guest_name, entry.guest_email, entry.guest_phone, to_i64(entry.party_size)?,
-                entry.res_date, entry.desired_time, end_time,
+                entry.res_date, start_norm, end_time,
                 format!("Auto-promoted from waitlist: {}", entry.notes),
                 now, manage_token, format!("[{table_id}]")
             ],
@@ -326,20 +409,20 @@ impl StateraDb {
                 "venue_name": table.venue_name,
                 "table_label": table.label,
                 "res_date": entry.res_date,
-                "start_time": entry.desired_time,
+                "start_time": start_norm,
                 "manage_path": format!("/booking/{manage_token}"),
             });
-            let _ = self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+            self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
                 company_id,
                 channel: "email",
                 contact_id: None,
                 thread_key: &format!("waitlist:{}", entry.id),
                 destination: entry.guest_email.trim(),
-                subject: &format!("Ihr Tisch ist frei: {} ({})", table.venue_name, entry.desired_time),
+                subject: &format!("Ihr Tisch ist frei: {} ({})", table.venue_name, start_norm),
                 payload_json: &payload.to_string(),
                 idempotency_key: &format!("waitlist-auto:{}:{res_id}", entry.id),
                 max_attempts: 3,
-            });
+            })?;
         }
         let promoted = self
             .list_zenchef_reservations(company_id, None, None)?
@@ -350,17 +433,9 @@ impl StateraDb {
 
     #[expect(clippy::too_many_arguments, reason = "explicit verified dining review fields")]
     pub fn submit_dining_review(
-        &mut self,
-        company_id: CompanyId,
-        venue_name: &str,
-        reservation_id: Option<u64>,
-        guest_name: &str,
-        guest_email: &str,
-        rating: u64,
-        food_rating: u64,
-        service_rating: u64,
-        ambiance_rating: u64,
-        comment: &str,
+        &mut self, company_id: CompanyId, venue_name: &str, reservation_id: Option<u64>,
+        guest_name: &str, guest_email: &str, rating: u64, food_rating: u64,
+        service_rating: u64, ambiance_rating: u64, comment: &str,
     ) -> Result<DiningReviewRow, StoreError> {
         let (r, fr, sr, ar) = (rating.clamp(1, 5), food_rating.clamp(1, 5), service_rating.clamp(1, 5), ambiance_rating.clamp(1, 5));
         let now = Utc::now().to_rfc3339();
@@ -370,10 +445,8 @@ impl StateraDb {
              (company_id, venue_name, reservation_id, guest_name, guest_email, rating,
               food_rating, service_rating, ambiance_rating, comment, owner_reply, public_visible, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', 1, ?11)",
-            params![
-                to_i64(company_id)?, venue_name.trim(), res_i, guest_name.trim(), guest_email.trim(),
-                to_i64(r)?, to_i64(fr)?, to_i64(sr)?, to_i64(ar)?, comment.trim(), now
-            ],
+            params![to_i64(company_id)?, venue_name.trim(), res_i, guest_name.trim(), guest_email.trim(),
+                    to_i64(r)?, to_i64(fr)?, to_i64(sr)?, to_i64(ar)?, comment.trim(), now],
         )?;
         let id = to_u64(self.conn_ref().last_insert_rowid())?;
         Ok(DiningReviewRow {
@@ -389,10 +462,12 @@ impl StateraDb {
             "UPDATE dining_reviews SET owner_reply = ?1 WHERE company_id = ?2 AND id = ?3",
             params![reply.trim(), to_i64(company_id)?, to_i64(review_id)?],
         )?;
-        if n == 0 {
-            return Err(StoreError::NotFound(format!("dining review #{review_id}")));
-        }
+        if n == 0 { return Err(StoreError::NotFound(format!("dining review #{review_id}"))); }
         Ok(())
+    }
+
+    pub fn list_public_dining_reviews(&self, company_id: CompanyId, venue_filter: Option<&str>) -> Result<Vec<DiningReviewRow>, StoreError> {
+        Ok(self.list_dining_reviews(company_id, venue_filter)?.into_iter().filter(|r| r.public_visible).collect())
     }
 
     pub fn list_dining_reviews(&self, company_id: CompanyId, venue_filter: Option<&str>) -> Result<Vec<DiningReviewRow>, StoreError> {

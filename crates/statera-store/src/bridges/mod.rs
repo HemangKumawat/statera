@@ -103,24 +103,25 @@ impl StateraDb {
         let gross = tax.gross_total;
         let cash = summary.cash_minor.min(gross);
         let card = gross.saturating_sub(cash);
+        let ca = self.chart_accounts(company_id)?;
         let mut lines = Vec::new();
         if cash > 0 {
-            lines.push(JournalLine { company_id, account_id: 1000, debit: cash, credit: 0, label: format!("Lightspeed Cash {}", summary.business_date) });
+            lines.push(JournalLine { company_id, account_id: ca.cash, debit: cash, credit: 0, label: format!("Lightspeed Cash {}", summary.business_date) });
         }
         if card > 0 {
-            lines.push(JournalLine { company_id, account_id: 1360, debit: card, credit: 0, label: format!("Lightspeed Card {}", summary.business_date) });
+            lines.push(JournalLine { company_id, account_id: ca.bank_clearing, debit: card, credit: 0, label: format!("Lightspeed Card {}", summary.business_date) });
         }
         if tax.net_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: 8400, debit: 0, credit: tax.net_19, label: "Lightspeed Revenue 19%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Lightspeed Revenue 19%".to_owned() });
         }
         if tax.vat_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: 1776, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
         }
         if tax.net_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: 8300, debit: 0, credit: tax.net_7, label: "Lightspeed Revenue 7%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Lightspeed Revenue 7%".to_owned() });
         }
         if tax.vat_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: 1771, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
         }
         let key = format!("bridge:lightspeed:{company_id}:{}:{}", summary.venue_name, summary.business_date);
         self.post_journal_move(
@@ -147,29 +148,30 @@ impl StateraDb {
             InvoiceLine { description: "Z-Bon 19%".to_owned(), net_minor: z.net_19_minor, rate_bps: 1900 },
             InvoiceLine { description: "Z-Bon 7%".to_owned(), net_minor: z.net_7_minor, rate_bps: 700 },
         ]);
+        let ca = self.chart_accounts(company_id)?;
         let mut lines = vec![JournalLine {
             company_id,
-            account_id: 1000,
+            account_id: ca.cash,
             debit: tax.gross_total.saturating_add(z.tax_free_tip_minor),
             credit: 0,
             label: format!("Bluepos Z-Bon {} ({})", z.z_bon_number, z.venue_name),
         }];
         if tax.net_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: 8400, debit: 0, credit: tax.net_19, label: "Z-Bon Erloese 19%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Z-Bon Erloese 19%".to_owned() });
         }
         if tax.vat_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: 1776, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
         }
         if tax.net_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: 8300, debit: 0, credit: tax.net_7, label: "Z-Bon Erloese 7%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Z-Bon Erloese 7%".to_owned() });
         }
         if tax.vat_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: 1771, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+            lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
         }
         if z.tax_free_tip_minor > 0 {
             lines.push(JournalLine {
                 company_id,
-                account_id: 1590,
+                account_id: ca.transit,
                 debit: 0,
                 credit: z.tax_free_tip_minor,
                 label: "Trinkgeld § 3 Nr. 51 EStG (Durchlaufender Posten)".to_owned(),
@@ -201,9 +203,10 @@ impl StateraDb {
                 "portal payout mismatch: net_payout_minor + commission_minor must equal gross_minor > 0".to_owned(),
             ));
         }
+        let ca = self.chart_accounts(company_id)?;
         let mut lines = vec![JournalLine {
             company_id,
-            account_id: 1200,
+            account_id: ca.bank,
             debit: p.net_payout_minor,
             credit: 0,
             label: format!("Portal Payout {} {}", p.portal_name, p.payout_ref),
@@ -211,7 +214,7 @@ impl StateraDb {
         if p.commission_minor > 0 {
             lines.push(JournalLine {
                 company_id,
-                account_id: 4970,
+                account_id: ca.fees,
                 debit: p.commission_minor,
                 credit: 0,
                 label: format!("Portal Commission {}", p.portal_name),
@@ -219,7 +222,7 @@ impl StateraDb {
         }
         lines.push(JournalLine {
             company_id,
-            account_id: 1400,
+            account_id: ca.ar,
             debit: 0,
             credit: p.gross_minor,
             label: format!("Clear Portal AR {} {}", p.portal_name, p.payout_ref),

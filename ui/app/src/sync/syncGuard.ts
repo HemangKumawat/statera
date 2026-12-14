@@ -47,12 +47,12 @@ export function getSyncSnapshot(): SyncGuardSnapshot {
 }
 
 export function isSyncWriteLocked(): boolean {
-  return currentSnapshot.state === 'offline';
+  return currentSnapshot.state !== 'online';
 }
 
-/** Fail-closed transport guard: blocks mutations whenever the server computer is unreachable. */
+/** Fail-closed transport guard: blocks mutations whenever the server computer is unreachable or reconnecting. */
 export function assertSyncWritable(): void {
-  if (currentSnapshot.state === 'offline') {
+  if (currentSnapshot.state !== 'online') {
     throw new SyncOfflineError();
   }
 }
@@ -90,7 +90,9 @@ export async function probeServerUp(timeoutMs = 3000): Promise<boolean> {
       cache: 'no-store',
       signal: ctrl.signal,
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const text = (await res.text()).trim();
+    return text === 'ok';
   } catch {
     return false;
   } finally {

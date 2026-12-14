@@ -49,55 +49,47 @@ pub async fn api_reserve_embed_js() -> impl IntoResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct ZenchefAvailQuery {
-    #[serde(default)]
-    pub company_id: Option<u64>,
-    #[serde(default)]
-    pub venue: String,
-    #[serde(default)]
-    pub date: String,
-    #[serde(default = "default_two")]
-    pub party_size: u64,
+    #[serde(default)] pub company_id: Option<u64>,
+    #[serde(default)] pub venue: String,
+    #[serde(default)] pub date: String,
+    #[serde(default = "default_two")] pub party_size: u64,
 }
 
-const fn default_two() -> u64 {
-    2
+const fn default_two() -> u64 { 2 }
+
+fn sanitize_public_reservation(res: &statera_store::zenchef_store::ZenchefReservationRow) -> serde_json::Value {
+    let mut v = serde_json::to_value(res).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("guest_no_show_count");
+        obj.remove("guest_visit_count");
+        obj.remove("guest_vip");
+    }
+    v
 }
 
 pub async fn api_public_zenchef_availability(
     State(st): State<AppState>,
     Query(q): Query<ZenchefAvailQuery>,
 ) -> impl IntoResponse {
-    let cid = q.company_id.unwrap_or(1);
+    let _ = q.company_id;
+    let cid = 1_u64;
     let (today, _) = statera_store::slice9::berlin_today_and_hhmm();
-    let date = if q.date.trim().is_empty() {
-        today
-    } else {
-        q.date.trim().to_owned()
-    };
+    let date = if q.date.trim().is_empty() { today } else { q.date.trim().to_owned() };
     let party = q.party_size.clamp(1, 30);
     let venue_req = q.venue.trim().to_owned();
 
     let res = st.pool.read(|db| {
         let all_tables = db.list_pos_tables(cid)?;
-        let venues: Vec<String> = all_tables
-            .iter()
-            .map(|t| t.venue_name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let active_venue = if venue_req.is_empty() {
-            venues.first().cloned().unwrap_or_default()
-        } else {
-            venue_req
-        };
+        let venues: Vec<String> = all_tables.iter().map(|t| t.venue_name.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        let active_venue = if venue_req.is_empty() { venues.first().cloned().unwrap_or_default() } else { venue_req };
         let slots = db.query_zenchef_availability(cid, &active_venue, &date, party)?;
-        let reviews = db.list_dining_reviews(cid, Some(&active_venue))?;
+        let reviews = db.list_public_dining_reviews(cid, Some(&active_venue))?;
         let review_count = reviews.len();
         let avg_rating_x10 = if review_count == 0 {
             0_u64
         } else {
-            let sum: u64 = reviews.iter().map(|r| r.rating).sum();
-            (sum * 10) / u64::try_from(review_count).unwrap_or(1)
+            let sum: u64 = reviews.iter().map(|r| r.rating).fold(0_u64, u64::saturating_add);
+            sum.saturating_mul(10) / u64::try_from(review_count).unwrap_or(1)
         };
         let scoped: Vec<_> = all_tables
             .iter()
@@ -107,8 +99,8 @@ pub async fn api_public_zenchef_availability(
             .iter()
             .filter(|t| t.status == "occupied")
             .map(|t| t.guest_count)
-            .sum();
-        let total_seats: u64 = scoped.iter().map(|t| t.seats).sum();
+            .fold(0_u64, u64::saturating_add);
+        let total_seats: u64 = scoped.iter().map(|t| t.seats).fold(0_u64, u64::saturating_add);
         Ok((
             active_venue,
             venues,
@@ -176,7 +168,8 @@ pub async fn api_public_zenchef_book(
     if NaiveDate::parse_from_str(b.res_date.trim(), "%Y-%m-%d").is_err() {
         return json_err(StatusCode::BAD_REQUEST, "res_date must be YYYY-MM-DD");
     }
-    let cid = b.company_id.unwrap_or(1);
+    let _ = b.company_id;
+    let cid = 1_u64;
     let res = st.pool.write(|db| {
         let booking = db.book_zenchef_reservation(
             cid,
@@ -194,19 +187,18 @@ pub async fn api_public_zenchef_book(
                 preferred_table_id: None,
             },
         )?;
-        if !b.guest_email.trim().is_empty()
-            && let Ok(c) = db.upsert_crm_contact(
+        if !b.guest_email.trim().is_empty() {
+            let (c, _) = db.find_or_create_public_crm_contact(
                 cid,
                 b.guest_name.trim(),
                 b.guest_email.trim(),
                 b.guest_phone.trim(),
                 "zenchef-online-book",
-                None,
-            )
-            && b.dsgvo_consent
-        {
-            // UWG § 7 Double-Opt-In: record pending_doi (granted=0) & enqueue verification email.
-            db.initiate_double_opt_in(c.id, Channel::Email, "zenchef-online-book")?;
+            )?;
+            if b.dsgvo_consent && !db.has_explicit_consent(c.id, Channel::Email)? {
+                // UWG § 7 Double-Opt-In: record pending_doi (granted=0) & enqueue verification email.
+                db.initiate_double_opt_in(c.id, Channel::Email, "zenchef-online-book")?;
+            }
         }
         Ok(booking)
     });
@@ -229,7 +221,7 @@ pub async fn api_public_zenchef_book(
                 StatusCode::OK,
                 Json(json!({
                     "ok": true,
-                    "reservation": booking,
+                    "reservation": sanitize_public_reservation(&booking),
                     "manage_path": manage_path,
                 })),
             )
@@ -260,7 +252,8 @@ pub async fn api_public_waitlist_join(
     State(st): State<AppState>,
     Json(b): Json<PublicWaitlistBody>,
 ) -> impl IntoResponse {
-    let cid = b.company_id.unwrap_or(1);
+    let _ = b.company_id;
+    let cid = 1_u64;
     match st.pool.write(|db| {
         db.add_waitlist_entry(
             cid,
@@ -294,7 +287,11 @@ pub async fn api_public_booking_get(
     AxumPath(token): AxumPath<String>,
 ) -> impl IntoResponse {
     match st.pool.read(|db| db.get_reservation_by_manage_token(&token)) {
-        Ok(Some(res)) => (StatusCode::OK, Json(json!({ "ok": true, "reservation": res }))).into_response(),
+        Ok(Some(res)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "reservation": sanitize_public_reservation(&res) })),
+        )
+            .into_response(),
         Ok(None) => json_err(StatusCode::NOT_FOUND, "booking link not found"),
         Err(e) => store_err_response(&e),
     }
@@ -336,7 +333,11 @@ pub async fn api_public_booking_action(
                 "pos",
                 &format!("Guest {} -> {} ({})", updated.guest_name, stage, updated.table_label),
             );
-            (StatusCode::OK, Json(json!({ "ok": true, "reservation": updated }))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "reservation": sanitize_public_reservation(&updated) })),
+            )
+                .into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -380,7 +381,11 @@ pub async fn api_public_booking_modify(
         Ok(updated) => {
             let manage_path = format!("/booking/{}", updated.manage_token);
             st.emit_for(updated.company_id, "pos", &format!("Guest {} modified booking -> {} {} ({}p @ {})", updated.guest_name, updated.res_date, updated.start_time, updated.party_size, updated.table_label));
-            (StatusCode::OK, Json(json!({ "ok": true, "reservation": updated, "manage_path": manage_path }))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "reservation": sanitize_public_reservation(&updated), "manage_path": manage_path })),
+            )
+                .into_response()
         }
         Err(e) => store_err_response(&e),
     }

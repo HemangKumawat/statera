@@ -65,7 +65,10 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
   }, [loadStatus]);
 
   useEffect(() => {
-    if (open) void loadStatus();
+    if (open) {
+      setStrictLock(getSyncSnapshot().strictLock);
+      void loadStatus();
+    }
   }, [open, loadStatus]);
 
   useEffect(() => {

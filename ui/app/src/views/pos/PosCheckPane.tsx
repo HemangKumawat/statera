@@ -18,9 +18,8 @@ interface Props {
   activeTable: PosTable | undefined;
   floorTables: PosTable[];
   selectedItemIdx: number[];
-  canTakeOrder?: boolean;
-  canCheckout?: boolean;
-  canVoid?: boolean;
+  soldOutMenuIds?: Set<number>;
+  canTakeOrder?: boolean; canCheckout?: boolean; canVoid?: boolean;
   onToggleSplitItem: (idx: number) => void;
   onSelectSplitIndices: (indices: number[]) => void;
   onClearSplit: () => void;
@@ -32,12 +31,8 @@ interface Props {
 }
 
 export function PosCheckPane({
-  activeTable,
-  floorTables,
-  selectedItemIdx,
-  canTakeOrder = true,
-  canCheckout = true,
-  canVoid = true,
+  activeTable, floorTables, selectedItemIdx, soldOutMenuIds,
+  canTakeOrder = true, canCheckout = true, canVoid = true,
   onToggleSplitItem,
   onSelectSplitIndices,
   onClearSplit,
@@ -59,6 +54,11 @@ export function PosCheckPane({
 
   const changeQty = (idx: number, delta: number) => {
     if (!activeTable) return;
+    const target = activeTable.items[idx];
+    if (delta > 0 && target && soldOutMenuIds?.has(target.menu_item_id)) {
+      onNotify(`${target.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
+      return;
+    }
     const next = activeTable.items
       .map((i, ix) => (ix === idx ? { ...i, qty: i.qty + delta } : i))
       .filter((i) => i.qty > 0);

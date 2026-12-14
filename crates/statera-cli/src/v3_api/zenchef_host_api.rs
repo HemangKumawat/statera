@@ -40,6 +40,9 @@ pub async fn api_zenchef_host_overview(
     AuthCtx(session): AuthCtx,
     Query(q): Query<HostOverviewQuery>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -174,6 +177,9 @@ pub async fn api_zenchef_host_book(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ZenchefBookRequest>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -221,6 +227,9 @@ pub async fn api_zenchef_update_stage(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<StageUpdateBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -228,12 +237,14 @@ pub async fn api_zenchef_update_stage(
     if let Err(resp) = require_reservations_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty()
-        && let Ok(list) = st.pool.read(|db| db.list_zenchef_reservations(cid, None, None))
-        && let Some(target) = list.into_iter().find(|r| r.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &target.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_zenchef_reservation_venue(cid, id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -265,6 +276,9 @@ pub async fn api_zenchef_promote_waitlist(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<PromoteWaitlistBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }
@@ -272,12 +286,14 @@ pub async fn api_zenchef_promote_waitlist(
     if let Err(resp) = require_reservations_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty()
-        && let Ok(wl) = st.pool.read(|db| db.list_waitlist(cid, None))
-        && let Some(entry) = wl.into_iter().find(|w| w.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &entry.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_waitlist_entry_venue(cid, id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     match st
         .pool
@@ -316,12 +332,14 @@ pub async fn api_zenchef_reply_review(
     if let Err(resp) = require_reservations_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty()
-        && let Ok(revs) = st.pool.read(|db| db.list_dining_reviews(cid, None))
-        && let Some(rv) = revs.into_iter().find(|r| r.id == id)
-        && let Err(resp) = enforce_venue_access(&session, &rv.venue_name)
-    {
-        return resp;
+    if !session.allowed_venues.is_empty() {
+        let venue = match st.pool.read(|db| db.get_dining_review_venue(cid, id)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        };
+        if let Err(resp) = enforce_venue_access(&session, &venue) {
+            return resp;
+        }
     }
     match st.pool.write(|db| db.reply_dining_review(cid, id, &b.reply)) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
@@ -360,6 +378,9 @@ pub async fn api_zenchef_external_sync(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ExternalReservationSyncBody>,
 ) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
         return resp;
     }

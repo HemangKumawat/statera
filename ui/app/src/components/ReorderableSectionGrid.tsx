@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, GripVertical, RotateCcw } from 'lucide-react';
 import { getJson, putJson } from '../api';
+import { isSyncWriteLocked } from '../sync/syncGuard';
 
 export interface ReorderableBox {
   id: string;
@@ -36,6 +37,12 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
   const saveRef = useRef<number | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (saveRef.current) window.clearTimeout(saveRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     let alive = true;
     getJson<{ surface?: { surface?: { order?: string[] } } }>(
       `/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`
@@ -52,6 +59,7 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
 
   const persistOrder = useCallback(
     (next: string[]) => {
+      if (isSyncWriteLocked()) return;
       try {
         localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
@@ -75,7 +83,7 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
   ];
 
   const moveBox = (fromId: string, toId: string) => {
-    if (fromId === toId) return;
+    if (isSyncWriteLocked() || fromId === toId) return;
     const next = [...mergedOrder];
     const fi = next.indexOf(fromId);
     const ti = next.indexOf(toId);
@@ -87,6 +95,7 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
   };
 
   const nudge = (id: string, delta: -1 | 1) => {
+    if (isSyncWriteLocked()) return;
     const next = [...mergedOrder];
     const i = next.indexOf(id);
     const target = i + delta;

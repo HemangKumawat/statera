@@ -48,16 +48,12 @@ impl StateraDb {
         audit_year: u32,
     ) -> Result<TaxAuditReadinessReport, StoreError> {
         let comp = self.get_company(company_id)?;
-        let ver = self.verify_all()?;
+        let ver = self.verify_company(company_id)?;
         let cid_i = to_i64(company_id)?;
         let mut checks = Vec::with_capacity(10);
 
-        // 1. Kassenminusprüfung (running cash balance across SKR03 1000 / SKR04 1600 + POS sessions)
-        let cash_account: i64 = if comp.preset.to_ascii_lowercase().contains("skr04") {
-            1600
-        } else {
-            1000
-        };
+        // 1. Kassenminusprüfung (running cash balance across SKR03 1000 / SKR04+SKR42 1600 + POS sessions)
+        let cash_account: i64 = if self.company_is_skr04(company_id)? { 1600 } else { 1000 };
         let mut cash_deltas: Vec<(String, i64)> = Vec::new();
         {
             let mut stmt = self.conn_ref().prepare(
@@ -87,7 +83,7 @@ impl StateraDb {
                 remediation: "Record opening cash float (Kassenanfangsbestand / Privateinlage) or correct posting chronological order.".to_owned(),
             });
         } else {
-            let final_cash: i64 = cash_deltas.iter().map(|(_, d)| *d).sum();
+            let final_cash: i64 = cash_deltas.iter().map(|(_, d)| *d).fold(0_i64, i64::saturating_add);
             checks.push(AuditCheckCard {
                 id: "kassenminus".to_owned(),
                 title: "Kassenminusprüfung (§ 146 Abs. 1 AO)".to_owned(),

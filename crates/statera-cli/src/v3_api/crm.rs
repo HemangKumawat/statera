@@ -15,7 +15,7 @@ use statera_store::slice9::ContactMetaRow;
 use statera_store::slice10::UpdateDealFields;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 pub async fn api_v3_edit_opp(
     State(st): State<AppState>,
@@ -23,9 +23,8 @@ pub async fn api_v3_edit_opp(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<UpdateDealFields>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM opportunities") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_crm_opportunity_full(cid, id, &b)) {
         Ok(o) => {
@@ -67,61 +66,31 @@ pub async fn api_v3_edit_contact(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<ContactEditBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM contacts") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
-        let _ = db.update_crm_contact_full(
-            cid,
-            id,
-            b.name.trim(),
-            b.email.trim(),
-            b.phone.trim(),
-            b.source_utm.trim(),
-        )?;
-        if let Some(tags) = b.tags {
-            let _ = db.update_contact_tags(cid, id, &tags);
-        }
-        if let Some(dnd) = b.global_dnd {
-            let d = if dnd {
-                DndStatus::Permanent
-            } else {
-                DndStatus::Inactive
+        db.run_atomic_tx("update_contact_v3", |db| {
+            let _ = db.update_crm_contact_full(cid, id, b.name.trim(), b.email.trim(), b.phone.trim(), b.source_utm.trim())?;
+            if let Some(tags) = b.tags {
+                db.update_contact_tags(cid, id, &tags)?;
+            }
+            if let Some(dnd) = b.global_dnd {
+                let d = if dnd { DndStatus::Permanent } else { DndStatus::Inactive };
+                db.set_contact_dnd(id, dnd, d, d, d)?;
+            }
+            let existing = db.list_contact_metas()?.into_iter().find(|m| m.contact_id == id);
+            let merged = ContactMetaRow {
+                contact_id: id,
+                lead_score: b.lead_score.unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
+                segment: b.segment.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())),
+                company_name: b.company_name.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.company_name.clone())),
+                preferred_venue: b.preferred_venue.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())),
+                notes: b.notes.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
+                custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
             };
-            let _ = db.set_contact_dnd(id, dnd, d, d, d);
-        }
-        let existing = db
-            .list_contact_metas()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|m| m.contact_id == id);
-        let merged = ContactMetaRow {
-            contact_id: id,
-            lead_score: b
-                .lead_score
-                .unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
-            segment: b.segment.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())
-            }),
-            company_name: b.company_name.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(String::new, |m| m.company_name.clone())
-            }),
-            preferred_venue: b.preferred_venue.unwrap_or_else(|| {
-                existing
-                    .as_ref()
-                    .map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())
-            }),
-            notes: b
-                .notes
-                .unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
-            custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
-        };
-        db.upsert_contact_meta(&merged)
+            db.upsert_contact_meta(&merged)
+        })
     });
     match res {
         Ok(()) => {
@@ -143,9 +112,8 @@ pub async fn api_v3_merge_contacts(
     AuthCtx(session): AuthCtx,
     Json(b): Json<ContactMergeBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM contact merge") { return resp; }
     if b.survivor_id == b.loser_id {
         return json_err(StatusCode::BAD_REQUEST, "Cannot merge a contact into itself");
     }
@@ -175,9 +143,8 @@ pub async fn api_v3_import_ghl(
     AuthCtx(session): AuthCtx,
     Json(bundle): Json<GhlExportBundle>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company GHL import") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.import_ghl_bundle(cid, &bundle)) {
         Ok(rep) => {
@@ -204,9 +171,8 @@ pub async fn api_v3_import_csv(
     AuthCtx(session): AuthCtx,
     Json(b): Json<CsvImportBody>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CSV contact import") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
         let mut imported = 0_u64;
@@ -255,9 +221,8 @@ pub async fn api_v3_export_contacts_csv(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM CSV export") { return resp; }
     let cid = session.active_company_id;
     let contacts = match st.pool.read(|db| db.list_crm_contacts(cid)) {
         Ok(c) => c,

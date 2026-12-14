@@ -15,70 +15,30 @@ import { getJson, postJson } from '../api';
 import { ReorderableSectionGrid, type ReorderableBox } from './ReorderableSectionGrid';
 
 interface StaffLease {
-  id: number;
-  user_email: string;
-  display_name: string;
-  role: string;
-  employment_kind: string;
-  zone_scope: string;
-  valid_until_utc: string;
-  sponsored_by_email: string;
-  notes: string;
-  revoked: boolean;
-  active_now: boolean;
+  id: number; user_email: string; display_name: string; role: string; employment_kind: string;
+  zone_scope: string; valid_until_utc: string; sponsored_by_email: string; notes: string;
+  revoked: boolean; active_now: boolean;
 }
 
 interface DiagGrant {
-  id: number;
-  grantee_email: string;
-  granted_by_email: string;
-  scopes: string[];
-  outage_reason: string;
-  external_system: string;
-  valid_until_utc: string;
-  grant_sha3_256: string;
-  revoked: boolean;
-  active_now: boolean;
+  id: number; grantee_email: string; granted_by_email: string; scopes: string[]; outage_reason: string;
+  external_system: string; valid_until_utc: string; grant_sha3_256: string; revoked: boolean; active_now: boolean;
 }
 
-interface DiagAudit {
-  id: number;
-  actor_email: string;
-  scope: string;
-  summary: string;
-  created_at: string;
-}
+interface DiagAudit { id: number; actor_email: string; scope: string; summary: string; created_at: string; }
 
 interface ExtHealth {
-  key: string;
-  label: string;
-  diag_scope: string;
-  status: string;
-  open_outages: number;
-  offline_fallback: string;
+  key: string; label: string; diag_scope: string; status: string; open_outages: number; offline_fallback: string;
 }
 
 interface ExtOutage {
-  id: number;
-  system_key: string;
-  venue_name: string;
-  severity: string;
-  status: string;
-  summary: string;
-  fallback_mode_active: boolean;
-  assigned_tech_email: string;
+  id: number; system_key: string; venue_name: string; severity: string; status: string;
+  summary: string; fallback_mode_active: boolean; assigned_tech_email: string;
 }
 
 interface FacilityTask {
-  id: number;
-  venue_name: string;
-  zone_name: string;
-  task_kind: string;
-  title: string;
-  assigned_role: string;
-  assigned_email: string;
-  status: string;
-  completed_by: string;
+  id: number; venue_name: string; zone_name: string; task_kind: string; title: string;
+  assigned_role: string; assigned_email: string; status: string; completed_by: string;
 }
 
 interface OverviewRes {
@@ -94,6 +54,8 @@ interface OverviewRes {
 }
 
 interface Props {
+  activeRole?: string;
+  defaultVenue?: string;
   reorganiseMode?: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -106,14 +68,17 @@ const ROLE_CHOICES = [
   { v: 'order_taker', l: 'Order Taker (Temp Shift)' },
 ];
 
-export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Props) {
+export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pavillon', reorganiseMode = false, onNotify }: Props) {
+  const isAdmin = !activeRole || activeRole === 'owner' || activeRole === 'manager';
+  const canResolveOutage = isAdmin || activeRole === 'technician';
+  const canProbe = isAdmin || activeRole === 'technician' || activeRole === 'lab_technician' || activeRole === 'temp_worker';
   const [data, setData] = useState<OverviewRes | null>(null);
   const [loading, setLoading] = useState(true);
   const [probeOut, setProbeOut] = useState<string | null>(null);
 
   // Outage form
   const [outSys, setOutSys] = useState('isp_wan');
-  const [outVenue, setOutVenue] = useState('Seeblick Pavillon');
+  const [outVenue, setOutVenue] = useState(defaultVenue);
   const [outSum, setOutSum] = useState('');
 
   // Break-glass diagnostic grant form (default OFF)
@@ -286,9 +251,11 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>{sys.offline_fallback}</div>
                   <div style={{ marginTop: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{sys.diag_scope}</span>
-                    <button type="button" className="btn btn-sm" onClick={() => void runProbe(sys.diag_scope)}>
-                      <Terminal size={11} /> Sanitized Probe
-                    </button>
+                    {canProbe && (
+                      <button type="button" className="btn btn-sm" onClick={() => void runProbe(sys.diag_scope)}>
+                        <Terminal size={11} /> Sanitized Probe
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -300,9 +267,11 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
                 <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, color: 'var(--danger)' }} />
                 <strong>{o.system_key}</strong> ({o.venue_name}): {o.summary}
               </div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => void resolveOutage(o.id)}>
-                <CheckCircle2 size={11} /> Mark Recovered
-              </button>
+              {canResolveOutage && (
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => void resolveOutage(o.id)}>
+                  <CheckCircle2 size={11} /> Mark Recovered
+                </button>
+              )}
             </div>
           ))}
           <form onSubmit={(e) => void reportOutage(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -340,7 +309,7 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, fontSize: 11, color: 'var(--ink-muted)' }}>
                 <span className="mono">SHA3 {g.grant_sha3_256.slice(0, 12)} · until {g.valid_until_utc.slice(0, 16)}</span>
-                {g.active_now && (
+                {isAdmin && g.active_now && (
                   <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void revokeGrant(g.id)}>
                     <Trash2 size={11} /> Revoke
                   </button>
@@ -348,28 +317,30 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
               </div>
             </div>
           ))}
-          <form onSubmit={(e) => void mintDiagGrant(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input className="input" value={gEmail} onChange={(e) => setGEmail(e.target.value)} placeholder="technician@company.de" style={{ flex: 1 }} />
-              <select className="select" value={gMins} onChange={(e) => setGMins(Number(e.target.value))} style={{ width: 110 }}>
-                <option value={30}>30 min</option>
-                <option value={120}>2 hours</option>
-                <option value={240}>4 hours</option>
-                <option value={480}>8 hours</option>
-                <option value={1440}>24 hours</option>
-              </select>
-            </div>
-            <input className="input" value={gReason} onChange={(e) => setGReason(e.target.value)} placeholder="Mandatory outage reason (e.g. Router/TSE troubleshooting)" required />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {data.diagnostic_scopes.map((sc) => (
-                <label key={sc.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={gScopes.includes(sc.key)} onChange={() => toggleScope(sc.key)} />
-                  <span>{sc.label}</span>
-                </label>
-              ))}
-            </div>
-            <button type="submit" className="btn btn-primary btn-sm"><ShieldAlert size={12} /> Grant Opt-In Break-Glass Diagnostics</button>
-          </form>
+          {isAdmin && (
+            <form onSubmit={(e) => void mintDiagGrant(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input className="input" value={gEmail} onChange={(e) => setGEmail(e.target.value)} placeholder="technician@company.de" style={{ flex: 1 }} />
+                <select className="select" value={gMins} onChange={(e) => setGMins(Number(e.target.value))} style={{ width: 110 }}>
+                  <option value={30}>30 min</option>
+                  <option value={120}>2 hours</option>
+                  <option value={240}>4 hours</option>
+                  <option value={480}>8 hours</option>
+                  <option value={1440}>24 hours</option>
+                </select>
+              </div>
+              <input className="input" value={gReason} onChange={(e) => setGReason(e.target.value)} placeholder="Mandatory outage reason (e.g. Router/TSE troubleshooting)" required />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {data.diagnostic_scopes.map((sc) => (
+                  <label key={sc.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={gScopes.includes(sc.key)} onChange={() => toggleScope(sc.key)} />
+                    <span>{sc.label}</span>
+                  </label>
+                ))}
+              </div>
+              <button type="submit" className="btn btn-primary btn-sm"><ShieldAlert size={12} /> Grant Opt-In Break-Glass Diagnostics</button>
+            </form>
+          )}
         </div>
       ),
     },
@@ -395,7 +366,7 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
                 <Clock size={11} style={{ display: 'inline', marginRight: 4 }} />
                 Zone: {l.zone_scope || 'All'} · Expires: {l.valid_until_utc.slice(0, 16)} · Sponsor: {l.sponsored_by_email}
               </div>
-              {l.active_now && (
+              {isAdmin && l.active_now && (
                 <div style={{ marginTop: 6, textAlign: 'right' }}>
                   <button type="button" className="btn btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void revokeLease(l.id)}>
                     <Trash2 size={11} /> Instant Revoke
@@ -404,33 +375,35 @@ export function DiagnosticOutagePanel({ reorganiseMode = false, onNotify }: Prop
               )}
             </div>
           ))}
-          <form onSubmit={(e) => void mintLease(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              <input className="input" value={lName} onChange={(e) => setLName(e.target.value)} placeholder="Name (e.g. Amir Temp)" required />
-              <input className="input" type="email" value={lEmail} onChange={(e) => setLEmail(e.target.value)} placeholder="amir@temp.de" required />
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 0.8fr', gap: 6 }}>
-              <select className="select" value={lRole} onChange={(e) => setLRole(e.target.value)}>
-                {ROLE_CHOICES.map((r) => <option key={r.v} value={r.v}>{r.l}</option>)}
-              </select>
-              <select className="select" value={lKind} onChange={(e) => setLKind(e.target.value)}>
-                <option value="temp_agency">Temp Agency</option>
-                <option value="external_contractor">External Tech</option>
-                <option value="seasonal">Seasonal</option>
-                <option value="permanent">Permanent</option>
-              </select>
-              <select className="select" value={lHrs} onChange={(e) => setLHrs(Number(e.target.value))}>
-                <option value={4}>4h</option>
-                <option value={8}>8h</option>
-                <option value={24}>24h</option>
-                <option value={48}>48h</option>
-                <option value={168}>7d</option>
-                <option value={720}>30d</option>
-              </select>
-            </div>
-            <input className="input" value={lZone} onChange={(e) => setLZone(e.target.value)} placeholder="Zone / Room Lock (e.g. Banquet Hall, Server Rack)" />
-            <button type="submit" className="btn btn-primary btn-sm"><KeyRound size={12} /> Issue Auto-Expiring Access Lease</button>
-          </form>
+          {isAdmin && (
+            <form onSubmit={(e) => void mintLease(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <input className="input" value={lName} onChange={(e) => setLName(e.target.value)} placeholder="Name (e.g. Amir Temp)" required />
+                <input className="input" type="email" value={lEmail} onChange={(e) => setLEmail(e.target.value)} placeholder="amir@temp.de" required />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 0.8fr', gap: 6 }}>
+                <select className="select" value={lRole} onChange={(e) => setLRole(e.target.value)}>
+                  {ROLE_CHOICES.map((r) => <option key={r.v} value={r.v}>{r.l}</option>)}
+                </select>
+                <select className="select" value={lKind} onChange={(e) => setLKind(e.target.value)}>
+                  <option value="temp_agency">Temp Agency</option>
+                  <option value="external_contractor">External Tech</option>
+                  <option value="seasonal">Seasonal</option>
+                  <option value="permanent">Permanent</option>
+                </select>
+                <select className="select" value={lHrs} onChange={(e) => setLHrs(Number(e.target.value))}>
+                  <option value={4}>4h</option>
+                  <option value={8}>8h</option>
+                  <option value={24}>24h</option>
+                  <option value={48}>48h</option>
+                  <option value={168}>7d</option>
+                  <option value={720}>30d</option>
+                </select>
+              </div>
+              <input className="input" value={lZone} onChange={(e) => setLZone(e.target.value)} placeholder="Zone / Room Lock (e.g. Banquet Hall, Server Rack)" />
+              <button type="submit" className="btn btn-primary btn-sm"><KeyRound size={12} /> Issue Auto-Expiring Access Lease</button>
+            </form>
+          )}
         </div>
       ),
     },
