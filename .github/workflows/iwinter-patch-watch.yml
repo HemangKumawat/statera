@@ -85,6 +85,7 @@ jobs:
           git checkout -B "$BRANCH"
           git add Cargo.lock ui/app/package-lock.json
           git commit -m "security(iwinter): pull upstream Rust/npm security patches ($(date -u +%Y-%m-%d))"
+          git fetch origin "$BRANCH" || true
           git push --force-with-lease origin "$BRANCH"
           if ! gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -qE '^[0-9]+$'; then
             gh pr create \

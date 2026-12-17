@@ -66,7 +66,12 @@ jobs:
 
       - name: Install Elan & Lean 4
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2
+          for attempt in 1 2 3; do
+            curl -sSf --retry 3 --retry-delay 5 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2 && break
+            echo "Elan install attempt ${attempt} failed; retrying in 10s..." >&2
+            sleep 10
+          done
+          command -v "$HOME/.elan/bin/lean" >/dev/null
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Kernel-Check All 46 Proof Modules & Lanyon Spec-to-Proof+Rust Drift Gate (357 Theorems, 0 sorryAx)
