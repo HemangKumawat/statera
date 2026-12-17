@@ -222,6 +222,6 @@ jobs:
             gh release create "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "Statera ${RELEASE_TAG}" \
-              --notes "Automated multi-arch hardened Alpine release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, binary SHA3-256 OTA manifest)." \
+              --notes "Automated multi-arch distroless scratch release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, ML-DSA-65 signed binary SHA3-256 OTA manifest)." \
               "${ASSETS[@]}"
           fi

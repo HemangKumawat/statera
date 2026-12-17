@@ -281,6 +281,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: crate::cli::intake_cli::IntakeAction,
     },
+    /// Distroless container runtime (`boot`, `healthcheck`, `pre-backup`, `post-restore`)
+    Container {
+        #[command(subcommand)]
+        action: crate::cli::container_cli::ContainerAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
