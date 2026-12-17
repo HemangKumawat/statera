@@ -98,37 +98,37 @@ pub async fn api_v3_banquet_beo_pdf(
         format!("Veranstaltung: {}  (#{})", bk.title, bk.id),
         format!("Venue / Raum: {} — {}", bk.venue_name, bk.room_name),
         format!(
-            "Ansprechpartner: {}   Event-Typ: {}   Gaeste: {}",
+            "Ansprechpartner: {}   Event-Typ: {}   Gäste: {}",
             bk.contact_name, bk.event_type, bk.guests
         ),
         format!("Status: {}", bk.state.to_ascii_uppercase()),
         if bk.option_expires_at.trim().is_empty() {
             "Optionsfrist: keine hinterlegt".to_owned()
         } else {
-            format!("Option gueltig bis: {}", bk.option_expires_at.trim())
+            format!("Option gültig bis: {}", bk.option_expires_at.trim())
         },
         "------------------------------------------------------------------------".to_owned(),
         format!("Raumbelegung (Aufbau bis Abbau): {}  ->  {}", bk.occ_from, bk.occ_until),
-        format!("Event-Zeit (Gaeste):             {}  ->  {}", bk.event_start, bk.event_end),
+        format!("Event-Zeit (Gäste):              {}  ->  {}", bk.event_start, bk.event_end),
         "------------------------------------------------------------------------".to_owned(),
-        "Ablauf, Aufbau & Kuechenhinweise:".to_owned(),
+        "Ablauf, Aufbau & Küchenhinweise:".to_owned(),
         if bk.notes.trim().is_empty() {
-            "Standard Bankett-Bestuhlung, Sektempfang, 3-Gang-Menue + Technik.".to_owned()
+            "Standard Bankett-Bestuhlung, Sektempfang, 3-Gang-Menü + Technik.".to_owned()
         } else {
             bk.notes.clone()
         },
         String::new(),
-        "Verknuepfte Checklisten / Team-Aufgaben:".to_owned(),
+        "Verknüpfte Checklisten / Team-Aufgaben:".to_owned(),
     ];
     if tasks.is_empty() {
-        lines.push("- [ ] Raumaufbau & Bestuhlung pruefen".to_owned());
-        lines.push("- [ ] Kuechen-Timing & Allergene abstimmen".to_owned());
+        lines.push("- [ ] Raumaufbau & Bestuhlung prüfen".to_owned());
+        lines.push("- [ ] Küchen-Timing & Allergene abstimmen".to_owned());
         lines.push("- [ ] Technik, Licht & Sektempfang vorbereiten".to_owned());
     } else {
         for t in tasks {
             let mark = if t.stage == "done" { "x" } else { " " };
             lines.push(format!(
-                "- [{mark}] {} (Zustaendig: {}, Faellig: {})",
+                "- [{mark}] {} (Zuständig: {}, Fällig: {})",
                 t.title, t.assignee, t.due_date
             ));
         }
@@ -149,12 +149,11 @@ pub async fn api_v3_banquet_beo_pdf(
 
 #[derive(Debug, Deserialize)]
 pub struct BanquetQuoteQuery {
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub food_per_guest_minor: Option<u64>,
-    #[serde(default)]
-    pub hall_minor: Option<u64>,
+    #[serde(default)] pub mode: Option<String>,
+    #[serde(default)] pub template_id: Option<u64>,
+    #[serde(default)] pub order_id: Option<u64>,
+    #[serde(default)] pub food_per_guest_minor: Option<u64>,
+    #[serde(default)] pub hall_minor: Option<u64>,
 }
 
 /// Branded DIN 5008 + `ZUGFeRD` 2.3 + EPC069-12 `GiroCode` QR Banquet Quote PDF
@@ -168,28 +167,65 @@ pub async fn api_v3_banquet_quote_pdf(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
+    if q.order_id.is_some() && !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff cannot attach company-wide sales orders to banquet quotes");
+    }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| {
         let bookings = db.list_banquet_bookings(cid)?;
         let comp = db.get_company(cid).ok();
-        Ok((bookings, comp))
+        let tpl = match q.template_id {
+            Some(tid) => db.get_quote_template_raw(cid, tid).ok().flatten(),
+            None => None,
+        };
+        let order_lines = match q.order_id {
+            Some(oid) => Some(db.list_order_lines_for_company(cid, oid)?),
+            None => None,
+        };
+        Ok((bookings, comp, tpl, order_lines))
     });
-    let Ok((bookings, comp)) = res else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
+    let (bookings, comp, tpl, order_lines) = match res {
+        Ok(v) => v,
+        Err(statera_store::db::StoreError::NotFound(msg)) => return json_err(StatusCode::NOT_FOUND, msg),
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable"),
     };
+    let order_lines = order_lines.unwrap_or_default();
     let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
         return resp;
     }
-    let food_unit = q.food_per_guest_minor.unwrap_or(4_500);
     let guests = bk.guests.max(1);
-    let food_net = food_unit.saturating_mul(guests);
-    let hall_net = q.hall_minor.unwrap_or(180_000);
-    let (seller_name, seller_vat, seller_iban, seller_city) = comp.map_or_else(
-        || ("Statera Company".to_owned(), String::new(), String::new(), String::new()),
-        |c| (c.name, c.vat_id, c.iban, c.city),
+    let mut lines: Vec<InvoiceLine> = order_lines
+        .into_iter()
+        .map(|ol| InvoiceLine {
+            description: ol.description,
+            net_minor: ol.line_net_minor,
+            rate_bps: ol.vat_rate_bps,
+        })
+        .collect();
+    let mut tpl_mode: Option<String> = None;
+    if lines.is_empty()
+        && let Some((_name, dmode, ljson)) = tpl
+    {
+        lines = crate::v3_api::banquet_quote_helper::parse_template_invoice_lines(&ljson, guests);
+        if !dmode.trim().is_empty() {
+            tpl_mode = Some(dmode);
+        }
+    }
+    if lines.is_empty() {
+        let food_unit = q.food_per_guest_minor.unwrap_or(4_500);
+        let food_net = food_unit.saturating_mul(guests);
+        let hall_net = q.hall_minor.unwrap_or(180_000);
+        lines = vec![
+            InvoiceLine { description: format!("Speisen & Menü ({guests} Gäste, {})", bk.title), net_minor: food_net, rate_bps: 700 },
+            InvoiceLine { description: format!("Saalmiete {} ({}) & Getränkepauschale", bk.room_name, bk.occ_from), net_minor: hall_net, rate_bps: 1900 },
+        ];
+    }
+    let (seller_name, seller_vat) = comp.as_ref().map_or_else(
+        || ("Statera Company".to_owned(), String::new()),
+        |c| (c.name.clone(), c.vat_id.clone()),
     );
     let spec = DeInvoiceSpec {
         invoice_number: format!("ANG-BQ-{}-{id}", Utc::now().format("%Y%m")),
@@ -199,29 +235,24 @@ pub async fn api_v3_banquet_quote_pdf(
         buyer_name: if bk.contact_name.trim().is_empty() { bk.title.clone() } else { bk.contact_name.clone() },
         buyer_vat_id: String::new(),
         buyer_reference: format!("{} / {}", bk.venue_name, bk.room_name),
-        lines: vec![
-            InvoiceLine { description: format!("Speisen & Menue ({guests} Gaeste, {})", bk.title), net_minor: food_net, rate_bps: 700 },
-            InvoiceLine { description: format!("Saalmiete {} ({}) & Getraenkepauschale", bk.room_name, bk.occ_from), net_minor: hall_net, rate_bps: 1900 },
-        ],
+        lines,
     };
     let mut ext = DeInvoiceExtended::from_base(spec);
-    if !seller_iban.trim().is_empty() {
-        ext.seller_iban = seller_iban;
-    }
-    if !seller_city.trim().is_empty() {
-        ext.seller_city = seller_city;
+    if let Some(ref c) = comp {
+        crate::v3_api::banquet_quote_helper::apply_company_letterhead(&mut ext, c);
     }
     if bk.option_expires_at.trim().is_empty() {
-        "Unverbindliches Angebot | 14 Tage gueltig | 30% Anzahlung bei Buchung."
+        "Unverbindliches Angebot | 14 Tage gültig | 30% Anzahlung bei Buchung."
             .clone_into(&mut ext.payment_terms_note);
     } else {
         bk.option_expires_at.trim().clone_into(&mut ext.due_date);
         ext.payment_terms_note = format!(
-            "Unverbindliches Angebot | Option gueltig bis {} | 30% Anzahlung bei Buchung.",
+            "Unverbindliches Angebot | Option gültig bis {} | 30% Anzahlung bei Buchung.",
             bk.option_expires_at.trim()
         );
     }
-    let mode = match q.mode.as_deref().unwrap_or("itemized").trim().to_ascii_lowercase().as_str() {
+    let raw_mode = q.mode.as_deref().or(tpl_mode.as_deref()).unwrap_or("itemized");
+    let mode = match raw_mode.trim().to_ascii_lowercase().as_str() {
         "grouped" => QuoteDisplayMode::Grouped,
         "lump_sum" | "lumpsum" | "pauschal" => QuoteDisplayMode::LumpSum,
         _ => QuoteDisplayMode::Itemized,

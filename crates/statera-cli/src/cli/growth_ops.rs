@@ -115,6 +115,7 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
     match action {
         DocAction::Ingest {
             file,
+            company,
             vault_dir,
             ollama_url,
             ollama_model,
@@ -127,7 +128,7 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
             let raw_bytes = fs::read(&file)?;
             let extracted = extract_text_from_bytes(&orig, &raw_bytes);
             let venues: Vec<String> = db
-                .list_venue_spaces(1)
+                .list_venue_spaces(company)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|v| v.venue_name)
@@ -148,7 +149,7 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
                 _ => (None, "builtin".to_owned()),
             };
             let res = db.ingest_and_autosort_document(
-                1,
+                company,
                 vault_dir.as_deref(),
                 &DocIngestRequest {
                     original_filename: orig,
@@ -162,12 +163,13 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
         }
         DocAction::ScanDir {
             inbox_dir,
+            company,
             vault_dir,
             ollama_url,
             ollama_model,
         } => {
             let venues: Vec<String> = db
-                .list_venue_spaces(1)
+                .list_venue_spaces(company)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|v| v.venue_name)
@@ -205,7 +207,7 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
                     _ => (None, "builtin".to_owned()),
                 };
                 let res = db.ingest_and_autosort_document(
-                    1,
+                    company,
                     Some(&vault_dir),
                     &DocIngestRequest {
                         original_filename: orig,
@@ -219,14 +221,14 @@ pub fn handle_doc(db_path: &Path, action: DocAction) -> Result<(), Box<dyn std::
             }
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json!({ "scanned": results.len(), "results": results }))?
+                serde_json::to_string_pretty(&json!({ "company_id": company, "scanned": results.len(), "results": results }))?
             );
         }
-        DocAction::Search { query } => {
-            println!("{}", serde_json::to_string_pretty(&db.search_doc_vault(1, &query)?)?);
+        DocAction::Search { query, company } => {
+            println!("{}", serde_json::to_string_pretty(&db.search_doc_vault(company, &query)?)?);
         }
-        DocAction::List => {
-            println!("{}", serde_json::to_string_pretty(&db.list_doc_vault(1)?)?);
+        DocAction::List { company } => {
+            println!("{}", serde_json::to_string_pretty(&db.list_doc_vault(company)?)?);
         }
     }
     Ok(())

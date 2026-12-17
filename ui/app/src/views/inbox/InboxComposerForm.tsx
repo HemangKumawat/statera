@@ -1,5 +1,5 @@
-import { BookMarked, MessageCircle, Send, Sparkles, StickyNote } from 'lucide-react';
-import type { InboxSnippet } from '../../types';
+import { BookMarked, Lock, MessageCircle, Send, ShieldCheck, Sparkles, StickyNote } from 'lucide-react';
+import type { InboxSnippet, TransportsStatus } from '../../types';
 
 interface Props {
   replyChannel: string;
@@ -10,6 +10,10 @@ interface Props {
   aiSuggestions: string[];
   showSnippets: boolean;
   snippets: InboxSnippet[];
+  transports?: TransportsStatus | null;
+  contactName?: string;
+  contactEmail?: string;
+  contactDnd?: boolean;
   onChannelChange: (ch: string) => void;
   onInternalNoteChange: (internal: boolean) => void;
   onDraftChange: (text: string) => void;
@@ -29,6 +33,10 @@ export function InboxComposerForm({
   aiSuggestions,
   showSnippets,
   snippets,
+  transports,
+  contactName,
+  contactEmail,
+  contactDnd = false,
   onChannelChange,
   onInternalNoteChange,
   onDraftChange,
@@ -38,6 +46,41 @@ export function InboxComposerForm({
   onToggleSnippets,
   onPickSnippet,
 }: Props) {
+  const emailLiveSend = transports?.send_mode === 'live_send' && Boolean(transports?.smtp_configured);
+  const isDraftEmail = !isInternalNote && replyChannel === 'email' && !emailLiveSend;
+
+  let stripTone: 'draft' | 'live' | 'blocked' | '' = '';
+  let stripText = '';
+  let submitLabel = 'Send';
+  let submitClass = 'btn btn-primary';
+
+  if (isInternalNote) {
+    stripTone = 'draft';
+    stripText = 'Private team note — saved inside Statera only, never sent to the guest.';
+    submitLabel = 'Save Note';
+    submitClass = 'btn btn-draft';
+  } else if (contactDnd) {
+    stripTone = 'blocked';
+    stripText = `Do-Not-Disturb is active for ${contactName || 'this contact'} — outbound delivery is paused until unlocked.`;
+    submitLabel = 'Paused (DND)';
+    submitClass = 'btn';
+  } else if (isDraftEmail) {
+    stripTone = 'draft';
+    stripText = 'Safe Draft Mode — saves your reply locally without sending externally. Enable Live Send in Mailbox Settings whenever ready.';
+    submitLabel = 'Save Draft';
+    submitClass = 'btn btn-draft';
+  } else if (replyChannel === 'email') {
+    stripTone = 'live';
+    stripText = `Sends live email to ${contactEmail || contactName || 'recipient'} via ${transports?.email_address || 'your connected mailbox'}.`;
+    submitLabel = 'Send Email';
+    submitClass = 'btn btn-primary';
+  } else {
+    stripTone = '';
+    stripText = `Queues ${replyChannel.toUpperCase()} reply for ${contactName || 'contact'} through your configured channel.`;
+    submitLabel = 'Send Reply';
+    submitClass = 'btn btn-primary';
+  }
+
   return (
     <form
       onSubmit={onSubmit}
@@ -66,11 +109,11 @@ export function InboxComposerForm({
             onClick={() => onInternalNoteChange(true)}
           >
             <StickyNote size={12} style={{ marginRight: 4 }} />
-            Internal note
+            Team note
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           {!isInternalNote && (
             <select
               className="select"
@@ -85,11 +128,17 @@ export function InboxComposerForm({
               <option value="gmb">Google Review Reply</option>
             </select>
           )}
-          <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => onAiAssist('draft_reply')}>
-            <Sparkles size={13} /> {aiDrafting ? 'Working…' : 'AI Draft'}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={aiDrafting}
+            onClick={() => onAiAssist('draft_reply')}
+            title="Drafts text into the box below — sends nothing automatically"
+          >
+            <Sparkles size={13} /> {aiDrafting ? 'Drafting…' : 'AI Draft'}
           </button>
           <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => onAiAssist('suggest_replies')}>
-            3 Replies
+            3 Ideas
           </button>
           <button type="button" className="btn btn-sm" onClick={onToggleSnippets}>
             <BookMarked size={13} /> Snippets ({snippets.length})
@@ -117,20 +166,34 @@ export function InboxComposerForm({
         </div>
       )}
 
+      <div className={`consequence-strip ${stripTone}`} data-testid="inbox-consequence-strip">
+        {contactDnd && !isInternalNote ? (
+          <Lock size={14} style={{ color: 'var(--danger)', flexShrink: 0 }} />
+        ) : (
+          <ShieldCheck size={14} style={{ color: stripTone === 'live' ? 'var(--brand)' : 'var(--draft)', flexShrink: 0 }} />
+        )}
+        <span>{stripText}</span>
+      </div>
+
       <div style={{ display: 'flex', gap: 8 }}>
         <input
           className="input"
           placeholder={
             isInternalNote
-              ? 'Internal note for your team (never sent to guest)...'
-              : `Reply via ${replyChannel.toUpperCase()}...`
+              ? 'Write a private note for your team…'
+              : `Write a ${replyChannel.toUpperCase()} reply for ${contactName || 'this contact'}…`
           }
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
         />
-        <button type="submit" className="btn btn-primary" disabled={sending || !draft.trim()}>
+        <button
+          type="submit"
+          className={submitClass}
+          disabled={sending || !draft.trim() || (contactDnd && !isInternalNote)}
+          data-testid="inbox-submit-btn"
+        >
           <Send size={14} />
-          {isInternalNote ? 'Log note' : 'Send'}
+          {submitLabel}
         </button>
       </div>
     </form>

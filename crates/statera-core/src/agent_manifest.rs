@@ -41,6 +41,10 @@ pub const EMBEDDED_RUNTIME_SKILLS: &[EmbeddedSkillFile] = &[
         content: include_str!("../../../skills/statera/SKILL.md"),
     },
     EmbeddedSkillFile {
+        rel_path: "statera/raw-data-intake.md",
+        content: include_str!("../../../skills/statera/raw-data-intake.md"),
+    },
+    EmbeddedSkillFile {
         rel_path: "statera/accounting-tax.md",
         content: include_str!("../../../skills/statera/accounting-tax.md"),
     },
@@ -71,6 +75,7 @@ pub const EMBEDDED_RUNTIME_SKILLS: &[EmbeddedSkillFile] = &[
 ];
 
 pub const RUNTIME_SKILL_MAIN: &str = include_str!("../../../skills/statera/SKILL.md");
+pub const RUNTIME_SKILL_RAW_INTAKE: &str = include_str!("../../../skills/statera/raw-data-intake.md");
 
 pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "core", route: "statera doctor", summary: "Ground-truth live sensor: ledger verify, active modules, banks, CLIs, ops pulse & open agent notes", args: "[--company 1]", examples: "statera --db app.sqlite doctor", safety: "read", http_equivalent: "GET /api/v3/agent/doctor" },
@@ -92,6 +97,7 @@ pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "cartridges", route: "statera cartridges registry", summary: "Search all 50 signed cartridges (8 verticals + 20 Odoo/StarLight/GHL/Zenchef extras + 14 SevaHub/Krishi packs + 8 Science Lab/Campus packs)", args: "[--query <q>] [--url <https://...>]", examples: "statera cartridges registry --query sci", safety: "read", http_equivalent: "GET /api/v3/modules/registry?q=" },
     CliCommandMeta { group: "cartridges", route: "statera cartridges verify", summary: "Verify ML-DSA-65 release signatures on all cartridges in a directory", args: "[--dir cartridges]", examples: "statera cartridges verify --dir cartridges", safety: "read", http_equivalent: "" },
     CliCommandMeta { group: "workflow", route: "statera workflow list|init|load-dir|install", summary: "Manage Omarchy declarative *.toml automation workflows (Lean-bounded)", args: "<subcommand> [args]", examples: "statera --db app.sqlite workflow load-dir cartridges/workflows", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/omarchy/workflows" },
+    CliCommandMeta { group: "intake", route: "statera intake scan|list|commit", summary: "Scan raw folders (PDF/OCR/EML/CSV), stage into confidence-gated intake queue & commit cleanly", args: "<scan|list|commit> [--company 1] [--dir <path>] [--stage]", examples: "statera --db app.sqlite intake scan --company 1 --dir ./raw-invoices --stage", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/intake/*" },
 ];
 
 pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
@@ -107,6 +113,8 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "core-ledger", method: "POST", path: "/api/v3/modules/cartridges/{upload|install-url}", summary: "Upload local .toml or install a Ring-2 cartridge over PQC TLS 1.3", safety: "admin" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST|DELETE", path: "/api/v3/modules/cartridges/{slug}/records", summary: "Live CRUD inside any installed Ring-2 x_* extra cartridge workspace", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "GET|POST", path: "/api/v3/calm-mail/*", summary: "Calm Mail Screener, Feed, Paper Trail & omnichannel inbox", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "inbox-crm", method: "GET|POST", path: "/api/v3/transports/email/*", summary: "Real IMAP/SMTP mailbox setup (0600 PQ vault), live connection test, auto-sync & batch email import", safety: "admin" },
+    HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/intake/*", summary: "Universal LLM raw-data intake staging queue, entity reassignment & 1-click commit", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "POST", path: "/api/v3/ai/assist", summary: "Draft-only BYO-AI assistant (user's own CLI login / Ollama / vault key)", safety: "draft" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/menu/{id}/availability", summary: "Auto-86 sold-out lock & portion countdown (syncs floor + delivery)", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/pos/tables/{id}/void-item", summary: "Immutable GoBD / KassenSichV Storno void audit entry", safety: "commit_gated" },
@@ -217,7 +225,7 @@ mod tests {
 
     #[test]
     fn embedded_skills_and_catalogs_are_complete() {
-        assert_eq!(EMBEDDED_RUNTIME_SKILLS.len(), 8);
+        assert_eq!(EMBEDDED_RUNTIME_SKILLS.len(), 9);
         assert!(RUNTIME_SKILL_MAIN.contains("name: statera"));
         assert!(filter_cli_commands("agent").len() >= 6);
         let minimal = filter_http_surfaces(&["core-ledger".to_owned()]);

@@ -1,7 +1,6 @@
 //! Auto-sorting & auto-renaming `GoBD` Document Vault (`SQLite FTS5` + `ML-DSA-65`).
 
 use std::path::Path;
-use std::process::Command;
 
 use chrono::Utc;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -15,44 +14,10 @@ use statera_pqc::{sha3_256_hex, sign_detached};
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::slice8::{DocIngestRequest, DocIngestResult, DocVaultRow};
 
-/// Extract searchable text from uploaded/dropped document bytes.
+/// Extract searchable text from uploaded/dropped document bytes (`pdftotext`, pure-Rust PDF
+/// `FlateDecode`, `tesseract` OCR for images, or UTF-8 text).
 pub fn extract_text_from_bytes(filename: &str, raw_bytes: &[u8]) -> String {
-    if filename.to_ascii_lowercase().ends_with(".pdf")
-        && raw_bytes.starts_with(b"%PDF")
-        && let Ok(mut child) = Command::new("/usr/bin/pdftotext")
-            .arg("-")
-            .arg("-")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-    {
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write as _;
-            let _ = stdin.write_all(raw_bytes);
-        }
-        if let Ok(output) = child.wait_with_output()
-            && output.status.success()
-        {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            if !s.is_empty() {
-                return s;
-            }
-        }
-    }
-    if let Ok(utf8) = std::str::from_utf8(raw_bytes) {
-        return utf8.to_owned();
-    }
-    raw_bytes
-        .iter()
-        .map(|&b| {
-            if b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\t' {
-                char::from(b)
-            } else {
-                ' '
-            }
-        })
-        .collect()
+    crate::slice8::pdf_ocr::extract_text_smart(filename, raw_bytes)
 }
 
 fn sanitize_fts_query(q: &str) -> String {

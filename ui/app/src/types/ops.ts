@@ -7,6 +7,7 @@ import type {
   Contact,
   InboxMessage,
   InboxSnippet,
+  IntakeSummary,
   LedgerMoveDetail,
   MenuItem,
   Opportunity,
@@ -380,7 +381,8 @@ export interface BootstrapPayload {
   session?: AuthSession;
   capabilities?: RoleCapabilities;
   auth_policy?: AuthPolicySummary | null;
-  transports?: TransportsStatus;
+  transports?: TransportsStatus | null;
+  intake_summary?: IntakeSummary | null;
   company: CompanyInfo;
   kpis: {
     pipeline_open_minor: number;

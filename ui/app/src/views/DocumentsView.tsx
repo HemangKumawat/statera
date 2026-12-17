@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { BootstrapPayload, DocVaultRow } from '../types';
 import { fetchDocDetail, fmtEur, parseEurToMinor, postJson, uploadDocumentFile } from '../api';
+import { IntakeQueuePanel } from '../components/IntakeQueuePanel';
 
 interface Props {
   data: BootstrapPayload;
@@ -200,6 +201,8 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+        <IntakeQueuePanel data={data} onRefresh={onRefresh} onNotify={onNotify} />
+
         {Boolean(data.capabilities?.mutate_ledger) && (
         <div
           className={`dropzone ${dragOver ? 'active' : ''}`}
@@ -225,10 +228,10 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
           />
           <UploadCloud size={26} style={{ color: 'var(--brand)', marginBottom: 6 }} />
           <div style={{ fontWeight: 700, fontSize: 14 }}>
-            {uploading ? 'Extracting text, classifying & signing with ML-DSA-65...' : 'Drop PDF, Invoice, Scan, CAMT.053 or Contract here'}
+            {uploading ? 'Reading text, sorting & filing safely…' : 'Drop invoices, PDFs, scans, bank statements or contracts'}
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Auto-renames to canonical GoBD format, files into folders 01–09, and seals with SHA3-256 + ML-DSA-65.
+            Automatically reads PDFs &amp; scans, names each file cleanly, and files it into the right tax folder.
           </div>
         </div>
         )}
@@ -240,7 +243,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               <input
                 className="input"
                 style={{ paddingLeft: 32 }}
-                placeholder="Search FTS5 full text, supplier, venue, invoice #..."
+                placeholder="Search inside PDFs, suppliers, venues or invoice #…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -254,10 +257,9 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Auto-Renamed File</th>
+                  <th>Document</th>
                   <th>Counterparty &amp; Venue</th>
-                  <th>Amount</th>
-                  <th>Retention</th>
+                  <th style={{ textAlign: 'right' }}>Amount</th>
                 </tr>
               </thead>
               <tbody>
@@ -272,26 +274,28 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                         background: selected ? 'var(--brand-soft)' : undefined,
                       }}
                     >
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <td style={{ maxWidth: 220 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                           <FileText size={15} style={{ color: 'var(--brand)', flexShrink: 0 }} />
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: 13 }}>{doc.canonical_filename}</div>
-                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {doc.folder} · from <span className="mono">{doc.original_name}</span>
+                          <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                            <div
+                              style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              title={doc.canonical_filename}
+                            >
+                              {doc.doc_ref ? `${doc.counterparty} · ${doc.doc_ref}` : doc.original_name || doc.canonical_filename}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {doc.folder.replace(/^\d+_/, '').replace(/_/g, ' ')} · {doc.doc_date}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>{doc.counterparty}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{doc.venue}</div>
+                      <td style={{ maxWidth: 160 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{doc.counterparty}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{doc.venue}</div>
                       </td>
-                      <td className="num" style={{ fontWeight: 600 }}>
+                      <td className="num" style={{ fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {doc.amount_minor > 0 ? fmtEur(doc.amount_minor) : '—'}
-                      </td>
-                      <td>
-                        <span className="badge badge-neutral">{doc.retention_years}J</span>
                       </td>
                     </tr>
                   );
@@ -419,22 +423,34 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                 </div>
               )}
 
-              <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--ok-soft)', color: 'var(--ok)', fontSize: 11.5 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                  <ShieldCheck size={14} /> ML-DSA-65 Sealed · {activeDoc.retention_years}y GoBD Lock
+              <div style={{ padding: 11, borderRadius: 'var(--radius-sm)', background: 'var(--ok-soft)', color: 'var(--ok)', fontSize: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                  <ShieldCheck size={14} /> Tamper-evident archive · {activeDoc.retention_years}-year retention
                 </div>
-                <div className="mono" style={{ marginTop: 4, fontSize: 10.5, opacity: 0.9, wordBreak: 'break-all' }}>
-                  SHA3: {activeDoc.sha3_256.slice(0, 32)}…
-                </div>
+                <details style={{ marginTop: 5, fontSize: 11, color: 'var(--ink-secondary)' }}>
+                  <summary style={{ cursor: 'pointer' }}>Cryptographic proof &amp; canonical filename</summary>
+                  <div className="mono" style={{ marginTop: 4, fontSize: 10.5, wordBreak: 'break-all' }}>
+                    SHA3-256: {activeDoc.sha3_256.slice(0, 36)}…<br />
+                    File: {activeDoc.canonical_filename}
+                  </div>
+                </details>
               </div>
 
               {Boolean(data.capabilities?.mutate_ledger) && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <button className="btn btn-primary btn-sm" onClick={() => void createVendorBill(activeDoc)}>
-                    <FileSpreadsheet size={13} /> Vendor Bill
+                  <button
+                    className="btn btn-draft btn-sm"
+                    onClick={() => void createVendorBill(activeDoc)}
+                    title="Creates a draft vendor bill in Accounting — review before posting or paying"
+                  >
+                    <FileSpreadsheet size={13} /> Draft Bill
                   </button>
-                  <button className="btn btn-sm" onClick={() => void createDraftOrder(activeDoc)}>
-                    <Receipt size={13} /> Sales Order
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => void createDraftOrder(activeDoc)}
+                    title="Creates a draft sales order — review before sending"
+                  >
+                    <Receipt size={13} /> Draft Order
                   </button>
                 </div>
               )}

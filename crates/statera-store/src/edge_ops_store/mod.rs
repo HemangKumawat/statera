@@ -38,7 +38,7 @@ pub struct UpsertCameraInput {
     pub venue_name: String,
     pub name: String,
     pub zone_role: String,
-    #[serde(default = "default_proto")]
+    #[serde(default)]
     pub stream_protocol: String,
     #[serde(default = "default_backend")]
     pub model_backend: String,
@@ -148,7 +148,6 @@ pub struct UpsertWifiNodeInput {
     pub wan_saturation_mins: i64,
 }
 
-fn default_proto() -> String { "http_flv".to_owned() }
 fn default_backend() -> String { "frigate_openvino_igpu".to_owned() }
 fn default_model() -> String { "Reolink RLC-520A".to_owned() }
 fn default_true() -> bool { true }
@@ -210,6 +209,18 @@ impl StateraDb {
         } else {
             "idle_open_hours"
         };
+        let backend_lower = inp.model_backend.trim().to_ascii_lowercase();
+        let norm_backend = match backend_lower.as_str() {
+            "unifi" | "unifi_protect" | "unifi-protect" | "protect" => "unifi_protect",
+            "frigate" | "frigate_openvino_igpu" => "frigate_openvino_igpu",
+            other if !other.is_empty() => other,
+            _ => "unifi_protect",
+        };
+        let norm_proto = if inp.stream_protocol.trim().is_empty() {
+            if norm_backend == "unifi_protect" { "rtsps_local" } else { "http_flv" }
+        } else {
+            inp.stream_protocol.trim()
+        };
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO edge_cameras
@@ -230,8 +241,8 @@ impl StateraDb {
                 dsgvo_signage_l1_ok = excluded.dsgvo_signage_l1_ok, dsgvo_vvt_ok = excluded.dsgvo_vvt_ok,
                 status = excluded.status, last_heartbeat_at = excluded.last_heartbeat_at",
             params![
-                to_i64(company_id)?, inp.venue_name.trim(), inp.name.trim(), zone, inp.stream_protocol.trim(),
-                inp.model_backend.trim(), inp.camera_model.trim(), inp.vlan_ip.trim(),
+                to_i64(company_id)?, inp.venue_name.trim(), inp.name.trim(), zone, norm_proto,
+                norm_backend, inp.camera_model.trim(), inp.vlan_ip.trim(),
                 i32::from(inp.has_hardware_mic), i32::from(inp.mic_disabled_verified),
                 i32::from(inp.p2p_uid_disabled), i32::from(inp.firmware_privacy_masks_verified),
                 inp.retention_hours, inp.schedule_mode.trim(), inp.incident_ref.trim(),
@@ -319,11 +330,21 @@ impl StateraDb {
         company_id: u64,
         inp: &UpsertWifiNodeInput,
     ) -> Result<i64, StoreError> {
+        let vendor_lower = inp.vendor.trim().to_ascii_lowercase();
+        let norm_vendor = match vendor_lower.as_str() {
+            "lancom" | "lancom-systems" | "lcos" => "lancom",
+            "fritz" | "fritzbox" | "fritz!box" | "avm" => "fritzbox",
+            "unifi" | "ubiquiti" => "unifi",
+            "mikrotik" | "routeros" => "mikrotik",
+            "openwrt" => "openwrt",
+            other if !other.is_empty() => other,
+            _ => "lancom",
+        };
         let now = Utc::now().to_rfc3339();
         let cfg_sig = sha3_256_hex(
             format!(
                 "{}|{}|{}|v{}|q{}|fup{}|iso:{}:{}:{}|ipv6off:{}|dns:{}",
-                inp.venue_name, inp.name, inp.vendor, inp.pos_vlan_id, inp.daily_quota_mb,
+                inp.venue_name, inp.name, norm_vendor, inp.pos_vlan_id, inp.daily_quota_mb,
                 inp.fup_throttle_kbps, inp.pos_vlan_isolated, inp.camera_vlan_isolated,
                 inp.ap_client_isolation, inp.guest_ipv6_disabled, inp.dns_piracy_shield
             )
@@ -354,7 +375,7 @@ impl StateraDb {
                 config_hash = excluded.config_hash, nft_ruleset_hash = excluded.nft_ruleset_hash,
                 last_checked_at = excluded.last_checked_at",
             params![
-                to_i64(company_id)?, inp.venue_name.trim(), inp.name.trim(), inp.vendor.trim(), inp.mgmt_ip.trim(),
+                to_i64(company_id)?, inp.venue_name.trim(), inp.name.trim(), norm_vendor, inp.mgmt_ip.trim(),
                 inp.guest_ssid.trim(), inp.pos_vlan_id, i32::from(inp.pos_vlan_isolated),
                 i32::from(inp.camera_vlan_isolated), i32::from(inp.ap_client_isolation),
                 i32::from(inp.guest_ipv6_disabled), i32::from(inp.dns_piracy_shield),

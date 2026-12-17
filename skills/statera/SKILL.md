@@ -27,12 +27,14 @@ statera commands --json                     # Complete self-describing CLI comma
 Over HTTP / Tailscale (when connecting to a running Statera server):
 - `GET /llms.txt` — compact public discovery pointer
 - `GET /api/v1/agent/manifest.json` — live company-scoped routes, models, installed `x_*` schemas & AgentGate ceilings
-- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (38 tools + 4 resources, including `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, `statera_science_lab`, `statera_staff_diagnostics`, and `statera_ota_manager` for IWinter `ML-DSA-65` OTA patches, Canary rings & A/B rollback)
+- `POST /api/v3/mcp` — JSON-RPC 2.0 MCP endpoint (42 tools + 6 resources, including `statera_doc_ingest`, `statera_intake`, `statera_email_ingest_batch`, `statera_blackbox_reports`, `statera_adaptive_surface`, `statera_sentiment`, `statera_web_presence`, `statera_social_autopilot`, `statera_edge_ops`, `statera_edge_tuning`, `statera_science_lab`, `statera_staff_diagnostics`, and `statera_ota_manager` for IWinter `ML-DSA-65` OTA patches, Canary rings & A/B rollback)
+- `statera://skills/raw-data-intake` — MCP resource with the complete LLM onboarding protocol for sorting raw business files, emails, invoices, menus & leases into Statera
 - `statera ota sign-manifest|verify-manifest|export-runner` — sign/verify PQC OTA manifests (`SigDomain::OtaRelease`) and export atomic A/B binary updater + digest-pinned Podman Quadlet units
 - `GET /api/v3/sync/status` — live multi-computer LAN/Tailscale URLs, connected peer devices (RAM), and installable PWA status (`/manifest.webmanifest`)
 
 ## Topic Guides (Read Only What Matches the Task)
 
+- [`raw-data-intake.md`](raw-data-intake.md) — **READ FIRST when onboarding a real business:** sorting messy folders, PDFs/OCR scans, Gmail/IONOS IMAP mailboxes, menus, leases, contracts & WhatsApp/email exports into Statera cleanly by legal entity with confidence review
 - [`accounting-tax.md`](accounting-tax.md) — SKR03/04/42/Drittmittel switcher, 1-click Steuerberater Sign-Off Pack, DATEV/ELSTER/GoBD, FinTS/AqBanking, `statera_post_move` step-up
 - [`hospitality-pos.md`](hospitality-pos.md) — POS tables, seat ordering, KDS, Auto-86, GoBD Storno voids, Zenchef reservations/waitlist, Lieferando/Wolt/Uber delivery, Banquet Gantt & Quotes
 - [`modules-cartridges.md`](modules-cartridges.md) — Ring-0/1 toggles (25 modules incl. `postiz-social-autopilot`, `venue-edge-ops`, `science-lab-ops`, and 6 NGO/SevaHub/Krishi modules), 14 one-click org profiles (Hospitality, NGO, SevaHub, University, Agency, etc.), 50 signed packs (`8` verticals + `20` Odoo/StarLight/GHL/Zenchef extras + `14` SevaHub/AoL & Krishi Deck packs + `8` Science/Campus packs), `.toml` upload/export & live `x_*` CRUD

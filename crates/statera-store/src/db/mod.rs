@@ -73,6 +73,13 @@ pub struct CompanyRow {
     pub city: String,
     pub consolidation_mode: ConsolidationMode,
     pub ownership_bps: u32,
+    #[serde(default)] pub street: String,
+    #[serde(default)] pub postal_code: String,
+    #[serde(default)] pub phone: String,
+    #[serde(default)] pub email: String,
+    #[serde(default)] pub hrb_ref: String,
+    #[serde(default)] pub managing_director: String,
+    #[serde(default)] pub registry_court: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

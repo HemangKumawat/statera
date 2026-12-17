@@ -31,6 +31,8 @@ pub struct DeInvoiceExtended {
     pub buyer_country: String,
     pub buyer_email: String,
     pub payment_terms_note: String,
+    #[serde(default)]
+    pub seller_legal_footer: String,
 }
 
 impl DeInvoiceExtended {
@@ -56,6 +58,7 @@ impl DeInvoiceExtended {
             buyer_country: "DE".to_owned(),
             buyer_email: String::new(),
             payment_terms_note: "Zahlbar innerhalb von 14 Tagen ohne Abzug.".to_owned(),
+            seller_legal_footer: String::new(),
         }
     }
 }

@@ -1,0 +1,316 @@
+/* ============================================================================
+   STATERA — Organic Motion, Living Ambient Lifelines & Pre-Click Consequence Cues
+   Grounded in organic-ui skill: fluid spring settle, breathing status, clear gates
+   ============================================================================ */
+
+@keyframes organic-settle {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes organic-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes organic-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lifeline-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--lifeline-glow, var(--brand-glow));
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 5px transparent;
+    opacity: 0.82;
+  }
+}
+
+.organic-stage {
+  animation: organic-settle var(--dur-move) var(--ease-organic) both;
+}
+
+.organic-sheet {
+  animation: organic-sheet-in var(--dur-sheet) var(--ease-organic) both;
+}
+
+.organic-popover {
+  animation: organic-popover-in 180ms var(--ease-organic) both;
+}
+
+/* ============================================================================
+   Ambient Lifeline Pill + Living Activity Sheet (Background Processes Made Visible)
+   ============================================================================ */
+
+.lifeline-wrap {
+  position: relative;
+}
+
+.lifeline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  min-height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur-micro) var(--ease-organic), background var(--dur-micro),
+    transform 100ms var(--ease-organic);
+}
+
+.lifeline-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.lifeline-pill:active {
+  transform: scale(0.985);
+}
+
+.lifeline-pill.tone-warn {
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+}
+
+.lifeline-pill.tone-danger {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface));
+}
+
+.lifeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--ok);
+  --lifeline-glow: rgba(37, 112, 84, 0.38);
+  animation: lifeline-breathe 2.8s ease-in-out infinite;
+}
+
+.lifeline-dot.warn {
+  background: var(--warn);
+  --lifeline-glow: rgba(168, 94, 25, 0.38);
+}
+
+.lifeline-dot.danger {
+  background: var(--danger);
+  --lifeline-glow: rgba(176, 58, 50, 0.42);
+}
+
+.lifeline-dot.syncing {
+  background: var(--draft);
+  --lifeline-glow: rgba(74, 93, 166, 0.45);
+  animation-duration: 1.3s;
+}
+
+.lifeline-sheet {
+  position: fixed;
+  width: min(376px, calc(100vw - 24px));
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  z-index: 85;
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.lifeline-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lifeline-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lifeline-row:last-child {
+  border-bottom: 0;
+}
+
+.lifeline-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.lifeline-row-sub {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+/* ============================================================================
+   Pre-Click Consequence Whispers & Calm Gate Cards
+   ============================================================================ */
+
+.consequence-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+}
+
+.consequence-strip.draft {
+  background: var(--draft-soft);
+  border-color: color-mix(in srgb, var(--draft) 26%, transparent);
+  color: var(--ink);
+}
+
+.consequence-strip.live {
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 28%, transparent);
+  color: var(--ink);
+}
+
+.consequence-strip.warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  color: var(--ink);
+}
+
+.consequence-strip.blocked {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  color: var(--ink);
+}
+
+.btn-draft {
+  background: var(--draft-fill);
+  border-color: var(--draft-fill);
+  color: #fdfcfa;
+}
+
+.btn-draft:hover:not(:disabled) {
+  background: var(--draft-fill-hover);
+  border-color: var(--draft-fill-hover);
+  color: #fdfcfa;
+}
+
+.gate-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--brand) 22%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--brand-soft) 55%, var(--surface)),
+    var(--surface)
+  );
+  box-shadow: var(--shadow-sm);
+}
+
+.gate-card.warm {
+  border-color: color-mix(in srgb, var(--warn) 24%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--warn-soft) 52%, var(--surface)),
+    var(--surface)
+  );
+}
+
+.module-card-installed {
+  border-color: color-mix(in srgb, var(--brand) 30%, var(--border));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--brand-soft) 36%, var(--surface)),
+    var(--surface)
+  );
+}
+
+.confidence-bar {
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.confidence-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+}
+
+.confidence-bar-fill.review {
+  background: var(--warn);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .organic-stage,
+  .organic-sheet,
+  .organic-popover,
+  .lifeline-dot,
+  .auth-card {
+    animation: none !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .lifeline-sheet {
+    position: fixed;
+    left: 12px !important;
+    right: 12px !important;
+    width: auto;
+    max-height: 75vh;
+    overflow-y: auto;
+  }
+}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Copy, Download, Laptop, Lock, RefreshCw, Wifi, X } from 'lucide-react';
 import { getSyncSnapshot, setStrictSyncLock } from '../sync/syncGuard';
 
@@ -35,12 +36,13 @@ interface BeforeInstallPromptEvent extends Event {
 interface Props {
   open: boolean;
   connected: boolean;
+  hideTrigger?: boolean;
   onClose: () => void;
   onOpen: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }: Props) {
+export function LiveSyncControls({ open, connected, hideTrigger = false, onClose, onOpen, onNotify }: Props) {
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string>('');
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -114,6 +116,7 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
 
   return (
     <>
+      {!hideTrigger && (
       <button
         type="button"
         className="sync-pill"
@@ -125,8 +128,9 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
         <Wifi size={12} />
         <span>{connected ? `Synced · ${peerCount}` : 'Reconnecting…'}</span>
       </button>
+      )}
 
-      {open && (
+      {open && createPortal(
         <div className="modal-backdrop" onClick={onClose}>
           <div className="modal-card" style={{ padding: 20 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
@@ -274,7 +278,8 @@ export function LiveSyncControls({ open, connected, onClose, onOpen, onNotify }:
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

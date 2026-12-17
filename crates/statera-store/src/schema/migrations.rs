@@ -401,6 +401,26 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     // Migration v20: track § 3 Nr. 51 EStG employee tips separately from 0%-VAT revenue on pos_receipts
     add_column_if_missing(conn, "pos_receipts", "is_tip", "INTEGER NOT NULL DEFAULT 0")?;
 
+    // Migration v21: German § 35a GmbHG letterhead columns on companies, template link on banquet_bookings,
+    // and doc_vault link + idempotent external_ref lookup on crm_inbox_messages.
+    for (col, decl) in [
+        ("street", "TEXT NOT NULL DEFAULT ''"),
+        ("postal_code", "TEXT NOT NULL DEFAULT ''"),
+        ("phone", "TEXT NOT NULL DEFAULT ''"),
+        ("email", "TEXT NOT NULL DEFAULT ''"),
+        ("hrb_ref", "TEXT NOT NULL DEFAULT ''"),
+        ("managing_director", "TEXT NOT NULL DEFAULT ''"),
+        ("registry_court", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        add_column_if_missing(conn, "companies", col, decl)?;
+    }
+    add_column_if_missing(conn, "banquet_bookings", "quote_template_id", "INTEGER")?;
+    add_column_if_missing(conn, "crm_inbox_messages", "doc_vault_id", "INTEGER")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_crm_inbox_company_extref
+         ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';",
+    )?;
+
     Ok(())
 }
 

@@ -16,23 +16,25 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
     fn pdf_escape(s: &str) -> String {
         let mut out = String::with_capacity(s.len());
         for ch in s.chars() {
-            let mapped = match ch {
-                'ä' => "ae",
-                'ö' => "oe",
-                'ü' => "ue",
-                'Ä' => "Ae",
-                'Ö' => "Oe",
-                'Ü' => "Ue",
-                'ß' => "ss",
-                '€' => "EUR",
-                '–' | '—' => "-",
-                '·' => "|",
-                '×' => "x",
+            let winansi = match ch {
+                'ä' => "\\344",
+                'ö' => "\\366",
+                'ü' => "\\374",
+                'Ä' => "\\304",
+                'Ö' => "\\326",
+                'Ü' => "\\334",
+                'ß' => "\\337",
+                '€' => "\\200",
+                '–' => "\\226",
+                '—' => "\\227",
+                '·' => "\\267",
+                '×' => "\\327",
+                '§' => "\\247",
                 '★' => "*",
                 _ => "",
             };
-            if !mapped.is_empty() {
-                out.push_str(mapped);
+            if !winansi.is_empty() {
+                out.push_str(winansi);
             } else if ch == '\\' || ch == '(' || ch == ')' {
                 out.push('\\');
                 out.push(ch);
@@ -65,8 +67,8 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
     objs.push(format!(
         "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n"
     ));
-    objs.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned());
-    objs.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n".to_owned());
+    objs.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n".to_owned());
+    objs.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n".to_owned());
 
     for (idx, chunk) in chunks.iter().enumerate() {
         let page_id = 5 + idx * 2;

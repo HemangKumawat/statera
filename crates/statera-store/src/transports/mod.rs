@@ -2,6 +2,7 @@
 //! CAPI/Google Ads/GA4/Stripe/Mollie), durable transactional `outbox_jobs` queue with bounded
 //! exponential backoff & `retire_answered` suppression, and signed Payment Webhooks.
 
+pub mod mail_sync;
 pub mod payments;
 
 use chrono::{Duration, Utc};
@@ -14,6 +15,7 @@ use statera_core::transports::{
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
+pub use mail_sync::{MailSyncCursorRow, UpdateMailCursor};
 pub use payments::{
     PaymentWebhookOutcome, PaymentWebhookRequest, PaymentWebhookRow, verify_mollie_signature,
     verify_stripe_signature,

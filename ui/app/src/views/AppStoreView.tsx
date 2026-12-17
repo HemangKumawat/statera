@@ -334,13 +334,12 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
                   return (
                     <div
                       key={m.id}
-                      className="card card-pad"
+                      className={`card card-pad ${m.enabled ? 'module-card-installed' : ''}`}
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
                         justifyContent: 'space-between',
                         gap: 12,
-                        borderColor: m.enabled ? 'var(--brand)' : undefined,
                       }}
                       data-testid={`app-card-${m.id}`}
                     >
@@ -450,13 +449,12 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
               return (
                 <div
                   key={p.slug}
-                  className="card card-pad"
+                  className={`card card-pad ${isActive ? 'module-card-installed' : ''}`}
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     gap: 10,
-                    borderColor: isActive ? 'var(--brand)' : undefined,
                   }}
                 >
                   <div>

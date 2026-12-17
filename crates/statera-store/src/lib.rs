@@ -22,6 +22,7 @@ pub mod enterprise_acct;
 pub mod ext_wasm;
 pub mod german;
 pub mod growth_v4;
+pub mod intake_store;
 pub mod migrate_odoo;
 pub mod modules_store;
 pub mod ngo_store;

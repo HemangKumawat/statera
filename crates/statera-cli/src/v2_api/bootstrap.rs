@@ -190,12 +190,9 @@ pub async fn api_v2_bootstrap(
         body.insert("auth_policy".to_owned(), json!(db.get_auth_policy(cid)?));
         body.insert(
             "transports".to_owned(),
-            json!({
-                "mode": if std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1") { "live_smtp" } else { "safe_outbox" },
-                "smtp_configured": std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1"),
-                "openwa_configured": std::env::var("STATERA_LIVE_OPENWA").as_deref() == Ok("1"),
-            }),
+            crate::transports::mail_sync_svc::build_bootstrap_transports_json(db, cid),
         );
+        body.insert("intake_summary".to_owned(), json!(db.intake_summary(cid)?));
         body.insert("company".to_owned(), json!({
             "id": cid, "name": company_name, "country": company_country,
             "preset": company_preset, "iban": company_iban,
@@ -286,6 +283,8 @@ pub async fn api_v2_bootstrap(
             }
             body.insert("roas".to_owned(), json!(null));
             body.insert("ops_pulse".to_owned(), json!(null));
+            body.insert("transports".to_owned(), json!(null));
+            body.insert("intake_summary".to_owned(), json!(null));
             if let Some(mods) = body.get_mut("modules").and_then(serde_json::Value::as_object_mut)
                 && let Some(routes) = mods.get_mut("allowed_routes").and_then(serde_json::Value::as_array_mut)
             {
@@ -311,6 +310,8 @@ pub async fn api_v2_bootstrap(
             }
             body.insert("ops_pulse".to_owned(), json!(null));
             body.insert("roas".to_owned(), json!(null));
+            body.insert("transports".to_owned(), json!(null));
+            body.insert("intake_summary".to_owned(), json!(null));
             if let Some(comp_obj) = body.get_mut("company").and_then(serde_json::Value::as_object_mut) {
                 comp_obj.insert("iban".to_owned(), json!(""));
                 comp_obj.insert("bic".to_owned(), json!(""));

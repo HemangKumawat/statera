@@ -5,16 +5,17 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use rustls::pki_types::ServerName;
-use serde::{Deserialize, Serialize};
 use statera_pqc::build_tls13_pqc_client_config;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use crate::transports::imap_client::{ImapSyncOptions, imap_sync_folder};
+pub use crate::transports::mail_mime::{InboundImapMessage, InboundMailAttachment};
+
 const MAIL_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_MAIL_LINE_BYTES: u64 = 64 * 1024;
 const MAX_SMTP_REPLY_LINES: usize = 128;
-const MAX_IMAP_REPLY_LINES: usize = 4096;
 
 async fn read_bounded_line<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
@@ -96,15 +97,6 @@ fn validate_envelope_addr(label: &str, value: &str) -> Result<(), String> {
 
 fn plaintext_peer_allowed(tcp: &TcpStream) -> bool {
     tcp.peer_addr().is_ok_and(|a| a.ip().is_loopback())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InboundImapMessage {
-    pub uid: String,
-    pub from_email: String,
-    pub subject: String,
-    pub message_id: String,
-    pub body: String,
 }
 
 async fn read_smtp_reply<R: AsyncRead + Unpin>(
@@ -214,17 +206,35 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(format!("<{}>", env.message_id))
 }
 
+/// Validate SMTP TLS mode string; returns `Ok(true)` if plaintext (`none`/`plain`), `Ok(false)` for TLS.
+pub fn validate_smtp_tls_mode(raw: &str) -> Result<bool, String> {
+    Ok(MailTls::parse(raw)? == MailTls::Plain)
+}
+
 /// Send an email via native async SMTP (`STARTTLS` / implicit `TLS 1.3 X25519MLKEM768`,
-/// or local-relay plaintext only when `tls_mode == "none"` and peer is loopback/private).
+/// or local-relay plaintext only when `allow_local` is true and peer is loopback).
 pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
+    smtp_send_mail_with_policy(env, false).await
+}
+
+pub async fn smtp_send_mail_with_policy(env: &SmtpEnvelope<'_>, allow_local: bool) -> Result<String, String> {
     validate_envelope_addr("from", env.from)?;
     validate_envelope_addr("to", env.to)?;
     validate_envelope_addr("message_id", env.message_id)?;
     let mode = MailTls::parse(env.tls_mode)?;
     tokio::time::timeout(MAIL_IO_TIMEOUT, async move {
-        let policy = match mode {
-            MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
-            MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
+        if mode == MailTls::Plain && !allow_local {
+            return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned());
+        }
+        let policy = if allow_local {
+            match mode {
+                MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
+                MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
+            }
+        } else if crate::egress::is_egress_allowlisted(env.host, env.port) {
+            crate::egress::EgressPolicy::ConnectorOrLocal
+        } else {
+            crate::egress::EgressPolicy::PublicHttps
         };
         let tcp = crate::egress::dial_pinned_tcp(env.host, env.port, policy)
             .await
@@ -274,139 +284,102 @@ pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
     .map_err(|_| "SMTP operation timed out after 30s".to_owned())?
 }
 
-async fn imap_send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
-    io: &mut BufReader<S>,
-    tag: &str,
-    cmd: &str,
-    label: &str,
-) -> Result<Vec<String>, String> {
-    io.get_mut()
-        .write_all(format!("{tag} {cmd}\r\n").as_bytes())
-        .await
-        .map_err(|e| format!("IMAP {label} write failed: {e}"))?;
-    io.get_mut()
-        .flush()
-        .await
-        .map_err(|e| format!("IMAP {label} flush failed: {e}"))?;
-    let mut lines = Vec::new();
-    let ok_prefix = format!("{tag} OK");
-    let bad_prefix = format!("{tag} BAD");
-    let no_prefix = format!("{tag} NO");
-    for _ in 0..MAX_IMAP_REPLY_LINES {
-        let Some(line) = read_bounded_line(io, &format!("IMAP {label}")).await? else {
-            break;
-        };
-        let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
-        if trimmed.starts_with(&ok_prefix) {
-            return Ok(lines);
-        }
-        if trimmed.starts_with(&bad_prefix) || trimmed.starts_with(&no_prefix) {
-            return Err(format!("IMAP command '{label}' rejected by server"));
-        }
-        lines.push(trimmed);
-    }
-    Err(format!("IMAP command '{label}' exceeded reply limit or closed early"))
-}
-
-fn extract_email_addr(raw: &str) -> String {
-    if let (Some(l), Some(r)) = (raw.find('<'), raw.find('>'))
-        && r > l + 1
-    {
-        return raw[l + 1..r].trim().to_ascii_lowercase();
-    }
-    raw.trim().to_ascii_lowercase()
-}
-
-async fn run_imap_sync<S: AsyncRead + AsyncWrite + Unpin>(
+async fn run_smtp_probe<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     username: &str,
     password: &str,
-    limit: usize,
-) -> Result<Vec<InboundImapMessage>, String> {
-    let greet = read_bounded_line(&mut io, "IMAP greeting")
-        .await?
-        .unwrap_or_default();
-    if !greet.contains("OK") {
-        return Err("unexpected IMAP server greeting".to_owned());
-    }
-    if username.chars().any(char::is_control) || password.chars().any(char::is_control) {
-        return Err("invalid IMAP credentials (control chars rejected)".to_owned());
-    }
-    let esc_user = username.replace('\\', "\\\\").replace('"', "\\\"");
-    let esc_pass = password.replace('\\', "\\\\").replace('"', "\\\"");
-    let _ = imap_send_and_read(
-        &mut io,
-        "A1",
-        &format!("LOGIN \"{esc_user}\" \"{esc_pass}\""),
-        "LOGIN",
-    )
-    .await?;
-    let _ = imap_send_and_read(&mut io, "A2", "SELECT INBOX", "SELECT INBOX").await?;
-    let search_lines = imap_send_and_read(&mut io, "A3", "SEARCH UNSEEN", "SEARCH UNSEEN").await?;
-
-    let mut uids = Vec::new();
-    for line in search_lines {
-        if let Some(rest) = line.strip_prefix("* SEARCH") {
-            for tok in rest.split_whitespace() {
-                if tok.chars().all(|c| c.is_ascii_digit()) {
-                    uids.push(tok.to_owned());
-                }
-            }
+    already_greeted: bool,
+) -> Result<String, String> {
+    if already_greeted {
+        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+    } else {
+        let (code, _) = read_smtp_reply(&mut io).await?;
+        if code != 220 {
+            return Err(format!("SMTP banner rejected (code {code})"));
         }
+        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     }
-
-    let mut messages = Vec::new();
-    for (idx, uid) in uids.into_iter().take(limit.max(1)).enumerate() {
-        let tag = format!("F{}", idx + 1);
-        let fetched = imap_send_and_read(
-            &mut io,
-            &tag,
-            &format!("FETCH {uid} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)] BODY.PEEK[TEXT])"),
-            "FETCH",
-        )
-        .await?;
-        let mut from_email = String::new();
-        let mut subject = String::new();
-        let mut message_id = String::new();
-        let mut body_lines = Vec::new();
-        let mut in_body = false;
-        for l in fetched {
-            if l.starts_with("* ") || l == ")" {
-                continue;
-            }
-            if let Some(v) = l.strip_prefix("From:").or_else(|| l.strip_prefix("FROM:")) {
-                from_email = extract_email_addr(v);
-            } else if let Some(v) = l
-                .strip_prefix("Subject:")
-                .or_else(|| l.strip_prefix("SUBJECT:"))
-            {
-                v.trim().clone_into(&mut subject);
-            } else if let Some(v) = l
-                .strip_prefix("Message-ID:")
-                .or_else(|| l.strip_prefix("Message-Id:"))
-            {
-                v.trim().clone_into(&mut message_id);
-            } else if l.is_empty() {
-                in_body = true;
-            } else if in_body || (!l.contains(':') && !l.starts_with("BODY[")) {
-                body_lines.push(l);
-            }
-        }
-        if !from_email.is_empty() || !body_lines.is_empty() {
-            messages.push(InboundImapMessage {
-                uid,
-                from_email,
-                subject,
-                message_id,
-                body: body_lines.join("\n").trim().to_owned(),
-            });
-        }
+    if !username.is_empty() {
+        let auth_raw = format!("\0{username}\0{password}");
+        let auth_b64 = B64.encode(auth_raw.as_bytes());
+        let _ = smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await?;
     }
-    let _ = imap_send_and_read(&mut io, "A9", "LOGOUT", "LOGOUT").await;
-    Ok(messages)
+    let _ = smtp_cmd(&mut io, "QUIT", "QUIT", 2).await;
+    Ok("SMTP authentication verified (no email sent)".to_owned())
 }
 
-/// Fetch `UNSEEN` inbound emails via native async IMAP (implicit `TLS 1.3`, or local plaintext).
+/// Non-destructive live SMTP handshake + authentication test (never sends a message).
+pub async fn smtp_test_connection(
+    host: &str,
+    port: u16,
+    tls_mode: &str,
+    username: &str,
+    password: &str,
+    allow_local: bool,
+) -> Result<String, String> {
+    let mode = MailTls::parse(tls_mode)?;
+    let host_owned = host.to_owned();
+    let user_owned = username.to_owned();
+    let pass_owned = password.to_owned();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async move {
+        if mode == MailTls::Plain && !allow_local {
+            return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned());
+        }
+        let policy = if allow_local {
+            match mode {
+                MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
+                MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
+            }
+        } else if crate::egress::is_egress_allowlisted(&host_owned, port) {
+            crate::egress::EgressPolicy::ConnectorOrLocal
+        } else {
+            crate::egress::EgressPolicy::PublicHttps
+        };
+        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy)
+            .await
+            .map_err(|e| format!("SMTP connect failed: {e}"))?;
+        match mode {
+            MailTls::Implicit => {
+                let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+                let server_name = ServerName::try_from(host_owned.clone())
+                    .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
+                let tls_stream = TlsConnector::from(tls_cfg)
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
+                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, false).await
+            }
+            MailTls::StartTls => {
+                let mut io = BufReader::new(tcp);
+                let (code, _) = read_smtp_reply(&mut io).await?;
+                if code != 220 {
+                    return Err(format!("SMTP banner rejected (code {code})"));
+                }
+                let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+                let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
+                let raw_tcp = io.into_inner();
+                let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
+                let server_name = ServerName::try_from(host_owned.clone())
+                    .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
+                let tls_stream = TlsConnector::from(tls_cfg)
+                    .connect(server_name, raw_tcp)
+                    .await
+                    .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
+                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, true).await
+            }
+            MailTls::Plain => {
+                if !user_owned.is_empty() && !plaintext_peer_allowed(&tcp) {
+                    return Err("refusing plaintext SMTP AUTH to public host (use starttls or implicit)".to_owned());
+                }
+                run_smtp_probe(BufReader::new(tcp), &user_owned, &pass_owned, false).await
+            }
+        }
+    })
+    .await
+    .map_err(|_| "SMTP connection test timed out after 20s".to_owned())?
+}
+
+/// Fetch `UNSEEN` inbound emails via native async IMAP (backward-compatible helper).
 pub async fn imap_fetch_unseen(
     host: &str,
     port: u16,
@@ -415,31 +388,22 @@ pub async fn imap_fetch_unseen(
     password: &str,
     limit: usize,
 ) -> Result<Vec<InboundImapMessage>, String> {
-    tokio::time::timeout(MAIL_IO_TIMEOUT, async move {
-        let policy = if use_tls {
-            crate::egress::EgressPolicy::ConnectorOrLocal
-        } else {
-            crate::egress::EgressPolicy::LoopbackOnly
-        };
-        let tcp = crate::egress::dial_pinned_tcp(host, port, policy)
-            .await
-            .map_err(|e| format!("IMAP egress/connect failed: {e}"))?;
-        if use_tls {
-            let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let server_name = ServerName::try_from(host.to_owned())
-                .map_err(|e| format!("invalid IMAP TLS host {host}: {e}"))?;
-            let tls_stream = TlsConnector::from(tls_cfg)
-                .connect(server_name, tcp)
-                .await
-                .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
-            run_imap_sync(BufReader::new(tls_stream), username, password, limit).await
-        } else {
-            if !plaintext_peer_allowed(&tcp) {
-                return Err("refusing plaintext IMAP LOGIN to public internet host (enable TLS)".to_owned());
-            }
-            run_imap_sync(BufReader::new(tcp), username, password, limit).await
-        }
-    })
-    .await
-    .map_err(|_| "IMAP operation timed out after 30s".to_owned())?
+    let batch = imap_sync_folder(
+        host,
+        port,
+        use_tls,
+        username,
+        password,
+        &ImapSyncOptions {
+            folder: "INBOX".to_owned(),
+            since_uid: None,
+            prev_uid_validity: 0,
+            backfill_days: None,
+            unseen_only: true,
+            limit,
+            allow_local_plain: true,
+        },
+    )
+    .await?;
+    Ok(batch.messages)
 }

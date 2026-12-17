@@ -5,6 +5,7 @@
 //! co-sign tokens (`D7`), and transactional idempotency (`proof/Idempotency.lean`).
 
 mod blackbox_tools;
+mod intake_tools;
 pub mod ops_tools;
 mod phase17_tools;
 mod phase18_tools;
@@ -49,6 +50,7 @@ pub(crate) fn all_tool_definitions() -> Vec<Value> {
     list.extend(reputation_tools::reputation_tool_definitions());
     list.extend(phase17_tools::phase17_tool_definitions());
     list.extend(phase18_tools::phase18_tool_definitions());
+    list.extend(intake_tools::intake_tool_definitions());
     list
 }
 

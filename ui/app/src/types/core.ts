@@ -79,8 +79,25 @@ export interface CompanyInfo {
 
 export interface TransportsStatus {
   mode: string;
+  send_mode?: 'read_and_draft_only' | 'live_send' | string;
+  imap_configured?: boolean;
   smtp_configured: boolean;
+  email_address?: string;
+  last_sync_at?: string;
+  last_sync_status?: string;
+  last_sync_error?: string;
+  synced_messages?: number;
+  synced_attachments?: number;
+  outbox_pending?: number;
   openwa_configured: boolean;
+}
+
+export interface IntakeSummary {
+  staged: number;
+  high_confidence: number;
+  needs_review: number;
+  committed: number;
+  rejected: number;
 }
 
 export interface VerificationReport {

@@ -1,6 +1,6 @@
 //! Multi-line orders (`summarize_de_invoice` exact mixed VAT) and guarded credit notes (`D10`).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use statera_core::CompanyId;
 use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
@@ -94,6 +94,27 @@ impl StateraDb {
         let mut ord_updated = ord;
         ord_updated.gross_total_minor = doc_summary.gross_total;
         Ok((ord_updated, saved_lines))
+    }
+
+    pub fn list_order_lines_for_company(
+        &self,
+        company_id: CompanyId,
+        order_id: u64,
+    ) -> Result<Vec<OrderLineRow>, StoreError> {
+        let owner_cid: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM sales_orders WHERE id = ?1",
+                params![to_i64(order_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match owner_cid {
+            Some(c) if c == to_i64(company_id)? => self.list_order_lines(order_id),
+            _ => Err(StoreError::NotFound(format!(
+                "sales order #{order_id} not found for company #{company_id}"
+            ))),
+        }
     }
 
     pub fn list_order_lines(&self, order_id: u64) -> Result<Vec<OrderLineRow>, StoreError> {

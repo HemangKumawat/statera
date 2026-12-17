@@ -4,6 +4,7 @@ pub mod agent_cli;
 pub mod args;
 pub mod commerce_ops;
 pub mod growth_ops;
+pub mod intake_cli;
 pub mod ledger_ops;
 pub mod oracle;
 pub mod ota_cli;
@@ -157,6 +158,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Import { action } => commerce_ops::handle_import(&cli.db, action)?,
         Commands::Crm { action } => growth_ops::handle_crm(&cli.db, action)?,
         Commands::Doc { action } => growth_ops::handle_doc(&cli.db, action)?,
+        Commands::Intake { action } => intake_cli::handle_intake(&cli.db, action)?,
         Commands::Bank { action } => growth_ops::handle_bank(&cli.db, action)?,
         Commands::Hospitality { action } => growth_ops::handle_hospitality(&cli.db, action)?,
         Commands::SignWebhook { file, secret } => {

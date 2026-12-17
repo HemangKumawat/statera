@@ -19,7 +19,8 @@ use statera_store::pool::DbPool;
 use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
 use crate::egress;
-use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail};
+use crate::transports::mail_sync_svc::{poll_due_mailboxes, resolve_mail_secret};
+use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail_with_policy};
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 
@@ -61,6 +62,7 @@ async fn send_live_channel(
     job: &OutboxJobRow,
     webhook_secret: &str,
     pq_webhook_sig: Option<&str>,
+    allow_local: bool,
 ) -> Result<String, String> {
     let payload: Value =
         serde_json::from_str(&job.payload_json).unwrap_or_else(|_| json!({ "raw": job.payload_json }));
@@ -83,7 +85,7 @@ async fn send_live_channel(
                 .and_then(Value::as_str)
                 .unwrap_or(&job.payload_json);
             let msg_id = format!("statera-job-{}@statera.local", job.id);
-            smtp_send_mail(&SmtpEnvelope {
+            smtp_send_mail_with_policy(&SmtpEnvelope {
                 host: &host,
                 port,
                 tls_mode,
@@ -91,15 +93,10 @@ async fn send_live_channel(
                 password: &cfg.secret_ref,
                 from,
                 to: &job.destination,
-                subject: if job.subject.is_empty() {
-                    "Message from Statera"
-                } else {
-                    &job.subject
-                },
+                subject: if job.subject.is_empty() { "Message from Statera" } else { &job.subject },
                 body,
                 message_id: &msg_id,
-            })
-            .await
+            }, allow_local).await
         }
         "whatsapp" | "openwa" => {
             let provider = extra
@@ -275,7 +272,7 @@ pub async fn dispatch_outbox_once(
     webhook_secret: &str,
     base_backoff_secs: u64,
 ) -> Result<DispatchBatchReport, String> {
-    dispatch_outbox_with_vault(pool, client, webhook_secret, base_backoff_secs, None).await
+    dispatch_outbox_with_vault(pool, client, webhook_secret, base_backoff_secs, None, true).await
 }
 
 pub async fn dispatch_outbox_with_vault(
@@ -284,8 +281,9 @@ pub async fn dispatch_outbox_with_vault(
     webhook_secret: &str,
     base_backoff_secs: u64,
     vault_dir: Option<&Path>,
+    allow_local: bool,
 ) -> Result<DispatchBatchReport, String> {
-    dispatch_outbox_with_vault_scoped(pool, client, webhook_secret, base_backoff_secs, vault_dir, None).await
+    dispatch_outbox_with_vault_scoped(pool, client, webhook_secret, base_backoff_secs, vault_dir, None, allow_local).await
 }
 
 pub async fn dispatch_outbox_with_vault_scoped(
@@ -295,6 +293,7 @@ pub async fn dispatch_outbox_with_vault_scoped(
     base_backoff_secs: u64,
     vault_dir: Option<&Path>,
     company_filter: Option<u64>,
+    allow_local: bool,
 ) -> Result<DispatchBatchReport, String> {
     let due = pool
         .read(|db| db.list_due_outbox_jobs_scoped(company_filter, 50))
@@ -346,15 +345,23 @@ pub async fn dispatch_outbox_with_vault_scoped(
             OutboxDecision::DispatchNow => {}
         }
 
-        let cfg_opt = pool
-            .read(|db| db.get_transport_config(job.company_id, &job.channel))
-            .map_err(|e| e.to_string())?
-            .filter(|c| c.active && c.mode == "live")
-            .or_else(|| {
-                vault_dir.and_then(|vd| {
-                    resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)
-                })
-            });
+        let explicit_cfg = pool
+            .read(|db| {
+                let p = db.get_transport_config(job.company_id, &job.channel)?;
+                if p.is_some() || job.channel != "email" { return Ok(p); }
+                db.get_transport_config(job.company_id, "smtp")
+            })
+            .map_err(|e| e.to_string())?;
+        let cfg_opt = match explicit_cfg {
+            Some(mut c) if c.active && c.mode == "live" => {
+                if let Some(vd) = vault_dir && matches!(job.channel.as_str(), "email" | "smtp") {
+                    c.secret_ref = resolve_mail_secret(vd, job.company_id, &c.secret_ref);
+                }
+                Some(c)
+            }
+            Some(_) => None,
+            None => vault_dir.and_then(|vd| resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)),
+        };
 
         let cfg_resolved = if let Some(cfg) = cfg_opt {
             Some(cfg)
@@ -403,7 +410,7 @@ pub async fn dispatch_outbox_with_vault_scoped(
             None
         };
 
-        match send_live_channel(client, &cfg, &job, webhook_secret, pq_sig.as_deref()).await {
+        match send_live_channel(client, &cfg, &job, webhook_secret, pq_sig.as_deref(), allow_local).await {
             Ok(ext_id) => {
                 pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""))
                     .map_err(|e| e.to_string())?;
@@ -433,8 +440,10 @@ pub fn spawn_background_workers(state: AppState) {
             return;
         };
         let mut interval = tokio::time::interval(Duration::from_secs(5));
+        let mut tick_n: u64 = 0;
         loop {
             interval.tick().await;
+            tick_n = tick_n.wrapping_add(1);
             match state
                 .pool
                 .write(|db| db.process_due_workflow_timers(50, None))
@@ -448,15 +457,8 @@ pub fn spawn_background_workers(state: AppState) {
                 }
             }
             let vault_dir = vault_dir_for_db(&state.db_path);
-            match dispatch_outbox_with_vault(
-                &state.pool,
-                &client,
-                &state.webhook_secret,
-                15,
-                Some(&vault_dir),
-            )
-            .await
-            {
+            let allow_local = state.fiscal_mode == statera_store::slice9::FiscalMode::DevSandbox;
+            match dispatch_outbox_with_vault(&state.pool, &client, &state.webhook_secret, 15, Some(&vault_dir), allow_local).await {
                 Ok(rep) => {
                     for (cid, job_id, reason) in &rep.dead_letters {
                         state.emit_for(
@@ -469,6 +471,9 @@ pub fn spawn_background_workers(state: AppState) {
                 Err(err) => {
                     state.emit("transports", &format!("outbox worker error: {err}"));
                 }
+            }
+            if tick_n.is_multiple_of(6) {
+                poll_due_mailboxes(&state, &vault_dir).await;
             }
             for (bb_cid, bb_rid, entries) in state.blackbox_ring.drain_expired_watchers() {
                 if let Ok(srv_json) = serde_json::to_string(&entries) {

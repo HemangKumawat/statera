@@ -148,10 +148,10 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
     },
     ModuleSpec {
         id: "venue-edge-ops",
-        name: "Local CCTV (Frigate/DSGVO) & Venue/Campus Wi-Fi Tuning",
+        name: "Local CCTV (UniFi Protect / Frigate) & Venue Wi-Fi",
         ring: ModuleRing::Ring1FirstParty,
         category: "Infrastructure & Edge Ops",
-        summary: "DSGVO-enforced local-only CCTV with Frigate 0.17 alert toggles (loitering/tripwire/local-VLM/legal-hold) & unified multi-venue/university Wi-Fi RF/QoS/eduroam/air-gap tuning dashboard.",
+        summary: "DSGVO-enforced local-only CCTV (UniFi Protect 48–72h & Frigate, zero audio/cloud) and unified venue/campus Wi-Fi monitoring for LANCOM, FRITZ!Box, UniFi, MikroTik & OpenWrt.",
         routes: &["edge"],
         depends_on: &["core-ledger"],
         default_enabled: false,

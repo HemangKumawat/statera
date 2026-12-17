@@ -373,8 +373,8 @@ function WorkspaceApp() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{session.user_email}</div>
-              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                {session.role} · {fiscalMode}
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textTransform: 'capitalize' }}>
+                {session.role.replace(/_/g, ' ')}{fiscalMode === 'dev_sandbox' ? ' · Preview' : ''}
               </div>
             </div>
             <button className="btn btn-icon" onClick={() => void handleSignOut()} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
@@ -414,20 +414,11 @@ function WorkspaceApp() {
           </div>
 
           <TopBarControls
-            locale={locale}
-            onLocaleChange={setLocale}
-            uxMode={uxMode}
-            onUxModeChange={setUxMode}
-            theme={theme}
-            onToggleTheme={() => setTheme((prev) => (prev === 'chalk' ? 'obsidian' : 'chalk'))}
-            inkOpen={inkOpen}
-            onToggleInk={() => setInkOpen((prev) => !prev)}
-            onOpenCommand={() => setCmdOpen(true)}
-            syncConnected={sseConnected && !syncLocked}
-            syncOpen={syncOpen}
-            onSyncOpen={() => setSyncOpen(true)}
-            onSyncClose={() => setSyncOpen(false)}
-            onNotify={notify}
+            data={data} locale={locale} onLocaleChange={setLocale} uxMode={uxMode} onUxModeChange={setUxMode}
+            theme={theme} onToggleTheme={() => setTheme((prev) => (prev === 'chalk' ? 'obsidian' : 'chalk'))}
+            inkOpen={inkOpen} onToggleInk={() => setInkOpen((prev) => !prev)} onOpenCommand={() => setCmdOpen(true)}
+            syncConnected={sseConnected && !syncLocked} syncOpen={syncOpen} onSyncOpen={() => setSyncOpen(true)}
+            onSyncClose={() => setSyncOpen(false)} onNavigate={navigate} onRefresh={refresh} onNotify={notify}
           />
         </header>
 
@@ -444,6 +435,7 @@ function WorkspaceApp() {
             <ViewSkeleton />
           ) : (
             <ViewErrorBoundary resetKey={`${session.active_company_id}:${effectiveRoute}`}>
+              <div key={effectiveRoute} className="organic-stage">
               <Suspense fallback={<ViewSkeleton />}>
                 {effectiveRoute === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
                 {effectiveRoute === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
@@ -467,6 +459,7 @@ function WorkspaceApp() {
                 {effectiveRoute === 'apps' && <AppStoreView data={data} activeRole={session.role} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
                 {effectiveRoute === 'trust' && <TrustView data={data} activeRole={session.role} uxMode={uxMode} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
               </Suspense>
+              </div>
             </ViewErrorBoundary>
           )}
         </main>

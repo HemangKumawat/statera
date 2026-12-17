@@ -110,13 +110,13 @@ export function LoginGate({ onSignedIn }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <div className="brand-cube">S</div>
           <div>
-            <div style={{ fontWeight: 800, fontSize: 16 }}>
-              {policy?.rp_name || 'Statera'} · {isOpenKitchen ? 'Open-Kitchen Mode' : 'Passkey-Only Access'}
+            <div style={{ fontWeight: 700, fontSize: 17, letterSpacing: '-0.02em' }}>
+              {policy?.rp_name || 'Statera'}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
               {isOpenKitchen
-                ? `Zero-Friction Evaluation · Auto-Seals on First Master Passkey · ${policy?.lean_theorems ?? 357} Lean 4 Theorems`
-                : `Zero Passwords · FIDO2/WebAuthn · ML-DSA-65 · ${policy?.lean_theorems ?? 357} Lean 4 Theorems`}
+                ? 'Evaluation workspace · Auto-locks when your first Master Passkey is enrolled'
+                : 'Passkey-protected workspace · Your data stays on your own server'}
             </div>
           </div>
         </div>
@@ -145,8 +145,8 @@ export function LoginGate({ onSignedIn }: Props) {
           <span>
             {isOpenKitchen ? (
               <>
-                <strong>Open-Kitchen Mode Active</strong> — Evaluate freely with password or sandbox roles below.
-                Enrolling the first Owner/Master Passkey automatically seals password login forever (Lean-proved).
+                <strong>Open-Kitchen Mode Active</strong> — Evaluate freely with password or preview roles below.
+                Enrolling your first Owner Passkey automatically locks password login permanently.
               </>
             ) : (
               <>
@@ -251,12 +251,12 @@ export function LoginGate({ onSignedIn }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
                 <Sparkles size={14} style={{ color: 'var(--brand)' }} />
-                <span>Dev Sandbox Passkey Sign-In (Test Every Staff Tier Live)</span>
+                <span>Quick Role Preview (Try Any Staff Desk)</span>
               </div>
-              <span className="badge badge-warn">dev_sandbox</span>
+              <span className="badge badge-brand">Preview</span>
             </div>
-            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 10 }}>
-              Runs a real cryptographic Ed25519 WebAuthn challenge &amp; signature verification for non-HTTPS preview. Disabled in <span className="mono">de_prod</span>.
+            <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 10 }}>
+              Step into any role in one tap to explore permissions and workspaces. Automatically disabled in production.
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))', gap: 8 }}>
               {policy.sandbox_accounts.map((acc) => {

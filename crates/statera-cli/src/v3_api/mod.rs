@@ -9,6 +9,7 @@ pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
+mod banquet_quote_helper;
 pub mod blackbox_api;
 pub mod calm_mail_api;
 pub mod campaigns_inv;
@@ -17,6 +18,7 @@ pub mod connectors_api;
 pub mod crm;
 pub mod delivery_api;
 pub mod delivery_ops_api;
+pub mod intake_api;
 pub mod modules_api;
 pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
@@ -444,4 +446,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(cartridge_pack_api::cartridge_pack_routes())
         .merge(agent_native_api::agent_native_routes())
         .merge(blackbox_api::blackbox_and_surface_routes())
+        .merge(intake_api::intake_routes())
 }

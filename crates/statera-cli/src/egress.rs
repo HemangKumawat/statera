@@ -107,6 +107,10 @@ fn is_private_or_tailscale(ip: IpAddr) -> bool {
     }
 }
 
+pub fn is_egress_allowlisted(host: &str, port: u16) -> bool {
+    is_operator_allowlisted(host, port)
+}
+
 fn is_operator_allowlisted(host: &str, port: u16) -> bool {
     let Ok(raw) = std::env::var("STATERA_EGRESS_ALLOW") else {
         return false;
