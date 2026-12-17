@@ -3,6 +3,7 @@
 pub mod agent_cli;
 pub mod args;
 pub mod commerce_ops;
+pub mod container_cli;
 pub mod growth_ops;
 pub mod intake_cli;
 pub mod ledger_ops;
@@ -119,6 +120,9 @@ pub fn execute_backup(
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(hook_res) = container_cli::try_run_hook_argv0() {
+        return hook_res;
+    }
     let cli = Cli::parse();
     match cli.command {
         Commands::Init {
@@ -159,6 +163,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Crm { action } => growth_ops::handle_crm(&cli.db, action)?,
         Commands::Doc { action } => growth_ops::handle_doc(&cli.db, action)?,
         Commands::Intake { action } => intake_cli::handle_intake(&cli.db, action)?,
+        Commands::Container { action } => container_cli::run_container_cli(&cli.db, action).await?,
         Commands::Bank { action } => growth_ops::handle_bank(&cli.db, action)?,
         Commands::Hospitality { action } => growth_ops::handle_hospitality(&cli.db, action)?,
         Commands::SignWebhook { file, secret } => {

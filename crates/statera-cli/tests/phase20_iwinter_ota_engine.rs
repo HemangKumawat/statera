@@ -181,8 +181,8 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
     let script = parse_j(&run_raw)["runner_script"].as_str().unwrap_or_default().to_owned();
     assert!(script.contains("ota verify-manifest"));
     assert!(script.contains("Podman Quadlet"));
-    assert!(script.contains("http://127.0.0.1:8080/up"));
-    assert!(script.contains("HealthCmd=wget -qO- http://127.0.0.1:8080/up"));
+    assert!(script.contains("/up"));
+    assert!(script.contains("HealthCmd=/usr/local/bin/statera container healthcheck"));
     let (st_up, body_up, _) = send_req(&app, Method::GET, "/up", &[], None).await;
     assert_eq!(st_up, StatusCode::OK);
     assert_eq!(body_up, "ok");
@@ -235,4 +235,35 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
         min_seq: 80200,
     })
     .expect("ota verify-manifest");
+
+    // 10. Distroless scratch container hooks + healthcheck (happy path & adversarial guards)
+    assert!(statera_cli::cli::container_cli::run_healthcheck(1).is_err());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock /up");
+    let mock_port = listener.local_addr().expect("addr").port();
+    let srv = std::thread::spawn(move || {
+        use std::io::Write;
+        if let Ok((mut s, _)) = listener.accept() {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        }
+    });
+    statera_cli::cli::container_cli::run_healthcheck(mock_port).expect("healthcheck 200");
+    srv.join().expect("mock server thread");
+    // Post-restore fails cleanly on missing DB, succeeds & strips WAL/SHM on standalone restored DB
+    assert!(
+        statera_cli::cli::container_cli::run_post_restore(&ws.vault_dir.join("missing.db")).is_err()
+    );
+    let restored_db = ws.vault_dir.join("restored-standalone.db");
+    {
+        let mut sdb = statera_store::db::StateraDb::open(&restored_db).expect("open standalone");
+        sdb.init_company("Restore Test GmbH", "DE", "hospitality", "")
+            .expect("init standalone");
+    }
+    let mut wal_path = restored_db.as_os_str().to_os_string();
+    wal_path.push("-wal");
+    std::fs::write(&wal_path, b"stale-wal").expect("write stale wal");
+    statera_cli::cli::container_cli::run_post_restore(&restored_db).expect("post-restore valid db");
+    assert!(!std::path::PathBuf::from(&wal_path).exists());
+    // Pre-backup returns Ok when DB does not exist yet
+    statera_cli::cli::container_cli::run_pre_backup(&ws.vault_dir.join("not-created-yet.db"))
+        .expect("pre-backup skips missing db");
 }

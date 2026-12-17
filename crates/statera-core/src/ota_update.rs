@@ -249,7 +249,7 @@ pub fn render_ota_runner_bundle(
          # AutoUpdate=local\n\
          # PublishPort=8432:8080\n\
          # Volume=statera-data:/storage:Z\n\
-         # HealthCmd=wget -qO- http://127.0.0.1:8080/up\n\
+         # HealthCmd=/usr/local/bin/statera container healthcheck\n\
          # HealthOnFailure=stop\n",
         channel.as_str(),
     )
