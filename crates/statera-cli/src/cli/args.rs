@@ -310,10 +310,12 @@ pub enum CartridgesAction {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
     },
-    /// Sign all starter cartridges in `--dir` with a fresh ephemeral `ML-DSA-65` key (writes pubkey only)
+    /// Sign all starter cartridges in `--dir` with a canonical `--keyfile` or fresh ephemeral `ML-DSA-65` key (writes pubkey only)
     SignPublic {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
+        #[arg(long)]
+        keyfile: Option<PathBuf>,
     },
     /// Scaffold a fresh Omarchy-style vertical cartridge pack (NGO, University, Clinic, Club, etc.)
     Init {

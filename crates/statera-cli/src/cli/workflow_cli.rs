@@ -319,8 +319,13 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
                 return Err("cartridge ML-DSA-65 verification failed".into());
             }
         }
-        CartridgesAction::SignPublic { dir } => {
-            let rep = statera_store::cutover::sign_cartridges_dir_public_only(&dir)?;
+        CartridgesAction::SignPublic { dir, keyfile } => {
+            let rep = if let Some(kf) = keyfile {
+                let (_kid, kp) = statera_pqc::load_audit_keypair_file(&kf)?;
+                statera_store::cutover::sign_cartridges_dir_with_keypair(&dir, &kp)?
+            } else {
+                statera_store::cutover::sign_cartridges_dir_public_only(&dir)?
+            };
             println!("{}", serde_json::to_string_pretty(&rep)?);
             if !rep.all_valid {
                 return Err("cartridge signing verification failed".into());
