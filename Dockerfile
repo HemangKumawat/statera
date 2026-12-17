@@ -1,8 +1,9 @@
 # Reproducible multi-stage build for Statera (My Own Data Center & ONCE compatible).
 # Stage 1: Build embedded React/TypeScript UI (0 Node runtime in final image).
 # Stage 2: Build single static Rust binary embedding ui/app/dist via build.rs.
-# Stage 3: Assemble minimal zero-OS rootfs (age1pq1 + CA bundle + musl loader, zero busybox/shell).
-# Stage 4: Distroless FROM scratch runtime (0 Alpine packages, 0 busybox CVEs across amd64 & arm64).
+# Stage 3: Build 100% static Go 1.27.5 age v1.4.0 + age-keygen (age1pq1, x/crypto v0.62.0, 0 CVEs).
+# Stage 4: Assemble minimal zero-OS rootfs (CA bundle + non-root /storage + multicall /hooks, zero musl/busybox/shell).
+# Stage 5: Distroless FROM scratch runtime (0 OS packages, 0 dynamic libs, 0 CVEs across amd64 & arm64).
 
 FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS ui-builder
 WORKDIR /ui
@@ -29,17 +30,24 @@ RUN TARGET="$(uname -m)-unknown-linux-musl" \
     && chmod 0755 /src/statera-static \
     && ! readelf -l /src/statera-static | grep -q INTERP
 
+FROM golang:1.27-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS age-builder
+RUN apk add --no-cache git \
+    && git clone --depth 1 --branch v1.4.0 https://github.com/FiloSottile/age.git /age \
+    && cd /age \
+    && test "$(git rev-parse HEAD)" = "27282b6f4feedd127d810e21e119d1ca61fcbadb" \
+    && go get golang.org/x/crypto@v0.62.0 \
+    && go mod tidy \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=v1.4.0" -o /out/age ./cmd/age \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=v1.4.0" -o /out/age-keygen ./cmd/age-keygen \
+    && chmod 0755 /out/age /out/age-keygen
+
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime-deps
-RUN apk add --no-cache \
-      age=1.4.0-r0 \
-      ca-certificates=20261020-r0 \
-    && mkdir -p /rootfs/storage /rootfs/tmp /rootfs/etc/ssl/certs /rootfs/usr/bin /rootfs/usr/local/bin /rootfs/usr/local/share/statera /rootfs/hooks /rootfs/lib \
+RUN apk add --no-cache ca-certificates=20261020-r0 \
+    && mkdir -p /rootfs/storage /rootfs/tmp /rootfs/etc/ssl/certs /rootfs/usr/bin /rootfs/usr/local/bin /rootfs/usr/local/share/statera /rootfs/hooks \
     && chmod 1777 /rootfs/tmp \
     && chown 1000:1000 /rootfs/storage \
     && printf 'root:x:0:0:root:/root:/sbin/nologin\nstatera:x:1000:1000:statera:/storage:/sbin/nologin\n' > /rootfs/etc/passwd \
     && printf 'root:x:0:\nstatera:x:1000:\n' > /rootfs/etc/group \
-    && cp -a /lib/ld-musl-*.so.1 /lib/libc.musl-*.so.1 /rootfs/lib/ \
-    && cp -a /usr/bin/age /usr/bin/age-keygen /rootfs/usr/bin/ \
     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
     && ln -s /usr/local/bin/statera /rootfs/hooks/pre-backup \
     && ln -s /usr/local/bin/statera /rootfs/hooks/post-restore
@@ -52,6 +60,8 @@ LABEL org.opencontainers.image.title="Statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.version="0.8.3"
 COPY --from=runtime-deps /rootfs /
+COPY --from=age-builder /out/age /usr/bin/age
+COPY --from=age-builder /out/age-keygen /usr/bin/age-keygen
 COPY --from=builder /src/statera-static /usr/local/bin/statera
 COPY cartridges/workflows /usr/local/share/statera/workflows
 USER 1000:1000
