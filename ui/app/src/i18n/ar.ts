@@ -4,6 +4,7 @@ import type { MessageKey } from './en';
 export const AR_MESSAGES: Record<MessageKey, string> = {
   'nav.overview': 'نظرة عامة',
   'nav.inbox': 'البريد والمحادثات',
+  'nav.meetings': 'الاجتماعات والوعود',
   'nav.support': 'الدعم الذكي والبوابة',
   'nav.pipeline': 'مبيعات العملاء',
   'nav.banquet': 'الحفلات والتقويم',

@@ -23,6 +23,7 @@ pub mod hospitality;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;
+pub mod meeting_crm;
 pub mod modules;
 pub mod ngo;
 pub mod omarchy_workflows;
@@ -53,9 +54,9 @@ pub type MinorUnits = u64;
 pub type Qty = u64;
 
 /// Single source of truth for Statera's kernel-checked Lean 4 verification suite
-/// (matches `bash proof/check.sh`: 39 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 46 modules, 357 theorems).
+/// (matches `bash proof/check.sh`: 40 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 47 modules, 369 theorems).
 pub const LANYON_VERIFIED_SPECS: usize = verified_kernels::VERIFIED_SPEC_COUNT;
-pub const LEAN_SPEC_MODULES: usize = 45;
-pub const LEAN_PROOF_MODULES: usize = 46;
-pub const LEAN_THEOREMS: usize = 357;
+pub const LEAN_SPEC_MODULES: usize = 46;
+pub const LEAN_PROOF_MODULES: usize = 47;
+pub const LEAN_THEOREMS: usize = 369;
 pub const LEAN_ORACLE_VECTORS: usize = 103;

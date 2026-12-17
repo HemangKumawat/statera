@@ -23,6 +23,7 @@ mod tables_phase18;
 mod tables_phase19_staff_diag;
 mod tables_phase20_ota;
 mod tables_phase21_mail_intake;
+mod tables_phase22_meetings;
 mod tables_reputation;
 mod tables_support;
 
@@ -63,6 +64,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase19_staff_diag::PHASE19_STAFF_DIAG_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase20_ota::PHASE20_OTA_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase21_mail_intake::PHASE21_MAIL_INTAKE_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase22_meetings::PHASE22_MEETINGS_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -83,5 +85,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 17, "granular_staff_leases_and_breakglass_diagnostics")?;
     migrations::record_migration(conn, 18, "iwinter_pqc_signed_ota_and_ab_rollback_engine")?;
     migrations::record_migration(conn, 19, "real_imap_sync_and_llm_raw_data_intake")?;
+    migrations::record_migration(conn, 20, "meeting_crm_plugin_fts5_promises_scorecards")?;
     Ok(())
 }

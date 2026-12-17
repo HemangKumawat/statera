@@ -19,7 +19,7 @@ import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/sync
 const FloatingMicBlackbox = lazy(() => import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox })));
 import {
   AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, InboxView,
-  InventoryView, MarketingView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
+  InventoryView, MarketingView, MeetingsView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
   PublicBookView, PublicBookingManageView, PublicEnquiryView, PublicEnrollView, PublicOrderView,
   PublicSignView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
   initialParams, resolveRouteMeta,
@@ -439,6 +439,7 @@ function WorkspaceApp() {
               <Suspense fallback={<ViewSkeleton />}>
                 {effectiveRoute === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
                 {effectiveRoute === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
+                {effectiveRoute === 'meetings' && <MeetingsView onRefresh={refresh} onNotify={notify} />}
                 {effectiveRoute === 'support' && <SupportView onNotify={notify} />}
                 {effectiveRoute === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
                 {effectiveRoute === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}

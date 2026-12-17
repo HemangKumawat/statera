@@ -45,6 +45,10 @@ pub const EMBEDDED_RUNTIME_SKILLS: &[EmbeddedSkillFile] = &[
         content: include_str!("../../../skills/statera/raw-data-intake.md"),
     },
     EmbeddedSkillFile {
+        rel_path: "statera/meeting-crm.md",
+        content: include_str!("../../../skills/statera/meeting-crm.md"),
+    },
+    EmbeddedSkillFile {
         rel_path: "statera/accounting-tax.md",
         content: include_str!("../../../skills/statera/accounting-tax.md"),
     },
@@ -76,6 +80,7 @@ pub const EMBEDDED_RUNTIME_SKILLS: &[EmbeddedSkillFile] = &[
 
 pub const RUNTIME_SKILL_MAIN: &str = include_str!("../../../skills/statera/SKILL.md");
 pub const RUNTIME_SKILL_RAW_INTAKE: &str = include_str!("../../../skills/statera/raw-data-intake.md");
+pub const RUNTIME_SKILL_MEETING_CRM: &str = include_str!("../../../skills/statera/meeting-crm.md");
 
 pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "core", route: "statera doctor", summary: "Ground-truth live sensor: ledger verify, active modules, banks, CLIs, ops pulse & open agent notes", args: "[--company 1]", examples: "statera --db app.sqlite doctor", safety: "read", http_equivalent: "GET /api/v3/agent/doctor" },
@@ -87,7 +92,7 @@ pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "agent", route: "statera agent make", summary: "Generate an Omarchy-style skill prompt & scaffold for a new cartridge, workflow or verified spec", args: "<cartridge|workflow|spec> [--slug <name>]", examples: "statera agent make cartridge --slug bakery-oven", safety: "draft", http_equivalent: "POST /api/v3/modules/cartridges/upload" },
     CliCommandMeta { group: "agent", route: "statera agent notes", summary: "List, add, or resolve items in the owner/agent task & bug queue", args: "[--company 1] [--add 'title|body'] [--resolve <id>]", examples: "statera --db app.sqlite agent notes --resolve 3", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/agent/notes" },
     CliCommandMeta { group: "agent", route: "statera agent look", summary: "Render a live Statera page in headless Chrome/Chromium, capture screenshot & fail on console errors", args: "<url> [--out /tmp/look.png] [--after 2000]", examples: "statera agent look http://127.0.0.1:18432/?mode=pro&view=trust", safety: "read", http_equivalent: "" },
-    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (38 tools + 4 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
+    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (48 tools + 7 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
     CliCommandMeta { group: "ota", route: "statera ota sign-manifest|verify-manifest|export-runner", summary: "IWinter ML-DSA-65 OTA manifest signing/verification & atomic A/B updater/Quadlet export", args: "<subcommand> [args]", examples: "statera ota verify-manifest --manifest ota-manifest.json", safety: "admin", http_equivalent: "GET/POST /api/v3/ota/*" },
     CliCommandMeta { group: "module", route: "statera module list", summary: "List Ring-0/1 active modules, route labels & installed Ring-2 cartridges", args: "[--company 1]", examples: "statera --db app.sqlite module list", safety: "read", http_equivalent: "GET /api/v3/modules" },
     CliCommandMeta { group: "module", route: "statera module enable|disable", summary: "Toggle a Ring-1 module cleanly with DAG dependency validation", args: "<id> [--cascade] [--company 1]", examples: "statera --db app.sqlite module disable delivery-aggregators --cascade", safety: "admin", http_equivalent: "POST /api/v3/modules/{id}/toggle" },
@@ -116,6 +121,7 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "inbox-crm", method: "GET|POST", path: "/api/v3/transports/email/*", summary: "Real IMAP/SMTP mailbox setup (0600 PQ vault), live connection test, auto-sync & batch email import", safety: "admin" },
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/intake/*", summary: "Universal LLM raw-data intake staging queue, entity reassignment & 1-click commit", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "POST", path: "/api/v3/ai/assist", summary: "Draft-only BYO-AI assistant (user's own CLI login / Ollama / vault key)", safety: "draft" },
+    HttpSurfaceMeta { module_id: "meeting-crm", method: "GET|POST", path: "/api/v3/meetings/*", summary: "Local-first Meeting Intelligence & Promise CRM: Daily Brief, two-way I-Owe/They-Owe ledger, 1-10 scorecards, FTS5 Ask-Your-Meetings, Warmest Intro Path & safe recap drafts", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/menu/{id}/availability", summary: "Auto-86 sold-out lock & portion countdown (syncs floor + delivery)", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/pos/tables/{id}/void-item", summary: "Immutable GoBD / KassenSichV Storno void audit entry", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "reservations-host", method: "POST", path: "/api/v3/zenchef/external-sync", summary: "Idempotent Zenchef / Reserve-with-Google table booking sync", safety: "commit_gated" },
@@ -225,7 +231,7 @@ mod tests {
 
     #[test]
     fn embedded_skills_and_catalogs_are_complete() {
-        assert_eq!(EMBEDDED_RUNTIME_SKILLS.len(), 9);
+        assert_eq!(EMBEDDED_RUNTIME_SKILLS.len(), 10);
         assert!(RUNTIME_SKILL_MAIN.contains("name: statera"));
         assert!(filter_cli_commands("agent").len() >= 6);
         let minimal = filter_http_surfaces(&["core-ledger".to_owned()]);

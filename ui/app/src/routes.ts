@@ -12,6 +12,7 @@ import {
   Inbox,
   LayoutDashboard,
   Megaphone,
+  Mic,
   Microscope,
   Package,
   Radio,
@@ -27,6 +28,7 @@ import { type LocaleCode, isLocaleCode, t } from './i18n';
 export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   overview: { title: 'Overview', subtitle: 'Your active workspace at a glance' },
   inbox: { title: 'Inbox & Conversations', subtitle: 'WhatsApp, Email, SMS, GBP & guest messaging' },
+  meetings: { title: 'Meetings & Promises', subtitle: 'Call transcripts, two-way promises, scorecards & warm intros' },
   support: { title: 'AI Support Desk', subtitle: 'Website widget, knowledge base & guest self-service portal' },
   pipeline: { title: 'CRM Pipeline', subtitle: 'Enquiries, proposals & event deal stages' },
   banquet: { title: 'Banquet & Calendar', subtitle: 'Hall schedule, BEO quotes, overlap guard & calendar sync' },
@@ -87,6 +89,7 @@ export function buildNavGroups(
     const simpleItems = keep([
       { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
       { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+      { route: 'meetings', label: lbl('meetings', 'Meetings'), Icon: Mic },
       { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
       { route: 'pos', label: lbl('pos', 'POS & Floor'), Icon: UtensilsCrossed },
       { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
@@ -109,6 +112,7 @@ export function buildNavGroups(
       items: keep([
         { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
         { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+        { route: 'meetings', label: lbl('meetings', 'Meetings & Promises'), Icon: Mic },
         { route: 'support', label: lbl('support', 'AI Support'), Icon: Headphones },
         { route: 'pipeline', label: lbl('pipeline', 'Pipeline Deals'), Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
         { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
@@ -140,6 +144,7 @@ export function buildNavGroups(
 
 export const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
 export const InboxView = lazy(() => import('./views/InboxView').then((m) => ({ default: m.InboxView })));
+export const MeetingsView = lazy(() => import('./views/MeetingsView').then((m) => ({ default: m.MeetingsView })));
 export const SupportView = lazy(() => import('./views/SupportView').then((m) => ({ default: m.SupportView })));
 export const PipelineView = lazy(() => import('./views/PipelineView').then((m) => ({ default: m.PipelineView })));
 export const BanquetView = lazy(() => import('./views/BanquetView').then((m) => ({ default: m.BanquetView })));

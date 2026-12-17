@@ -21,7 +21,7 @@ export function categoryForModule(m: CompanyModuleState): CategoryId {
   if (m.id === 'venue-edge-ops') return 'edge';
   if (m.id.startsWith('ngo-')) return 'ngo';
   if (['hospitality-pos', 'reservations-host', 'delivery-aggregators', 'banquet-events'].includes(m.id)) return 'hospitality';
-  if (['inbox-crm', 'support-desk'].includes(m.id)) return 'comms';
+  if (['inbox-crm', 'support-desk', 'meeting-crm'].includes(m.id)) return 'comms';
   if (['growth-automation', 'reputation-reach', 'postiz-social-autopilot', 'agency-multitenant'].includes(m.id)) return 'marketing';
   return 'ops';
 }

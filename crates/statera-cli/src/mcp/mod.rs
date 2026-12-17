@@ -6,6 +6,7 @@
 
 mod blackbox_tools;
 mod intake_tools;
+mod meeting_tools;
 pub mod ops_tools;
 mod phase17_tools;
 mod phase18_tools;
@@ -51,6 +52,7 @@ pub(crate) fn all_tool_definitions() -> Vec<Value> {
     list.extend(phase17_tools::phase17_tool_definitions());
     list.extend(phase18_tools::phase18_tool_definitions());
     list.extend(intake_tools::intake_tool_definitions());
+    list.extend(meeting_tools::meeting_tool_definitions());
     list
 }
 
@@ -63,6 +65,9 @@ pub fn dispatch_mcp_tool_call(
 ) -> Value {
     if cap.revoked {
         return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] });
+    }
+    if let Some(res) = meeting_tools::handle_meeting_tool_call(db, cap, name, args) {
+        return res;
     }
     tools::handle_tool_call(db, cap, name, args)
 }
@@ -85,10 +90,22 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                 let params = req.get("params").cloned().unwrap_or(Value::Null);
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                tools::handle_tool_call(db, cap, name, &args)
+                meeting_tools::handle_meeting_tool_call(db, cap, name, &args)
+                    .unwrap_or_else(|| tools::handle_tool_call(db, cap, name, &args))
             }
         }
-        "resources/list" => ops_tools::mcp_resources_list(),
+        "resources/list" => {
+            let mut val = ops_tools::mcp_resources_list();
+            if let Some(arr) = val.get_mut("resources").and_then(Value::as_array_mut) {
+                arr.push(json!({
+                    "uri": "statera://skills/meeting-crm",
+                    "name": "Meeting Intelligence & Wispr Flow Sync Playbook",
+                    "mimeType": "text/markdown",
+                    "description": "Zero-cloud Wispr Flow, VTT/SRT & call transcript sync guide for the optional meeting-crm plugin."
+                }));
+            }
+            val
+        }
         "resources/read" => {
             if cap.revoked {
                 json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] })
@@ -98,7 +115,11 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                     .and_then(|p| p.get("uri"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                ops_tools::mcp_resources_read(db, cap, uri)
+                if uri == "statera://skills/meeting-crm" {
+                    json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": statera_core::agent_manifest::RUNTIME_SKILL_MEETING_CRM }] })
+                } else {
+                    ops_tools::mcp_resources_read(db, cap, uri)
+                }
             }
         }
         "ping" => json!({}),
