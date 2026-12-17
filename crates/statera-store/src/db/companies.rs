@@ -74,7 +74,8 @@ impl StateraDb {
     pub fn get_company(&self, company_id: CompanyId) -> Result<CompanyRow, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps
+                "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
+                        street, postal_code, phone, email, hrb_ref, managing_director, registry_court
                  FROM companies WHERE id = ?1",
                 params![to_i64(company_id)?],
                 |r| {
@@ -92,6 +93,13 @@ impl StateraDb {
                         city: r.get(7)?,
                         consolidation_mode: ConsolidationMode::parse(&mode_s),
                         ownership_bps: u32::try_from(own.max(0)).unwrap_or(10_000),
+                        street: r.get(10)?,
+                        postal_code: r.get(11)?,
+                        phone: r.get(12)?,
+                        email: r.get(13)?,
+                        hrb_ref: r.get(14)?,
+                        managing_director: r.get(15)?,
+                        registry_court: r.get(16)?,
                     })
                 },
             )
@@ -101,7 +109,8 @@ impl StateraDb {
 
     pub fn list_companies(&self) -> Result<Vec<CompanyRow>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps
+            "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
+                    street, postal_code, phone, email, hrb_ref, managing_director, registry_court
              FROM companies ORDER BY id ASC",
         )?;
         let rows = stmt
@@ -120,10 +129,92 @@ impl StateraDb {
                     city: r.get(7)?,
                     consolidation_mode: ConsolidationMode::parse(&mode_s),
                     ownership_bps: u32::try_from(own.max(0)).unwrap_or(10_000),
+                    street: r.get(10)?,
+                    postal_code: r.get(11)?,
+                    phone: r.get(12)?,
+                    email: r.get(13)?,
+                    hrb_ref: r.get(14)?,
+                    managing_director: r.get(15)?,
+                    registry_court: r.get(16)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Update German § 35a `GmbHG` letterhead metadata on a company (street, postal, contact, HRB, GF).
+    #[expect(clippy::too_many_arguments, reason = "German § 35a GmbHG statutory letterhead columns")]
+    pub fn update_company_letterhead(
+        &mut self,
+        company_id: CompanyId,
+        street: &str,
+        postal_code: &str,
+        phone: &str,
+        email: &str,
+        hrb_ref: &str,
+        managing_director: &str,
+        registry_court: &str,
+    ) -> Result<CompanyRow, StoreError> {
+        self.conn.execute(
+            "UPDATE companies
+             SET street = ?1, postal_code = ?2, phone = ?3, email = ?4,
+                 hrb_ref = ?5, managing_director = ?6, registry_court = ?7
+             WHERE id = ?8",
+            params![
+                street.trim(),
+                postal_code.trim(),
+                phone.trim(),
+                email.trim(),
+                hrb_ref.trim(),
+                managing_director.trim(),
+                registry_court.trim(),
+                to_i64(company_id)?,
+            ],
+        )?;
+        self.get_company(company_id)
+    }
+
+    /// Load a `quote_templates` row (`name`, `display_mode`, `lines_json`) for this company.
+    pub fn get_quote_template_raw(
+        &self,
+        company_id: CompanyId,
+        template_id: u64,
+    ) -> Result<Option<(String, String, String)>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT name, display_mode, lines_json FROM quote_templates
+                 WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(template_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    /// Derive the companion `vault/` directory next to an on-disk `SQLite` database file (`None` for `:memory:`).
+    pub fn default_vault_dir(&self) -> Option<std::path::PathBuf> {
+        let p = self.conn.path().filter(|s| !s.is_empty())?;
+        let parent = std::path::Path::new(p)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf);
+        Some(parent.join("vault"))
+    }
+
+    /// Create a reusable banquet/sales quote template (`lines_json` holds itemized lines).
+    pub fn create_quote_template(
+        &mut self,
+        company_id: CompanyId,
+        name: &str,
+        display_mode: &str,
+        lines_json: &str,
+    ) -> Result<u64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO quote_templates (company_id, name, display_mode, lines_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![to_i64(company_id)?, name.trim(), display_mode.trim(), lines_json, chrono::Utc::now().to_rfc3339()],
+        )?;
+        Ok(u64::try_from(self.conn.last_insert_rowid()).unwrap_or(0))
     }
 
     /// Return IDs of entities legally admissible into HGB § 290 `Vollkonsolidierung`

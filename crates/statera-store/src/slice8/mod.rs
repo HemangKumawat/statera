@@ -6,6 +6,7 @@
 mod banking;
 mod docvault;
 mod hospitality;
+pub mod pdf_ocr;
 
 use serde::{Deserialize, Serialize};
 use statera_core::banking::{Action, PolicyDecision, Role, SepaBatchOutcome};

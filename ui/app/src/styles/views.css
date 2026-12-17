@@ -92,7 +92,7 @@
 
 .docs-grid {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 360px;
+  grid-template-columns: 216px minmax(0, 1fr) 336px;
   gap: 16px;
   align-items: start;
 }
@@ -173,7 +173,9 @@
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(10, 12, 16, 0.48);
+  background: rgba(20, 19, 16, 0.36);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   z-index: 60;
   display: flex;
   justify-content: flex-end;
@@ -188,12 +190,15 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: organic-sheet-in var(--dur-sheet) var(--ease-organic) both;
 }
 
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(10, 12, 16, 0.55);
+  background: rgba(20, 19, 16, 0.38);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   z-index: 70;
   display: grid;
   place-items: center;
@@ -209,6 +214,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
+  animation: organic-sheet-in var(--dur-sheet) var(--ease-organic) both;
 }
 
 .toast {
@@ -230,8 +236,8 @@
 }
 
 .toast.error {
-  background: var(--danger);
-  color: #ffffff;
+  background: var(--danger-fill);
+  color: #fdfcfa;
 }
 
 .skeleton {

@@ -26,20 +26,23 @@ pub enum QuoteDisplayMode {
 pub(super) fn pdf_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
-        let mapped = match ch {
-            'ä' => "ae",
-            'ö' => "oe",
-            'ü' => "ue",
-            'Ä' => "Ae",
-            'Ö' => "Oe",
-            'Ü' => "Ue",
-            'ß' => "ss",
-            '€' => "EUR",
-            '—' | '–' => "-",
+        let winansi = match ch {
+            'ä' => "\\344",
+            'ö' => "\\366",
+            'ü' => "\\374",
+            'Ä' => "\\304",
+            'Ö' => "\\326",
+            'Ü' => "\\334",
+            'ß' => "\\337",
+            '€' => "\\200",
+            '–' => "\\226",
+            '—' => "\\227",
+            '·' => "\\267",
+            '§' => "\\247",
             _ => "",
         };
-        if !mapped.is_empty() {
-            out.push_str(mapped);
+        if !winansi.is_empty() {
+            out.push_str(winansi);
             continue;
         }
         match ch {
@@ -243,8 +246,8 @@ pub fn render_din5008_zugferd_pdfa3(
     );
 
     let mut pdf = PdfBuilder::new();
-    let font_reg = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
-    let font_mono = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_vec());
+    let font_reg = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+    let font_mono = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
 
     // Embedded factur-x.xml stream + FileSpec for PDF/A-3b ZUGFeRD 2.3
     let fx_compressed = deflate_bytes(facturx_xml.as_bytes());
@@ -267,9 +270,10 @@ pub fn render_din5008_zugferd_pdfa3(
         format!("<< /EmbeddedFiles << /Names [(factur-x.xml) {fx_filespec_id} 0 R] >> >>").into_bytes(),
     );
 
+    let doc_label = if spec.invoice_number.starts_with("ANG-") { "Angebot" } else { "Rechnung" };
     // XMP Metadata + sRGB OutputIntent
     let xmp = build_xmp_pdfa3_zugferd(
-        &format!("Rechnung {}", spec.invoice_number),
+        &format!("{doc_label} {}", spec.invoice_number),
         &spec.seller_name,
         &spec.invoice_number,
     );
@@ -316,9 +320,22 @@ pub fn render_din5008_zugferd_pdfa3(
             pdf_escape(&ext.seller_city),
             pdf_escape(&spec.seller_vat_id),
         );
+        if !ext.seller_contact_phone.trim().is_empty() || !ext.seller_contact_email.trim().is_empty() {
+            let contact_line = [ext.seller_contact_phone.trim(), ext.seller_contact_email.trim()]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let _ = writeln!(
+                s,
+                "BT /F1 8 Tf 56 766 Td ({}) Tj ET",
+                pdf_escape(&contact_line),
+            );
+        }
         let _ = writeln!(
             s,
-            "BT /F1 9 Tf 415 792 Td (Rechnung: {}) Tj 0 -13 Td (Datum: {}) Tj 0 -13 Td (Seite {} / {}) Tj ET",
+            "BT /F1 9 Tf 415 792 Td ({}: {}) Tj 0 -13 Td (Datum: {}) Tj 0 -13 Td (Seite {} / {}) Tj ET",
+            doc_label,
             pdf_escape(&spec.invoice_number),
             pdf_escape(&spec.issue_date),
             pidx + 1,
@@ -371,6 +388,13 @@ pub fn render_din5008_zugferd_pdfa3(
                 s.push_str(&render_qr_pdf_ops(payload, 445.0, 62.0, 92.0));
                 s.push_str("BT /F1 7.5 Tf 445 50 Td (0%-Fee SEPA GiroCode) Tj ET\n");
             }
+        }
+        if !ext.seller_legal_footer.trim().is_empty() {
+            let _ = writeln!(
+                s,
+                "BT /F1 7.2 Tf 56 32 Td ({}) Tj ET",
+                pdf_escape(&ext.seller_legal_footer),
+            );
         }
 
         let comp = deflate_bytes(s.as_bytes());

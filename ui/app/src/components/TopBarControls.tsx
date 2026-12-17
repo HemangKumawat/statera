@@ -1,9 +1,10 @@
 import { Moon, PenTool, Search, Sun } from 'lucide-react';
-import type { ThemeMode, UxMode } from '../types';
+import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from '../types';
 import { type LocaleCode, SUPPORTED_LOCALES, t } from '../i18n';
-import { LiveSyncControls } from './LiveSyncModal';
+import { AmbientLifeline } from './AmbientLifeline';
 
 interface TopBarControlsProps {
+  data: BootstrapPayload | null;
   locale: LocaleCode;
   onLocaleChange: (loc: LocaleCode) => void;
   uxMode: UxMode;
@@ -17,10 +18,13 @@ interface TopBarControlsProps {
   syncOpen: boolean;
   onSyncOpen: () => void;
   onSyncClose: () => void;
+  onNavigate: (route: AppRoute) => void;
+  onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
 export function TopBarControls({
+  data,
   locale,
   onLocaleChange,
   uxMode,
@@ -34,15 +38,20 @@ export function TopBarControls({
   syncOpen,
   onSyncOpen,
   onSyncClose,
+  onNavigate,
+  onRefresh,
   onNotify,
 }: TopBarControlsProps) {
   return (
     <div className="topbar-right">
-      <LiveSyncControls
-        open={syncOpen}
-        connected={syncConnected}
-        onOpen={onSyncOpen}
-        onClose={onSyncClose}
+      <AmbientLifeline
+        data={data}
+        syncConnected={syncConnected}
+        syncOpen={syncOpen}
+        onSyncOpen={onSyncOpen}
+        onSyncClose={onSyncClose}
+        onNavigate={onNavigate}
+        onRefresh={onRefresh}
         onNotify={onNotify}
       />
       <button type="button" className="cmd-trigger" onClick={onOpenCommand}>

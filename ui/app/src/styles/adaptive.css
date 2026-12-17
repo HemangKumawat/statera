@@ -315,9 +315,9 @@
 }
 
 .blackbox-fab.recording {
-  background: var(--brand);
-  color: #ffffff;
-  border-color: var(--brand);
+  background: var(--brand-fill);
+  color: #fdfcfa;
+  border-color: var(--brand-fill);
 }
 
 .blackbox-pulse {
@@ -431,9 +431,9 @@
 }
 
 .sync-lock-banner.offline {
-  background: var(--danger);
-  color: #ffffff;
-  border-bottom-color: var(--danger);
+  background: var(--danger-fill);
+  color: #fdfcfa;
+  border-bottom-color: var(--danger-fill);
 }
 
 .sync-lock-banner.offline .btn {

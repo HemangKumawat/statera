@@ -57,8 +57,8 @@ export function InstalledPluginGrid({ items, isOwner, busyId, onOpen, onUninstal
       {items.map((c) => (
         <div
           key={c.slug}
-          className="card card-pad"
-          style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10, borderColor: 'var(--brand)' }}
+          className="card card-pad module-card-installed"
+          style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10 }}
           data-testid={`plugin-card-${c.slug}`}
         >
           <div>
@@ -122,13 +122,12 @@ export function CatalogPluginGrid({
         return (
           <div
             key={entry.slug}
-            className="card card-pad"
+            className={`card card-pad ${isInst ? 'module-card-installed' : ''}`}
             style={{
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
               gap: 10,
-              borderColor: isInst ? 'var(--brand)' : undefined,
             }}
             data-testid={`plugin-card-${entry.slug}`}
           >

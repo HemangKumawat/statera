@@ -326,6 +326,8 @@ pub enum DocAction {
     Ingest {
         #[arg(long)]
         file: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        company: u64,
         #[arg(long)]
         vault_dir: Option<PathBuf>,
         #[arg(long, env = "STATERA_OLLAMA_URL")]
@@ -336,6 +338,8 @@ pub enum DocAction {
     ScanDir {
         #[arg(long)]
         inbox_dir: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        company: u64,
         #[arg(long)]
         vault_dir: PathBuf,
         #[arg(long, env = "STATERA_OLLAMA_URL")]
@@ -346,8 +350,13 @@ pub enum DocAction {
     Search {
         #[arg(long)]
         query: String,
+        #[arg(long, default_value_t = 1)]
+        company: u64,
     },
-    List,
+    List {
+        #[arg(long, default_value_t = 1)]
+        company: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -50,8 +50,11 @@ pub async fn api_v2_inbox_reply(
     }
     let ch = SixChannel::parse(&b.channel);
     let mtype = if ch == SixChannel::Gmb { "review_reply" } else { "reply" };
+    let env_live_smtp = std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1");
+    let vault_dir = super::vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| {
         let r = db.send_inbox_reply(cid, b.contact_id, ch, mtype, b.body.trim())?;
+        let mut safe_draft = false;
         if r.sent {
             let dest = db.get_crm_contact(b.contact_id).ok().map_or_else(
                 || format!("contact#{}", b.contact_id),
@@ -59,23 +62,35 @@ pub async fn api_v2_inbox_reply(
             );
             let payload = json!({ "body": b.body.trim(), "channel": ch.as_str(), "type": mtype });
             let idem = format!("inbox-reply:{}:{}:{}", b.contact_id, ch.as_str(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
-            db.enqueue_outbox_job(&statera_store::transports::NewOutboxJob {
+            let job = db.enqueue_outbox_job(&statera_store::transports::NewOutboxJob {
                 company_id: cid, channel: ch.as_str(), contact_id: Some(b.contact_id),
                 thread_key: &format!("contact:{}:{}", b.contact_id, ch.as_str()),
                 destination: &dest, subject: mtype, payload_json: &payload.to_string(),
                 idempotency_key: &idem, max_attempts: 4,
             })?;
+            if ch == SixChannel::Email {
+                let explicit = db.get_transport_config(cid, "email")?.or(db.get_transport_config(cid, "smtp")?);
+                let live_send = match explicit {
+                    Some(c) => c.active && c.mode == "live",
+                    None => env_live_smtp || (statera_store::connectors_store::read_connector_secret_0600(
+                        &vault_dir, cid, crate::transports::mail_sync_svc::MAIL_VAULT_SLUG,
+                    ).is_some_and(|s| !s.is_empty()) && db.list_service_connectors_status(cid).is_ok_and(|svcs| {
+                        svcs.into_iter().any(|s| s.installed && s.manifest.slug == crate::transports::mail_sync_svc::MAIL_VAULT_SLUG)
+                    })),
+                };
+                if !live_send {
+                    db.mark_outbox_status(job.id, "safe_draft", "", "saved locally in Safe Draft mode")?;
+                    safe_draft = true;
+                }
+            }
         }
-        Ok(r)
+        Ok((r, safe_draft))
     }) {
-        Ok(r) => {
-            st.emit_for(
-                cid,
-                "inbox",
-                &format!("Reply on {} for contact #{}", ch.as_str(), b.contact_id),
-            );
+        Ok((r, safe_draft)) => {
+            let label = if safe_draft { "Safe draft saved" } else { "Reply" };
+            st.emit_for(cid, "inbox", &format!("{label} on {} for contact #{}", ch.as_str(), b.contact_id));
             let err_msg = if r.sent { "" } else { r.reason.as_str() };
-            (StatusCode::OK, Json(json!({ "ok": r.sent, "error": err_msg, "result": r }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": r.sent, "safe_draft": safe_draft, "error": err_msg, "result": r }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 use statera_core::agent_gate::AgentCapability;
 use statera_core::agent_manifest::{
-    CLI_COMMAND_CATALOG, JSON2_MODELS_CATALOG, RUNTIME_SKILL_MAIN, filter_http_surfaces,
+    CLI_COMMAND_CATALOG, JSON2_MODELS_CATALOG, RUNTIME_SKILL_MAIN, RUNTIME_SKILL_RAW_INTAKE,
+    filter_http_surfaces,
 };
 use statera_core::cartridge_registry::{
     BUNDLED_REGISTRY_TOML, parse_and_validate_cartridge_manifest, parse_registry_toml,
@@ -15,15 +16,15 @@ use crate::json2_ops::{
     execute_json2_mutation, execute_read_group, filter_and_project_records, load_model_records,
 };
 
-fn ok_text(v: &impl serde::Serialize) -> Value {
+pub(crate) fn ok_text(v: &impl serde::Serialize) -> Value {
     json!({ "content": [{ "type": "text", "text": serde_json::to_string(v).unwrap_or_default() }] })
 }
 
-fn err_text(msg: impl Into<String>) -> Value {
+pub(crate) fn err_text(msg: impl Into<String>) -> Value {
     json!({ "isError": true, "content": [{ "type": "text", "text": msg.into() }] })
 }
 
-fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
+pub(crate) fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
     if cap.revoked {
         return Err(err_text("AgentGate: capability revoked"));
     }
@@ -196,6 +197,7 @@ pub(crate) fn mcp_resources_list() -> Value {
     json!({
         "resources": [
             { "uri": "statera://skills/statera", "name": "Statera Operations Skill (SKILL.md)", "mimeType": "text/markdown", "description": "Complete Omarchy-style runtime agent guide for operating Statera safely." },
+            { "uri": "statera://skills/raw-data-intake", "name": "Raw-Data Intake & LLM Sorting Playbook", "mimeType": "text/markdown", "description": "Exact protocol for sorting messy folders, emails, invoices, menus & leases into Statera." },
             { "uri": "statera://manifest", "name": "Live Company Capability Manifest", "mimeType": "application/json", "description": "Enabled HTTP routes, CLI commands, /json/2/ models, and installed Ring-2 x_* schemas." },
             { "uri": "statera://doctor", "name": "Live Statera Doctor Sensor", "mimeType": "application/json", "description": "Ledger verify, active modules, banks, ops pulse, and open agent_notes." },
             { "uri": "statera://commands", "name": "Self-Describing CLI Command Table", "mimeType": "application/json", "description": "All Statera CLI commands with args, examples, and safety classes." },
@@ -207,6 +209,7 @@ pub(crate) fn mcp_resources_list() -> Value {
 pub(crate) fn mcp_resources_read(db: &StateraDb, cap: &AgentCapability, uri: &str) -> Value {
     let (mime, text) = match uri {
         "statera://skills/statera" => ("text/markdown", RUNTIME_SKILL_MAIN.to_owned()),
+        "statera://skills/raw-data-intake" => ("text/markdown", RUNTIME_SKILL_RAW_INTAKE.to_owned()),
         "statera://manifest" => {
             let Some(cid) = cap.allowed_companies.first().copied() else {
                 return json!({ "isError": true, "error": "agent capability has no authorized companies" });
@@ -253,6 +256,9 @@ pub(crate) fn handle_extra_tool_call(
         return Some(res);
     }
     if let Some(res) = crate::mcp::phase18_tools::handle_phase18_tool_call(db, cap, name, args) {
+        return Some(res);
+    }
+    if let Some(res) = crate::mcp::intake_tools::handle_intake_tool_call(db, cap, name, args) {
         return Some(res);
     }
     let out = match name {

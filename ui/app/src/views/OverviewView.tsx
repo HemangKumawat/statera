@@ -9,6 +9,7 @@ import { AdaptiveBentoGrid, type BentoTileSpec } from '../components/AdaptiveBen
 import { ComplianceFlowStrip } from '../components/ComplianceFlowStrip';
 import { EdgeOpsOverviewTile } from '../components/EdgeOpsOverviewTile';
 import { ReachOverviewTile } from '../components/ReachOverviewTile';
+import { WorkspaceGateStrip } from '../components/WorkspaceGateStrip';
 import { OVERVIEW_DEFAULT_LAYOUTS } from '../layout/overviewLayouts';
 import type { ViewportProfile } from '../layout/useViewportProfile';
 
@@ -187,8 +188,8 @@ export function OverviewView({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {canAiBrief && (
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }} disabled={briefBusy} onClick={() => void runOwnerBrief()}>
-                  <Sparkles size={11} /> {briefBusy ? 'Briefing…' : 'AI Brief'}
+                <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }} disabled={briefBusy} onClick={() => void runOwnerBrief()} title="Drafts a private summary for you — sends nothing externally">
+                  <Sparkles size={11} /> {briefBusy ? 'Drafting…' : 'AI Brief (Draft)'}
                 </button>
               </div>
             )}
@@ -429,7 +430,7 @@ export function OverviewView({
               { route: 'banquet' as AppRoute, label: 'Room Bookings', stat: `${bookings.length} scheduled`, Icon: CalendarDays },
               { route: 'pipeline' as AppRoute, label: 'Event Deals', stat: `${openDeals.length} open`, Icon: Briefcase },
               { route: 'accounting' as AppRoute, label: 'Money & Bank', stat: `${data.kpis.unmatched_bank_count} to reconcile`, Icon: CreditCard },
-              { route: 'documents' as AppRoute, label: 'Auto-Sort Docs', stat: `${data.documents.length} filed GoBD`, Icon: FileText },
+              { route: 'documents' as AppRoute, label: 'Auto-Sort Docs', stat: `${data.documents.length} filed${(data.intake_summary?.staged ?? 0) > 0 ? ` · ${data.intake_summary?.staged} to review` : ''}`, Icon: FileText },
               { route: 'pos' as AppRoute, label: 'Restaurant POS', stat: `${data.pos_tables.length} tables ready`, Icon: UtensilsCrossed },
             ]
               .filter((tile) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(tile.route))
@@ -456,6 +457,8 @@ export function OverviewView({
 
       {uxMode === 'pro' && <ComplianceFlowStrip data={data} onNavigate={onNavigate} />}
 
+      <WorkspaceGateStrip data={data} mode="overview" onNavigate={canNav('documents') ? onNavigate : undefined} />
+
       <AdaptiveBentoGrid
         route="overview"
         companyId={session.active_company_id}
@@ -477,7 +480,7 @@ export function OverviewView({
           <div>
             <div style={{ fontWeight: 700 }}>Need a banquet contract signed today?</div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Send a live signing link — completed agreements seal with ML-DSA-65 and file straight into 05_Vertraege_Miete.
+              Send a live signing link — completed agreements archive automatically into Contracts with a tamper-evident timestamp.
             </div>
           </div>
         </div>

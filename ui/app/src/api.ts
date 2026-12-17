@@ -128,6 +128,8 @@ export function subscribeLiveStream(
     'auth',
     'inbox',
     'calm_mail',
+    'mail_sync',
+    'intake',
     'support',
     'pipeline',
     'contacts',

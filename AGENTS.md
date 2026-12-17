@@ -13,7 +13,7 @@ Check `open_agent_notes` in `statera doctor` first — that is the live queue of
 
 ## 1.5 Three Documentation Trees (Omarchy Split by Audience)
 - **`AGENTS.md` + `.statera/notes/`** — for agents developing Statera's Rust/UI/Lean source code.
-- **`skills/statera/` + `skills/statera-make-*/`** — for a business owner's OWN AI agent operating a live Statera instance (linked automatically into Claude, Codex, Antigravity, Cursor, OpenCode & Pi via `statera agent skills-link`, and embedded in the binary + MCP resource `statera://skills/statera`).
+- **`skills/statera/` + `skills/statera-make-*/`** — for a business owner's OWN AI agent operating or onboarding raw data (`skills/statera/raw-data-intake.md`) into a live Statera instance (linked automatically into Claude, Codex, Antigravity, Cursor, OpenCode & Pi via `statera agent skills-link`, and embedded in the binary + MCP resources `statera://skills/statera` and `statera://skills/raw-data-intake`).
 - **`specifications/`** — Lanyon-style single-source specs compiled deterministically by `python3 scripts/lanyon_synth.py` into both `proof/generated/*.lean` and `crates/statera-core/src/verified_kernels/*.rs` (`--check` enforced in `proof/check.sh` & CI).
 
 ## 2. Three-Ring Modularity (Where New Code Belongs)

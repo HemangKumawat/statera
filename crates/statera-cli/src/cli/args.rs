@@ -276,6 +276,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: crate::cli::agent_cli::AgentAction,
     },
+    /// Universal raw-data intake scanning, staging, and confidence-gated commit (`scan`, `list`, `commit`)
+    Intake {
+        #[command(subcommand)]
+        action: crate::cli::intake_cli::IntakeAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]

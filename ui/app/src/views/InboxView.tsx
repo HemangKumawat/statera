@@ -1,18 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Ban, Search } from 'lucide-react';
 import type {
-  AgentAssistResponse,
-  AppRoute,
-  BootstrapPayload,
-  CalmFilter,
-  CalmMailCounts,
-  CalmMailStateRow,
-  CalmMailSummaryResponse,
-  CalmSenderRuleRow,
-  CalmWorkflowFlag,
-  MailBucket,
+  AgentAssistResponse, AppRoute, BootstrapPayload, CalmFilter, CalmMailCounts,
+  CalmMailStateRow, CalmMailSummaryResponse, CalmSenderRuleRow, CalmWorkflowFlag, MailBucket,
 } from '../types';
 import { fmtDateTime, postJson } from '../api';
+import { WorkspaceGateStrip } from '../components/WorkspaceGateStrip';
 import { CalmMailActions } from './inbox/CalmMailActions';
 import { CalmMailBar } from './inbox/CalmMailBar';
 import { ContactInspectorPane } from './inbox/ContactInspectorPane';
@@ -28,15 +21,8 @@ interface Props {
 const CHANNELS = ['all', 'whatsapp', 'email', 'sms', 'fb', 'gmb'] as const;
 
 const EMPTY_COUNTS: CalmMailCounts = {
-  screener: 0,
-  imbox: 0,
-  the_feed: 0,
-  paper_trail: 0,
-  probable_spam: 0,
-  spam: 0,
-  reply_later: 0,
-  set_aside: 0,
-  bubble_up: 0,
+  screener: 0, imbox: 0, the_feed: 0, paper_trail: 0,
+  probable_spam: 0, spam: 0, reply_later: 0, set_aside: 0, bubble_up: 0,
 };
 
 export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
@@ -44,9 +30,9 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [focusMode, setFocusMode] = useState(false);
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
-  const [selectedContactId, setSelectedContactId] = useState<number>(() => {
-    return data.inbox_messages[0]?.contact_id ?? data.contacts[0]?.id ?? 0;
-  });
+  const [selectedContactId, setSelectedContactId] = useState<number>(
+    () => data.inbox_messages[0]?.contact_id ?? data.contacts[0]?.id ?? 0
+  );
   const [replyChannel, setReplyChannel] = useState('email');
   const [isInternalNote, setIsInternalNote] = useState(false);
   const [draft, setDraft] = useState('');
@@ -55,7 +41,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [aiDrafting, setAiDrafting] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [showSnippets, setShowSnippets] = useState(false);
-  const [mailRev, setMailRev] = useState(0);
+  const [syncingMail, setSyncingMail] = useState(false);
   const [counts, setCounts] = useState<CalmMailCounts>(EMPTY_COUNTS);
   const [calmStates, setCalmStates] = useState<CalmMailStateRow[]>([]);
   const [senderRules, setSenderRules] = useState<CalmSenderRuleRow[]>([]);
@@ -66,7 +52,6 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
       if (!res.ok) return;
       const body = (await res.json()) as CalmMailSummaryResponse;
       if (body.ok) {
-        setMailRev(body.mail_rev);
         setCounts(body.counts);
         setCalmStates(body.states);
         setSenderRules(body.sender_rules);
@@ -207,7 +192,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
     if (!activeContact || !draft.trim()) return;
     setSending(true);
     try {
-      const res = await postJson<{ ok: boolean; result?: { sent: boolean; reason: string } }>(
+      const res = await postJson<{ ok: boolean; safe_draft?: boolean; result?: { sent: boolean; reason: string } }>(
         '/api/v2/inbox/reply',
         {
           contact_id: activeContact.id,
@@ -219,8 +204,9 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
       if (!isInternalNote && res.result && !res.result.sent) {
         onNotify(`Blocked by Lean 4 DND/DSGVO guard: ${res.result.reason}`, true);
       } else {
+        const isSafeDraft = !isInternalNote && (res.safe_draft || (replyChannel === 'email' && data.transports?.send_mode !== 'live_send'));
         setDraft('');
-        onNotify(isInternalNote ? 'Internal note logged to Chatter' : `Sent via ${replyChannel.toUpperCase()}`);
+        onNotify(isInternalNote ? 'Internal note logged to Chatter' : isSafeDraft ? 'Saved email draft locally (Safe Draft mode)' : `Sent via ${replyChannel.toUpperCase()}`);
         await Promise.all([onRefresh(), loadCalmSummary()]);
       }
     } catch (err) {
@@ -271,19 +257,44 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
     }
   };
 
+  const canManageMail = data.session?.role === 'owner' && (data.session?.allowed_venues?.length ?? 0) === 0;
+  const openMailSetup = () => window.dispatchEvent(new Event('statera:open-mail-setup'));
+
+  const handleSyncMail = async () => {
+    setSyncingMail(true);
+    try {
+      const res = await postJson<{ imported?: number; attachments_archived?: number }>(
+        '/api/v3/transports/imap/sync',
+        {}
+      );
+      onNotify(`Synced ${res.imported ?? 0} emails & ${res.attachments_archived ?? 0} attachments`);
+      await Promise.all([onRefresh(), loadCalmSummary()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSyncingMail(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <CalmMailBar
         activeFilter={effectiveFilter}
         counts={counts}
-        mailRev={mailRev}
         focusMode={focusMode}
+        transports={data.transports}
+        canManageMail={canManageMail}
+        syncingMail={syncingMail}
         onSelectFilter={(f) => {
           setFocusMode(false);
           setCalmFilter(f);
         }}
         onToggleFocusMode={() => setFocusMode((v) => !v)}
+        onSyncMail={() => void handleSyncMail()}
+        onOpenMailSetup={openMailSetup}
       />
+
+      <WorkspaceGateStrip data={data} mode="inbox" />
 
       <div className="inbox-grid" style={{ flex: 1, minHeight: 0 }}>
         {/* Pane 1: Thread List & Channel Filters */}
@@ -381,8 +392,12 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                     {activeContact.email_lower || 'No email'} · {activeContact.phone_e164 || 'No phone'}
                   </div>
                 </div>
-                <button className="btn btn-sm" onClick={() => void toggleDnd()}>
-                  {activeContact.global_dnd ? 'Unlock DND' : 'Lock DND'}
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void toggleDnd()}
+                  title="Do-Not-Disturb prevents accidental outbound emails, SMS, or WhatsApp messages to this contact"
+                >
+                  {activeContact.global_dnd ? 'Unlock DND' : 'Pause Outreach (DND)'}
                 </button>
               </div>
 
@@ -414,8 +429,8 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                         maxWidth: '78%',
                         padding: '10px 14px',
                         borderRadius: 'var(--radius-md)',
-                        background: outbound ? 'var(--brand)' : 'var(--surface)',
-                        color: outbound ? '#ffffff' : 'var(--ink)',
+                        background: outbound ? 'var(--brand-fill)' : 'var(--surface)',
+                        color: outbound ? '#fdfcfa' : 'var(--ink)',
                         border: outbound ? 'none' : '1px solid var(--border)',
                         boxShadow: 'var(--shadow-sm)',
                       }}
@@ -441,6 +456,10 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                 aiSuggestions={aiSuggestions}
                 showSnippets={showSnippets}
                 snippets={data.inbox_snippets}
+                transports={data.transports}
+                contactName={activeContact.name}
+                contactEmail={activeContact.email_lower}
+                contactDnd={activeContact.global_dnd}
                 onChannelChange={setReplyChannel}
                 onInternalNoteChange={setIsInternalNote}
                 onDraftChange={setDraft}

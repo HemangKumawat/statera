@@ -3,6 +3,10 @@
 //! - Protected Transport config, durable outbox queue, manual dispatch trigger, and IMAP inbound sync.
 
 pub mod dispatcher;
+pub mod imap_client;
+pub mod mail_api;
+pub mod mail_mime;
+pub mod mail_sync_svc;
 pub mod smtp_imap;
 
 use axum::Json;
@@ -15,7 +19,6 @@ use axum::Router;
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use statera_core::attribution::SixChannel;
 use statera_core::banking::Action;
 use statera_core::transports::{PaymentEventKind, PaymentProvider, PaymentWebhookDecision};
 use statera_store::transports::{
@@ -24,7 +27,6 @@ use statera_store::transports::{
 };
 
 use crate::transports::dispatcher::build_pqc_http_client;
-use crate::transports::smtp_imap::imap_fetch_unseen;
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
@@ -44,7 +46,11 @@ pub fn attach_transport_protected_routes(r: Router<AppState>) -> Router<AppState
         get(api_list_outbox).post(api_enqueue_outbox),
     )
     .route("/api/v3/transports/outbox/dispatch", post(api_dispatch_outbox_now))
-    .route("/api/v3/transports/imap/sync", post(api_sync_imap_now))
+    .route("/api/v3/transports/imap/sync", post(mail_api::api_sync_imap_enhanced))
+    .route("/api/v3/transports/email/status", get(mail_api::api_email_status))
+    .route("/api/v3/transports/email/setup", post(mail_api::api_email_setup))
+    .route("/api/v3/transports/email/test", post(mail_api::api_email_test))
+    .route("/api/v3/transports/email/ingest-batch", post(mail_api::api_email_ingest_batch))
     .route("/api/v3/payments/webhooks", get(api_list_payment_webhooks))
 }
 
@@ -330,12 +336,40 @@ async fn api_upsert_transport_config(State(st): State<AppState>, AuthCtx(session
         return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may configure company payment/mail transports");
     }
     let cid = session.active_company_id;
-    let resolved_secret = if b.secret_ref.trim() == "[REDACTED]" {
+    let ch_lower = b.channel.trim().to_ascii_lowercase();
+    let is_mail_ch = matches!(ch_lower.as_str(), "imap" | "smtp" | "email");
+    let raw_sec = b.secret_ref.trim();
+    if is_mail_ch && let Some(slug) = raw_sec.strip_prefix(mail_sync_svc::VAULT_REF_PREFIX)
+        && !slug.is_empty() && slug != mail_sync_svc::MAIL_VAULT_SLUG
+    {
+        return json_err(StatusCode::FORBIDDEN, "Mail transport vault reference may only target msg-smtp-imap");
+    }
+    if is_mail_ch && st.fiscal_mode != statera_store::slice9::FiscalMode::DevSandbox {
+        let ex: serde_json::Value = serde_json::from_str(&b.extra_json).unwrap_or_else(|_| json!({}));
+        let tls_bad = (ch_lower == "imap" && ex.get("use_tls").and_then(serde_json::Value::as_bool) == Some(false))
+            || (ch_lower != "imap" && ex.get("tls_mode").and_then(serde_json::Value::as_str)
+                .is_some_and(|m| smtp_imap::validate_smtp_tls_mode(m).unwrap_or(true)));
+        if tls_bad {
+            return json_err(StatusCode::BAD_REQUEST, "Plaintext IMAP/SMTP is disabled in production; enable TLS");
+        }
+    }
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    let has_mail_vault = is_mail_ch
+        && statera_store::connectors_store::read_connector_secret_0600(&vault_dir, cid, mail_sync_svc::MAIL_VAULT_SLUG)
+            .is_some_and(|s| !s.is_empty());
+    let wants_vault_reuse = is_mail_ch
+        && (raw_sec.starts_with(mail_sync_svc::VAULT_REF_PREFIX) || (raw_sec.is_empty() && has_mail_vault));
+    let reuses_secret = raw_sec == "[REDACTED]" || wants_vault_reuse;
+    let resolved_secret = if reuses_secret {
         match st.pool.read(|db| db.list_transport_configs(cid)) {
-            Ok(cfgs) => match cfgs.into_iter().find(|c| c.channel.eq_ignore_ascii_case(b.channel.trim())) {
-                Some(prev) if prev.endpoint.trim() == b.endpoint.trim() => prev.secret_ref,
-                Some(_) => return json_err(StatusCode::FORBIDDEN, "Cannot preserve [REDACTED] transport secret when changing endpoint"),
-                None => String::new(),
+            Ok(cfgs) => match cfgs.into_iter().find(|c| c.channel.eq_ignore_ascii_case(&ch_lower)) {
+                Some(prev)
+                    if prev.endpoint.trim().eq_ignore_ascii_case(b.endpoint.trim())
+                        && (!wants_vault_reuse || mail_sync_svc::is_vault_bound_mail_secret(&prev.secret_ref)) =>
+                {
+                    if raw_sec == "[REDACTED]" { prev.secret_ref } else { b.secret_ref.clone() }
+                }
+                _ => return json_err(StatusCode::FORBIDDEN, "Cannot reuse or promote a saved/vault transport secret on a new, changed, or non-vault endpoint"),
             },
             Err(e) => return store_err_response(&e),
         }
@@ -424,47 +458,10 @@ async fn api_dispatch_outbox_now(State(st): State<AppState>, AuthCtx(session): A
     };
     let cid = session.active_company_id;
     let vault_dir = vault_dir_for_db(&st.db_path);
-    match dispatcher::dispatch_outbox_with_vault_scoped(&st.pool, &client, &st.webhook_secret, 5, Some(&vault_dir), Some(cid)).await {
+    let allow_local = st.fiscal_mode == statera_store::slice9::FiscalMode::DevSandbox;
+    match dispatcher::dispatch_outbox_with_vault_scoped(&st.pool, &client, &st.webhook_secret, 5, Some(&vault_dir), Some(cid), allow_local).await {
         Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
-}
-
-async fn api_sync_imap_now(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "IMAP inbound sync") { return resp; }
-    let cid = session.active_company_id;
-    let Some(cfg) = st.pool.read(|db| db.get_transport_config(cid, "imap")).ok().flatten().filter(|c| c.active) else {
-        return json_err(StatusCode::PRECONDITION_FAILED, "IMAP transport not configured");
-    };
-    let extra: Value = serde_json::from_str(&cfg.extra_json).unwrap_or_else(|_| json!({}));
-    let use_tls = extra.get("use_tls").and_then(Value::as_bool).unwrap_or(true);
-    let trimmed = cfg.endpoint.trim().trim_start_matches("imap://").trim_start_matches("imaps://");
-    let (host, port) = trimmed.rsplit_once(':').map_or_else(
-        || (trimmed.to_owned(), if use_tls { 993 } else { 143 }),
-        |(h, p)| (h.to_owned(), p.parse::<u16>().unwrap_or(993)),
-    );
-    let msgs = match imap_fetch_unseen(&host, port, use_tls, &cfg.username, &cfg.secret_ref, 25).await {
-        Ok(m) => m,
-        Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
-    };
-    let (mut imported, mut retired) = (0_u64, 0_u64);
-    let ingest_res = st.pool.write(|db| {
-        for m in &msgs {
-            let (contact, _) = db.find_or_create_public_crm_contact(cid, &m.from_email, &m.from_email, "", "imap")?;
-            let body = if m.subject.is_empty() { m.body.clone() } else { format!("[{}] {}", m.subject, m.body) };
-            retired += db.retire_answered_for_contact(cid, contact.id)?;
-            let _ = db.ingest_inbox_message(cid, contact.id, SixChannel::Email, "email_inbound", &body, &format!("imap-{}", m.uid))?;
-            imported += 1;
-        }
-        Ok(())
-    });
-    match ingest_res {
-        Ok(()) => {
-            st.emit_for(cid, "inbox", &format!("IMAP synced {imported} inbound emails (retired {retired} follow-ups)"));
-            (StatusCode::OK, Json(json!({ "ok": true, "imported": imported, "retired_followups": retired }))).into_response()
-        }
-        Err(e) => store_err_response(&e),
     }
 }
 

@@ -7,6 +7,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur-micro) var(--ease-organic), box-shadow var(--dur-micro) var(--ease-organic);
 }
 
 .card-pad {
@@ -45,12 +46,17 @@
   min-height: 36px;
   cursor: pointer;
   text-decoration: none;
-  transition: background var(--dur-micro), border-color var(--dur-micro), color var(--dur-micro);
+  transition: background var(--dur-micro) var(--ease-organic), border-color var(--dur-micro) var(--ease-organic),
+    color var(--dur-micro) var(--ease-organic), transform 100ms var(--ease-organic), box-shadow var(--dur-micro);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--surface-2);
   border-color: var(--border-strong);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .btn:disabled {
@@ -59,21 +65,21 @@
 }
 
 .btn-primary {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #ffffff;
+  background: var(--brand-fill);
+  border-color: var(--brand-fill);
+  color: #fdfcfa;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--brand-hover);
-  border-color: var(--brand-hover);
-  color: #ffffff;
+  background: var(--brand-fill-hover);
+  border-color: var(--brand-fill-hover);
+  color: #fdfcfa;
 }
 
 .btn-ok {
-  background: var(--ok);
-  border-color: var(--ok);
-  color: #ffffff;
+  background: var(--ok-fill);
+  border-color: var(--ok-fill);
+  color: #fdfcfa;
 }
 
 .btn-ok:hover:not(:disabled) {
@@ -108,8 +114,9 @@
   padding: 8px 12px;
   font-family: var(--font-sans);
   font-size: 13.5px;
-  min-height: 36px;
+  min-height: 38px;
   width: 100%;
+  transition: border-color var(--dur-micro) var(--ease-organic), box-shadow var(--dur-micro) var(--ease-organic);
 }
 
 .textarea {

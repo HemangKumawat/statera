@@ -221,14 +221,105 @@ async fn api_social_publish_post(
         let venue = match st.pool.read(|db| db.get_social_post_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
         if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
     }
+    // Check approval state + fetch caption before any outbound dispatch.
+    let overview = match st.pool.read(|db| db.social_autopilot_overview(cid, None)) {
+        Ok(o) => o,
+        Err(e) => return store_err_response(&e),
+    };
+    let Some(post) = overview.posts.into_iter().find(|p| p.id == id) else {
+        return json_err(StatusCode::NOT_FOUND, format!("social post #{id} not found"));
+    };
+    let mut final_url = b.external_post_url.trim().to_owned();
+    let is_metrics_refresh = post.status == "published" && !final_url.is_empty();
+    if !is_metrics_refresh && (post.status != "approved" && post.status != "scheduled" || post.approved_by.trim().is_empty()) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            format!("post #{id} must be SHA3-256 approved before publishing (current status={})", post.status),
+        );
+    }
+
+    let mut dispatch_mode = if is_metrics_refresh { "metrics_sync" } else { "manual_confirmed" };
+    if final_url.is_empty() {
+        let vault_dir = crate::v2_api::vault_dir_for_db(&st.db_path);
+        let postiz_key = statera_store::connectors_store::read_connector_secret_0600(&vault_dir, cid, "social-postiz");
+        let postiz_ep = st
+            .pool
+            .read(|db| db.list_service_connectors_status(cid))
+            .ok()
+            .and_then(|list| list.into_iter().find(|s| s.installed && s.manifest.slug == "social-postiz"))
+            .and_then(|s| {
+                serde_json::from_str::<serde_json::Value>(&s.config_public_json)
+                    .ok()
+                    .and_then(|v| v["endpoint_url"].as_str().or_else(|| v["target"].as_str()).map(ToOwned::to_owned))
+                    .filter(|u| !u.trim().is_empty())
+                    .or_else(|| (!s.manifest.endpoint_url.is_empty()).then_some(s.manifest.endpoint_url))
+            });
+        let (Some(api_key), Some(ep)) = (postiz_key.filter(|k| !k.is_empty()), postiz_ep) else {
+            return json_err(
+                StatusCode::FAILED_DEPENDENCY,
+                "No live Postiz publisher bridge is connected yet. Connect Postiz in Settings, or provide the live external_post_url after posting manually.",
+            );
+        };
+        let (client, parsed_url) = match crate::egress::pqc_client_for_url(
+            &ep,
+            crate::egress::EgressPolicy::ConnectorOrLocal,
+            std::time::Duration::from_secs(20),
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, format!("Postiz egress rejected: {e}")),
+        };
+        let mut resp = match client
+            .post(parsed_url)
+            .header("Authorization", api_key)
+            .json(&json!({
+                "type": "now",
+                "shortLink": false,
+                "posts": [{
+                    "value": [{ "content": post.copy_text }],
+                    "settings": { "venue": post.venue_name, "post_id": post.id }
+                }]
+            }))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, format!("Postiz publish request failed: {e}")),
+        };
+        let status = resp.status();
+        let mut body_buf = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            let take = (64 * 1024_usize).saturating_sub(body_buf.len());
+            if take == 0 { break; }
+            body_buf.extend_from_slice(&chunk[..chunk.len().min(take)]);
+        }
+        let txt = String::from_utf8_lossy(&body_buf).into_owned();
+        if !status.is_success() {
+            let snippet: String = txt.chars().take(256).collect();
+            return json_err(StatusCode::BAD_GATEWAY, format!("Postiz rejected publish (HTTP {status}): {snippet}"));
+        }
+        let parsed_url_opt = serde_json::from_str::<serde_json::Value>(&txt).ok().and_then(|v| {
+            let obj = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+            obj.get("releaseURL")
+                .or_else(|| obj.get("url"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                .map(ToOwned::to_owned)
+        });
+        final_url = parsed_url_opt.unwrap_or_default();
+        dispatch_mode = "postiz_live";
+    }
+
     let allowed = session.allowed_venues;
     match st.pool.write(|db| {
-        db.publish_autopilot_post_scoped(cid, id, &b.external_post_url, b.reach_count, b.likes_count, b.comments_count, &allowed)
+        db.publish_autopilot_post_scoped(cid, id, &final_url, b.reach_count, b.likes_count, b.comments_count, &allowed)
     }) {
         Ok(()) => {
-            st.emit_for(cid, "social_autopilot", &format!("Published social post #{id}"));
+            st.emit_for(cid, "social_autopilot", &format!("Published social post #{id} ({dispatch_mode})"));
             st.emit_for(cid, "marketing", &format!("Synced reach from post #{id} to Web Presence Hub"));
-            (StatusCode::OK, Json(json!({ "ok": true, "post_id": id, "status": "published" }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "post_id": id, "status": "published", "dispatch_mode": dispatch_mode, "external_post_url": final_url }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
