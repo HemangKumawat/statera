@@ -135,7 +135,7 @@ export function PublicEnrollView({ token }: { token: string }) {
                 className="input"
                 value={deviceLabel}
                 onChange={(e) => setDeviceLabel(e.target.value)}
-                placeholder="e.g. Jonas iPhone 16 · Service Pad 2"
+                aria-label="e.g. Jonas iPhone 16 · Service Pad 2" placeholder="e.g. Jonas iPhone 16 · Service Pad 2"
               />
             </div>
 

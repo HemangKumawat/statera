@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, Globe, Star } from 'lucide-react';
+import { AlertTriangle, Globe, Star } from 'lucide-react';
 import type { ReputationOverviewPayload } from '../views/marketing/SentimentRadarPanel';
 
 interface Props {
@@ -42,7 +42,7 @@ export function ReachOverviewTile({ venue, onOpenMarketing }: Props) {
       <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <span>Web Reach &amp; Sentiment unavailable ({err})</span>
         <button type="button" className="btn btn-sm" onClick={onOpenMarketing}>
-          Open Sentiment Radar &amp; All Places <ArrowRight size={12} />
+          Open Sentiment Radar &amp; All Places
         </button>
       </div>
     );
@@ -100,7 +100,7 @@ export function ReachOverviewTile({ venue, onOpenMarketing }: Props) {
       </div>
 
       <button type="button" className="btn btn-sm" style={{ width: '100%' }} onClick={onOpenMarketing}>
-        Open Sentiment Radar &amp; All Places <ArrowRight size={12} />
+        Open Sentiment Radar &amp; All Places
       </button>
     </div>
   );

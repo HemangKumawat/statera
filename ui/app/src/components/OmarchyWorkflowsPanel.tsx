@@ -8,7 +8,7 @@ import {
   Plus,
   Power,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { postJson } from '../api';
@@ -88,7 +88,7 @@ category = "custom"
 trigger = "delivery.order.received"
 required_module = "delivery-aggregators"
 enabled = true
-description = "Runs automatically whenever an order arrives — edit freely or share on GitHub."
+description = "Runs automatically whenever an order arrives: edit freely or share on GitHub."
 
 [[conditions]]
 field = "gross_total_minor"
@@ -281,7 +281,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
               <input
                 className="input mono"
                 style={{ fontSize: 11.5 }}
-                placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
+                aria-label="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml" placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
                 value={githubUrl}
                 onChange={(e) => setGithubUrl(e.target.value)}
               />
@@ -301,7 +301,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
                   className="btn btn-sm"
                   onClick={() => { setToml(t.toml); onNotify(`Loaded template '${t.spec.slug}' into editor`); }}
                 >
-                  <Sparkles size={12} /> {t.spec.category}: {t.spec.slug}
+                  <SlidersHorizontal size={12} /> {t.spec.category}: {t.spec.slug}
                 </button>
               ))}
             </div>

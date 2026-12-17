@@ -387,7 +387,7 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          title="Voice Blackbox (Alt+M) · RAM-only 30s pre/post 480p@10fps dashcam + ±1h logs · 0 B SSD idle · Drag to snap edge"
+          title="Voice Blackbox (Alt+M), RAM-only 30s pre/post 480p@10fps dashcam + ±1h logs, 0 B SSD idle, Drag to snap edge"
           data-testid="floating-mic-blackbox"
         >
           <span className="blackbox-pulse" />
@@ -410,7 +410,7 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
             <div>
               <strong style={{ fontSize: 13.5 }}>Voice Blackbox Capture</strong>
               <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                {ramKb} KB RAM · 0 B SSD idle · {dim480.width}×{dim480.height} @ 10fps · ±1h logs
+                {ramKb} KB RAM, 0 B SSD idle, {dim480.width}×{dim480.height} @ 10fps, ±1h logs
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -465,14 +465,14 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
 
           <input
             className="input"
-            placeholder="Short title (optional — auto-filled from voice transcript)"
+            aria-label="Short title (optional: auto-filled from voice transcript)" placeholder="Short title (optional: auto-filled from voice transcript)"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
             className="input"
             rows={3}
-            placeholder="Speak naturally or type the bug / feature request here…"
+            aria-label="Speak naturally or type the bug / feature request here" placeholder="Speak naturally or type the bug / feature request here…"
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
           />

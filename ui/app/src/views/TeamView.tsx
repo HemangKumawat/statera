@@ -277,8 +277,9 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
       {/* Schedule Shift Modal */}
       {showNewShift && (
-        <div className="modal-backdrop" onClick={() => setShowNewShift(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewShift(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Publish Shift</h3>
               <button className="btn btn-sm" onClick={() => setShowNewShift(false)}>Close</button>
@@ -332,8 +333,9 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
 
       {/* Add Employee Modal */}
       {showNewEmp && (
-        <div className="modal-backdrop" onClick={() => setShowNewEmp(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewEmp(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Add Staff Member</h3>
               <button className="btn btn-sm" onClick={() => setShowNewEmp(false)}>Close</button>

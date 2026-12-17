@@ -59,7 +59,7 @@ export function TopBarControls({
         <span>{t(locale, 'topbar.search')}</span>
         <kbd>⌘K</kbd>
       </button>
-      <div className="seg-toggle" role="group" aria-label="Language selector">
+      <div className="seg-toggle topbar-lang-toggle" role="group" aria-label="Language selector">
         {SUPPORTED_LOCALES.map((loc) => (
           <button
             key={loc.code}
@@ -81,7 +81,7 @@ export function TopBarControls({
       >
         <PenTool size={15} />
       </button>
-      <div className="seg-toggle" title="Switch Owner Simple vs Full Pro Mode">
+      <div className="seg-toggle topbar-mode-toggle" title="Switch Owner Simple vs Full Pro Mode">
         <button
           type="button"
           className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}

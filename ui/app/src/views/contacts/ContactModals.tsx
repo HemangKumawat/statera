@@ -107,8 +107,9 @@ export function ContactModals({
   return (
     <>
       {showNew && (
-        <div className="modal-backdrop" onClick={onCloseNew}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onCloseNew} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">New Guest / Client Contact</h3>
               <button className="btn btn-sm" onClick={onCloseNew}>Close</button>
@@ -125,7 +126,7 @@ export function ContactModals({
                 </div>
                 <div>
                   <label className="field-label">Phone (E.164)</label>
-                  <input className="input" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <input className="input" aria-label="+49151" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
@@ -165,8 +166,9 @@ export function ContactModals({
       )}
 
       {showMerge && (
-        <div className="modal-backdrop" onClick={onCloseMerge}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onCloseMerge} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Merge Duplicate Contacts (Lean 4 Monotonic DND)</h3>
               <button className="btn btn-sm" onClick={onCloseMerge}>Close</button>
@@ -201,8 +203,9 @@ export function ContactModals({
       )}
 
       {showImport && (
-        <div className="modal-backdrop" onClick={onCloseImport}>
-          <div className="modal-card" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onCloseImport} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 620 }}>
             <div className="card-head">
               <h3 className="card-title">Import Contacts from GoHighLevel v2 JSON or CSV</h3>
               <button className="btn btn-sm" onClick={onCloseImport}>Close</button>

@@ -170,7 +170,7 @@ export function PosDeliveryChannelsPanel({
                 </div>
               </div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                {ch.venue_name} · Fee {(ch.commission_bps / 100).toFixed(0)}% ({ch.commission_tax_regime}) · Menu Markup +{(ch.menu_markup_bps / 100).toFixed(0)}%
+                {ch.venue_name}, Fee {(ch.commission_bps / 100).toFixed(0)}% ({ch.commission_tax_regime}), Menu Markup +{(ch.menu_markup_bps / 100).toFixed(0)}%
               </div>
               <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
                 <input className="input mono" readOnly value={copyVal} style={{ fontSize: 10.5 }} />
@@ -248,7 +248,7 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
   return (
     <div className="kpi-grid">
       <div className="card card-pad col-7">
-        <h3 className="card-title" style={{ marginBottom: 10 }}>Outbound Sync Log (Auto-86 · Menu Push · Callbacks)</h3>
+        <h3 className="card-title" style={{ marginBottom: 10 }}>Outbound Sync Log (Auto-86, Menu Push, Callbacks)</h3>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {outbox.slice(0, 14).map((ob) => (
             <div key={ob.id} style={{ padding: 8, borderRadius: 6, border: '1px solid var(--border)', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -273,7 +273,7 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
               <option value="ubereats">Uber Eats (SKR04 1363)</option>
               <option value="direct">Direct €0 (SKR04 1360)</option>
             </select>
-            <input className="input" placeholder="Exact Bank Payout EUR (e.g. 32.19)" value={recBankEur} onChange={(e) => setRecBankEur(e.target.value)} required />
+            <input className="input" aria-label="Exact Bank Payout EUR (e.g. 32.19)" placeholder="Exact Bank Payout EUR (e.g. 32.19)" value={recBankEur} onChange={(e) => setRecBankEur(e.target.value)} required />
             <button type="submit" className="btn btn-sm btn-primary">Reconcile Bank Payout (Lean Exact-Cent)</button>
           </form>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

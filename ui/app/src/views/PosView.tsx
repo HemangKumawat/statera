@@ -173,7 +173,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
           )}
           {canDelivery && (
             <button className={`tab-btn ${subTab === 'delivery' ? 'active' : ''}`} onClick={() => setSubTab('delivery')}>
-              <Bike size={14} /> Delivery (Lieferando · Wolt · Uber)
+              <Bike size={14} /> Delivery (Lieferando, Wolt, Uber)
             </button>
           )}
           {canKds && (
@@ -406,7 +406,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
               <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <strong style={{ fontSize: 12.5 }}>Kitchen Auto-86 (Sold-Out Lock · {data.menu_items.length} dishes):</strong>
-                  <input className="input" style={{ maxWidth: 220 }} placeholder="Filter dish name…" value={kds86Query} onChange={(e) => setKds86Query(e.target.value)} />
+                  <input className="input" style={{ maxWidth: 220 }} aria-label="Filter dish name" placeholder="Filter dish name…" value={kds86Query} onChange={(e) => setKds86Query(e.target.value)} />
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 140, overflowY: 'auto' }}>
                   {data.menu_items
@@ -435,8 +435,9 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
       </div>
 
       {showAddMenu && (
-        <div className="modal-backdrop" onClick={() => setShowAddMenu(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowAddMenu(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Add Dish / Beverage to POS Menu</h3>
               <button className="btn btn-sm" onClick={() => setShowAddMenu(false)}>Close</button>
@@ -446,13 +447,13 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
                 <div><label className="field-label">Venue</label><select className="select" value={mVenue} onChange={(e) => setMVenue(e.target.value)}>{venueOptions.map((vn) => <option key={vn} value={vn}>{vn}</option>)}</select></div>
                 <div><label className="field-label">Category</label><input className="input" required value={mCat} onChange={(e) => setMCat(e.target.value)} /></div>
               </div>
-              <div><label className="field-label">Dish / Drink Name</label><input className="input" required placeholder="e.g. Zanderfilet auf Rieslingsauce" value={mName} onChange={(e) => setMName(e.target.value)} /></div>
+              <div><label className="field-label">Dish / Drink Name</label><input className="input" required aria-label="e.g. Zanderfilet auf Rieslingsauce" placeholder="e.g. Zanderfilet auf Rieslingsauce" value={mName} onChange={(e) => setMName(e.target.value)} /></div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div><label className="field-label">Gross Price (EUR)</label><input className="input num" required value={mPrice} onChange={(e) => setMPrice(e.target.value)} /></div>
                 <div>
                   <label className="field-label">German VAT Tier (§ 12 Abs. 2 Nr. 15 UStG)</label>
                   <select className="select" value={mDining} onChange={(e) => setMDining(e.target.value as 'dine_in' | 'takeaway')}>
-                    <option value="takeaway">Food (7% MwSt — 2026 Dine-In &amp; Takeaway)</option>
+                    <option value="takeaway">Food (7% MwSt: 2026 Dine-In &amp; Takeaway)</option>
                     <option value="dine_in">Beverages / Standard (19% MwSt)</option>
                   </select>
                 </div>
@@ -467,8 +468,9 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
       )}
 
       {tseReceipt && (
-        <div className="modal-backdrop" onClick={() => setTseReceipt(null)}>
-          <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setTseReceipt(null)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 420 }}>
             <div className="card-head">
               <h3 className="card-title">Fiscal Receipt (KassenSichV)</h3>
               <div style={{ display: 'flex', gap: 6 }}>

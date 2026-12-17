@@ -103,8 +103,9 @@ export function NewBookingModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
+      <div className="modal-card">
         <div className="card-head">
           <h3 className="card-title">Schedule Room / Banquet Occupancy</h3>
           <button className="btn btn-sm" onClick={onClose}>Close</button>
@@ -129,7 +130,7 @@ export function NewBookingModal({
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
-            <div><label className="field-label">Event title</label><input className="input" required placeholder="e.g. Hochzeit Familie Weber" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} /></div>
+            <div><label className="field-label">Event title</label><input className="input" required aria-label="e.g. Hochzeit Familie Weber" placeholder="e.g. Hochzeit Familie Weber" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} /></div>
             <div>
               <label className="field-label">Occasion</label>
               <select className="select" value={formType} onChange={(e) => setFormType(e.target.value)}>
@@ -138,7 +139,7 @@ export function NewBookingModal({
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 80px 1fr', gap: 10 }}>
-            <div><label className="field-label">Guest / Client name</label><input className="input" required placeholder="Name" value={formContact} onChange={(e) => setFormContact(e.target.value)} /></div>
+            <div><label className="field-label">Guest / Client name</label><input className="input" required aria-label="Name" placeholder="Name" value={formContact} onChange={(e) => setFormContact(e.target.value)} /></div>
             <div><label className="field-label">Guests</label><input className="input num" type="number" min={1} value={formGuests} onChange={(e) => setFormGuests(e.target.value)} /></div>
             <div>
               <label className="field-label">State</label>
@@ -160,7 +161,7 @@ export function NewBookingModal({
             <div><label className="field-label">Guests Depart</label><input type="time" className="input num" value={formEvtEnd} onChange={(e) => setFormEvtEnd(e.target.value)} /></div>
             <div><label className="field-label">Option Expires</label><input type="date" className="input num" value={formOptionExp} disabled={formState !== 'option'} onChange={(e) => setFormOptionExp(e.target.value)} /></div>
           </div>
-          <div><label className="field-label">BEO Setup, AV &amp; Kitchen Notes</label><textarea className="textarea" rows={2} placeholder="Bestuhlung, Sektempfang, Allergene, Technik…" value={formNotes} onChange={(e) => setFormNotes(e.target.value)} /></div>
+          <div><label className="field-label">BEO Setup, AV &amp; Kitchen Notes</label><textarea className="textarea" rows={2} aria-label="Bestuhlung, Sektempfang, Allergene, Technik" placeholder="Bestuhlung, Sektempfang, Allergene, Technik…" value={formNotes} onChange={(e) => setFormNotes(e.target.value)} /></div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">Save Booking</button>
@@ -407,7 +408,7 @@ export function BookingDetailDrawer({
 
           {canFinance && (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-              <input className="input" style={{ flex: 1, minWidth: 160 }} type="email" placeholder="Client email for E-Sign contract…" value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
+              <input className="input" style={{ flex: 1, minWidth: 160 }} type="email" aria-label="Client email for E-Sign contract" placeholder="Client email for E-Sign contract…" value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
               <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleSendContract()}>
                 <FileSignature size={13} /> Send E-Sign Contract
               </button>
@@ -457,7 +458,7 @@ export function BookingDetailDrawer({
                 <div><label className="field-label">Guests Until</label><input type="time" className="input num" value={edEvtEnd} onChange={(e) => setEdEvtEnd(e.target.value)} /></div>
                 <div><label className="field-label">Option Expires</label><input type="date" className="input num" value={edOptionExp} disabled={edState !== 'option'} onChange={(e) => setEdOptionExp(e.target.value)} /></div>
               </div>
-              <textarea className="textarea" rows={2} value={edNotes} onChange={(e) => setEdNotes(e.target.value)} placeholder="BEO notes…" />
+              <textarea className="textarea" rows={2} value={edNotes} onChange={(e) => setEdNotes(e.target.value)} aria-label="BEO notes" placeholder="BEO notes…" />
               <button type="submit" className="btn btn-primary btn-sm"><Save size={13} /> Save Booking (Combinable-Hall Guard Checked)</button>
             </form>
           ) : (

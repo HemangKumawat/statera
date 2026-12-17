@@ -207,17 +207,22 @@ export function BanquetView({
                     return (
                       <td
                         key={d}
-                        style={{ padding: 5, verticalAlign: 'top', borderLeft: '1px solid var(--border)', cursor: canEditBanquet ? 'pointer' : 'default' }}
-                        onClick={() => {
-                          if (canEditBanquet && dayBookings.length === 0) {
-                            setDraftVenue(room.venue_name);
-                            setDraftRoom(room.room_name);
-                            setDraftDate(d);
-                            setShowNew(true);
-                          }
-                        }}
+                        style={{ padding: 5, verticalAlign: 'top', borderLeft: '1px solid var(--border)' }}
                       >
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          {canEditBanquet && dayBookings.length === 0 && (
+                            <button
+                              type="button"
+                              aria-label={`Add booking for ${room.room_name} on ${d}`}
+                              style={{ width: '100%', minHeight: 36, border: '1px dashed transparent', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                              onClick={() => {
+                                setDraftVenue(room.venue_name);
+                                setDraftRoom(room.room_name);
+                                setDraftDate(d);
+                                setShowNew(true);
+                              }}
+                            />
+                          )}
                           {dayBookings.map((b) => {
                             const fromDay = b.occ_from.slice(0, 10);
                             const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
@@ -292,7 +297,14 @@ export function BanquetView({
               </thead>
               <tbody>
                 {bookings.map((b) => (
-                  <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedBooking(b)}>
+                  <tr
+                    key={b.id}
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={(e) => { if (!(e.target as HTMLElement).closest('button,a')) setSelectedBooking(b); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedBooking(b); } }}
+                  >
                     <td>
                       <div style={{ fontWeight: 700 }}>{b.title}</div>
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{b.contact_name} · {b.event_type}</div>
@@ -332,7 +344,7 @@ export function BanquetView({
                         )}
                       </div>
                     </td>
-                    <td onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6 }}>
+                    <td style={{ display: 'flex', gap: 6 }}>
                       <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${b.id}/beo.pdf`} target="_blank" rel="noreferrer">
                         <FileDown size={12} /> BEO PDF
                       </a>

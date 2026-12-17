@@ -195,7 +195,7 @@ export function CartridgeStudioDrawer({
                 <h3 className="card-title">{workspace.name} — Live Ring-2 Workspace</h3>
               </div>
               <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                model: {workspace.provides_model} · {workspace.fields.length} typed fields · {workspace.records.length} records
+                model: {workspace.provides_model}, {workspace.fields.length} typed fields, {workspace.records.length} records
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -238,7 +238,7 @@ export function CartridgeStudioDrawer({
                 {workspace.records.length === 0 ? (
                   <tr>
                     <td colSpan={workspace.fields.length + 2} style={{ color: 'var(--ink-muted)', fontSize: 12 }}>
-                      No records yet — add the first {workspace.provides_model} entry above.
+                      No records yet: add the first {workspace.provides_model} entry above.
                     </td>
                   </tr>
                 ) : (
@@ -280,7 +280,7 @@ export function CartridgeStudioDrawer({
               <input
                 className="input"
                 style={{ paddingLeft: 28, minHeight: 30, fontSize: 12 }}
-                placeholder="Search Odoo, StarLight, GHL, NGO…"
+                aria-label="Search Odoo, StarLight, GHL, NGO" placeholder="Search Odoo, StarLight, GHL, NGO…"
                 value={regQuery}
                 onChange={(e) => setRegQuery(e.target.value)}
               />
@@ -289,7 +289,7 @@ export function CartridgeStudioDrawer({
         </div>
 
         <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--ink-muted)' }}>
-          Every specialty feature we kept out of Statera Core (Odoo PLM, Quality, Rental, ESG, Intrastat · StarLight Hotel PMS, Banquet AV, Spa · GoHighLevel Courses, Affiliates, Social · Zenchef Vouchers, Dark-Kitchen Brands) is a zero-bloat Ring-2 cartridge: 1-click install, export as <code>.toml</code>, or upload your own.
+          Every specialty feature we kept out of Statera Core (Odoo PLM, Quality, Rental, ESG, Intrastat, StarLight Hotel PMS, Banquet AV, Spa, GoHighLevel Courses, Affiliates, Social, Zenchef Vouchers, Dark-Kitchen Brands) is a zero-bloat Ring-2 cartridge: 1-click install, export as <code>.toml</code>, or upload your own.
         </p>
 
         {showPasteUpload && (
@@ -301,12 +301,12 @@ export function CartridgeStudioDrawer({
               className="input mono"
               rows={5}
               style={{ fontSize: 11.5 }}
-              placeholder={'id = "my-extra-pack"\nname = "My Optional Feature"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "owner", "amount_eur", "status"]'}
+              aria-label="id = 'my-extra-pack'\nname = 'My Optional Feature'\nring = 2\nprovides_model = 'x_custom.item'\nfields = ['title', 'owner', 'amount_eur', 'status']" placeholder={'id = "my-extra-pack"\nname = "My Optional Feature"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "owner", "amount_eur", "status"]'}
               value={manifestToml}
               onChange={(e) => setManifestToml(e.target.value)}
             />
             <div style={{ display: 'flex', gap: 8 }}>
-              <input className="input mono" style={{ flex: 1, fontSize: 11.5 }} placeholder="Optional ML-DSA-65 signature.hex" value={signatureHex} onChange={(e) => setSignatureHex(e.target.value)} />
+              <input className="input mono" style={{ flex: 1, fontSize: 11.5 }} aria-label="Optional ML-DSA-65 signature.hex" placeholder="Optional ML-DSA-65 signature.hex" value={signatureHex} onChange={(e) => setSignatureHex(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm" disabled={busyId !== null || !manifestToml.trim()}>
                 <Upload size={12} /> Install Uploaded .toml
               </button>
@@ -318,7 +318,7 @@ export function CartridgeStudioDrawer({
           <input
             className="input mono"
             style={{ flex: 1, fontSize: 12 }}
-            placeholder="https://github.com/<org>/<repo>/blob/main/cartridges/<slug>/manifest.toml"
+            aria-label="https://github.com/<org>/<repo>/blob/main/cartridges/<slug>/manifest.toml" placeholder="https://github.com/<org>/<repo>/blob/main/cartridges/<slug>/manifest.toml"
             value={remoteUrl}
             onChange={(e) => setRemoteUrl(e.target.value)}
           />
@@ -356,7 +356,7 @@ export function CartridgeStudioDrawer({
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 3 }}>{r.summary}</div>
                   <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-                    {r.source_suite} · {r.chart} · {r.provides_model}
+                    {r.source_suite}, {r.chart}, {r.provides_model}
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6 }}>

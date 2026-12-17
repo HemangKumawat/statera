@@ -193,16 +193,16 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
             <select className="input" value={newKind} onChange={(e) => setNewKind(e.target.value)}>
               {KINDS.filter((k) => k.id !== 'ALL' && k.id !== 'DRIFT').map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
             </select>
-            <input className="input" placeholder="Platform (e.g. eventinc, google_maps)" value={newPlatform} onChange={(e) => setNewPlatform(e.target.value)} />
+            <input className="input" aria-label="Platform (e.g. eventinc, google_maps)" placeholder="Platform (e.g. eventinc, google_maps)" value={newPlatform} onChange={(e) => setNewPlatform(e.target.value)} />
             <select className="input" value={newVenue} onChange={(e) => setNewVenue(e.target.value)}>
               <option value="">All Venues</option>
               {venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
-            <input className="input" placeholder="30d reach" type="number" value={newReach} onChange={(e) => setNewReach(e.target.value)} />
+            <input className="input" aria-label="30d reach" placeholder="30d reach" type="number" value={newReach} onChange={(e) => setNewReach(e.target.value)} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <input className="input" placeholder="Listing / Event page title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
-            <input className="input" placeholder="https://..." value={newUrl} onChange={(e) => setNewUrl(e.target.value)} />
+            <input className="input" aria-label="Listing / Event page title" placeholder="Listing / Event page title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
+            <input className="input" aria-label="https://" placeholder="https://..." value={newUrl} onChange={(e) => setNewUrl(e.target.value)} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={() => setAdding(false)}>Cancel</button>

@@ -91,14 +91,15 @@ export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 600 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quick command search">
+      <button type="button" className="modal-scrim" aria-label="Close command palette" onClick={onClose} tabIndex={-1} />
+      <div className="modal-card" style={{ maxWidth: 600 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
           <Search size={18} style={{ color: 'var(--ink-muted)' }} />
           <input
             autoFocus
-            className="input"
-            style={{ border: 0, padding: 0, outline: 'none', boxShadow: 'none' }}
+            className="input cmd-search-input"
+            aria-label="Search apps, deals, contacts, bookings, and documents"
             placeholder="Jump straight to any app, deal, guest, booking, or GoBD doc..."
             value={q}
             onChange={(e) => setQ(e.target.value)}

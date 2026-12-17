@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Boxes, CheckCircle2, FolderOpen, Layers, Lock, Plus, Power, Sparkles, Trash2 } from 'lucide-react';
+import { Boxes, CheckCircle2, FolderOpen, Layers, Lock, Plus, Power, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { BootstrapPayload, CompanyModuleState } from '../types';
 import { postJson } from '../api';
 import { CartridgeStudioDrawer } from './CartridgeStudioDrawer';
@@ -121,7 +121,7 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={16} style={{ color: 'var(--brand)' }} />
+            <SlidersHorizontal size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">1-Click Organization Profiles (Restaurants, NGOs, Universities, Agencies &amp; More)</h3>
           </div>
           <span className="badge badge-info">
@@ -316,9 +316,9 @@ export function ModulesManagerPanel({ data, onRefresh, onNotify }: Props) {
           onSubmit={(e) => void handleInstallCustom(e)}
           style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr 1fr auto', gap: 8, paddingTop: 12, borderTop: '1px solid var(--border)' }}
         >
-          <input className="input mono" required placeholder="custom slug (e.g. bakery-oven)" value={customSlug} onChange={(e) => setCustomSlug(e.target.value)} />
-          <input className="input" placeholder="Display Name (optional)" value={customName} onChange={(e) => setCustomName(e.target.value)} />
-          <input className="input mono" placeholder="x_bakery.batch (optional)" value={customModel} onChange={(e) => setCustomModel(e.target.value)} />
+          <input className="input mono" required aria-label="custom slug (e.g. bakery-oven)" placeholder="custom slug (e.g. bakery-oven)" value={customSlug} onChange={(e) => setCustomSlug(e.target.value)} />
+          <input className="input" aria-label="Display Name (optional)" placeholder="Display Name (optional)" value={customName} onChange={(e) => setCustomName(e.target.value)} />
+          <input className="input mono" aria-label="x_bakery.batch (optional)" placeholder="x_bakery.batch (optional)" value={customModel} onChange={(e) => setCustomModel(e.target.value)} />
           <button type="submit" className="btn btn-primary btn-sm" disabled={busyId !== null}>
             <Plus size={13} /> Install Custom Pack
           </button>

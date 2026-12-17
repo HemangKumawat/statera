@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Headphones, MessageSquare, Sparkles, Ticket } from 'lucide-react';
+import { BookOpen, Headphones, MessageSquare, SlidersHorizontal, Ticket } from 'lucide-react';
 import type { SupportOverviewPayload } from '../types';
 import { fmtEur } from '../api';
 import { SupportKbPanel } from './support/SupportKbPanel';
@@ -96,8 +96,8 @@ export function SupportView({ onNotify }: Props) {
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-muted)' }}>
-          <Sparkles size={13} />
-          <span>10 Lean-4 SupportDesk Theorems · Untrusted Quarantine · 6-Digit OTP · Zero Qdrant</span>
+          <SlidersHorizontal size={13} />
+          <span>10 Lean-4 SupportDesk Theorems, Untrusted Quarantine, 6-Digit OTP, Zero Qdrant</span>
           <Headphones size={13} />
         </div>
       </div>

@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle, Building2, CheckCircle2, Coins, Cpu, FileText, GraduationCap,
-  Lock, Megaphone, RefreshCw, Scale, Search, Send, Share2, ShieldCheck, Sparkles,
+  Lock, Megaphone, RefreshCw, Scale, Search, Send, Share2, ShieldCheck, SlidersHorizontal,
 } from 'lucide-react';
 import { fmtEur, parseEurToMinor } from '../api';
 import * as ngo from '../api_ngo';
@@ -199,12 +199,12 @@ export function NgoView({
             return `Recorded ${fmtEur(r.item.amount_cents)} (${r.item.receipt_kind})`;
           })}>
             <h3 className="card-title">Record SKR42 Donation (§ 10b EStG)</h3>
-            <input className="input" required placeholder="Donor full name" value={f.donName} onChange={(e) => setF('donName', e.target.value)} />
+            <input className="input" required aria-label="Donor full name" placeholder="Donor full name" value={f.donName} onChange={(e) => setF('donName', e.target.value)} />
             <div style={grd('1fr 112px')}>
               <select className="select" value={f.donSphere} onChange={(e) => setF('donSphere', e.target.value as ngo.NgoSphere)}>{SPHERES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-              <input className="input num" required value={f.donEur} onChange={(e) => setF('donEur', e.target.value)} placeholder="EUR" />
+              <input className="input num" required value={f.donEur} onChange={(e) => setF('donEur', e.target.value)} aria-label="EUR" placeholder="EUR" />
             </div>
-            <input className="input" placeholder="Purpose / Verwendungszweck" value={f.donPurpose} onChange={(e) => setF('donPurpose', e.target.value)} />
+            <input className="input" aria-label="Purpose / Verwendungszweck" placeholder="Purpose / Verwendungszweck" value={f.donPurpose} onChange={(e) => setF('donPurpose', e.target.value)} />
             <div style={ROW}>
               <B c="badge-info" v={f.donSphere === 'wirtschaftlich' ? 'Commercial: non-deductible' : parseEurToMinor(f.donEur) <= 30000 ? '≤ €300 Simplified Proof' : '> €300 Formal § 10b'} />
               <button type="submit" className="btn btn-primary btn-sm">Record Donation</button>
@@ -232,7 +232,7 @@ export function NgoView({
                   <select className="select" value={f.spendGrantId} onChange={(e) => setF('spendGrantId', Number(e.target.value))}>{d.grants.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</select>
                   <select className="select" value={f.spendSphere} onChange={(e) => setF('spendSphere', e.target.value as ngo.NgoSphere)}>{SPHERES.map(([v]) => <option key={v} value={v}>{v}</option>)}</select>
                   <input className="input num" value={f.spendEur} onChange={(e) => setF('spendEur', e.target.value)} />
-                  <input className="input" placeholder="Note" value={f.spendDesc} onChange={(e) => setF('spendDesc', e.target.value)} />
+                  <input className="input" aria-label="Note" placeholder="Note" value={f.spendDesc} onChange={(e) => setF('spendDesc', e.target.value)} />
                   <button type="submit" className="btn btn-primary btn-sm">Spend</button>
                 </form>
               )}
@@ -249,7 +249,7 @@ export function NgoView({
               const r = await ngo.createStipend({ volunteer_name: f.stipName.trim(), kind: f.stipKind, tax_year: new Date().getFullYear(), amount_cents: parseEurToMinor(f.stipEur) });
               setF('stipName', ''); return `Stipend logged (YTD ${fmtEur(r.item.ytd_after_cents)})`;
             })}>
-              <input className="input" required placeholder="Volunteer" value={f.stipName} onChange={(e) => setF('stipName', e.target.value)} />
+              <input className="input" required aria-label="Volunteer" placeholder="Volunteer" value={f.stipName} onChange={(e) => setF('stipName', e.target.value)} />
               <select className="select" value={f.stipKind} onChange={(e) => setF('stipKind', e.target.value as ngo.StipendKind)}><option value="ehrenamt_26a">Ehrenamt (€840)</option><option value="uebungsleiter_26">Übungsleiter (€3k)</option></select>
               <input className="input num" value={f.stipEur} onChange={(e) => setF('stipEur', e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Log</button>
@@ -284,13 +284,13 @@ export function NgoView({
             <div style={ROW}><h3 className="card-title">Fail-Closed ZPP Packet Issuer</h3><B c={zppOk ? 'badge-ok' : 'badge-danger'} v={`${totN > 0 ? pctOf(attN, totN) : 0}% ${zppOk ? '≥80% Eligible' : '<80% Blocked'}`} /></div>
             <select className="select" value={f.zppCourseId} onChange={(e) => setF('zppCourseId', Number(e.target.value))}>{d.courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}</select>
             <div style={grd('1fr 118px')}>
-              <input className="input" required placeholder="Participant name" value={f.zppName} onChange={(e) => setF('zppName', e.target.value)} />
+              <input className="input" required aria-label="Participant name" placeholder="Participant name" value={f.zppName} onChange={(e) => setF('zppName', e.target.value)} />
               <input className="input mono" required value={f.zppDob} onChange={(e) => setF('zppDob', e.target.value)} />
             </div>
-            <input className="input" required placeholder="Address" value={f.zppAddr} onChange={(e) => setF('zppAddr', e.target.value)} />
+            <input className="input" required aria-label="Address" placeholder="Address" value={f.zppAddr} onChange={(e) => setF('zppAddr', e.target.value)} />
             <div style={grd('1fr 1fr')}>
-              <input className="input" required placeholder="Krankenkasse" value={f.zppInsurer} onChange={(e) => setF('zppInsurer', e.target.value)} />
-              <input className="input mono" required placeholder="Receipt ref" value={f.zppRef} onChange={(e) => setF('zppRef', e.target.value)} />
+              <input className="input" required aria-label="Krankenkasse" placeholder="Krankenkasse" value={f.zppInsurer} onChange={(e) => setF('zppInsurer', e.target.value)} />
+              <input className="input mono" required aria-label="Receipt ref" placeholder="Receipt ref" value={f.zppRef} onChange={(e) => setF('zppRef', e.target.value)} />
             </div>
             <div style={grd('1fr 76px 76px')}>
               <input className="input num" required value={f.zppFeeEur} onChange={(e) => setF('zppFeeEur', e.target.value)} />
@@ -311,8 +311,8 @@ export function NgoView({
               setForm((p) => ({ ...p, uscMember: '', uscExtId: '' })); return 'Partner check-in recorded';
             })}>
               <select className="select" value={f.uscNet} onChange={(e) => setF('uscNet', e.target.value)}><option value="urban_sports_club">Urban Sports Club</option><option value="wellpass">EGYM Wellpass</option></select>
-              <input className="input mono" placeholder="Member ID" value={f.uscExtId} onChange={(e) => setF('uscExtId', e.target.value)} />
-              <input className="input" required placeholder="Member name" value={f.uscMember} onChange={(e) => setF('uscMember', e.target.value)} />
+              <input className="input mono" aria-label="Member ID" placeholder="Member ID" value={f.uscExtId} onChange={(e) => setF('uscExtId', e.target.value)} />
+              <input className="input" required aria-label="Member name" placeholder="Member name" value={f.uscMember} onChange={(e) => setF('uscMember', e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Record Check-In</button>
             </form>
             {d.checkins.slice(0, 4).map((ci) => <div key={ci.id} style={{ ...ROW, fontSize: 12, padding: '6px 8px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}><span><strong>{ci.member_name || ci.member_external_id}</strong> · {ci.partner_network}</span><B c="badge-ok" v={ci.status} /></div>)}
@@ -337,11 +337,11 @@ export function NgoView({
               return `Broadcasted "${r.item.event_title}" across ${fo.dispatches.length} channel(s)`;
             })}>
               <div style={ROW}><h3 className="card-title">One-Upload Event Promo Drop</h3><B c={f.dropDe.trim() && f.dropEn.trim() ? 'badge-ok' : 'badge-warn'} v={f.dropDe.trim() && f.dropEn.trim() ? 'DE/EN Ready' : 'Needs DE + EN'} /></div>
-              <div style={grd('1fr 122px')}><input className="input" required placeholder="Event title" value={f.dropTitle} onChange={(e) => setF('dropTitle', e.target.value)} /><input className="input mono" required value={f.dropDate} onChange={(e) => setF('dropDate', e.target.value)} /></div>
-              <input className="input" required placeholder="Visual URL (https://...)" value={f.dropVisual} onChange={(e) => setF('dropVisual', e.target.value)} />
-              <input className="input" required placeholder="Registration URL (https://...)" value={f.dropRegUrl} onChange={(e) => setF('dropRegUrl', e.target.value)} />
-              <textarea className="textarea" style={{ minHeight: 48 }} placeholder="German Copy (DE)..." value={f.dropDe} onChange={(e) => setF('dropDe', e.target.value)} />
-              <textarea className="textarea" style={{ minHeight: 48 }} placeholder="English Copy (EN)..." value={f.dropEn} onChange={(e) => setF('dropEn', e.target.value)} />
+              <div style={grd('1fr 122px')}><input className="input" required aria-label="Event title" placeholder="Event title" value={f.dropTitle} onChange={(e) => setF('dropTitle', e.target.value)} /><input className="input mono" required value={f.dropDate} onChange={(e) => setF('dropDate', e.target.value)} /></div>
+              <input className="input" required aria-label="Visual URL (https://...)" placeholder="Visual URL (https://...)" value={f.dropVisual} onChange={(e) => setF('dropVisual', e.target.value)} />
+              <input className="input" required aria-label="Registration URL (https://...)" placeholder="Registration URL (https://...)" value={f.dropRegUrl} onChange={(e) => setF('dropRegUrl', e.target.value)} />
+              <textarea className="textarea" style={{ minHeight: 48 }} aria-label="German Copy (DE)" placeholder="German Copy (DE)..." value={f.dropDe} onChange={(e) => setF('dropDe', e.target.value)} />
+              <textarea className="textarea" style={{ minHeight: 48 }} aria-label="English Copy (EN)" placeholder="English Copy (EN)..." value={f.dropEn} onChange={(e) => setF('dropEn', e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm"><Send size={13} /> Upload, Broadcast &amp; Ping Owners</button>
             </form>
             <div className="card col-7">
@@ -371,21 +371,21 @@ export function NgoView({
           <div className="card card-pad col-6" style={COL}>
             <h3 className="card-title">Umlaut-Aware German Contact Dedupe Checker</h3>
             <form style={{ display: 'flex', gap: 8 }} onSubmit={(e) => { e.preventDefault(); if (f.dedupeQuery.trim()) void ngo.checkContactDedupe(f.dedupeQuery.trim()).then((r) => setD((p) => ({ ...p, dedupe: r }))).catch((ex) => onNotify(String(ex), true)); }}>
-              <input className="input" placeholder="Try Förster vs Foerster or Weiß..." value={f.dedupeQuery} onChange={(e) => setF('dedupeQuery', e.target.value)} />
+              <input className="input" aria-label="Try Förster vs Foerster or Weiß" placeholder="Try Förster vs Foerster or Weiß..." value={f.dedupeQuery} onChange={(e) => setF('dedupeQuery', e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm"><Search size={13} /> Check</button>
             </form>
             {d.dedupe && <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', fontSize: 12.5 }}><div>Normalized key: <strong className="mono">{d.dedupe.normalized_key}</strong></div><div style={{ marginTop: 4 }}>{d.dedupe.existing_matches.length > 0 ? `Matches: ${d.dedupe.existing_matches.join(', ')}` : 'No duplicate contacts found.'}</div></div>}
           </div>
 
-          <TableCard span="col-12" title={`Outreach Funnel — Schools, Hospitals, Prisons, Companies & Clubs (${d.outreach.length})`} cols={['Organization', 'Segment', 'City', 'Contact', 'Stage', 'DSGVO']} top={
+          <TableCard span="col-12" title={`Outreach Funnel: Schools, Hospitals, Prisons, Companies & Clubs (${d.outreach.length})`} cols={['Organization', 'Segment', 'City', 'Contact', 'Stage', 'DSGVO']} top={
             <form className="card-pad" style={{ ...grd('1.3fr 130px 110px 1fr auto auto'), borderBottom: '1px solid var(--border)', alignItems: 'center' }} onSubmit={onSub(async () => {
               await ngo.createOutreach({ name: f.orgName.trim(), category: f.orgCat, city: f.orgCity.trim(), contact_name: f.orgContact.trim(), dsgvo_opt_in: f.orgOptIn, stage: 'outreach' });
               setForm((p) => ({ ...p, orgName: '', orgContact: '' })); return 'Outreach organization saved';
             })}>
-              <input className="input" required placeholder="Organization name" value={f.orgName} onChange={(e) => setF('orgName', e.target.value)} />
+              <input className="input" required aria-label="Organization name" placeholder="Organization name" value={f.orgName} onChange={(e) => setF('orgName', e.target.value)} />
               <select className="select" value={f.orgCat} onChange={(e) => setF('orgCat', e.target.value)}><option value="school">School</option><option value="hospital">Hospital</option><option value="prison">Prison</option><option value="company">Company</option><option value="club">Club</option></select>
-              <input className="input" placeholder="City" value={f.orgCity} onChange={(e) => setF('orgCity', e.target.value)} />
-              <input className="input" placeholder="Contact" value={f.orgContact} onChange={(e) => setF('orgContact', e.target.value)} />
+              <input className="input" aria-label="City" placeholder="City" value={f.orgCity} onChange={(e) => setF('orgCity', e.target.value)} />
+              <input className="input" aria-label="Contact" placeholder="Contact" value={f.orgContact} onChange={(e) => setF('orgContact', e.target.value)} />
               <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}><input type="checkbox" checked={f.orgOptIn} onChange={(e) => setF('orgOptIn', e.target.checked)} /> DSGVO</label>
               <button type="submit" className="btn btn-primary btn-sm">Add</button>
             </form>
@@ -415,12 +415,12 @@ export function NgoView({
             <h3 className="card-title">Submit Media Draft (SHA-256 Lock)</h3>
             <div style={grd('122px 1fr')}>
               <select className="select" value={f.medChan} onChange={(e) => setF('medChan', e.target.value)}><option value="meta_ads">Meta Ads</option><option value="google_ads">Google Ads</option><option value="instagram">Instagram</option></select>
-              <input className="input" required placeholder="Creative title" value={f.medTitle} onChange={(e) => setF('medTitle', e.target.value)} />
+              <input className="input" required aria-label="Creative title" placeholder="Creative title" value={f.medTitle} onChange={(e) => setF('medTitle', e.target.value)} />
             </div>
-            <textarea className="textarea" required style={{ minHeight: 54 }} placeholder="Exact payload copy (SHA-256 hashed)..." value={f.medPayload} onChange={(e) => setF('medPayload', e.target.value)} />
+            <textarea className="textarea" required style={{ minHeight: 54 }} aria-label="Exact payload copy (SHA-256 hashed)" placeholder="Exact payload copy (SHA-256 hashed)..." value={f.medPayload} onChange={(e) => setF('medPayload', e.target.value)} />
             <div style={grd('1fr 1fr')}>
-              <input className="input num" value={f.medCostEur} onChange={(e) => setF('medCostEur', e.target.value)} placeholder="Quoted EUR" />
-              <input className="input num" value={f.medCapEur} onChange={(e) => setF('medCapEur', e.target.value)} placeholder="Cap EUR" />
+              <input className="input num" value={f.medCostEur} onChange={(e) => setF('medCostEur', e.target.value)} aria-label="Quoted EUR" placeholder="Quoted EUR" />
+              <input className="input num" value={f.medCapEur} onChange={(e) => setF('medCapEur', e.target.value)} aria-label="Cap EUR" placeholder="Cap EUR" />
             </div>
             <button type="submit" className="btn btn-primary btn-sm">Submit for Hash-Locked Approval</button>
           </form>
@@ -443,9 +443,9 @@ export function NgoView({
       {!tabBusy && tab === 'watch' && (
         <div className="kpi-grid">
           <div className="card card-pad col-6" style={COL}>
-            <div style={ROW}><h3 className="card-title">Live FTS5 Quote Verifier ({d.quotes.length} corpus)</h3><B c="badge-info" v="0 present · 1 requote · 2 remove" /></div>
+            <div style={ROW}><h3 className="card-title">Live FTS5 Quote Verifier ({d.quotes.length} corpus)</h3><B c="badge-info" v="0 present, 1 requote, 2 remove" /></div>
             <form style={{ display: 'flex', gap: 8 }} onSubmit={(e) => { e.preventDefault(); if (f.quoteCand.trim()) void ngo.verifyQuote(f.quoteCand.trim()).then((r) => setD((p) => ({ ...p, quoteCheck: r }))).catch((ex) => onNotify(String(ex), true)); }}>
-              <input className="input" placeholder="Paste candidate quote to verify verbatim..." value={f.quoteCand} onChange={(e) => setF('quoteCand', e.target.value)} />
+              <input className="input" aria-label="Paste candidate quote to verify verbatim" placeholder="Paste candidate quote to verify verbatim..." value={f.quoteCand} onChange={(e) => setF('quoteCand', e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Verify</button>
             </form>
             {d.quoteCheck && (
@@ -476,7 +476,7 @@ export function NgoView({
 
           <div className="card card-pad col-12" style={COL}>
             <div style={{ ...ROW, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><FileText size={16} style={{ color: 'var(--brand)' }} /><h3 className="card-title">Lineage-Pinned Board &amp; Funder Report</h3><Sparkles size={13} style={{ color: 'var(--ink-muted)' }} /></div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><FileText size={16} style={{ color: 'var(--brand)' }} /><h3 className="card-title">Lineage-Pinned Board &amp; Funder Report</h3><SlidersHorizontal size={13} style={{ color: 'var(--ink-muted)' }} /></div>
               <div style={{ display: 'flex', gap: 8 }}><input className="input" style={{ width: 120 }} value={f.reportPeriod} onChange={(e) => setF('reportPeriod', e.target.value)} /><button type="button" className="btn btn-primary btn-sm" onClick={() => void ngo.generateBoardReport(f.reportPeriod).then((r) => { setD((p) => ({ ...p, report: r })); onNotify(`Board report generated (${r.outcome})`); }).catch((ex) => onNotify(String(ex), true))}>Generate Lineage-Pinned Board Report</button></div>
             </div>
             {d.report && <div className="table-wrap"><table className="data-table"><thead><tr><th>Metric ({d.report.period_label} · {d.report.outcome})</th><th>Grounded Value</th><th>Lineage Table</th><th>Source Query</th></tr></thead><tbody>{d.report.metrics.map((m) => <tr key={m.key}><td><strong>{m.label}</strong></td><td className="num">{m.key.includes('cents') ? fmtEur(m.value) : m.value}</td><td className="mono">{m.source_table}</td><td className="mono" style={MUTED}>{m.source_query}</td></tr>)}</tbody></table></div>}

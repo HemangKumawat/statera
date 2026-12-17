@@ -91,7 +91,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               }}
               style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
             >
-              <input className="input" style={{ flex: 2, minWidth: 140 }} required placeholder="New kitchen equipment..." value={assetName} onChange={(e) => setAssetName(e.target.value)} />
+              <input className="input" style={{ flex: 2, minWidth: 140 }} required aria-label="New kitchen equipment" placeholder="New kitchen equipment..." value={assetName} onChange={(e) => setAssetName(e.target.value)} />
               <input className="input num" style={{ width: 95 }} value={assetAcq} onChange={(e) => setAssetAcq(e.target.value)} />
               <input className="input num" style={{ width: 65 }} value={assetPeriods} onChange={(e) => setAssetPeriods(e.target.value)} title="Months" />
               <button type="submit" className="btn btn-primary btn-sm">Add Asset</button>
@@ -160,8 +160,8 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               }}
               style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
             >
-              <input className="input" style={{ flex: 1, minWidth: 110 }} required placeholder="Client" value={subCust} onChange={(e) => setSubCust(e.target.value)} />
-              <input className="input" style={{ flex: 1, minWidth: 120 }} required placeholder="Plan name" value={subPlan} onChange={(e) => setSubPlan(e.target.value)} />
+              <input className="input" style={{ flex: 1, minWidth: 110 }} required aria-label="Client" placeholder="Client" value={subCust} onChange={(e) => setSubCust(e.target.value)} />
+              <input className="input" style={{ flex: 1, minWidth: 120 }} required aria-label="Plan name" placeholder="Plan name" value={subPlan} onChange={(e) => setSubPlan(e.target.value)} />
               <input className="input num" style={{ width: 85 }} value={subPrice} onChange={(e) => setSubPrice(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Add</button>
             </form>

@@ -279,8 +279,8 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
               <select className="select" value={outSys} onChange={(e) => setOutSys(e.target.value)} style={{ width: 200 }}>
                 {ov.external_health.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
               </select>
-              <input className="input" value={outVenue} onChange={(e) => setOutVenue(e.target.value)} style={{ width: 170 }} placeholder="Venue / Lab" />
-              <input className="input" value={outSum} onChange={(e) => setOutSum(e.target.value)} style={{ flex: 1, minWidth: 220 }} placeholder="Describe external failure (e.g. ISP fiber down, TSE timeout)..." />
+              <input className="input" value={outVenue} onChange={(e) => setOutVenue(e.target.value)} style={{ width: 170 }} aria-label="Venue / Lab" placeholder="Venue / Lab" />
+              <input className="input" value={outSum} onChange={(e) => setOutSum(e.target.value)} style={{ flex: 1, minWidth: 220 }} aria-label="Describe external failure (e.g. ISP fiber down, TSE timeout)" placeholder="Describe external failure (e.g. ISP fiber down, TSE timeout)..." />
               <button type="submit" className="btn btn-primary btn-sm"><Activity size={12} /> Log External Outage</button>
             </form>
           )}
@@ -335,7 +335,7 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
           {isAdmin && (
             <form onSubmit={(e) => void mintDiagGrant(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
               <div style={{ display: 'flex', gap: 6 }}>
-                <input className="input" value={gEmail} onChange={(e) => setGEmail(e.target.value)} placeholder="technician@company.de" style={{ flex: 1 }} />
+                <input className="input" value={gEmail} onChange={(e) => setGEmail(e.target.value)} aria-label="technician@company.de" placeholder="technician@company.de" style={{ flex: 1 }} />
                 <select className="select" value={gMins} onChange={(e) => setGMins(Number(e.target.value))} style={{ width: 110 }}>
                   <option value={30}>30 min</option>
                   <option value={120}>2 hours</option>
@@ -344,7 +344,7 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
                   <option value={1440}>24 hours</option>
                 </select>
               </div>
-              <input className="input" value={gReason} onChange={(e) => setGReason(e.target.value)} placeholder="Mandatory outage reason (e.g. Router/TSE troubleshooting)" required />
+              <input className="input" value={gReason} onChange={(e) => setGReason(e.target.value)} aria-label="Mandatory outage reason (e.g. Router/TSE troubleshooting)" placeholder="Mandatory outage reason (e.g. Router/TSE troubleshooting)" required />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {data.diagnostic_scopes.map((sc) => (
                   <label key={sc.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
@@ -379,7 +379,7 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
               </div>
               <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4 }}>
                 <Clock size={11} style={{ display: 'inline', marginRight: 4 }} />
-                Zone: {l.zone_scope || 'All'} · Expires: {l.valid_until_utc.slice(0, 16)} · Sponsor: {l.sponsored_by_email}
+                Zone: {l.zone_scope || 'All'}, Expires: {l.valid_until_utc.slice(0, 16)}, Sponsor: {l.sponsored_by_email}
               </div>
               {isAdmin && l.active_now && (
                 <div style={{ marginTop: 6, textAlign: 'right' }}>
@@ -393,8 +393,8 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
           {isAdmin && (
             <form onSubmit={(e) => void mintLease(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <input className="input" value={lName} onChange={(e) => setLName(e.target.value)} placeholder="Name (e.g. Amir Temp)" required />
-                <input className="input" type="email" value={lEmail} onChange={(e) => setLEmail(e.target.value)} placeholder="amir@temp.de" required />
+                <input className="input" value={lName} onChange={(e) => setLName(e.target.value)} aria-label="Name (e.g. Amir Temp)" placeholder="Name (e.g. Amir Temp)" required />
+                <input className="input" type="email" value={lEmail} onChange={(e) => setLEmail(e.target.value)} aria-label="amir@temp.de" placeholder="amir@temp.de" required />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 0.8fr', gap: 6 }}>
                 <select className="select" value={lRole} onChange={(e) => setLRole(e.target.value)}>
@@ -415,7 +415,7 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
                   <option value={720}>30d</option>
                 </select>
               </div>
-              <input className="input" value={lZone} onChange={(e) => setLZone(e.target.value)} placeholder="Zone / Room Lock (e.g. Banquet Hall, Server Rack)" />
+              <input className="input" value={lZone} onChange={(e) => setLZone(e.target.value)} aria-label="Zone / Room Lock (e.g. Banquet Hall, Server Rack)" placeholder="Zone / Room Lock (e.g. Banquet Hall, Server Rack)" />
               <button type="submit" className="btn btn-primary btn-sm"><KeyRound size={12} /> Issue Auto-Expiring Access Lease</button>
             </form>
           )}
@@ -449,8 +449,8 @@ export function DiagnosticOutagePanel({ activeRole, defaultVenue = 'Seeblick Pav
             ))}
           </div>
           <form onSubmit={(e) => void addTask(e)} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <input className="input" value={tTitle} onChange={(e) => setTTitle(e.target.value)} placeholder="New cleaning / maintenance / outage task..." style={{ flex: 1, minWidth: 220 }} />
-            <input className="input" value={tZone} onChange={(e) => setTZone(e.target.value)} placeholder="Zone" style={{ width: 140 }} />
+            <input className="input" value={tTitle} onChange={(e) => setTTitle(e.target.value)} aria-label="New cleaning / maintenance / outage task" placeholder="New cleaning / maintenance / outage task..." style={{ flex: 1, minWidth: 220 }} />
+            <input className="input" value={tZone} onChange={(e) => setTZone(e.target.value)} aria-label="Zone" placeholder="Zone" style={{ width: 140 }} />
             <select className="select" value={tKind} onChange={(e) => setTKind(e.target.value)} style={{ width: 130 }}>
               <option value="cleaning">Cleaning</option>
               <option value="maintenance">Maintenance</option>

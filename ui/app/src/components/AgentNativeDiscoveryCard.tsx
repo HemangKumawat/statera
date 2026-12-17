@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bot, Copy, ExternalLink, Sparkles, Terminal } from 'lucide-react';
+import { Bot, Copy, ExternalLink, SlidersHorizontal, Terminal } from 'lucide-react';
 
 interface ManifestSummary {
   version?: string;
@@ -88,12 +88,12 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Bot size={16} style={{ color: 'var(--brand)' }} />
-          <h3 className="card-title">DHH × Omarchy AI-Native Control Plane (MCP · Manifest · Runtime Skills)</h3>
+          <h3 className="card-title">DHH × Omarchy AI-Native Control Plane (MCP, Manifest, Runtime Skills)</h3>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <span className="badge badge-ok">{manifest?.mcp_tools?.length ?? 38} MCP Tools · 4 Resources</span>
           <span className="badge badge-info">
-            {manifest?.http_surfaces?.length ?? 0} Active Routes · {manifest?.json2_models?.length ?? 22} Models · {manifest?.verification?.lean_theorems ?? 357} Lean Proofs
+            {manifest?.http_surfaces?.length ?? 0} Active Routes, {manifest?.json2_models?.length ?? 22} Models, {manifest?.verification?.lean_theorems ?? 357} Lean Proofs
           </span>
         </div>
       </div>
@@ -126,7 +126,7 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void copyHandoffPacket()}>
-          <Sparkles size={12} /> Copy Agent Handoff Packet
+          <SlidersHorizontal size={12} /> Copy Agent Handoff Packet
         </button>
         <a className="btn btn-sm" href="/llms.txt" target="_blank" rel="noreferrer">
           <ExternalLink size={12} /> /llms.txt

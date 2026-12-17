@@ -135,7 +135,7 @@ export function PublicOrderView() {
               <span className="badge badge-ok">0% Commission · Direct to Kitchen</span>
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-              No Lieferando/Wolt/Uber Eats markup — live synced with kitchen Auto-86 &amp; BSI TSE.
+              No Lieferando/Wolt/Uber Eats markup: live synced with kitchen Auto-86 &amp; BSI TSE.
             </div>
           </div>
           {menu && menu.venues.length > 1 && (
@@ -241,12 +241,12 @@ export function PublicOrderView() {
                 </div>
               )}
 
-              <input className="input" placeholder="Your Name *" value={name} onChange={(e) => setName(e.target.value)} required />
-              <input className="input" placeholder="Phone (for pickup/courier updates)" value={phone} onChange={(e) => setPhone(e.target.value)} />
+              <input className="input" aria-label="Your Name *" placeholder="Your Name *" value={name} onChange={(e) => setName(e.target.value)} required />
+              <input className="input" aria-label="Phone (for pickup/courier updates)" placeholder="Phone (for pickup/courier updates)" value={phone} onChange={(e) => setPhone(e.target.value)} />
               {fulfillment === 'own_driver' && (
-                <input className="input" placeholder="Delivery Street, House No., Floor *" value={address} onChange={(e) => setAddress(e.target.value)} required />
+                <input className="input" aria-label="Delivery Street, House No., Floor *" placeholder="Delivery Street, House No., Floor *" value={address} onChange={(e) => setAddress(e.target.value)} required />
               )}
-              <input className="input" placeholder="Allergies / Kitchen Note (optional)" value={allergy} onChange={(e) => setAllergy(e.target.value)} />
+              <input className="input" aria-label="Allergies / Kitchen Note (optional)" placeholder="Allergies / Kitchen Note (optional)" value={allergy} onChange={(e) => setAllergy(e.target.value)} />
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                 <input type="checkbox" checked={cutlery} onChange={(e) => setCutlery(e.target.checked)} /> Include cutlery / Besteck
               </label>

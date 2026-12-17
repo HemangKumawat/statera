@@ -121,7 +121,7 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
     <div className="reorderable-wrap" data-reorganise={reorganiseMode ? 'true' : undefined}>
       {reorganiseMode && (
         <div className="reorderable-banner">
-          <span>Drag any card handle or use arrows to snap-reorder boxes — synced across devices.</span>
+          <span>Drag any card handle or use arrows to snap-reorder boxes: synced across devices.</span>
           <button
             type="button"
             className="btn btn-sm"

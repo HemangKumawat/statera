@@ -27,7 +27,7 @@
   height: 100%;
   border-radius: 999px;
   background: var(--brand);
-  transition: width var(--dur-move) var(--ease-enter);
+  transition: transform var(--dur-move) var(--ease-enter);
 }
 
 .meter-fill.ok { background: var(--ok); }
@@ -92,7 +92,7 @@
 
 .docs-grid {
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr) 336px;
+  grid-template-columns: 236px minmax(0, 1fr) 336px;
   gap: 16px;
   align-items: start;
 }
@@ -182,6 +182,8 @@
 }
 
 .drawer-panel {
+  position: relative;
+  z-index: 1;
   width: min(560px, 100vw);
   height: 100vh;
   background: var(--surface);
@@ -206,6 +208,8 @@
 }
 
 .modal-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 620px;
   max-height: 90vh;
@@ -215,6 +219,28 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   animation: organic-sheet-in var(--dur-sheet) var(--ease-organic) both;
+}
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+  z-index: 0;
+}
+
+.cmd-search-input {
+  border: 0;
+  padding: 2px 4px;
+  box-shadow: none;
+  border-radius: 6px;
+}
+
+.cmd-search-input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .toast {
@@ -282,6 +308,11 @@
   .topbar-sub { display: none; }
 }
 
-@media (max-width: 600px) {
-  .cmd-trigger { display: none; }
+@media (max-width: 640px) {
+  .cmd-trigger,
+  .topbar-lang-toggle,
+  .topbar-mode-toggle,
+  [data-ink-fold-toggle] {
+    display: none;
+  }
 }

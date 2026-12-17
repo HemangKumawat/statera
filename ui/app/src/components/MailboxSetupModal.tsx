@@ -221,8 +221,9 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
       : testResult?.smtp?.error || 'Failed';
 
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Connect Mailbox">
-      <div className="modal-card organic-sheet" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()} data-testid="mailbox-setup-modal">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Connect Mailbox">
+      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
+      <div className="modal-card organic-sheet" style={{ maxWidth: 560 }} data-testid="mailbox-setup-modal">
         <div className="card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <Mail size={18} style={{ color: 'var(--brand)' }} />

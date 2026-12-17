@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Camera, ShieldCheck, Wifi } from 'lucide-react';
+import { Camera, ShieldCheck, Wifi } from 'lucide-react';
 import { getJson } from '../api';
 
 interface EdgeSummary {
@@ -41,7 +41,7 @@ export function EdgeOpsOverviewTile({ venue, onOpenEdgeOps }: Props) {
       <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <span>Edge Ops telemetry unavailable: {err}</span>
         <button type="button" className="btn btn-sm" onClick={onOpenEdgeOps} style={{ alignSelf: 'flex-start' }}>
-          Open CCTV &amp; Wi-Fi Monitor <ArrowRight size={12} />
+          Open CCTV &amp; Wi-Fi Monitor
         </button>
       </div>
     );
@@ -76,7 +76,7 @@ export function EdgeOpsOverviewTile({ venue, onOpenEdgeOps }: Props) {
       </div>
 
       <button type="button" className="btn btn-sm" onClick={onOpenEdgeOps} style={{ alignSelf: 'flex-start' }}>
-        Open CCTV &amp; Wi-Fi Monitor <ArrowRight size={12} />
+        Open CCTV &amp; Wi-Fi Monitor
       </button>
     </div>
   );

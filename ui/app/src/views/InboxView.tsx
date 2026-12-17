@@ -304,8 +304,9 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
               <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ink-muted)' }} />
               <input
                 className="input"
+                aria-label="Search messages, guests, or spam"
                 style={{ paddingLeft: 32 }}
-                placeholder="Search all mail (incl. Probable Spam & Spam)..."
+                placeholder="Search messages, guests, spam…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -316,10 +317,10 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                   key={ch}
                   type="button"
                   className={`btn btn-sm ${channelFilter === ch ? 'btn-primary' : ''}`}
-                  style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
+                  style={{ minHeight: 26, padding: '2px 7px', fontSize: 11 }}
                   onClick={() => setChannelFilter(ch)}
                 >
-                  {ch === 'all' ? 'All' : ch.toUpperCase()}
+                  {ch === 'all' ? 'All' : ch === 'whatsapp' ? 'WA' : ch === 'gmb' ? 'GBP' : ch.toUpperCase()}
                 </button>
               ))}
             </div>

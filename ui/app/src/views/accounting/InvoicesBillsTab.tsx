@@ -191,8 +191,9 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
       )}
 
       {previewOrder && (
-        <div className="modal-backdrop" onClick={() => setPreviewOrder(null)}>
-          <div className="modal-card" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setPreviewOrder(null)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 720 }}>
             <div className="card-head">
               <h3 className="card-title">DIN 5008 Invoice Preview · {previewOrder.reference}</h3>
               <button className="btn btn-sm" onClick={() => setPreviewOrder(null)}>Close</button>

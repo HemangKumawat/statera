@@ -341,10 +341,10 @@ export function AdaptiveBentoGrid({
         <div className="bento-toolbar-group">
           <span className="badge badge-info" title="Live screen geometry & auto-snap column count">
             <Monitor size={12} />
-            {viewport.width}×{viewport.height} · {viewport.aspectLabel} · {activeCols} cols
+            {viewport.width}×{viewport.height}, {viewport.aspectLabel}, {activeCols} cols
           </span>
           <span style={{ color: 'var(--ink-muted)' }}>
-            Rearrange Mode ON — drag any card handle or tap arrows to snap-reorder &amp; sync
+            Rearrange Mode ON: drag any card handle or tap arrows to snap-reorder &amp; sync
           </span>
         </div>
         <div className="bento-toolbar-group">

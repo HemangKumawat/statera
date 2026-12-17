@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight, Boxes, CheckCircle2, HeartHandshake, LayoutGrid, Megaphone, Microscope,
-  Package, Radio, Search, Sparkles, Store, UtensilsCrossed,
+  Boxes, CheckCircle2, HeartHandshake, LayoutGrid, Megaphone, Microscope,
+  Package, Radio, Search, SlidersHorizontal, Store, UtensilsCrossed,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, CompanyModuleState, RoleKey } from '../types';
 import { getJson, postJson } from '../api';
@@ -245,7 +245,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
             <CheckCircle2 size={14} /> Installed ({installedTotal})
           </button>
           <button type="button" className={`tab-btn ${tab === 'templates' ? 'active' : ''}`} onClick={() => setTab('templates')} data-testid="store-tab-templates">
-            <Sparkles size={14} /> Starter Templates
+            <SlidersHorizontal size={14} /> Starter Templates
           </button>
         </div>
       </div>
@@ -364,7 +364,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
                         <div style={{ display: 'flex', gap: 6 }}>
                           {m.enabled && openRoute && (
                             <button type="button" className="btn btn-sm" onClick={() => onNavigate(openRoute)} data-testid={`app-open-${m.id}`}>
-                              Open <ArrowRight size={12} />
+                              Open
                             </button>
                           )}
                           {!m.locked && isOwner && (

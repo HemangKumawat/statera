@@ -184,7 +184,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   required
                   value={iban}
                   onChange={(e) => setIban(e.target.value)}
-                  placeholder="DE02 1005 0000 ..."
+                  aria-label="DE02 1005 0000" placeholder="DE02 1005 0000 ..."
                 />
               </div>
               <div>
@@ -193,7 +193,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   className="input"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="e.g. Commerzbank Hauptkonto"
+                  aria-label="e.g. Commerzbank Hauptkonto" placeholder="e.g. Commerzbank Hauptkonto"
                 />
               </div>
             </div>
@@ -239,11 +239,11 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div>
                 <label className="field-label">FinTS User-ID / EBICS Participant</label>
-                <input className="input mono" value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="Anmeldename / Legitimations-ID" />
+                <input className="input mono" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Anmeldename / Legitimations-ID" placeholder="Anmeldename / Legitimations-ID" />
               </div>
               <div>
                 <label className="field-label">Customer / Host-ID (optional)</label>
-                <input className="input mono" value={customerId} onChange={(e) => setCustomerId(e.target.value)} placeholder={selectedDriver?.manifest.ebics_host_id || 'CBKEBIX1 / Bankparameterblatt'} />
+                <input className="input mono" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Field input" placeholder={selectedDriver?.manifest.ebics_host_id || 'CBKEBIX1 / Bankparameterblatt'} />
               </div>
             </div>
 
@@ -253,7 +253,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                 className="input mono"
                 value={endpointOverride}
                 onChange={(e) => setEndpointOverride(e.target.value)}
-                placeholder={
+                aria-label="Field input" placeholder={
                   railKind === 'ebics_3'
                     ? selectedDriver?.manifest.ebics_url || 'https://.../ebicsweb/ebicsweb'
                     : selectedDriver?.manifest.fints_url || 'https://.../fints30'
@@ -271,7 +271,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                 style={{ flex: 1, minWidth: 160, fontSize: 11.5 }}
                 value={githubRepo}
                 onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="owner/repo"
+                aria-label="owner/repo" placeholder="owner/repo"
               />
             </div>
 
@@ -294,7 +294,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {showMt940 && (
               <form onSubmit={(e) => void importMt940(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface-2)' }}>
-                <textarea className="input mono" rows={4} required placeholder="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)..." value={mt940Text} onChange={(e) => setMt940Text(e.target.value)} />
+                <textarea className="input mono" rows={4} required aria-label="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)" placeholder="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)..." value={mt940Text} onChange={(e) => setMt940Text(e.target.value)} />
                 <button type="submit" className="btn btn-sm btn-primary" disabled={busy !== null}>Import MT940 into Ledger</button>
               </form>
             )}
@@ -310,7 +310,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   </div>
                 </div>
                 <div className="mono" style={{ fontSize: 12, marginTop: 4 }}>
-                  {acc.iban} · BLZ {acc.bank_code || '—'} · {acc.bic}
+                  {acc.iban}, BLZ {acc.bank_code || '—'}, {acc.bic}
                 </div>
                 {acc.endpoint && (
                   <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4, wordBreak: 'break-all' }}>
@@ -336,7 +336,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
             <h3 className="card-title">Swappable German Bank Mini-Modules ({drivers.length} Banks · GitHub-Syncable)</h3>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <input className="input mono" style={{ width: 175, fontSize: 11.5 }} placeholder="Custom GitHub bank slug..." value={customSlug} onChange={(e) => setCustomSlug(e.target.value)} />
+            <input className="input mono" style={{ width: 175, fontSize: 11.5 }} aria-label="Custom GitHub bank slug" placeholder="Custom GitHub bank slug..." value={customSlug} onChange={(e) => setCustomSlug(e.target.value)} />
             <button type="button" className="btn btn-sm" disabled={busy !== null || !customSlug.trim()} onClick={() => void installDriver(customSlug.trim(), true)}>
               <CloudDownload size={12} /> Fetch Signed Pack
             </button>

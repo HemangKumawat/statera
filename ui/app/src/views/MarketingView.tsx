@@ -326,8 +326,8 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
               }}
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
-              <input className="input mono" required placeholder="slug (e.g. events-2027)" value={linkSlug} onChange={(e) => setLinkSlug(e.target.value)} />
-              <input className="input" required placeholder="Campaign name" value={linkName} onChange={(e) => setLinkName(e.target.value)} />
+              <input className="input mono" required aria-label="slug (e.g. events-2027)" placeholder="slug (e.g. events-2027)" value={linkSlug} onChange={(e) => setLinkSlug(e.target.value)} />
+              <input className="input" required aria-label="Campaign name" placeholder="Campaign name" value={linkName} onChange={(e) => setLinkName(e.target.value)} />
               <input className="input" required value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Create Trigger Link</button>
             </form>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, LayoutGrid, Pin, Sparkles, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, LayoutGrid, Pin, Cpu, SlidersHorizontal } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
 import { getJson, putJson } from '../api';
 
@@ -65,7 +65,7 @@ const ALL_CATEGORIES: DockCategory[] = [
     label: 'Inbox & Guests',
     requiredModule: 'inbox-crm',
     actions: [
-      { label: 'Omnichannel & Calm Mail', route: 'inbox', hint: 'Screener · Feed · Paper Trail' },
+      { label: 'Omnichannel & Calm Mail', route: 'inbox', hint: 'Screener, Feed, Paper Trail' },
       { label: 'AI Support Desk', route: 'support', requiredModule: 'support-desk', hint: 'Widget & 6-digit OTP' },
       { label: 'Contacts & Guests', route: 'contacts', hint: 'Unified directory' },
     ],
@@ -333,7 +333,7 @@ export function QuickSliceDock({
     return (
       <div className="quick-slice-bar collapsed" ref={barRef} data-testid="quick-slice-dock">
         <button type="button" className="quick-slice-pill" onClick={() => setCollapsed(false)}>
-          <Sparkles size={12} /> Most Used Bar
+          <Cpu size={12} /> Most Used Bar
         </button>
       </div>
     );
@@ -343,7 +343,7 @@ export function QuickSliceDock({
     <div className="quick-slice-bar" ref={barRef} data-testid="quick-slice-dock" role="navigation" aria-label="Most used quick slice">
       <div className="quick-slice-items">
         <span className="quick-slice-tag" title="Automatically adapts to your most-used workspaces & syncs across computers">
-          <Sparkles size={11} /> Most Used
+          <Cpu size={11} /> Most Used
         </span>
         {topSlice.map((cat) => {
           const isOpen = openMenu === cat.route;

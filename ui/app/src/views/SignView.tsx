@@ -214,8 +214,9 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
 
       {/* Send Contract Modal */}
       {showNew && (
-        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNew(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Send Document for E-Signature</h3>
               <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
@@ -231,7 +232,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
               </div>
               <div>
                 <label className="field-label">Document title</label>
-                <input className="input" required placeholder="e.g. Bankettvertrag Hochzeit Becker" value={title} onChange={(e) => setTitle(e.target.value)} />
+                <input className="input" required aria-label="e.g. Bankettvertrag Hochzeit Becker" placeholder="e.g. Bankettvertrag Hochzeit Becker" value={title} onChange={(e) => setTitle(e.target.value)} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
@@ -254,8 +255,9 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
 
       {/* New / Edit Template Modal */}
       {showTemplate && (
-        <div className="modal-backdrop" onClick={() => setShowTemplate(false)}>
-          <div className="modal-card" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowTemplate(false)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 620 }}>
             <div className="card-head">
               <h3 className="card-title">Create / Edit E-Sign Agreement Template</h3>
               <button className="btn btn-sm" onClick={() => setShowTemplate(false)}>Close</button>
@@ -264,7 +266,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
               <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">Template title</label>
-                  <input className="input" required placeholder="e.g. Catering-Rahmenvertrag" value={tTitle} onChange={(e) => setTTitle(e.target.value)} />
+                  <input className="input" required aria-label="e.g. Catering-Rahmenvertrag" placeholder="e.g. Catering-Rahmenvertrag" value={tTitle} onChange={(e) => setTTitle(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Category</label>

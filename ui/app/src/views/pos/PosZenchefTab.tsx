@@ -206,11 +206,11 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onOpenTable,
               {venueOptions.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
             <input className="input num" type="time" value={bTime} onChange={(e) => setBTime(e.target.value)} required />
-            <input className="input num" type="number" min={1} max={24} value={bParty} onChange={(e) => setBParty(e.target.value)} placeholder="Guests" required />
-            <input className="input" placeholder="Guest Name *" value={bName} onChange={(e) => setBName(e.target.value)} required />
-            <input className="input" placeholder="Phone / WhatsApp" value={bPhone} onChange={(e) => setBPhone(e.target.value)} />
-            <input className="input" placeholder="Email (optional)" value={bEmail} onChange={(e) => setBEmail(e.target.value)} />
-            <input className="input" placeholder="Dietary / Occasion (e.g. Vegan, Birthday)" value={bTags} onChange={(e) => setBTags(e.target.value)} />
+            <input className="input num" type="number" min={1} max={24} value={bParty} onChange={(e) => setBParty(e.target.value)} aria-label="Guests" placeholder="Guests" required />
+            <input className="input" aria-label="Guest Name *" placeholder="Guest Name *" value={bName} onChange={(e) => setBName(e.target.value)} required />
+            <input className="input" aria-label="Phone / WhatsApp" placeholder="Phone / WhatsApp" value={bPhone} onChange={(e) => setBPhone(e.target.value)} />
+            <input className="input" aria-label="Email (optional)" placeholder="Email (optional)" value={bEmail} onChange={(e) => setBEmail(e.target.value)} />
+            <input className="input" aria-label="Dietary / Occasion (e.g. Vegan, Birthday)" placeholder="Dietary / Occasion (e.g. Vegan, Birthday)" value={bTags} onChange={(e) => setBTags(e.target.value)} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={() => setShowNewBook(false)}>Cancel</button>
@@ -371,7 +371,7 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onOpenTable,
                 1-Line Zero-Commission Website Embed
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                Drop on your OWN domain — 0% booking fees, zero Zenchef domain lock-in.
+                Drop on your OWN domain: 0% booking fees, zero Zenchef domain lock-in.
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input className="input mono" readOnly value={embedSnippet} style={{ fontSize: 10.5 }} />
@@ -404,7 +404,7 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onOpenTable,
           </div>
           {showShiftForm && canEditShifts && (
             <form onSubmit={(e) => void handleSaveShift(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 82px 82px 68px 68px auto', gap: 6, marginBottom: 10, padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-              <input className="input" value={shName} onChange={(e) => setShName(e.target.value)} placeholder="Shift" required />
+              <input className="input" value={shName} onChange={(e) => setShName(e.target.value)} aria-label="Shift" placeholder="Shift" required />
               <input className="input num" type="time" value={shStart} onChange={(e) => setShStart(e.target.value)} required />
               <input className="input num" type="time" value={shEnd} onChange={(e) => setShEnd(e.target.value)} required />
               <input className="input num" type="number" min={1} value={shCap} onChange={(e) => setShCap(e.target.value)} title="Max covers/slot" />
@@ -418,7 +418,7 @@ export function PosZenchefTab({ data, selectedVenue, canEditShifts, onOpenTable,
                 <div>
                   <strong style={{ fontSize: 13 }}>{s.venue_name} · {s.name}</strong>
                   <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    {s.start_time}–{s.end_time} · every {s.slot_interval_mins}m · {s.turn_duration_mins}m turn · party {s.min_party_size}–{s.max_party_size}
+                    {s.start_time}–{s.end_time}, every {s.slot_interval_mins}m, {s.turn_duration_mins}m turn, party {s.min_party_size}–{s.max_party_size}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>

@@ -308,7 +308,7 @@ export function AppStoreRemoteBar({
                     onChange={(e) => onAllowUnsignedChange(e.target.checked)}
                     data-testid="allow-community-unsigned-checkbox"
                   />
-                  Allow unsigned community schema packs in sandbox mode (Ring-2 data tables only — official signed packs verify ML-DSA-65 automatically)
+                  Allow unsigned community schema packs in sandbox mode (Ring-2 data tables only: official signed packs verify ML-DSA-65 automatically)
                 </label>
               </form>
 
@@ -318,7 +318,7 @@ export function AppStoreRemoteBar({
                     className="input mono"
                     rows={5}
                     style={{ fontSize: 12 }}
-                    placeholder={'id = "my-custom-pack"\nname = "My Custom Pack"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "status", "notes"]'}
+                    aria-label="id = 'my-custom-pack'\nname = 'My Custom Pack'\nring = 2\nprovides_model = 'x_custom.item'\nfields = ['title', 'status', 'notes']" placeholder={'id = "my-custom-pack"\nname = "My Custom Pack"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "status", "notes"]'}
                     value={manifestToml}
                     onChange={(e) => setManifestToml(e.target.value)}
                   />

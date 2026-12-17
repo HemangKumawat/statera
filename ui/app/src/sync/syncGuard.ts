@@ -13,7 +13,7 @@ const STRICT_STORAGE_KEY = 'statera_strict_sync_lock';
 
 export class SyncOfflineError extends Error {
   constructor(
-    message = 'Server unreachable — edits are locked in Read-Only Safe Mode until sync reconnects.'
+    message = 'Server unreachable: edits are locked in Read-Only Safe Mode until sync reconnects.'
   ) {
     super(message);
     this.name = 'SyncOfflineError';

@@ -225,8 +225,9 @@ export function WorkflowsTab({ data, onRefresh, onNotify }: Props) {
       </div>
 
       {showWfModal && (
-        <div className="modal-backdrop" onClick={() => setShowWfModal(false)}>
-          <div className="modal-card" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowWfModal(false)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 680 }}>
             <div className="card-head">
               <h3 className="card-title">
                 {editingRuleId ? `Edit Multi-Step Workflow: ${wfName}` : 'Build Multi-Step Workflow Automation'}
@@ -254,7 +255,7 @@ export function WorkflowsTab({ data, onRefresh, onNotify }: Props) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">Description</label>
-                  <input className="input" value={wfDesc} onChange={(e) => setWfDesc(e.target.value)} placeholder="Summary of what this flow automates" />
+                  <input className="input" value={wfDesc} onChange={(e) => setWfDesc(e.target.value)} aria-label="Summary of what this flow automates" placeholder="Summary of what this flow automates" />
                 </div>
                 <div>
                   <label className="field-label">Lean 4 Guard Condition</label>

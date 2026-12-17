@@ -170,7 +170,7 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
                   <input
                     className="input num"
                     required
-                    placeholder="Enter physical counted cash (e.g. 245,50)"
+                    aria-label="Enter physical counted cash (e.g. 245,50)" placeholder="Enter physical counted cash (e.g. 245,50)"
                     value={countedEur}
                     onChange={(e) => setCountedEur(e.target.value)}
                   />
@@ -197,7 +197,7 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
                 <label className="field-label">Shift Note (optional · sealed in ML-DSA-65 chain)</label>
                 <input
                   className="input"
-                  placeholder="e.g. Late shift closed by manager"
+                  aria-label="e.g. Late shift closed by manager" placeholder="e.g. Late shift closed by manager"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                 />
@@ -255,16 +255,16 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
             </div>
             {data.session?.role === 'owner' && (
               <form onSubmit={saveRegister} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <input className="input mono" value={regCode} onChange={(e) => setRegCode(e.target.value)} placeholder="Register code" required />
+                <input className="input mono" value={regCode} onChange={(e) => setRegCode(e.target.value)} aria-label="Register code" placeholder="Register code" required />
                 <select className="select" value={regAdapter} onChange={(e) => setRegAdapter(e.target.value as typeof regAdapter)}>
                   <option value="fiskaly_cloud_v2">Fiskaly Cloud TSE v2</option>
                   <option value="swissbit_usb_local">Swissbit USB Local TSE</option>
                   <option value="dev_sandbox">Dev Sandbox TSE</option>
                 </select>
-                <input className="input mono" value={regEndpoint} onChange={(e) => setRegEndpoint(e.target.value)} placeholder="https://kassensichv-middleware.fiskaly.com" />
-                <input className="input mono" value={regTssId} onChange={(e) => setRegTssId(e.target.value)} placeholder="TSS ID / Serial" />
-                <input className="input mono" value={regApiKey} onChange={(e) => setRegApiKey(e.target.value)} placeholder="Fiskaly API Key (blank preserves existing)" />
-                <input className="input mono" type="password" value={regApiSecret} onChange={(e) => setRegApiSecret(e.target.value)} placeholder="Fiskaly API Secret (blank preserves)" />
+                <input className="input mono" value={regEndpoint} onChange={(e) => setRegEndpoint(e.target.value)} aria-label="https://kassensichv-middleware.fiskaly.com" placeholder="https://kassensichv-middleware.fiskaly.com" />
+                <input className="input mono" value={regTssId} onChange={(e) => setRegTssId(e.target.value)} aria-label="TSS ID / Serial" placeholder="TSS ID / Serial" />
+                <input className="input mono" value={regApiKey} onChange={(e) => setRegApiKey(e.target.value)} aria-label="Fiskaly API Key (blank preserves existing)" placeholder="Fiskaly API Key (blank preserves existing)" />
+                <input className="input mono" type="password" value={regApiSecret} onChange={(e) => setRegApiSecret(e.target.value)} aria-label="Fiskaly API Secret (blank preserves)" placeholder="Fiskaly API Secret (blank preserves)" />
                 <button type="submit" className="btn btn-sm btn-primary" style={{ gridColumn: '1 / -1' }}>Save BSI TSE Register</button>
               </form>
             )}
@@ -367,7 +367,7 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
               {receipts.length === 0 && (
                 <tr>
                   <td colSpan={7} style={{ textAlign: 'center', color: 'var(--ink-muted)', padding: 18 }}>
-                    No paid receipts yet — check out any table to generate a KassenSichV 80mm receipt.
+                    No paid receipts yet: check out any table to generate a KassenSichV 80mm receipt.
                   </td>
                 </tr>
               )}

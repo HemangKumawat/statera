@@ -10,30 +10,30 @@
   --surface-2: #efece4;
   --surface-hover: #e7e3d8;
   --ink: #1b1a17;
-  --ink-secondary: #43413b;
-  --ink-muted: #6c6961;
+  --ink-secondary: #3f3d37;
+  --ink-muted: #5a574f;
   --border: rgba(32, 29, 24, 0.09);
   --border-strong: rgba(32, 29, 24, 0.17);
-  --brand: #2b6452;
-  --brand-hover: #215142;
-  --brand-fill: #2b6452;
-  --brand-fill-hover: #215142;
-  --brand-soft: rgba(43, 100, 82, 0.1);
-  --brand-glow: rgba(43, 100, 82, 0.22);
-  --draft: #4a5da6;
-  --draft-fill: #4a5da6;
-  --draft-fill-hover: #3c4d8f;
-  --draft-soft: rgba(74, 93, 166, 0.1);
-  --ok: #257054;
-  --ok-fill: #257054;
-  --ok-soft: rgba(37, 112, 84, 0.11);
-  --warn: #a85e19;
-  --warn-soft: rgba(168, 94, 25, 0.11);
-  --info: #376199;
-  --info-soft: rgba(55, 97, 153, 0.1);
-  --danger: #b03a32;
-  --danger-fill: #b03a32;
-  --danger-soft: rgba(176, 58, 50, 0.1);
+  --brand: #265949;
+  --brand-hover: #1e483b;
+  --brand-fill: #265949;
+  --brand-fill-hover: #1e483b;
+  --brand-soft: rgba(38, 89, 73, 0.1);
+  --brand-glow: rgba(38, 89, 73, 0.22);
+  --draft: #3e5094;
+  --draft-fill: #3e5094;
+  --draft-fill-hover: #32417a;
+  --draft-soft: rgba(62, 80, 148, 0.1);
+  --ok: #1c5c43;
+  --ok-fill: #1c5c43;
+  --ok-soft: rgba(28, 92, 67, 0.1);
+  --warn: #8a480d;
+  --warn-soft: rgba(138, 72, 13, 0.1);
+  --info: #294e82;
+  --info-soft: rgba(41, 78, 130, 0.1);
+  --danger: #9e2f28;
+  --danger-fill: #9e2f28;
+  --danger-soft: rgba(158, 47, 40, 0.1);
   --shadow-sm: 0 1px 2px rgba(27, 26, 23, 0.04), 0 1px 3px rgba(27, 26, 23, 0.03);
   --shadow-md: 0 8px 26px rgba(27, 26, 23, 0.07), 0 1px 3px rgba(27, 26, 23, 0.04);
   --shadow-lg: 0 22px 54px rgba(27, 26, 23, 0.14), 0 4px 12px rgba(27, 26, 23, 0.05);
@@ -65,13 +65,13 @@
   --ok: #5bc29b;
   --ok-fill: #257758;
   --ok-soft: rgba(91, 194, 155, 0.14);
-  --warn: #e5a552;
-  --warn-soft: rgba(229, 165, 82, 0.15);
-  --info: #7da9e0;
-  --info-soft: rgba(125, 169, 224, 0.14);
-  --danger: #e27870;
+  --warn: #f2b866;
+  --warn-soft: rgba(242, 184, 102, 0.16);
+  --info: #96bef0;
+  --info-soft: rgba(150, 190, 240, 0.16);
+  --danger: #f09088;
   --danger-fill: #a8342d;
-  --danger-soft: rgba(226, 120, 112, 0.15);
+  --danger-soft: rgba(240, 144, 136, 0.16);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
   --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
   --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.62);
@@ -81,7 +81,7 @@
 }
 
 :root {
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --radius-sm: 8px;
   --radius-md: 14px;
@@ -91,7 +91,18 @@
   --dur-sheet: 280ms;
   --ease-organic: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
-  --quick-dock-h: 34px;
+  --quick-dock-h: 38px;
+  accent-color: var(--brand);
+  caret-color: var(--brand);
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--ink);
+}
+
+.lucide {
+  stroke-width: 1.75;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -185,17 +196,6 @@ body,
   position: relative;
 }
 
-.brand-cube::after {
-  content: '';
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(253, 252, 250, 0.85);
-  bottom: 5px;
-  right: 5px;
-}
-
 .venue-box {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
@@ -255,9 +255,16 @@ body,
     transform 100ms var(--ease-organic);
 }
 
-.nav-item:hover {
+.nav-item:hover,
+.nav-item:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+.nav-item:hover:not(:focus-visible) {
+  outline: none;
 }
 
 .nav-item:active {
@@ -411,11 +418,17 @@ body,
   color: var(--ink-muted);
   font-size: 12px;
   font-weight: 600;
-  padding: 4px 11px;
+  padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
+  min-width: 28px;
   min-height: 28px;
   transition: background var(--dur-micro) var(--ease-organic), color var(--dur-micro);
+}
+
+.seg-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
 }
 
 .seg-btn.active {
@@ -451,5 +464,4 @@ body,
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   padding: 32px;
-  animation: organic-settle var(--dur-sheet) var(--ease-organic) both;
 }

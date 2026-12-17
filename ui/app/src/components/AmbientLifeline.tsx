@@ -246,7 +246,7 @@ export function AmbientLifeline({
                 className="btn btn-sm"
                 onClick={() => { setSheetOpen(false); onNavigate('accounting'); }}
               >
-                Open <ArrowRight size={11} />
+                Open
               </button>
             </div>
 
@@ -283,7 +283,7 @@ export function AmbientLifeline({
                 className="btn btn-sm"
                 onClick={() => { setSheetOpen(false); onSyncOpen(); }}
               >
-                Devices <ArrowRight size={11} />
+                Devices
               </button>
             </div>
           </div>,

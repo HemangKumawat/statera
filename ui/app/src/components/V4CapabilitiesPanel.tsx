@@ -6,7 +6,7 @@ import {
   GitBranch,
   Search,
   ShieldAlert,
-  Sparkles,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { fmtEur, postJson } from '../api';
@@ -137,7 +137,7 @@ export function V4CapabilitiesPanel({ data, onNotify }: Props) {
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={16} style={{ color: 'var(--brand)' }} />
+            <SlidersHorizontal size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Live Public Surfaces (Zero-Fee Ticketing, Signage, Booking &amp; 1.7 KB Widget)</h3>
           </div>
           <span className="badge badge-ok">Live on this server</span>
@@ -298,7 +298,7 @@ export function V4CapabilitiesPanel({ data, onNotify }: Props) {
             <h3 className="card-title">Tenant-Walled SQLite FTS5 AI Knowledge Base</h3>
           </div>
           <form onSubmit={(e) => void runKbSearch(e)} style={{ display: 'flex', gap: 8 }}>
-            <input className="input" value={kbQuery} onChange={(e) => setKbQuery(e.target.value)} placeholder="Search venue FAQ, allergen policy, parking..." />
+            <input className="input" value={kbQuery} onChange={(e) => setKbQuery(e.target.value)} aria-label="Search venue FAQ, allergen policy, parking" placeholder="Search venue FAQ, allergen policy, parking..." />
             <button type="submit" className="btn btn-primary btn-sm">Search KB</button>
           </form>
           <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>

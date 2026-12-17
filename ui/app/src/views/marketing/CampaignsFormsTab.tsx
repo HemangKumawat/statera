@@ -74,7 +74,7 @@ export function CampaignsFormsTab({ mode, data, onRefresh, onNotify }: Props) {
             Every recipient passes Lean 4 `canSendCampaign` (DND-locked contacts are automatically blocked &amp; audited). Transport mode: <strong className="mono">{data.transports?.mode ?? 'safe_outbox'}</strong>.
           </div>
           <form onSubmit={handleSendCampaign} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <input className="input" required placeholder="Campaign name (e.g. Frühjahr-Newsletter)" value={campName} onChange={(e) => setCampName(e.target.value)} />
+            <input className="input" required aria-label="Campaign name (e.g. Frühjahr-Newsletter)" placeholder="Campaign name (e.g. Frühjahr-Newsletter)" value={campName} onChange={(e) => setCampName(e.target.value)} />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <select className="select" value={campChannel} onChange={(e) => setCampChannel(e.target.value)}>
                 <option value="email">Email Newsletter</option>
@@ -86,7 +86,7 @@ export function CampaignsFormsTab({ mode, data, onRefresh, onNotify }: Props) {
                 <option value="Firmenfeier">Firmenfeier Segment</option>
               </select>
             </div>
-            <input className="input" required placeholder="Subject" value={campSubject} onChange={(e) => setCampSubject(e.target.value)} />
+            <input className="input" required aria-label="Subject" placeholder="Subject" value={campSubject} onChange={(e) => setCampSubject(e.target.value)} />
             <textarea className="textarea" rows={4} required value={campBody} onChange={(e) => setCampBody(e.target.value)} />
             <button type="submit" className="btn btn-primary">
               <Send size={14} /> Run DSGVO Gate &amp; Queue Broadcast
@@ -147,7 +147,7 @@ export function CampaignsFormsTab({ mode, data, onRefresh, onNotify }: Props) {
               <input className="input" required value={formTitle} onChange={(e) => setFormTitle(e.target.value)} />
             </div>
           </div>
-          <input className="input" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="Subtitle / description" />
+          <input className="input" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} aria-label="Subtitle / description" placeholder="Subtitle / description" />
           <div>
             <label className="field-label">Custom Fields ({formFields.length})</label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
@@ -161,7 +161,7 @@ export function CampaignsFormsTab({ mode, data, onRefresh, onNotify }: Props) {
               ))}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <input className="input" placeholder="Add field label..." value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
+              <input className="input" aria-label="Add field label" placeholder="Add field label..." value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
               <button
                 type="button"
                 className="btn btn-sm"

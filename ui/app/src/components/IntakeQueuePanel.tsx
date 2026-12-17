@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, CheckCheck, FileStack, Sparkles, X } from 'lucide-react';
+import { Check, CheckCheck, FileStack, X } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { getJson, postJson } from '../api';
 
@@ -126,18 +126,7 @@ export function IntakeQueuePanel({ data, onRefresh, onNotify }: Props) {
     }
   };
 
-  if (accessDenied) return null;
-
-  if (items.length === 0) {
-    return (
-      <div className="consequence-strip" data-testid="intake-queue-empty">
-        <Sparkles size={14} style={{ color: 'var(--brand)', flexShrink: 0 }} />
-        <span>
-          <strong>Smart Data Sorter ready</strong> — files imported via dropzone, email attachments, or AI sorting land here whenever a glance is helpful.
-        </span>
-      </div>
-    );
-  }
+  if (accessDenied || items.length === 0) return null;
 
   return (
     <div className="card organic-stage" data-testid="intake-queue-panel" style={{ borderColor: 'color-mix(in srgb, var(--warn) 30%, var(--border))' }}>
@@ -147,7 +136,7 @@ export function IntakeQueuePanel({ data, onRefresh, onNotify }: Props) {
           <div>
             <h3 className="card-title">Smart Intake Queue ({items.length} awaiting your glance)</h3>
             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-              Review proposed folders and entities before filing — nothing touches your ledger until you approve.
+              Review proposed folders and entities before filing: nothing touches your ledger until you approve.
             </div>
           </div>
         </div>

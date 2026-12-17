@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowRight,
   CalendarPlus,
   CheckCircle2,
   FileSignature,
@@ -225,6 +224,8 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                     return (
                       <div
                         key={opp.id}
+                        role="button"
+                        tabIndex={0}
                         draggable
                         onDragStart={(e) => {
                           setDragId(opp.id);
@@ -232,6 +233,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                         }}
                         className="kanban-card"
                         onClick={() => openDeal(opp)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDeal(opp); } }}
                       >
                         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>{opp.title}</div>
                         <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
@@ -283,7 +285,14 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                 {data.opportunities.map((opp) => {
                   const c = contactById(opp.contact_id);
                   return (
-                    <tr key={opp.id} style={{ cursor: 'pointer' }} onClick={() => openDeal(opp)}>
+                    <tr
+                      key={opp.id}
+                      role="button"
+                      tabIndex={0}
+                      style={{ cursor: 'pointer' }}
+                      onClick={(e) => { if (!(e.target as HTMLElement).closest('button,a')) openDeal(opp); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDeal(opp); } }}
+                    >
                       <td style={{ fontWeight: 700 }}>{opp.title}</td>
                       <td>{c?.name ?? `#${opp.contact_id}`}</td>
                       <td><span className="badge badge-info">{opp.stage_name}</span></td>
@@ -294,10 +303,10 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                           {opp.status}
                         </span>
                       </td>
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td>
                         {!opp.converted_order_id && (
                           <button className="btn btn-sm btn-primary" onClick={() => void convertToOrder(opp)}>
-                            Mark Won → Order
+                            Mark Won (Create Order)
                           </button>
                         )}
                       </td>
@@ -377,7 +386,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                 {edStatus === 'lost' && (
                   <div>
                     <label className="field-label">Lost Reason</label>
-                    <input className="input" placeholder="Budget / Date unavailable / Competitor" value={edLostReason} onChange={(e) => setEdLostReason(e.target.value)} />
+                    <input className="input" aria-label="Budget / Date unavailable / Competitor" placeholder="Budget / Date unavailable / Competitor" value={edLostReason} onChange={(e) => setEdLostReason(e.target.value)} />
                   </div>
                 )}
                 <button type="submit" className="btn btn-primary btn-sm">
@@ -437,7 +446,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                   }
                 }}
               >
-                <CalendarPlus size={14} /> Schedule Hall <ArrowRight size={12} />
+                <CalendarPlus size={14} /> Schedule Hall
               </button>
             </div>
           </div>

@@ -25,17 +25,19 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const GOBD_FOLDERS = [
-  '01_Eingangsrechnungen',
-  '02_Ausgangsrechnungen',
-  '03_Kontoauszuege',
-  '04_Steuer_Finanzamt_DATEV',
-  '05_Vertraege_Miete',
-  '06_Personal_Lohn',
-  '07_Events_Bankett',
-  '08_Kasse_POS_TSE',
-  '09_Sonstiges',
-];
+const FOLDER_LABELS: Record<string, string> = {
+  '01_Eingangsrechnungen': '01 Eingangsrechnungen',
+  '02_Ausgangsrechnungen': '02 Ausgangsrechnungen',
+  '03_Kontoauszuege': '03 Kontoauszüge',
+  '04_Steuer_Finanzamt_DATEV': '04 Steuer & DATEV',
+  '05_Vertraege_Miete': '05 Verträge & Miete',
+  '06_Personal_Lohn': '06 Personal & Lohn',
+  '07_Events_Bankett': '07 Events & Bankett',
+  '08_Kasse_POS_TSE': '08 Kasse & TSE',
+  '09_Sonstiges': '09 Sonstiges',
+};
+
+const GOBD_FOLDERS = Object.keys(FOLDER_LABELS);
 
 export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify }: Props) {
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
@@ -182,9 +184,9 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               className={`nav-item ${selectedFolder === folder ? 'active' : ''}`}
               onClick={() => setSelectedFolder(folder)}
             >
-              <Folder size={15} />
+              <Folder size={15} style={{ flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                {folder}
+                {FOLDER_LABELS[folder] ?? folder}
               </span>
               <span className="nav-badge">{count}</span>
             </button>
@@ -204,36 +206,43 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
         <IntakeQueuePanel data={data} onRefresh={onRefresh} onNotify={onNotify} />
 
         {Boolean(data.capabilities?.mutate_ledger) && (
-        <div
-          className={`dropzone ${dragOver ? 'active' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            void handleFiles(e.dataTransfer.files);
-          }}
-          onClick={() => fileRef.current?.click()}
-        >
+        <>
           <input
             ref={fileRef}
             type="file"
             multiple
             accept=".pdf,.png,.jpg,.jpeg,.txt,.xml,.csv"
             style={{ display: 'none' }}
+            aria-label="Upload documents"
             onChange={(e) => void handleFiles(e.target.files)}
           />
-          <UploadCloud size={26} style={{ color: 'var(--brand)', marginBottom: 6 }} />
-          <div style={{ fontWeight: 700, fontSize: 14 }}>
-            {uploading ? 'Reading text, sorting & filing safely…' : 'Drop invoices, PDFs, scans, bank statements or contracts'}
-          </div>
-          <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Automatically reads PDFs &amp; scans, names each file cleanly, and files it into the right tax folder.
-          </div>
-        </div>
+          <button
+            type="button"
+            className={`dropzone ${dragOver ? 'active' : ''}`}
+            style={{ width: '100%', font: 'inherit', color: 'inherit', padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left' }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              void handleFiles(e.dataTransfer.files);
+            }}
+            onClick={() => fileRef.current?.click()}
+          >
+            <UploadCloud size={22} style={{ color: 'var(--brand)', flexShrink: 0 }} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                {uploading ? 'Reading text, sorting & filing safely…' : 'Drop invoices, PDFs, scans, bank statements or contracts'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
+                Reads PDFs and scans automatically and files them into the right GoBD folder.
+              </div>
+            </div>
+          </button>
+        </>
         )}
 
         <div className="card">
@@ -242,6 +251,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ink-muted)' }} />
               <input
                 className="input"
+                aria-label="Search documents, suppliers, venues, or invoice numbers"
                 style={{ paddingLeft: 32 }}
                 placeholder="Search inside PDFs, suppliers, venues or invoice #…"
                 value={search}
@@ -268,7 +278,10 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                   return (
                     <tr
                       key={doc.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedDocId(doc.id)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedDocId(doc.id); } }}
                       style={{
                         cursor: 'pointer',
                         background: selected ? 'var(--brand-soft)' : undefined,
@@ -282,17 +295,21 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                               style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                               title={doc.canonical_filename}
                             >
-                              {doc.doc_ref ? `${doc.counterparty} · ${doc.doc_ref}` : doc.original_name || doc.canonical_filename}
+                              {doc.doc_ref || doc.original_name || doc.canonical_filename}
                             </div>
                             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {doc.folder.replace(/^\d+_/, '').replace(/_/g, ' ')} · {doc.doc_date}
+                              {(FOLDER_LABELS[doc.folder] ?? doc.folder).replace(/^\d+\s+/, '')}, {doc.doc_date}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td style={{ maxWidth: 160 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{doc.counterparty}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{doc.venue}</div>
+                      <td style={{ maxWidth: 185, overflow: 'hidden' }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={doc.counterparty}>
+                          {doc.counterparty.replace(/-/g, ' ')}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={doc.venue}>
+                          {doc.venue.replace(/-/g, ' ')}
+                        </div>
                       </td>
                       <td className="num" style={{ fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {doc.amount_minor > 0 ? fmtEur(doc.amount_minor) : '—'}
@@ -397,7 +414,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                       <input className="input num" value={edAmount} onChange={(e) => setEdAmount(e.target.value)} />
                     </div>
                   </div>
-                  <input className="input" placeholder="Reference" value={edRef} onChange={(e) => setEdRef(e.target.value)} />
+                  <input className="input" aria-label="Reference" placeholder="Reference" value={edRef} onChange={(e) => setEdRef(e.target.value)} />
                   <button type="submit" className="btn btn-primary btn-sm">
                     <Save size={13} /> Save &amp; Re-File (Audited)
                   </button>
@@ -425,10 +442,12 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
 
               <div style={{ padding: 11, borderRadius: 'var(--radius-sm)', background: 'var(--ok-soft)', color: 'var(--ok)', fontSize: 12 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                  <ShieldCheck size={14} /> Tamper-evident archive · {activeDoc.retention_years}-year retention
+                  <ShieldCheck size={14} /> Tamper-evident archive ({activeDoc.retention_years}-year retention)
                 </div>
-                <details style={{ marginTop: 5, fontSize: 11, color: 'var(--ink-secondary)' }}>
-                  <summary style={{ cursor: 'pointer' }}>Cryptographic proof &amp; canonical filename</summary>
+                <details style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                  <summary style={{ cursor: 'pointer', minHeight: 26, display: 'inline-flex', alignItems: 'center' }}>
+                    Cryptographic proof &amp; canonical filename
+                  </summary>
                   <div className="mono" style={{ marginTop: 4, fontSize: 10.5, wordBreak: 'break-all' }}>
                     SHA3-256: {activeDoc.sha3_256.slice(0, 36)}…<br />
                     File: {activeDoc.canonical_filename}
@@ -439,16 +458,16 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               {Boolean(data.capabilities?.mutate_ledger) && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <button
-                    className="btn btn-draft btn-sm"
+                    className="btn btn-primary btn-sm"
                     onClick={() => void createVendorBill(activeDoc)}
-                    title="Creates a draft vendor bill in Accounting — review before posting or paying"
+                    title="Creates a draft vendor bill in Accounting: review before posting or paying"
                   >
                     <FileSpreadsheet size={13} /> Draft Bill
                   </button>
                   <button
                     className="btn btn-sm"
                     onClick={() => void createDraftOrder(activeDoc)}
-                    title="Creates a draft sales order — review before sending"
+                    title="Creates a draft sales order: review before sending"
                   >
                     <Receipt size={13} /> Draft Order
                   </button>

@@ -230,7 +230,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
             </div>
             <div>
               <label className="field-label">Recipient name</label>
-              <input className="input" required placeholder="Guest name" value={vRecipient} onChange={(e) => setVRecipient(e.target.value)} />
+              <input className="input" required aria-label="Guest name" placeholder="Guest name" value={vRecipient} onChange={(e) => setVRecipient(e.target.value)} />
             </div>
             <div>
               <label className="field-label">Amount (EUR)</label>

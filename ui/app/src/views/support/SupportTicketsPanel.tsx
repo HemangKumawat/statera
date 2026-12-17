@@ -225,7 +225,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
                 ))}
               </div>
               <form onSubmit={sendLiveSessionReply} style={{ display: 'flex', gap: 6 }}>
-                <input className="input" placeholder="Send live human reply directly into visitor's chat iframe..." value={liveReply} onChange={(e) => setLiveReply(e.target.value)} />
+                <input className="input" aria-label="Send live human reply directly into visitor's chat iframe" placeholder="Send live human reply directly into visitor's chat iframe..." value={liveReply} onChange={(e) => setLiveReply(e.target.value)} />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={!liveReply.trim()}>
                   <Send size={13} /> Push SSE
                 </button>
@@ -243,27 +243,30 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
             {tickets.map((t) => (
               <div
                 key={t.id}
-                onClick={() => setSelectedTicketId(t.id)}
                 style={{
                   padding: '8px 10px',
                   borderRadius: 'var(--radius-sm)',
                   border: `1px solid ${activeTicket?.id === t.id ? 'var(--brand)' : 'var(--border)'}`,
                   background: activeTicket?.id === t.id ? 'var(--brand-soft)' : 'var(--surface-2)',
-                  cursor: 'pointer',
                   display: 'flex',
                   justifyContent: 'space-between',
+                  alignItems: 'center',
                   gap: 8,
                 }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{t.ticket_number} · {t.subject}</div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTicketId(t.id)}
+                  style={{ minWidth: 0, flex: 1, textAlign: 'left', border: 0, padding: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+                >
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{t.ticket_number}: {t.subject}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t.requester_name} ({t.visibility})</div>
-                </div>
+                </button>
                 <select
                   className="select"
+                  aria-label={`Status for ticket ${t.ticket_number}`}
                   style={{ width: 120, minHeight: 26, fontSize: 11.5 }}
                   value={t.status}
-                  onClick={(e) => e.stopPropagation()}
                   onChange={async (e) => {
                     try {
                       await postJson(`/api/v3/support/tickets/${t.id}/status`, { status: e.target.value });
@@ -294,20 +297,20 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
                 </div>
               ))}
               <div style={{ display: 'flex', gap: 6 }}>
-                <input className="input" placeholder="Reply to ticket..." value={ticketReplyText} onChange={(e) => setTicketReplyText(e.target.value)} />
+                <input className="input" aria-label="Reply to ticket" placeholder="Reply to ticket..." value={ticketReplyText} onChange={(e) => setTicketReplyText(e.target.value)} />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={!ticketReplyText.trim()}>Reply</button>
               </div>
             </form>
           )}
 
           <form onSubmit={createTicket} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: 8 }}>
-            <input className="input" style={{ flex: 2, minWidth: 140 }} placeholder="New ticket subject..." value={newSubj} onChange={(e) => setNewSubj(e.target.value)} />
-            <input className="input" style={{ flex: 1, minWidth: 130 }} placeholder="Email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
+            <input className="input" style={{ flex: 2, minWidth: 140 }} aria-label="New ticket subject" placeholder="New ticket subject..." value={newSubj} onChange={(e) => setNewSubj(e.target.value)} />
+            <input className="input" style={{ flex: 1, minWidth: 130 }} aria-label="Email" placeholder="Email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
             <select className="select" style={{ width: 96 }} value={newVis} onChange={(e) => setNewVis(e.target.value as 'private' | 'public')}>
               <option value="private">Private</option>
               <option value="public">Public</option>
             </select>
-            <input className="input" style={{ width: '100%' }} placeholder="Description / public FAQ answer..." value={newBody} onChange={(e) => setNewBody(e.target.value)} />
+            <input className="input" style={{ width: '100%' }} aria-label="Description / public FAQ answer" placeholder="Description / public FAQ answer..." value={newBody} onChange={(e) => setNewBody(e.target.value)} />
             <button type="submit" className="btn btn-sm" disabled={!newSubj.trim()}>Create Ticket</button>
           </form>
         </div>

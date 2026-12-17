@@ -197,7 +197,7 @@ export function useEdgeTuningBoxes(
   return [
     {
       id: 'cctv-alert-toggles',
-      title: 'Pro Local CCTV Alert Engine Toggles (Frigate 0.17 · Local VLM · Legal Holds)',
+      title: 'Pro Local CCTV Alert Engine Toggles (Frigate 0.17, Local VLM, Legal Holds)',
       badge: `${rules.length} rules · ${holds.length} legal holds`,
       span: 'full',
       render: () => (
@@ -215,7 +215,7 @@ export function useEdgeTuningBoxes(
                     <span className={`pill ${r.enabled ? 'ok' : 'warn'}`}>{r.severity}</span>
                   </div>
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    Dwell ≥ {r.loitering_time_sec}s · Tripwire {r.tripwire_direction} · Cooldown {r.alert_cooldown_sec}s · Burst {r.burst_group_window_sec}s · Arm: {r.arm_schedule_mode} (+{r.arm_grace_after_close_min}m grace)
+                    Dwell ≥ {r.loitering_time_sec}s, Tripwire {r.tripwire_direction}, Cooldown {r.alert_cooldown_sec}s, Burst {r.burst_group_window_sec}s, Arm: {r.arm_schedule_mode} (+{r.arm_grace_after_close_min}m grace)
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {canMutate ? (
@@ -252,24 +252,24 @@ export function useEdgeTuningBoxes(
                 <select className="select" value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
                   {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
-                <input className="input" value={newRuleZone} onChange={(e) => setNewRuleZone(e.target.value)} placeholder="Zone name" required />
-                <input className="input" type="number" min={1} max={300} value={newRuleDwell} onChange={(e) => setNewRuleDwell(Number(e.target.value))} title="Loitering dwell (sec)" placeholder="Dwell sec" />
+                <input className="input" value={newRuleZone} onChange={(e) => setNewRuleZone(e.target.value)} aria-label="Zone name" placeholder="Zone name" required />
+                <input className="input" type="number" min={1} max={300} value={newRuleDwell} onChange={(e) => setNewRuleDwell(Number(e.target.value))} title="Loitering dwell (sec)" aria-label="Dwell sec" placeholder="Dwell sec" />
                 <select className="select" value={newRuleDir} onChange={(e) => setNewRuleDir(e.target.value)}>
                   <option value="a_to_b">Tripwire A → B</option><option value="b_to_a">Tripwire B → A</option><option value="bidirectional">Bidirectional</option>
                 </select>
                 <select className="select" value={newRuleArm} onChange={(e) => setNewRuleArm(e.target.value)}>
                   <option value="closed_hours">Closed Hours</option><option value="always">Always Armed</option><option value="manual_night">Manual Night</option>
                 </select>
-                <input className="input" type="number" min={10} max={3600} value={newRuleCooldown} onChange={(e) => setNewRuleCooldown(Number(e.target.value))} title="Alert cooldown (sec)" placeholder="Cooldown sec" />
-                <input className="input mono" value={newRuleVlmUrl} onChange={(e) => setNewRuleVlmUrl(e.target.value)} placeholder="Local Ollama VLM URL" />
-                <input className="input" value={newRuleNotify} onChange={(e) => setNewRuleNotify(e.target.value)} placeholder="Notify channels (csv)" />
+                <input className="input" type="number" min={10} max={3600} value={newRuleCooldown} onChange={(e) => setNewRuleCooldown(Number(e.target.value))} title="Alert cooldown (sec)" aria-label="Cooldown sec" placeholder="Cooldown sec" />
+                <input className="input mono" value={newRuleVlmUrl} onChange={(e) => setNewRuleVlmUrl(e.target.value)} aria-label="Local Ollama VLM URL" placeholder="Local Ollama VLM URL" />
+                <input className="input" value={newRuleNotify} onChange={(e) => setNewRuleNotify(e.target.value)} aria-label="Notify channels (csv)" placeholder="Notify channels (csv)" />
                 <button type="submit" className="btn btn-sm btn-primary"><BellRing size={12} /> Save Alert Rule</button>
               </form>
               <form onSubmit={addLegalHold} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
                 <select className="select" style={{ width: 210 }} value={holdCamId} onChange={(e) => setHoldCamId(Number(e.target.value))}>
                   {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
-                <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
+                <input className="input mono" style={{ flex: 1, minWidth: 220 }} value={holdIncident} onChange={(e) => setHoldIncident(e.target.value)} aria-label="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" placeholder="Incident / Police Aktenzeichen (e.g. POL-BER-2026-991)" required />
                 <button type="submit" className="btn btn-sm btn-primary"><Lock size={12} /> Lock Art. 6(1)(f) Legal Hold</button>
               </form>
             </>
@@ -306,7 +306,7 @@ export function useEdgeTuningBoxes(
                   {prof && (
                     <>
                       <div className="mono" style={{ fontSize: 11.5 }}>
-                        2.4G {prof.bw_2g_mhz}MHz · 5G {prof.bw_5g_mhz}MHz ({prof.tx_power_5g_dbm}dBm) · Kick {prof.min_rssi_kick_dbm}dBm · {prof.sqm_qdisc}/{prof.sqm_diffserv} ({prof.pos_or_lab_dscp})
+                        2.4G {prof.bw_2g_mhz}MHz, 5G {prof.bw_5g_mhz}MHz ({prof.tx_power_5g_dbm}dBm), Kick {prof.min_rssi_kick_dbm}dBm, {prof.sqm_qdisc}/{prof.sqm_diffserv} ({prof.pos_or_lab_dscp})
                       </div>
                       <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', fontSize: 11 }}>
                         {prof.instrument_vlan_airgapped && <span className="pill ok">Air-Gapped Lab VLAN {prof.instrument_vlan_id}</span>}

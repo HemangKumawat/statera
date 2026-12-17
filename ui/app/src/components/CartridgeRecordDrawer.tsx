@@ -130,7 +130,7 @@ export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onN
             {workspace.records.length === 0 ? (
               <tr>
                 <td colSpan={workspace.fields.length + 2} style={{ color: 'var(--ink-muted)', fontSize: 12 }}>
-                  No entries yet — add your first record above.
+                  No entries yet: add your first record above.
                 </td>
               </tr>
             ) : (

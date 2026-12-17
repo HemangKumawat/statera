@@ -118,7 +118,10 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 return (
                   <tr
                     key={tx.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedTxId(tx.id)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedTxId(tx.id); } }}
                     style={{
                       cursor: 'pointer',
                       background: activeTx?.id === tx.id ? 'var(--brand-soft)' : undefined,
@@ -224,7 +227,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
               <input
                 className="input"
                 required
-                placeholder="Supplier / Creditor name (e.g. Wholesale Foods GmbH)"
+                aria-label="Supplier / Creditor name (e.g. Wholesale Foods GmbH)" placeholder="Supplier / Creditor name (e.g. Wholesale Foods GmbH)"
                 value={sepaCreditor}
                 onChange={(e) => setSepaCreditor(e.target.value)}
               />
@@ -233,14 +236,14 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 <input className="input num" required value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <input className="input mono" style={{ width: 120 }} placeholder="6-digit TOTP" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} />
+                <input className="input mono" style={{ width: 120 }} aria-label="6-digit TOTP" placeholder="6-digit TOTP" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} />
                 <button type="button" className="btn btn-sm" disabled={cosignBusy} onClick={() => void mintTotpStepup()}>
                   {cosignBusy ? 'Verifying…' : 'Co-Sign Step-Up'}
                 </button>
               </div>
               <input
                 className="input mono"
-                placeholder="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)"
+                aria-label="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)" placeholder="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)"
                 value={sepaStepupToken}
                 onChange={(e) => setSepaStepupToken(e.target.value)}
               />

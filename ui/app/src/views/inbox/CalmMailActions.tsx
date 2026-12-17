@@ -15,11 +15,11 @@ interface Props {
 
 const BUCKET_LABELS: Record<MailBucket, string> = {
   screener: 'Screener',
-  imbox: 'Imbox',
+  imbox: 'Inbox',
   the_feed: 'The Feed',
   paper_trail: 'Paper Trail (GoBD)',
-  probable_spam: 'Probable Spam (Not Blocked)',
-  spam: 'Spam (Human Blocked)',
+  probable_spam: 'Probable Spam',
+  spam: 'Spam (Blocked)',
 };
 
 export function CalmMailActions({
@@ -38,9 +38,11 @@ export function CalmMailActions({
       data-testid="calm-mail-actions"
       style={{
         display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        padding: '10px 16px',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 6,
+        padding: '7px 14px',
         borderBottom: '1px solid var(--border)',
         background:
           currentBucket === 'probable_spam'
@@ -50,82 +52,76 @@ export function CalmMailActions({
               : 'var(--surface-2)',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="badge badge-info" data-testid="calm-current-bucket">
-            {BUCKET_LABELS[currentBucket]}
-          </span>
-          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            Sender: <strong>{senderKey}</strong>
-            {currentBucket === 'probable_spam' &&
-              ' · Suspected cold pitch — never auto-blocked unless you click Block'}
-          </span>
-        </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+        <span className="badge badge-info" data-testid="calm-current-bucket">
+          {BUCKET_LABELS[currentBucket]}
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
+          disabled={busy}
+          data-testid="calm-screen-imbox"
+          onClick={() => onScreen('imbox')}
+          title={`Approve ${senderKey} into Inbox`}
+        >
+          <Check size={12} /> Inbox
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
+          disabled={busy}
+          data-testid="calm-screen-feed"
+          onClick={() => onScreen('the_feed')}
+          title="Route sender to The Feed"
+        >
+          <Newspaper size={12} /> Feed
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
+          disabled={busy}
+          data-testid="calm-screen-paper"
+          onClick={() => onScreen('paper_trail')}
+          title="Route receipts and invoices to GoBD Paper Trail"
+        >
+          <FileText size={12} /> Paper Trail
+        </button>
 
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {isHumanBlocked ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
+            disabled={busy}
+            data-testid="calm-unblock-sender"
+            onClick={() => onToggleBlock(false)}
+          >
+            <Undo2 size={12} /> Unblock
+          </button>
+        ) : (
           <button
             type="button"
             className="btn btn-sm"
             disabled={busy}
-            data-testid="calm-screen-imbox"
-            onClick={() => onScreen('imbox')}
-            title="Approve sender into Imbox"
+            data-testid="calm-block-sender"
+            style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5, color: 'var(--danger)' }}
+            onClick={() => onToggleBlock(true)}
+            title="Move existing and future mail from this sender to searchable Spam"
           >
-            <Check size={12} /> Imbox
+            <ShieldBan size={12} /> Block
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={busy}
-            data-testid="calm-screen-feed"
-            onClick={() => onScreen('the_feed')}
-            title="Route sender to The Feed"
-          >
-            <Newspaper size={12} /> Feed
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={busy}
-            data-testid="calm-screen-paper"
-            onClick={() => onScreen('paper_trail')}
-            title="Route receipts/invoices to GoBD Paper Trail"
-          >
-            <FileText size={12} /> Paper Trail
-          </button>
-
-          {isHumanBlocked ? (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              data-testid="calm-unblock-sender"
-              onClick={() => onToggleBlock(false)}
-            >
-              <Undo2 size={12} /> Unblock → Imbox
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              data-testid="calm-block-sender"
-              style={{ color: 'var(--danger)' }}
-              onClick={() => onToggleBlock(true)}
-              title="Move existing and all future incoming mail from this sender to searchable Spam"
-            >
-              <ShieldBan size={12} /> Block → Spam
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
       {latestMessageId !== null && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Calm Stack:</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           <button
             type="button"
             className={`btn btn-sm ${currentFlag === 'reply_later' ? 'btn-primary' : ''}`}
+            style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
             disabled={busy}
             data-testid="calm-wf-reply-later"
             onClick={() => onWorkflow(currentFlag === 'reply_later' ? 'none' : 'reply_later')}

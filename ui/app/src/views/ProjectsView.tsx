@@ -166,8 +166,9 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
       </div>
 
       {showNew && (
-        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNew(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Create Event Checklist Task / Staff Request</h3>
               <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
@@ -193,7 +194,7 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
               </div>
               <div>
                 <label className="field-label">Title</label>
-                <input className="input" required placeholder="e.g. Floristik & Menü-Karten Palais aufstellen" value={title} onChange={(e) => setTitle(e.target.value)} />
+                <input className="input" required aria-label="e.g. Floristik & Menü-Karten Palais aufstellen" placeholder="e.g. Floristik & Menü-Karten Palais aufstellen" value={title} onChange={(e) => setTitle(e.target.value)} />
               </div>
               <div>
                 <label className="field-label">Details</label>

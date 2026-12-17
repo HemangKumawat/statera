@@ -223,12 +223,12 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
               <option value="">All / General</option>
               {venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
-            <input className="input" placeholder="Reviewer name" value={newAuthor} onChange={(e) => setNewAuthor(e.target.value)} />
+            <input className="input" aria-label="Reviewer name" placeholder="Reviewer name" value={newAuthor} onChange={(e) => setNewAuthor(e.target.value)} />
             <select className="input" value={newStars} onChange={(e) => setNewStars(Number(e.target.value))}>
               {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} ★</option>)}
             </select>
           </div>
-          <textarea className="input" rows={2} placeholder="Paste review text (DE or EN) — aspects scored deterministically..." value={newText} onChange={(e) => setNewText(e.target.value)} />
+          <textarea className="input" rows={2} aria-label="Paste review text (DE or EN): aspects scored deterministically" placeholder="Paste review text (DE or EN): aspects scored deterministically..." value={newText} onChange={(e) => setNewText(e.target.value)} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={() => setAdding(false)}>Cancel</button>
             <button type="button" className="btn btn-sm btn-primary" onClick={() => void ingestOne()}>Analyze &amp; Save</button>
@@ -266,7 +266,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
           <div className="num" style={{ fontSize: 28, fontWeight: 800, color: (overview?.urgent_review_count ?? 0) > 0 ? 'var(--danger)' : 'var(--ok)' }}>
             {overview?.urgent_review_count ?? 0}
           </div>
-          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>food safety · hygiene · billing</div>
+          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>food safety, hygiene, billing</div>
         </div>
       </div>
 
