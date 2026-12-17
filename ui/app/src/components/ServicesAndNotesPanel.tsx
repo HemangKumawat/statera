@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, Bot, CheckCircle2, CloudDownload, KeyRound, Plus, Sparkles, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
+import { Activity, Bot, CheckCircle2, CloudDownload, KeyRound, Plus, SlidersHorizontal, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
 import type { BootstrapPayload, ServiceConnectorStatusRow } from '../types';
 import { postJson } from '../api';
 import { AgentNativeDiscoveryCard } from './AgentNativeDiscoveryCard';
@@ -169,7 +169,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void runAiBrief()}>
-              <Sparkles size={13} /> Test AI Owner Brief (Draft-Only)
+              <SlidersHorizontal size={13} /> Test AI Owner Brief (Draft-Only)
             </button>
           </div>
         </div>
@@ -362,11 +362,11 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
           >
             <div>
               <label className="field-label">API Key / Secret for {selectedSvc.manifest.name} (ML-KEM-1024 + X25519 encrypted vault)</label>
-              <input className="input mono" type="password" autoComplete="new-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
+              <input className="input mono" type="password" autoComplete="new-password" aria-label="sk-... / token / app-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
             </div>
             <div>
               <label className="field-label">Model or Endpoint (optional)</label>
-              <input className="input mono" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
+              <input className="input mono" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} aria-label="Field input" placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
             </div>
             <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}>Save &amp; Activate</button>
             <button type="button" className="btn btn-sm" onClick={() => setSelectedSvc(null)}>Cancel</button>
@@ -439,8 +439,8 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                 <option value="low">Low</option>
               </select>
             </div>
-            <input className="input" required placeholder="Short title (e.g. Add 10% group discount preset)" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} />
-            <textarea className="textarea" style={{ minHeight: 74 }} placeholder="Details for the agent (files, symptoms, or desired behavior)..." value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
+            <input className="input" required aria-label="Short title (e.g. Add 10% group discount preset)" placeholder="Short title (e.g. Add 10% group discount preset)" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} />
+            <textarea className="textarea" style={{ minHeight: 74 }} aria-label="Details for the agent (files, symptoms, or desired behavior)" placeholder="Details for the agent (files, symptoms, or desired behavior)..." value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}><Plus size={13} /> Save Agent Note</button>
               <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void runDoctor()}><Stethoscope size={13} /> Run Live Doctor</button>

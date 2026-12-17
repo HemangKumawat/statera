@@ -123,7 +123,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
     return (
       <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
         <div className="card card-pad" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
-          <h1 style={{ margin: 0, fontSize: 18 }}>404 — Form Not Found</h1>
+          <h1 style={{ margin: 0, fontSize: 18 }}>404: Form Not Found</h1>
           <p style={{ margin: 0, color: 'var(--ink-muted)', fontSize: 13 }}>
             No published form exists for <code>/forms/{slug}</code>.
           </p>
@@ -243,7 +243,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
                   <label className="field-label">Telefon / WhatsApp</label>
-                  <input className="input" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <input className="input" aria-label="+49151" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Anlass</label>
@@ -298,7 +298,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               </div>
               <div>
                 <label className="field-label">Wünsche / Nachricht</label>
-                <textarea className="textarea" placeholder="Menüwünsche, Sektempfang, Technik..." value={message} onChange={(e) => setMessage(e.target.value)} />
+                <textarea className="textarea" aria-label="Menüwünsche, Sektempfang, Technik" placeholder="Menüwünsche, Sektempfang, Technik..." value={message} onChange={(e) => setMessage(e.target.value)} />
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
                 <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />

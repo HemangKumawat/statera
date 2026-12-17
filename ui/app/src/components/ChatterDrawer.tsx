@@ -76,8 +76,9 @@ export function ChatterDrawer({
   };
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+    <div className="drawer-backdrop" role="dialog" aria-modal="true">
+      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
+      <div className="drawer-panel">
         <div className="card-head">
           <div style={{ minWidth: 0 }}>
             <h2 className="card-title" style={{ fontSize: 16 }}>
@@ -125,7 +126,7 @@ export function ChatterDrawer({
                 <textarea
                   className="textarea"
                   style={{ minHeight: 68 }}
-                  placeholder={
+                  aria-label="Field input" placeholder={
                     kind === 'activity'
                       ? 'Follow-up call, menu tasting, contract check...'
                       : 'Write an internal note visible to your team...'

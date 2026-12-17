@@ -44,7 +44,12 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Tag size={14} style={{ color: 'var(--ink-muted)' }} />
-              <span>Source: {contact.source_utm || 'Direct'}</span>
+              <span>
+                Source:{' '}
+                {contact.source_utm
+                  ? contact.source_utm.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+                  : 'Direct'}
+              </span>
             </div>
           </div>
 
@@ -54,9 +59,10 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {deals.map((d) => (
-                <div
+                <button
                   key={d.id}
-                  style={{ padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', cursor: 'pointer' }}
+                  type="button"
+                  style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'left', color: 'inherit', background: 'var(--surface-2)', cursor: 'pointer' }}
                   onClick={() => onNavigate('pipeline')}
                 >
                   <div style={{ fontWeight: 600, fontSize: 12.5 }}>{d.title}</div>
@@ -64,7 +70,7 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
                     <span>{d.stage_name}</span>
                     <strong className="num">{fmtEur(d.monetary_value_minor)}</strong>
                   </div>
-                </div>
+                </button>
               ))}
               {deals.length === 0 && (
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>No deals linked.</div>
@@ -77,9 +83,10 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
               Banquet Bookings ({bookings.length})
             </div>
             {bookings.map((b) => (
-              <div
+              <button
                 key={b.id}
-                style={{ padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', marginBottom: 6, cursor: 'pointer' }}
+                type="button"
+                style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'left', color: 'inherit', background: 'var(--surface-2)', marginBottom: 6, cursor: 'pointer' }}
                 onClick={() => onNavigate('banquet')}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
@@ -87,15 +94,18 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
                   {b.room_name}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {fmtDateTime(b.occ_from)} · {b.guests}p ({b.state})
+                  {fmtDateTime(b.occ_from)}, {b.guests} guests ({b.state})
                 </div>
-              </div>
+              </button>
             ))}
           </div>
 
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <button
+              type="button"
               className="btn btn-sm"
+              disabled={contact.global_dnd}
+              title={contact.global_dnd ? 'Paused while Do-Not-Disturb is active for this contact' : 'Send a Google review invite'}
               onClick={async () => {
                 try {
                   const res = await postJson<{ ok: boolean; result?: { created: boolean; reason: string } }>(

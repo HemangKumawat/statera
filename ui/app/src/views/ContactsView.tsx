@@ -152,7 +152,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
             <input
               className="input"
               style={{ paddingLeft: 32, width: 200 }}
-              placeholder="Search contacts & tags..."
+              aria-label="Search contacts & tags" placeholder="Search contacts & tags..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -196,7 +196,14 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
               {filtered.map((c) => {
                 const loy = loyaltyByContact(c.id);
                 return (
-                  <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => openContact(c)}>
+                  <tr
+                    key={c.id}
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => openContact(c)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openContact(c); } }}
+                  >
                     <td>
                       <div style={{ fontWeight: 700 }}>{c.name}</div>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
@@ -259,7 +266,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
         open={selected !== null}
         onClose={() => setSelected(null)}
         title={selected?.name ?? ''}
-        subtitle={selected ? `${selected.segment} · ${selected.preferred_venue} · Score ${selected.lead_score}` : ''}
+        subtitle={selected ? `${selected.segment}, ${selected.preferred_venue}, Score ${selected.lead_score}` : ''}
         recordType="contact"
         recordId={selected?.id ?? 0}
         onNotify={onNotify}

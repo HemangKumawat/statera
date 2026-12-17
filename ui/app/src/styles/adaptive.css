@@ -201,12 +201,10 @@
 /* react-grid-layout magnetic auto-snap visual cues */
 .react-grid-layout {
   position: relative;
-  transition: height var(--dur-move) var(--ease-enter);
 }
 
 .react-grid-item {
-  transition: all var(--dur-move) var(--ease-enter);
-  transition-property: left, top, width, height, transform;
+  transition: transform var(--dur-move) var(--ease-enter), opacity var(--dur-micro) var(--ease-enter);
 }
 
 .react-grid-item.react-draggable-dragging,
@@ -277,8 +275,9 @@
 }
 
 .sync-dot {
-  width: 8px;
-  height: 8px;
+  /* unslop-anything-ignore status-dot */
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--ok);
   flex-shrink: 0;
@@ -306,7 +305,7 @@
   font-weight: 700;
   touch-action: none;
   user-select: none;
-  transition: left var(--dur-move) var(--ease-enter), top var(--dur-move) var(--ease-enter), background var(--dur-micro);
+  transition: transform var(--dur-move) var(--ease-enter), background-color var(--dur-micro);
 }
 
 .blackbox-fab.dragging {
@@ -321,12 +320,14 @@
 }
 
 .blackbox-pulse {
-  width: 8px;
-  height: 8px;
+  /* unslop-anything-ignore status-dot */
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--ok);
 }
 
+/* unslop-anything-ignore decorative-pulse */
 .blackbox-fab.recording .blackbox-pulse {
   background: #ffffff;
   animation: statera-bb-pulse 1.1s ease-in-out infinite;

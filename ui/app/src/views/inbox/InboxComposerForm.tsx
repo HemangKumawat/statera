@@ -1,4 +1,4 @@
-import { BookMarked, Lock, MessageCircle, Send, ShieldCheck, Sparkles, StickyNote } from 'lucide-react';
+import { BookMarked, Lock, MessageCircle, PenLine, Send, ShieldCheck, StickyNote } from 'lucide-react';
 import type { InboxSnippet, TransportsStatus } from '../../types';
 
 interface Props {
@@ -56,17 +56,17 @@ export function InboxComposerForm({
 
   if (isInternalNote) {
     stripTone = 'draft';
-    stripText = 'Private team note — saved inside Statera only, never sent to the guest.';
+    stripText = 'Private team note: saved inside Statera only, never sent to the guest.';
     submitLabel = 'Save Note';
     submitClass = 'btn btn-draft';
   } else if (contactDnd) {
     stripTone = 'blocked';
-    stripText = `Do-Not-Disturb is active for ${contactName || 'this contact'} — outbound delivery is paused until unlocked.`;
+    stripText = `Do-Not-Disturb is active for ${contactName || 'this contact'}: outbound delivery is paused until unlocked.`;
     submitLabel = 'Paused (DND)';
     submitClass = 'btn';
   } else if (isDraftEmail) {
     stripTone = 'draft';
-    stripText = 'Safe Draft Mode — saves your reply locally without sending externally. Enable Live Send in Mailbox Settings whenever ready.';
+    stripText = 'Safe Draft Mode: saves your reply locally without sending externally. Enable Live Send in Mailbox Settings whenever ready.';
     submitLabel = 'Save Draft';
     submitClass = 'btn btn-draft';
   } else if (replyChannel === 'email') {
@@ -117,6 +117,7 @@ export function InboxComposerForm({
           {!isInternalNote && (
             <select
               className="select"
+              aria-label="Reply channel"
               style={{ width: 150, minHeight: 30, padding: '4px 8px', fontSize: 12 }}
               value={replyChannel}
               onChange={(e) => onChannelChange(e.target.value)}
@@ -133,9 +134,9 @@ export function InboxComposerForm({
             className="btn btn-sm"
             disabled={aiDrafting}
             onClick={() => onAiAssist('draft_reply')}
-            title="Drafts text into the box below — sends nothing automatically"
+            title="Drafts text into the box below, sends nothing automatically"
           >
-            <Sparkles size={13} /> {aiDrafting ? 'Drafting…' : 'AI Draft'}
+            <PenLine size={13} /> {aiDrafting ? 'Drafting…' : 'AI Draft'}
           </button>
           <button type="button" className="btn btn-sm" disabled={aiDrafting} onClick={() => onAiAssist('suggest_replies')}>
             3 Ideas
@@ -178,6 +179,7 @@ export function InboxComposerForm({
       <div style={{ display: 'flex', gap: 8 }}>
         <input
           className="input"
+          aria-label={isInternalNote ? 'Internal team note' : 'Reply message'}
           placeholder={
             isInternalNote
               ? 'Write a private note for your team…'

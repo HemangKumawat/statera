@@ -165,7 +165,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
           <div>
             <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <Landmark size={16} style={{ color: 'var(--brand)' }} />
-              German Tax Filing &amp; Live Reserve Autopilot (ELSTER · ERiC · HGB · GoBD)
+              German Tax Filing &amp; Live Reserve Autopilot (ELSTER, ERiC, HGB, GoBD)
             </h3>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
               100% derived from your balanced SKR03/04 ledger · 10 Lean 4 tax theorems (<code>proof/GermanTaxFiling.lean</code>) · Zero SaaS markup

@@ -251,8 +251,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
       </div>
 
       {showNewOrder && (
-        <div className="modal-backdrop" onClick={() => setShowNewOrder(false)}>
-          <div className="modal-card" style={{ maxWidth: 860 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewOrder(false)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 860 }}>
             <div className="card-head">
               <h3 className="card-title">Multi-Line Quote / Invoice Builder (19% &amp; 7% Mixed VAT)</h3>
               <button className="btn btn-sm" onClick={() => setShowNewOrder(false)}>Close</button>
@@ -265,11 +266,11 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 </div>
                 <div>
                   <label className="field-label">Customer / Buyer</label>
-                  <input className="input" required placeholder="Company or Guest Name" value={ordBuyer} onChange={(e) => setOrdBuyer(e.target.value)} />
+                  <input className="input" required aria-label="Company or Guest Name" placeholder="Company or Guest Name" value={ordBuyer} onChange={(e) => setOrdBuyer(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Buyer VAT ID (optional)</label>
-                  <input className="input mono" placeholder="DE..." value={ordVatId} onChange={(e) => setOrdVatId(e.target.value)} />
+                  <input className="input mono" aria-label="DE" placeholder="DE..." value={ordVatId} onChange={(e) => setOrdVatId(e.target.value)} />
                 </div>
               </div>
 
@@ -391,8 +392,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
       )}
 
       {showNewBill && (
-        <div className="modal-backdrop" onClick={() => setShowNewBill(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewBill(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">New Vendor Bill (Eingangsrechnung)</h3>
               <button className="btn btn-sm" onClick={() => setShowNewBill(false)}>Close</button>
@@ -405,7 +407,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 </div>
                 <div>
                   <label className="field-label">Supplier</label>
-                  <input className="input" required placeholder="e.g. Wholesale Foods GmbH" value={billSupplier} onChange={(e) => setBillSupplier(e.target.value)} />
+                  <input className="input" required aria-label="e.g. Wholesale Foods GmbH" placeholder="e.g. Wholesale Foods GmbH" value={billSupplier} onChange={(e) => setBillSupplier(e.target.value)} />
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: 10 }}>
@@ -439,8 +441,9 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
       )}
 
       {showCamtModal && (
-        <div className="modal-backdrop" onClick={() => setShowCamtModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowCamtModal(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Import ISO 20022 CAMT.053 Bank Statement</h3>
               <button className="btn btn-sm" onClick={() => setShowCamtModal(false)}>Close</button>
@@ -450,7 +453,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 className="textarea mono"
                 style={{ minHeight: 160 }}
                 required
-                placeholder="Paste ISO 20022 camt.053 XML..."
+                aria-label="Paste ISO 20022 camt.053 XML" placeholder="Paste ISO 20022 camt.053 XML..."
                 value={camtXml}
                 onChange={(e) => setCamtXml(e.target.value)}
               />

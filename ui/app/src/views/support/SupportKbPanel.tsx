@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, Globe, Plus, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { BookOpen, Globe, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { KbEvidenceHit, SupportKbDoc, SupportUnanswered } from '../../types';
 import { postJson } from '../../api';
 
@@ -135,7 +135,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
 
         {openUnanswered.length === 0 ? (
           <div style={{ fontSize: 13, color: 'var(--ink-muted)', padding: '8px 0' }}>
-            Zero knowledge gaps right now — every visitor question matched verified Statera data.
+            Zero knowledge gaps right now: every visitor question matched verified Statera data.
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -165,7 +165,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
                       setPromoAnswer('');
                     }}
                   >
-                    <Sparkles size={12} /> Promote to FAQ
+                    <SlidersHorizontal size={12} /> Promote to FAQ
                   </button>
                   <button
                     className="btn btn-sm"
@@ -189,7 +189,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
             <textarea
               className="input"
               rows={3}
-              placeholder="Write the verified answer guests should receive..."
+              aria-label="Write the verified answer guests should receive" placeholder="Write the verified answer guests should receive..."
               value={promoAnswer}
               onChange={(e) => setPromoAnswer(e.target.value)}
             />
@@ -210,10 +210,10 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
             <Plus size={15} /> Add FAQ / Policy Article
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <input className="input" placeholder="Article title..." value={title} onChange={(e) => setTitle(e.target.value)} />
-            <input className="input" style={{ maxWidth: 140 }} placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} />
+            <input className="input" aria-label="Article title" placeholder="Article title..." value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input className="input" style={{ maxWidth: 140 }} aria-label="Category" placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} />
           </div>
-          <textarea className="input" rows={3} placeholder="Exact grounded answer (hours, prices, allergens, policies)..." value={bodyText} onChange={(e) => setBodyText(e.target.value)} />
+          <textarea className="input" rows={3} aria-label="Exact grounded answer (hours, prices, allergens, policies)" placeholder="Exact grounded answer (hours, prices, allergens, policies)..." value={bodyText} onChange={(e) => setBodyText(e.target.value)} />
           <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !title.trim() || !bodyText.trim()}>
             Index into SQLite FTS5
           </button>
@@ -225,7 +225,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
               <Globe size={15} /> Crawl Public Website Page (SSRF-Hardened)
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <input className="input" placeholder="https://tegeler-seeterrassen.de/speisekarte" value={crawlUrl} onChange={(e) => setCrawlUrl(e.target.value)} />
+              <input className="input" aria-label="https://tegeler-seeterrassen.de/speisekarte" placeholder="https://tegeler-seeterrassen.de/speisekarte" value={crawlUrl} onChange={(e) => setCrawlUrl(e.target.value)} />
               <button type="submit" className="btn btn-sm" disabled={busy || !crawlUrl.trim()}>Crawl</button>
             </div>
           </form>
@@ -235,8 +235,8 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
               <Search size={15} /> Test SQLite FTS5 BM25 + Follow-Up Retrieval
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <input className="input" placeholder="Visitor question..." value={searchQ} onChange={(e) => setSearchQ(e.target.value)} />
-              <input className="input" style={{ maxWidth: 180 }} placeholder="Prior turn (optional)" value={priorQ} onChange={(e) => setPriorQ(e.target.value)} />
+              <input className="input" aria-label="Visitor question" placeholder="Visitor question..." value={searchQ} onChange={(e) => setSearchQ(e.target.value)} />
+              <input className="input" style={{ maxWidth: 180 }} aria-label="Prior turn (optional)" placeholder="Prior turn (optional)" value={priorQ} onChange={(e) => setPriorQ(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Test</button>
             </div>
             {hits.length > 0 && (

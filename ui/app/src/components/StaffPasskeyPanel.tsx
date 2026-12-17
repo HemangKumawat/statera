@@ -179,11 +179,11 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div>
                 <label className="field-label">Staff Name</label>
-                <input className="input" required placeholder="e.g. Lukas Kellner" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                <input className="input" required aria-label="e.g. Lukas Kellner" placeholder="e.g. Lukas Kellner" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
               </div>
               <div>
                 <label className="field-label">Email / Login ID</label>
-                <input className="input" required type="email" placeholder="lukas@restaurant.de" value={email} onChange={(e) => setEmail(e.target.value)} />
+                <input className="input" required type="email" aria-label="lukas@restaurant.de" placeholder="lukas@restaurant.de" value={email} onChange={(e) => setEmail(e.target.value)} />
               </div>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 8 }}>
@@ -242,7 +242,7 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                   </a>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                  Single-use · expires in 48h · automatically invalidated after FaceID/TouchID setup
+                  Single-use, expires in 48h, automatically invalidated after FaceID/TouchID setup
                 </div>
               </>
             ) : (

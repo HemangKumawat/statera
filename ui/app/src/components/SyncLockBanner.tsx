@@ -31,7 +31,7 @@ export function SyncLockBanner({ snapshot, onRetryNow, onToggleStrict }: Props) 
         <div className="sync-strict-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--danger)' }}>
             <ShieldAlert size={24} />
-            <h2 style={{ margin: 0, fontSize: 18 }}>Workspace Locked — Sync Disconnected</h2>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Workspace Locked: Sync Disconnected</h2>
           </div>
           <p style={{ margin: '10px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
             Cannot reach the Statera server computer (last synced at <strong>{lastTime}</strong>).
@@ -75,7 +75,7 @@ export function SyncLockBanner({ snapshot, onRetryNow, onToggleStrict }: Props) 
         <span>
           {isOffline ? (
             <>
-              <strong>Server unreachable — Read-Only Safe Mode.</strong> All edits are locked to prevent split-brain conflicts
+              <strong>Server unreachable: Read-Only Safe Mode.</strong> All edits are locked to prevent split-brain conflicts
               (last synced {lastTime} · retrying #{snapshot.retryCount}).
             </>
           ) : (

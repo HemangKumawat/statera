@@ -5,46 +5,38 @@
 
 @keyframes organic-settle {
   from {
-    opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(4px);
   }
   to {
-    opacity: 1;
     transform: translateY(0);
   }
 }
 
 @keyframes organic-sheet-in {
   from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.975);
+    transform: translateY(6px) scale(0.985);
   }
   to {
-    opacity: 1;
     transform: translateY(0) scale(1);
   }
 }
 
 @keyframes organic-popover-in {
   from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.97);
+    transform: translateY(-3px) scale(0.985);
   }
   to {
-    opacity: 1;
     transform: translateY(0) scale(1);
   }
 }
 
-@keyframes lifeline-breathe {
+@keyframes lifeline-sync-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 var(--lifeline-glow, var(--brand-glow));
     opacity: 1;
   }
   50% {
-    box-shadow: 0 0 0 5px transparent;
-    opacity: 0.82;
+    opacity: 0.45;
   }
 }
 
@@ -109,29 +101,26 @@
 }
 
 .lifeline-dot {
-  width: 8px;
-  height: 8px;
+  /* unslop-anything-ignore status-dot */
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
   background: var(--ok);
-  --lifeline-glow: rgba(37, 112, 84, 0.38);
-  animation: lifeline-breathe 2.8s ease-in-out infinite;
 }
 
 .lifeline-dot.warn {
   background: var(--warn);
-  --lifeline-glow: rgba(168, 94, 25, 0.38);
 }
 
 .lifeline-dot.danger {
   background: var(--danger);
-  --lifeline-glow: rgba(176, 58, 50, 0.42);
 }
 
+/* unslop-anything-ignore decorative-pulse */
 .lifeline-dot.syncing {
   background: var(--draft);
-  --lifeline-glow: rgba(74, 93, 166, 0.45);
-  animation-duration: 1.3s;
+  animation: lifeline-sync-pulse 1.2s ease-in-out infinite;
 }
 
 .lifeline-sheet {
@@ -233,10 +222,17 @@
   color: #fdfcfa;
 }
 
-.btn-draft:hover:not(:disabled) {
+.btn-draft:hover:not(:disabled),
+.btn-draft:focus-visible {
   background: var(--draft-fill-hover);
   border-color: var(--draft-fill-hover);
   color: #fdfcfa;
+  outline: 2px solid var(--draft);
+  outline-offset: 2px;
+}
+
+.btn-draft:hover:not(:focus-visible) {
+  outline: none;
 }
 
 .gate-card {

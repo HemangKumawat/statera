@@ -374,11 +374,11 @@ export function PosCheckPane({
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <select className="select" value={voidReason} onChange={(e) => setVoidReason(e.target.value)}>
-                <option value="101">101 — Wrong Guest Order</option>
-                <option value="102">102 — Quality Issue</option>
-                <option value="103">103 — Kitchen Mistake / Waste</option>
-                <option value="104">104 — Guest Changed Mind</option>
-                <option value="105">105 — Entry Typo</option>
+                <option value="101">101: Wrong Guest Order</option>
+                <option value="102">102: Quality Issue</option>
+                <option value="103">103: Kitchen Mistake / Waste</option>
+                <option value="104">104: Guest Changed Mind</option>
+                <option value="105">105: Entry Typo</option>
               </select>
               <button type="button" className="btn btn-sm btn-primary" onClick={() => void confirmStornoVoid(voidIdx)}>
                 Log Storno
@@ -398,7 +398,7 @@ export function PosCheckPane({
               </select>
               <input
                 className="input"
-                placeholder="Kitchen note (e.g. ohne Nüsse)"
+                aria-label="Kitchen note (e.g. ohne Nüsse)" placeholder="Kitchen note (e.g. ohne Nüsse)"
                 value={kdsNote}
                 onChange={(e) => setKdsNote(e.target.value)}
               />
@@ -453,7 +453,7 @@ export function PosCheckPane({
                   ))}
                 </div>
               </div>
-              <input className="input mono" placeholder="Gift Voucher Code (e.g. GIFT-2026-100)" value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
+              <input className="input mono" aria-label="Gift Voucher Code (e.g. GIFT-2026-100)" placeholder="Gift Voucher Code (e.g. GIFT-2026-100)" value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
             </div>
 
             <div style={{ padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>

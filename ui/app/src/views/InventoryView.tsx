@@ -203,8 +203,9 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
 
       {/* Add SKU Modal */}
       {showNewProd && (
-        <div className="modal-backdrop" onClick={() => setShowNewProd(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewProd(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Add Warehouse Product / SKU</h3>
               <button className="btn btn-sm" onClick={() => setShowNewProd(false)}>Close</button>
@@ -213,16 +214,16 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">SKU Code</label>
-                  <input className="input mono" required placeholder="CHAMP-BRUT" value={sku} onChange={(e) => setSku(e.target.value)} />
+                  <input className="input mono" required aria-label="CHAMP-BRUT" placeholder="CHAMP-BRUT" value={sku} onChange={(e) => setSku(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">GS1 / EAN Barcode</label>
-                  <input className="input mono" placeholder="4001234567890" value={barcode} onChange={(e) => setBarcode(e.target.value)} />
+                  <input className="input mono" aria-label="4001234567890" placeholder="4001234567890" value={barcode} onChange={(e) => setBarcode(e.target.value)} />
                 </div>
               </div>
               <div>
                 <label className="field-label">Product Name</label>
-                <input className="input" required placeholder="Crémant de Loire Brut 0.75L" value={name} onChange={(e) => setName(e.target.value)} />
+                <input className="input" required aria-label="Crémant de Loire Brut 0.75L" placeholder="Crémant de Loire Brut 0.75L" value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                 <div>
@@ -249,8 +250,9 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
 
       {/* New Purchase Order Modal */}
       {showNewPo && (
-        <div className="modal-backdrop" onClick={() => setShowNewPo(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewPo(false)} tabIndex={-1} />
+          <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Create Supplier Purchase Order</h3>
               <button className="btn btn-sm" onClick={() => setShowNewPo(false)}>Close</button>

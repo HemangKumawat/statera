@@ -48,8 +48,9 @@ export function NewDealModal({ open, data, onClose, onRefresh, onNotify }: Props
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
+      <div className="modal-card">
         <div className="card-head">
           <h3 className="card-title">Create Pipeline Opportunity</h3>
           <button className="btn btn-sm" onClick={onClose}>Close</button>
@@ -60,7 +61,7 @@ export function NewDealModal({ open, data, onClose, onRefresh, onNotify }: Props
             <input
               className="input"
               required
-              placeholder="e.g. Sommerfest Spree Robotics (140p)"
+              aria-label="e.g. Sommerfest Spree Robotics (140p)" placeholder="e.g. Sommerfest Spree Robotics (140p)"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />

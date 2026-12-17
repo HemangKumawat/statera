@@ -169,11 +169,11 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
           : selected?.post_client_logs ?? [];
 
   return (
-    <div className="modal-backdrop statera-no-record" onClick={onClose}>
+    <div className="modal-backdrop statera-no-record" role="dialog" aria-modal="true">
+      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
       <div
         className="modal-card"
         style={{ maxWidth: 980, padding: 18 }}
-        onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div>
@@ -220,7 +220,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                 </div>
                 <strong style={{ fontSize: 12.5, marginTop: 4 }}>{r.title}</strong>
                 <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                  #{r.id} · {r.user_email} · {r.route} · {r.viewport?.aspectLabel ?? 'screen'}
+                  #{r.id}, {r.user_email}, {r.route}, {r.viewport?.aspectLabel ?? 'screen'}
                 </span>
               </button>
             ))}
@@ -276,7 +276,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                   <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 8, background: 'var(--surface-2)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                        In-App DOM Replay ({Math.round(((selected.replay_bytes ?? selected.replay_json.length) || 0) / 1024)} KB · 10fps · scaled {target480.width}×{target480.height})
+                        In-App DOM Replay ({Math.round(((selected.replay_bytes ?? selected.replay_json.length) || 0) / 1024)} KB, 10fps, scaled {target480.width}×{target480.height})
                       </span>
                       <button type="button" className="btn btn-sm btn-primary" onClick={togglePlay}>
                         {playing ? <Pause size={12} /> : <Play size={12} />}

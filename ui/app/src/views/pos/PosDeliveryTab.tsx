@@ -8,7 +8,7 @@ import {
   PlayCircle,
   RefreshCw,
   Send,
-  Sparkles,
+  SlidersHorizontal,
   XCircle,
 } from 'lucide-react';
 import { fmtEur, postJson } from '../../api';
@@ -226,7 +226,7 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
                   )
                 }
               >
-                <Sparkles size={12} /> + Sim {p === 'ubereats' ? 'Uber Eats' : p === 'lieferando' ? 'Lieferando' : 'Wolt'}
+                <SlidersHorizontal size={12} /> + Sim {p === 'ubereats' ? 'Uber Eats' : p === 'lieferando' ? 'Lieferando' : 'Wolt'}
               </button>
             ))}
           </div>

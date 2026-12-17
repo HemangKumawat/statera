@@ -131,15 +131,16 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
       )}
 
       {open && createPortal(
-        <div className="modal-backdrop" onClick={onClose}>
-          <div className="modal-card" style={{ padding: 20 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
+          <div className="modal-card" style={{ padding: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <Laptop size={18} style={{ color: 'var(--brand)' }} />
                 <div>
                   <h3 style={{ margin: 0, fontSize: 16 }}>Multi-Computer LAN Auto-Sync &amp; Native App</h3>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    All computers &amp; phones sync live to this single server computer — zero duplicate databases, fail-closed write lock if disconnected.
+                    All computers &amp; phones sync live to this single server computer: zero duplicate databases, fail-closed write lock if disconnected.
                   </div>
                 </div>
               </div>
@@ -155,7 +156,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
                     {connected ? 'Live Real-Time Sync Active' : 'Reconnecting to Server…'}
                   </div>
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    Seq #{status?.sync_seq ?? 0} · {peerCount} device(s) online · ML-DSA-65 chain {status?.ledger_tip_ok ? 'verified' : 'checking'} ({status?.ledger_entries ?? 0})
+                    Seq #{status?.sync_seq ?? 0}, {peerCount} device(s) online, ML-DSA-65 chain {status?.ledger_tip_ok ? 'verified' : 'checking'} ({status?.ledger_entries ?? 0})
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>

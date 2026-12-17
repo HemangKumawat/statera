@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Sparkles } from 'lucide-react';
+import { Plus, SlidersHorizontal } from 'lucide-react';
 import { parseEurToMinor } from '../api';
 import * as ngo from '../api_ngo';
 
@@ -87,7 +87,7 @@ export function NgoQuickCreateBar({ tab, isEmpty, isDeProd = false, onRun }: Pro
           </button>
           {isEmpty && !isDeProd && (
             <button type="button" className="btn btn-sm" onClick={() => onRun(async () => { const r = await ngo.seedNgoDemo(); return r.seeded ? 'Seeded starter German SKR42 e.V. demo dataset' : 'Workspace already contains NGO records'; })}>
-              <Sparkles size={12} /> Seed German e.V. Demo Data
+              <SlidersHorizontal size={12} /> Seed German e.V. Demo Data
             </button>
           )}
         </div>
@@ -101,11 +101,11 @@ export function NgoQuickCreateBar({ tab, isEmpty, isDeProd = false, onRun }: Pro
       </div>
       {open && (
         <form onSubmit={submit} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <input className="input" style={{ flex: 1, minWidth: 160 }} required value={a} onChange={(e) => setA(e.target.value)} placeholder={tab === 'social' && kind !== 'group' ? '@handle' : tab === 'watch' && kind === 'quote' ? 'Exact quote text...' : 'Title / Name'} />
-          <input className="input" style={{ width: 150 }} value={b} onChange={(e) => setB(e.target.value)} placeholder={tab === 'courses' ? 'ZPP ID (KU-...)' : tab === 'funds' && kind === 'member' ? 'Email' : tab === 'social' ? 'Platform (instagram/wa)' : 'Funder / City / Author'} />
-          <input className="input" style={{ width: 150 }} value={c} onChange={(e) => setC(e.target.value)} placeholder={tab === 'courses' ? 'Primary teacher' : tab === 'outreach' ? 'Chapter lead' : 'Owner / Source / Location'} />
+          <input className="input" style={{ flex: 1, minWidth: 160 }} required value={a} onChange={(e) => setA(e.target.value)} aria-label="Field input" placeholder={tab === 'social' && kind !== 'group' ? '@handle' : tab === 'watch' && kind === 'quote' ? 'Exact quote text...' : 'Title / Name'} />
+          <input className="input" style={{ width: 150 }} value={b} onChange={(e) => setB(e.target.value)} aria-label="Field input" placeholder={tab === 'courses' ? 'ZPP ID (KU-...)' : tab === 'funds' && kind === 'member' ? 'Email' : tab === 'social' ? 'Platform (instagram/wa)' : 'Funder / City / Author'} />
+          <input className="input" style={{ width: 150 }} value={c} onChange={(e) => setC(e.target.value)} aria-label="Field input" placeholder={tab === 'courses' ? 'Primary teacher' : tab === 'outreach' ? 'Chapter lead' : 'Owner / Source / Location'} />
           {(tab === 'funds' || tab === 'courses' || tab === 'ads') && (
-            <input className="input num" style={{ width: 100 }} value={numEur} onChange={(e) => setNumEur(e.target.value)} placeholder="EUR" />
+            <input className="input num" style={{ width: 100 }} value={numEur} onChange={(e) => setNumEur(e.target.value)} aria-label="EUR" placeholder="EUR" />
           )}
           {tab === 'funds' && kind !== 'member' && (
             <select className="select" style={{ width: 145 }} value={sphere} onChange={(e) => setSphere(e.target.value as ngo.NgoSphere)}>

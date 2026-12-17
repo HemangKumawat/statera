@@ -6,8 +6,8 @@ import {
   Download,
   FileSpreadsheet,
   ShieldCheck,
-  Sparkles,
-  Wand2,
+  SlidersHorizontal,
+  Cpu,
 } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { downloadWithRole, postJson } from '../api';
@@ -115,7 +115,7 @@ export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNo
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Wand2 size={16} style={{ color: 'var(--brand)' }} />
+            <Cpu size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Guided Owner Setup Wizard (Zero CLI Required)</h3>
           </div>
           <span className="badge badge-ok">
@@ -145,11 +145,11 @@ export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNo
             </div>
             <div>
               <label className="field-label">USt-IdNr / Tax ID</label>
-              <input className="input mono" placeholder="DE123456789" value={vatId} onChange={(e) => setVatId(e.target.value)} />
+              <input className="input mono" aria-label="DE123456789" placeholder="DE123456789" value={vatId} onChange={(e) => setVatId(e.target.value)} />
             </div>
             <div>
               <label className="field-label">City</label>
-              <input className="input" placeholder="Berlin" value={city} onChange={(e) => setCity(e.target.value)} />
+              <input className="input" aria-label="Berlin" placeholder="Berlin" value={city} onChange={(e) => setCity(e.target.value)} />
             </div>
           </div>
 
@@ -158,7 +158,7 @@ export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNo
               <label className="field-label">Business IBAN (Auto-Detects &amp; Installs Bank Driver)</label>
               <input
                 className="input mono"
-                placeholder="DE02 1005 0000 0000 0000 01 (Sparkasse / Commerzbank / any DE bank)"
+                aria-label="DE02 1005 0000 0000 0000 01 (Sparkasse / Commerzbank / any DE bank)" placeholder="DE02 1005 0000 0000 0000 01 (Sparkasse / Commerzbank / any DE bank)"
                 value={iban}
                 onChange={(e) => setIban(e.target.value)}
               />
@@ -186,7 +186,7 @@ export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNo
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              <Sparkles size={14} /> {saving ? 'Applying Setup…' : 'Apply Company Setup & Modules'}
+              <SlidersHorizontal size={14} /> {saving ? 'Applying Setup…' : 'Apply Company Setup & Modules'}
             </button>
             {summary && (
               <span className="badge badge-ok" style={{ padding: '6px 10px' }}>
@@ -322,7 +322,7 @@ export function OwnerSetupAndBackupPanel({ data, isOwner = true, onRefresh, onNo
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={16} style={{ color: 'var(--brand)' }} />
+            <SlidersHorizontal size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Learned Business Ontology Rules (Mini-Note 06 · Reversible)</h3>
           </div>
           <span className="badge badge-info">

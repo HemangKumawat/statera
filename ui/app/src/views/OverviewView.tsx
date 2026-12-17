@@ -1,8 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  ArrowRight, Briefcase, CalendarDays, CreditCard, FileSignature, FileText, Inbox,
-  ShieldCheck, Sparkles, Store, TrendingUp, UtensilsCrossed,
-} from 'lucide-react';
+import { FileSignature, ShieldCheck, SlidersHorizontal, Store, TrendingUp } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import { fmtDateTime, fmtEur, fmtEurCompact, postJson } from '../api';
 import { AdaptiveBentoGrid, type BentoTileSpec } from '../components/AdaptiveBentoGrid';
@@ -172,7 +169,7 @@ export function OverviewView({
                   <div>
                     <div className="adaptive-kpi-value num">{data.kpis.active_bookings_count}</div>
                     <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                      Option &amp; Bestätigt across {data.venues.length} halls
+                      Option &amp; Confirmed across {data.venues.length} halls
                     </div>
                   </div>
                   <button className="btn btn-sm" style={{ marginTop: 14, width: '100%' }} onClick={() => onNavigate('banquet')}>Open Banquet Gantt</button>
@@ -188,8 +185,8 @@ export function OverviewView({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {canAiBrief && (
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }} disabled={briefBusy} onClick={() => void runOwnerBrief()} title="Drafts a private summary for you — sends nothing externally">
-                  <Sparkles size={11} /> {briefBusy ? 'Drafting…' : 'AI Brief (Draft)'}
+                <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 8px', fontSize: 11.5 }} disabled={briefBusy} onClick={() => void runOwnerBrief()} title="Drafts a private summary for you: sends nothing externally">
+                  <SlidersHorizontal size={11} /> {briefBusy ? 'Drafting…' : 'AI Brief (Draft)'}
                 </button>
               </div>
             )}
@@ -234,7 +231,7 @@ export function OverviewView({
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-muted)' }}>
                       <TrendingUp size={14} style={{ color: 'var(--brand)' }} /> Live deal stages
                     </span>
-                    <button className="btn btn-sm" onClick={() => onNavigate('pipeline')}>Open Kanban <ArrowRight size={12} /></button>
+                    <button className="btn btn-sm" onClick={() => onNavigate('pipeline')}>Open Kanban</button>
                   </div>
                   {stageStats.map((st) => (
                     <div key={st.stage} style={{ display: 'grid', gridTemplateColumns: '98px minmax(0, 1fr) 98px', alignItems: 'center', gap: 10 }}>
@@ -352,14 +349,10 @@ export function OverviewView({
                   {data.inbox_messages.slice(0, 5).map((m) => {
                     const contact = data.contacts.find((c) => c.id === m.contact_id);
                     return (
-                      <div
+                      <button
                         key={m.id}
-                        style={{
-                          padding: '9px 11px',
-                          borderRadius: 'var(--radius-sm)',
-                          border: '1px solid var(--border)',
-                          cursor: 'pointer',
-                        }}
+                        type="button"
+                        style={{ padding: '9px 11px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'transparent', color: 'inherit', textAlign: 'left', width: '100%', cursor: 'pointer' }}
                         onClick={() => onNavigate('inbox')}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
@@ -370,7 +363,7 @@ export function OverviewView({
                           </span>
                         </div>
                         <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>{m.body}</div>
-                      </div>
+                      </button>
                     );
                   })}
                   {data.inbox_messages.length === 0 && (
@@ -391,7 +384,7 @@ export function OverviewView({
         <div className="card card-pad" style={{ borderColor: 'var(--brand)', background: 'var(--surface-2)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
             <strong style={{ fontSize: 13 }}>
-              <Sparkles size={13} style={{ marginRight: 6, verticalAlign: '-2px', color: 'var(--brand)' }} />
+              <SlidersHorizontal size={13} style={{ marginRight: 6, verticalAlign: '-2px', color: 'var(--brand)' }} />
               AI Owner Brief (Draft-Only · {aiBrief.provider})
             </strong>
             <button type="button" className="btn btn-sm" onClick={() => setAiBrief(null)}>Dismiss</button>
@@ -401,56 +394,25 @@ export function OverviewView({
       )}
 
       {uxMode === 'simple' && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
-                Guten Tag — {data.company.name}
-              </h2>
-              <p className="prose-cap" style={{ margin: '4px 0 0', color: 'var(--ink-muted)' }}>
-                Your active daily desks — add or combine more apps anytime in App Store.
-              </p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="badge badge-ok" style={{ padding: '6px 12px', fontSize: 12.5 }}>
-                <ShieldCheck size={14} />
-                Ledger balanced
-              </span>
-              {canNav('apps') && (
-                <button type="button" className="btn btn-sm" onClick={() => onNavigate('apps')} data-testid="overview-open-app-store">
-                  <Store size={13} /> App Store
-                </button>
-              )}
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: '-0.02em' }}>
+              Today at {data.company.name}
+            </h2>
+            <p className="prose-cap" style={{ margin: '2px 0 0', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+              {data.venues.length} halls, {data.pos_tables.length} POS tables, {data.inbox_messages.length} inbox threads
+            </p>
           </div>
-
-          <div className="adaptive-desk-grid">
-            {[
-              { route: 'inbox' as AppRoute, label: 'Guest Inbox', stat: `${data.inbox_messages.length} messages`, Icon: Inbox },
-              { route: 'banquet' as AppRoute, label: 'Room Bookings', stat: `${bookings.length} scheduled`, Icon: CalendarDays },
-              { route: 'pipeline' as AppRoute, label: 'Event Deals', stat: `${openDeals.length} open`, Icon: Briefcase },
-              { route: 'accounting' as AppRoute, label: 'Money & Bank', stat: `${data.kpis.unmatched_bank_count} to reconcile`, Icon: CreditCard },
-              { route: 'documents' as AppRoute, label: 'Auto-Sort Docs', stat: `${data.documents.length} filed${(data.intake_summary?.staged ?? 0) > 0 ? ` · ${data.intake_summary?.staged} to review` : ''}`, Icon: FileText },
-              { route: 'pos' as AppRoute, label: 'Restaurant POS', stat: `${data.pos_tables.length} tables ready`, Icon: UtensilsCrossed },
-            ]
-              .filter((tile) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(tile.route))
-              .map((tile) => (
-                <button
-                  key={tile.route}
-                  className="btn btn-lg"
-                  style={{ justifyContent: 'space-between', height: 'auto', padding: '12px 14px', textAlign: 'left' }}
-                  onClick={() => onNavigate(tile.route)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <tile.Icon size={19} style={{ color: 'var(--brand)' }} />
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 13.5 }}>{tile.label}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 500 }}>{tile.stat}</div>
-                    </div>
-                  </div>
-                  <ArrowRight size={15} style={{ color: 'var(--ink-muted)' }} />
-                </button>
-              ))}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="badge badge-ok" style={{ padding: '5px 11px', fontSize: 12 }}>
+              <ShieldCheck size={13} />
+              Ledger balanced
+            </span>
+            {canNav('apps') && (
+              <button type="button" className="btn btn-sm" onClick={() => onNavigate('apps')} data-testid="overview-open-app-store">
+                <Store size={13} /> App Store
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -480,12 +442,12 @@ export function OverviewView({
           <div>
             <div style={{ fontWeight: 700 }}>Need a banquet contract signed today?</div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Send a live signing link — completed agreements archive automatically into Contracts with a tamper-evident timestamp.
+              Send a live signing link: completed agreements archive automatically into Contracts with a tamper-evident timestamp.
             </div>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {canAiBrief && <button type="button" className="btn" disabled={briefBusy} onClick={() => void runOwnerBrief()}><Sparkles size={14} /> {briefBusy ? 'Briefing…' : 'AI Owner Brief'}</button>}
+          {canAiBrief && <button type="button" className="btn" disabled={briefBusy} onClick={() => void runOwnerBrief()}><SlidersHorizontal size={14} /> {briefBusy ? 'Briefing…' : 'AI Owner Brief'}</button>}
           <button className="btn" onClick={() => onNavigate('sign')}>Open E-Sign</button>
           <a className="btn btn-primary" href="/forms/banquet-enquiry" target="_blank" rel="noreferrer">Open Public Banquet Form</a>
         </div>

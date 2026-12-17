@@ -1,4 +1,4 @@
-import { ArrowRight, FileStack, Mail } from 'lucide-react';
+import { FileStack, Mail } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
 
 interface Props {
@@ -26,7 +26,7 @@ export function WorkspaceGateStrip({ data, mode, onNavigate }: Props) {
           </div>
         </div>
         <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('documents')}>
-          Review Queue <ArrowRight size={12} />
+          Review Queue
         </button>
       </div>
     );

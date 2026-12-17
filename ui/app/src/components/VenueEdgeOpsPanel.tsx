@@ -268,8 +268,8 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
           </div>
           {isAdmin && (
             <form onSubmit={addCamera} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-              <input className="input" value={camVenue} onChange={(e) => setCamVenue(e.target.value)} placeholder="Venue" required />
-              <input className="input" value={camName} onChange={(e) => setCamName(e.target.value)} placeholder="Camera name" required />
+              <input className="input" value={camVenue} onChange={(e) => setCamVenue(e.target.value)} aria-label="Venue" placeholder="Venue" required />
+              <input className="input" value={camName} onChange={(e) => setCamName(e.target.value)} aria-label="Camera name" placeholder="Camera name" required />
               <select className="select" value={camZone} onChange={(e) => setCamZone(e.target.value)}>
                 <option value="entrance">entrance (closed_hours)</option>
                 <option value="delivery_door">delivery_door (closed_hours)</option>
@@ -290,8 +290,8 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
                 <option value="frigate_jetson_trt">Frigate Jetson TensorRT</option>
                 <option value="onvif_nvr_only">ONVIF NVR Only</option>
               </select>
-              <input className="input" value={camModel} onChange={(e) => setCamModel(e.target.value)} placeholder="Camera model" />
-              <input className="input mono" value={camVlanIp} onChange={(e) => setCamVlanIp(e.target.value)} placeholder="VLAN IP" />
+              <input className="input" value={camModel} onChange={(e) => setCamModel(e.target.value)} aria-label="Camera model" placeholder="Camera model" />
+              <input className="input mono" value={camVlanIp} onChange={(e) => setCamVlanIp(e.target.value)} aria-label="VLAN IP" placeholder="VLAN IP" />
               <input className="input" type="number" min={1} max={72} value={camRetention} onChange={(e) => setCamRetention(Number(e.target.value))} title="Retention hours (≤72h BlnBDI)" />
               <button type="submit" className="btn btn-sm btn-primary" data-testid="add-edge-camera-btn">Add Local Camera</button>
             </form>
@@ -351,13 +351,13 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
           )}
           {isAdmin && (
             <form onSubmit={registerWifiNode} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }} data-testid="register-wifi-node-form">
-              <input className="input" value={wifiVenue} onChange={(e) => setWifiVenue(e.target.value)} placeholder="Venue / Campus" required />
-              <input className="input" value={wifiName} onChange={(e) => setWifiName(e.target.value)} placeholder="AP / Router name" required />
+              <input className="input" value={wifiVenue} onChange={(e) => setWifiVenue(e.target.value)} aria-label="Venue / Campus" placeholder="Venue / Campus" required />
+              <input className="input" value={wifiName} onChange={(e) => setWifiName(e.target.value)} aria-label="AP / Router name" placeholder="AP / Router name" required />
               <select className="select" value={wifiVendor} onChange={(e) => setWifiVendor(e.target.value)}>
                 <option value="openwrt">OpenWrt</option><option value="unifi">UniFi</option><option value="mikrotik">MikroTik</option><option value="aruba_cisco">Aruba / Cisco</option><option value="fritzbox">FRITZ!Box</option>
               </select>
-              <input className="input" value={wifiSsid} onChange={(e) => setWifiSsid(e.target.value)} placeholder="Guest SSID" />
-              <input className="input mono" value={wifiMgmtIp} onChange={(e) => setWifiMgmtIp(e.target.value)} placeholder="Mgmt IP" />
+              <input className="input" value={wifiSsid} onChange={(e) => setWifiSsid(e.target.value)} aria-label="Guest SSID" placeholder="Guest SSID" />
+              <input className="input mono" value={wifiMgmtIp} onChange={(e) => setWifiMgmtIp(e.target.value)} aria-label="Mgmt IP" placeholder="Mgmt IP" />
               <button type="submit" className="btn btn-sm btn-primary"><Wifi size={12} /> Register Wi-Fi Node</button>
             </form>
           )}
@@ -376,8 +376,8 @@ export function VenueEdgeOpsPanel({ venues, activeRole, reorganiseMode = false, 
               <select className="select" style={{ width: 190 }} value={viewCamId || ov.cameras[0]?.id || 0} onChange={(e) => setViewCamId(Number(e.target.value))}>
                 {ov.cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
-              <input className="input" style={{ flex: 1, minWidth: 180 }} value={viewPurpose} onChange={(e) => setViewPurpose(e.target.value)} placeholder="Art. 32 viewing purpose (e.g. Delivery dispute check)" required />
-              <input className="input mono" style={{ width: 170 }} value={viewIncident} onChange={(e) => setViewIncident(e.target.value)} placeholder="Incident ref (opt)" />
+              <input className="input" style={{ flex: 1, minWidth: 180 }} value={viewPurpose} onChange={(e) => setViewPurpose(e.target.value)} aria-label="Art. 32 viewing purpose (e.g. Delivery dispute check)" placeholder="Art. 32 viewing purpose (e.g. Delivery dispute check)" required />
+              <input className="input mono" style={{ width: 170 }} value={viewIncident} onChange={(e) => setViewIncident(e.target.value)} aria-label="Incident ref (opt)" placeholder="Incident ref (opt)" />
               <button type="submit" className="btn btn-sm btn-primary">Log Viewing</button>
             </form>
           )}

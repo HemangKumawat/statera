@@ -260,7 +260,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
                   <textarea
                     className="input"
                     rows={3}
-                    placeholder="How were the food, service, and ambiance?"
+                    aria-label="How were the food, service, and ambiance?" placeholder="How were the food, service, and ambiance?"
                     value={comment}
                     onChange={(e) => setComment(e.target.value)}
                   />

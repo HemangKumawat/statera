@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Fingerprint, KeyRound, QrCode, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
+import { Fingerprint, KeyRound, QrCode, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import type { AuthSession, RoleKey } from '../types';
 import {
   type AuthPolicyResponse,
@@ -110,20 +110,20 @@ export function LoginGate({ onSignedIn }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <div className="brand-cube">S</div>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 17, letterSpacing: '-0.02em' }}>
+            <h1 style={{ margin: 0, fontWeight: 700, fontSize: 18, letterSpacing: '-0.02em' }}>
               {policy?.rp_name || 'Statera'}
-            </div>
+            </h1>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
               {isOpenKitchen
-                ? 'Evaluation workspace · Auto-locks when your first Master Passkey is enrolled'
-                : 'Passkey-protected workspace · Your data stays on your own server'}
+                ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
+                : 'Passkey-protected workspace hosted on your own server'}
             </div>
           </div>
         </div>
 
         {serverOffline && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
-            <span><strong>Server Unreachable</strong> — Cannot connect to your Statera server computer. Check LAN / Tailscale before signing in.</span>
+            <span><strong>Server Unreachable:</strong> Cannot connect to your Statera server computer. Check LAN or Tailscale before signing in.</span>
             <button type="button" className="btn btn-sm" onClick={loadPolicy}>Retry</button>
           </div>
         )}
@@ -145,12 +145,12 @@ export function LoginGate({ onSignedIn }: Props) {
           <span>
             {isOpenKitchen ? (
               <>
-                <strong>Open-Kitchen Mode Active</strong> — Evaluate freely with password or preview roles below.
+                <strong>Open-Kitchen Mode Active:</strong> Evaluate freely with password or preview roles below.
                 Enrolling your first Owner Passkey automatically locks password login permanently.
               </>
             ) : (
               <>
-                <strong>Passkey-Only Policy Active</strong> — Password login is disabled for every account.
+                <strong>Passkey-Only Policy Active:</strong> Password login is disabled for every account.
                 Sign in with FaceID, TouchID, YubiKey, or Bitwarden Passkey.
               </>
             )}
@@ -179,7 +179,7 @@ export function LoginGate({ onSignedIn }: Props) {
           {isOpenKitchen && (
             <div>
               <label className="field-label" htmlFor="statera-open-kitchen-pw">
-                Password (Open-Kitchen evaluation only — disabled once Master Passkey enrolls)
+                Password (Open-Kitchen evaluation only: disabled once Master Passkey enrolls)
               </label>
               <input
                 id="statera-open-kitchen-pw"
@@ -226,8 +226,11 @@ export function LoginGate({ onSignedIn }: Props) {
           >
             <QrCode size={13} /> {showInvite ? 'Hide Invite Code' : 'Have a Staff QR / Invite Code?'}
           </button>
-          <a href="/book" style={{ color: 'var(--brand)', fontWeight: 600, textDecoration: 'none' }}>
-            Guest Table Booking (/book) →
+          <a
+            href="/book"
+            style={{ color: 'var(--brand)', fontWeight: 600, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', minHeight: 28, padding: '2px 4px' }}
+          >
+            Guest Table Booking (/book)
           </a>
         </div>
 
@@ -235,6 +238,7 @@ export function LoginGate({ onSignedIn }: Props) {
           <form onSubmit={openInvite} style={{ marginTop: 10, display: 'flex', gap: 6 }}>
             <input
               className="input mono"
+              aria-label="Staff invite token or enrollment link"
               placeholder="Paste invite token or /enroll/… link"
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
@@ -250,7 +254,7 @@ export function LoginGate({ onSignedIn }: Props) {
           <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
-                <Sparkles size={14} style={{ color: 'var(--brand)' }} />
+                <Users size={14} style={{ color: 'var(--brand)' }} />
                 <span>Quick Role Preview (Try Any Staff Desk)</span>
               </div>
               <span className="badge badge-brand">Preview</span>

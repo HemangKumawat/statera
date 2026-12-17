@@ -7,7 +7,7 @@ import {
   Landmark,
   Receipt,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Wrench,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
@@ -190,7 +190,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-            <Sparkles size={16} style={{ color: 'var(--warn)', marginTop: 2, flexShrink: 0 }} />
+            <SlidersHorizontal size={16} style={{ color: 'var(--warn)', marginTop: 2, flexShrink: 0 }} />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="badge badge-warn" style={{ fontSize: 10.5 }}>ASSURANCE PROMPT</span>
@@ -224,7 +224,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
                 disabled={busy || !!ruleLearned || alreadyLearned}
                 onClick={() => void promoteVendorRule()}
               >
-                <Sparkles size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
+                <SlidersHorizontal size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
               </button>
             )}
             <button type="button" className="btn btn-sm" onClick={() => onNavigate('accounting')}>

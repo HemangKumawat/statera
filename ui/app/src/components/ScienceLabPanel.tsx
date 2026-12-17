@@ -256,13 +256,13 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
     {
       id: 'autosort',
       title: 'Auto-Sorting Instrument Data Pipeline (.czi / .lif / .nd2 / .ome.zarr / .h5 / .nxs)',
-      badge: `${ov.dataset_runs.length} runs · ${ov.quarantined_runs_count} quarantine · DFG 10y WORM`,
+      badge: `${ov.dataset_runs.length} runs, ${ov.quarantined_runs_count} quarantine, DFG 10y WORM`,
       span: 'full',
       render: () => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <form onSubmit={runAutoSort} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 170 }} value={instRef} onChange={(e) => setInstRef(e.target.value)} placeholder="Instrument" required />
-            <input className="input mono" style={{ flex: 1, minWidth: 260 }} value={rawFile} onChange={(e) => setRawFile(e.target.value)} placeholder="[G:DFG-ID][S:SAMPLE]_scan.czi or untagged.lif" required />
+            <input className="input" style={{ width: 170 }} value={instRef} onChange={(e) => setInstRef(e.target.value)} aria-label="Instrument" placeholder="Instrument" required />
+            <input className="input mono" style={{ flex: 1, minWidth: 260 }} value={rawFile} onChange={(e) => setRawFile(e.target.value)} aria-label="[G:DFG-ID][S:SAMPLE]_scan.czi or untagged.lif" placeholder="[G:DFG-ID][S:SAMPLE]_scan.czi or untagged.lif" required />
             <button type="submit" className="btn btn-sm btn-primary" data-testid="sci-autosort-btn">
               <Microscope size={13} /> Auto-Sort Raw File
             </button>
@@ -328,11 +328,11 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
           ))}
           <form onSubmit={addExperiment} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid var(--border)' }} data-testid="sci-create-eln-form">
             <div style={{ display: 'flex', gap: 6 }}>
-              <input className="input" style={{ flex: 1 }} value={elnTitle} onChange={(e) => setElnTitle(e.target.value)} placeholder="New ELN experiment title" required />
-              <input className="input mono" style={{ width: 135 }} value={elnGrant} onChange={(e) => setElnGrant(e.target.value)} placeholder="DFG/BMBF ref" />
+              <input className="input" style={{ flex: 1 }} value={elnTitle} onChange={(e) => setElnTitle(e.target.value)} aria-label="New ELN experiment title" placeholder="New ELN experiment title" required />
+              <input className="input mono" style={{ width: 135 }} value={elnGrant} onChange={(e) => setElnGrant(e.target.value)} aria-label="DFG/BMBF ref" placeholder="DFG/BMBF ref" />
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <input className="input" style={{ flex: 1 }} value={elnBody} onChange={(e) => setElnBody(e.target.value)} placeholder="Protocol notes / parameters..." />
+              <input className="input" style={{ flex: 1 }} value={elnBody} onChange={(e) => setElnBody(e.target.value)} aria-label="Protocol notes / parameters" placeholder="Protocol notes / parameters..." />
               <button type="submit" className="btn btn-sm btn-primary">+ New ELN</button>
             </div>
           </form>
@@ -364,14 +364,14 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                 <span className="mono">TRGS {c.trgs510_storage_class} · {c.quantity_value} {c.quantity_unit}</span>
               </div>
               <div style={{ color: 'var(--ink-muted)', marginTop: 2 }}>
-                CAS {c.cas_number} · {c.work_area} · {c.ghs_pictograms.join(', ')} {c.cmr_category !== 'none' ? `· CMR ${c.cmr_category} (40y log)` : ''}
+                CAS {c.cas_number}, {c.work_area}, {c.ghs_pictograms.join(', ')} {c.cmr_category !== 'none' ? `· CMR ${c.cmr_category} (40y log)` : ''}
               </div>
             </div>
           ))}
           <form onSubmit={addChemical} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <input className="input" style={{ flex: 1, minWidth: 130 }} value={chemName} onChange={(e) => setChemName(e.target.value)} placeholder="Chemical name" required />
-            <input className="input mono" style={{ width: 95 }} value={chemCas} onChange={(e) => setChemCas(e.target.value)} placeholder="CAS" />
-            <input className="input mono" style={{ width: 70 }} value={chemTrgs} onChange={(e) => setChemTrgs(e.target.value)} placeholder="TRGS" title="TRGS 510 Lagerklasse" />
+            <input className="input" style={{ flex: 1, minWidth: 130 }} value={chemName} onChange={(e) => setChemName(e.target.value)} aria-label="Chemical name" placeholder="Chemical name" required />
+            <input className="input mono" style={{ width: 95 }} value={chemCas} onChange={(e) => setChemCas(e.target.value)} aria-label="CAS" placeholder="CAS" />
+            <input className="input mono" style={{ width: 70 }} value={chemTrgs} onChange={(e) => setChemTrgs(e.target.value)} aria-label="TRGS" placeholder="TRGS" title="TRGS 510 Lagerklasse" />
             <button type="submit" className="btn btn-sm btn-primary">+ Chemical</button>
           </form>
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -383,8 +383,8 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               </div>
             ))}
             <form onSubmit={addSample} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-              <input className="input mono" style={{ flex: 1, minWidth: 130 }} value={sampleUid} onChange={(e) => setSampleUid(e.target.value)} placeholder="Sample UID (e.g. SMP-HELA-09)" required />
-              <input className="input mono" style={{ width: 115 }} value={sampleFreezer} onChange={(e) => setSampleFreezer(e.target.value)} placeholder="Freezer ID" />
+              <input className="input mono" style={{ flex: 1, minWidth: 130 }} value={sampleUid} onChange={(e) => setSampleUid(e.target.value)} aria-label="Sample UID (e.g. SMP-HELA-09)" placeholder="Sample UID (e.g. SMP-HELA-09)" required />
+              <input className="input mono" style={{ width: 115 }} value={sampleFreezer} onChange={(e) => setSampleFreezer(e.target.value)} aria-label="Freezer ID" placeholder="Freezer ID" />
               <button type="submit" className="btn btn-sm btn-primary">+ Sample</button>
             </form>
           </div>
@@ -412,8 +412,8 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               </div>
             ))}
             <form onSubmit={addBooking} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-              <input className="input" style={{ flex: 1, minWidth: 130 }} value={bookInst} onChange={(e) => setBookInst(e.target.value)} placeholder="Instrument" required />
-              <input className="input mono" style={{ width: 125 }} value={bookGrant} onChange={(e) => setBookGrant(e.target.value)} placeholder="Grant ref" />
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={bookInst} onChange={(e) => setBookInst(e.target.value)} aria-label="Instrument" placeholder="Instrument" required />
+              <input className="input mono" style={{ width: 125 }} value={bookGrant} onChange={(e) => setBookGrant(e.target.value)} aria-label="Grant ref" placeholder="Grant ref" />
               <input className="input" style={{ width: 72 }} type="number" min={15} max={1440} value={bookMins} onChange={(e) => setBookMins(Number(e.target.value))} title="Minutes" />
               <button type="submit" className="btn btn-sm btn-primary">Book Slot</button>
             </form>
@@ -424,14 +424,14 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               <div key={h.id} style={{ padding: 8, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                 <div>
                   <strong>{h.display_name}</strong>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{h.hook_point} · scope:{h.place_scope} · {h.cartridge_slug}</div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{h.hook_point}, scope:{h.place_scope}, {h.cartridge_slug}</div>
                 </div>
                 <span className={`pill ${h.enabled ? 'ok' : 'warn'}`}>{h.enabled ? 'armed' : 'paused'}</span>
               </div>
             ))}
             <form onSubmit={registerHook} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-              <input className="input" style={{ width: 120 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} placeholder="hook-slug" required />
-              <input className="input" style={{ flex: 1, minWidth: 130 }} value={hookName} onChange={(e) => setHookName(e.target.value)} placeholder="Future lab add-on name" required />
+              <input className="input" style={{ width: 120 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} aria-label="hook-slug" placeholder="hook-slug" required />
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={hookName} onChange={(e) => setHookName(e.target.value)} aria-label="Future lab add-on name" placeholder="Future lab add-on name" required />
               <select className="select" style={{ width: 165 }} value={hookCartridge} onChange={(e) => setHookCartridge(e.target.value)}>
                 <option value="sci-microscopy-omero-zarr">sci-microscopy-omero-zarr</option>
                 <option value="sci-eln-experiments">sci-eln-experiments</option>

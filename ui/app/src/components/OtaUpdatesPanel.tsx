@@ -222,7 +222,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
         { owner_override: ownerOverride, pre_backup_verified: true, simulate_health_failure: simFail }
       );
       const r = res.result;
-      setLastEval(`${r.version}: gate=${r.gate_decision} · watchdog=${r.health_outcome ?? 'deferred'} · slot=${r.active_slot}`);
+      setLastEval(`${r.version}: gate=${r.gate_decision}, watchdog=${r.health_outcome ?? 'deferred'}, slot=${r.active_slot}`);
       onNotify(`OTA ${r.version}: ${r.health_outcome ?? r.gate_decision} (${r.active_slot})`);
       await load();
     } catch (err) { onNotify(String(err), true); }
@@ -286,7 +286,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
               </div>
               <div>
                 <label className="field-label">Freeze / Hold Reason</label>
-                <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} placeholder="e.g. Wedding weekend / exam week" />
+                <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} aria-label="e.g. Wedding weekend / exam week" placeholder="e.g. Wedding weekend / exam week" />
               </div>
               <div>
                 <label className="field-label">Ring &amp; Watchdog (s)</label>
@@ -299,7 +299,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
               </div>
               <div>
                 <label className="field-label">Signed Release Feed URL</label>
-                <input className="input mono" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} placeholder="https://github.com/.../ota-manifest.json" />
+                <input className="input mono" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} aria-label="https://github.com/.../ota-manifest.json" placeholder="https://github.com/.../ota-manifest.json" />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
@@ -389,7 +389,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
                 </div>
               )}
               <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4 }}>
-                {r.notes} · Reversible schema: {r.schema_reversible ? 'YES' : 'NO'} · Expires: {r.expires_utc.slice(0, 16)}
+                {r.notes}, Reversible schema: {r.schema_reversible ? 'YES' : 'NO'}, Expires: {r.expires_utc.slice(0, 16)}
               </div>
             </div>
           ))}
@@ -400,15 +400,15 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
                 Owner Override (bypass maintenance window / service-idle deferral on manual Apply)
               </label>
               <form onSubmit={(e) => void stageRelease(e)} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <input className="input mono" style={{ width: 120 }} value={stageVer} onChange={(e) => setStageVer(e.target.value)} placeholder="0.8.3-sec1" required />
+                <input className="input mono" style={{ width: 120 }} value={stageVer} onChange={(e) => setStageVer(e.target.value)} aria-label="0.8.3-sec1" placeholder="0.8.3-sec1" required />
                 <input className="input mono" style={{ width: 72 }} type="number" min={1} value={stageSeq} onChange={(e) => setStageSeq(Number(e.target.value))} title="Monotonic release_seq" />
                 <select className="select" style={{ width: 150 }} value={stageSev} onChange={(e) => setStageSev(e.target.value as typeof stageSev)}>
                   <option value="security_patch">security_patch</option><option value="kev_emergency">kev_emergency</option><option value="feature_release">feature_release</option>
                 </select>
-                <input className="input mono" style={{ flex: 1, minWidth: 180 }} value={stageAmd64} onChange={(e) => setStageAmd64(e.target.value)} placeholder="amd64 SHA3-256 (64 hex)" required pattern="[0-9a-fA-F]{64}" />
-                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageArm64} onChange={(e) => setStageArm64(e.target.value)} placeholder="arm64 SHA3-256 (opt, defaults amd64)" />
-                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageSig} onChange={(e) => setStageSig(e.target.value)} placeholder="ML-DSA-65 sig hex (req in de_prod)" />
-                <input className="input" style={{ flex: 1, minWidth: 160 }} value={stageNotes} onChange={(e) => setStageNotes(e.target.value)} placeholder="Upstream CVE patch summary..." />
+                <input className="input mono" style={{ flex: 1, minWidth: 180 }} value={stageAmd64} onChange={(e) => setStageAmd64(e.target.value)} aria-label="amd64 SHA3-256 (64 hex)" placeholder="amd64 SHA3-256 (64 hex)" required pattern="[0-9a-fA-F]{64}" />
+                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageArm64} onChange={(e) => setStageArm64(e.target.value)} aria-label="arm64 SHA3-256 (opt, defaults amd64)" placeholder="arm64 SHA3-256 (opt, defaults amd64)" />
+                <input className="input mono" style={{ flex: 1, minWidth: 160 }} value={stageSig} onChange={(e) => setStageSig(e.target.value)} aria-label="ML-DSA-65 sig hex (req in de_prod)" placeholder="ML-DSA-65 sig hex (req in de_prod)" />
+                <input className="input" style={{ flex: 1, minWidth: 160 }} value={stageNotes} onChange={(e) => setStageNotes(e.target.value)} aria-label="Upstream CVE patch summary" placeholder="Upstream CVE patch summary..." />
                 <button type="submit" className="btn btn-sm btn-primary">Stage Release</button>
               </form>
             </div>
@@ -431,7 +431,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
                   {n.node_name}
                 </div>
                 <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                  Ring {n.rollout_ring} · v{n.current_version} (seq #{n.current_seq}) · {n.active_slot}
+                  Ring {n.rollout_ring}, v{n.current_version} (seq #{n.current_seq}), {n.active_slot}
                 </div>
               </div>
               <span className={`badge ${n.health_status === 'healthy' ? 'badge-ok' : 'badge-danger'}`} style={{ fontSize: 10.5 }}>
@@ -441,7 +441,7 @@ export function OtaUpdatesPanel({ isOwner = true, reorganiseMode = false, onNoti
           ))}
           {isOwner && (
             <form onSubmit={(e) => void registerFleetNode(e)} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-              <input className="input" style={{ flex: 1, minWidth: 130 }} value={nodeName} onChange={(e) => setNodeName(e.target.value)} placeholder="Node name (e.g. Lab Wing B)" required />
+              <input className="input" style={{ flex: 1, minWidth: 130 }} value={nodeName} onChange={(e) => setNodeName(e.target.value)} aria-label="Node name (e.g. Lab Wing B)" placeholder="Node name (e.g. Lab Wing B)" required />
               <select className="select" style={{ width: 125 }} value={nodePlace} onChange={(e) => setNodePlace(e.target.value)}>
                 <option value="restaurant">restaurant</option><option value="banquet_hall">banquet_hall</option><option value="research_lab">research_lab</option><option value="staging">staging</option>
               </select>

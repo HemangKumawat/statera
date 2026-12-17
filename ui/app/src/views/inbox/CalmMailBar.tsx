@@ -10,7 +10,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldBan,
-  Sparkles,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { CalmFilter, CalmMailCounts, TransportsStatus } from '../../types';
 
@@ -60,7 +60,7 @@ export function CalmMailBar({
 
   const primaryTabs: Array<{ id: CalmFilter; label: string; count?: number; icon: React.ReactNode }> = [
     { id: 'all', label: 'All Mail', icon: <Inbox size={13} /> },
-    { id: 'screener', label: 'Screener', count: counts.screener, icon: <Sparkles size={13} /> },
+    { id: 'screener', label: 'Screener', count: counts.screener, icon: <SlidersHorizontal size={13} /> },
     { id: 'imbox', label: 'Imbox', count: counts.imbox, icon: <Inbox size={13} /> },
     { id: 'paper_trail', label: 'Paper Trail', count: counts.paper_trail, icon: <FileText size={13} /> },
     { id: 'reply_later', label: 'Reply Later', count: counts.reply_later, icon: <Clock size={13} /> },
@@ -69,7 +69,7 @@ export function CalmMailBar({
   const secondaryTabs: Array<{ id: CalmFilter; label: string; count?: number; icon: React.ReactNode }> = [
     { id: 'the_feed', label: 'The Feed', count: counts.the_feed, icon: <Newspaper size={13} /> },
     { id: 'set_aside', label: 'Set Aside', count: counts.set_aside, icon: <Archive size={13} /> },
-    { id: 'bubble_up', label: 'Bubble Up', count: counts.bubble_up, icon: <Sparkles size={13} /> },
+    { id: 'bubble_up', label: 'Bubble Up', count: counts.bubble_up, icon: <SlidersHorizontal size={13} /> },
     { id: 'probable_spam', label: 'Probable Spam', count: counts.probable_spam, icon: <ShieldAlert size={13} /> },
     { id: 'spam', label: 'Spam (Blocked)', count: counts.spam, icon: <ShieldBan size={13} /> },
   ];

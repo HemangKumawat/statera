@@ -182,7 +182,7 @@ export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
                 : '⚠ Fix Critical Gaps Before Kassen-Nachschau'}
             </span>
             <span className="badge badge-neutral">
-              {report.pass_count} Pass · {report.warn_count} Warn · {report.critical_count} Critical
+              {report.pass_count} Pass, {report.warn_count} Warn, {report.critical_count} Critical
             </span>
             <span style={{ fontSize: 11, color: 'var(--ink-muted)', marginLeft: 'auto' }}>
               {report.owner_work_product_notice}

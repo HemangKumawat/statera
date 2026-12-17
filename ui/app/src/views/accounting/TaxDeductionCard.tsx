@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Calculator, Sparkles } from 'lucide-react';
+import { Calculator, SlidersHorizontal } from 'lucide-react';
 import { fmtEur, parseEurToMinor, postJson } from '../../api';
 
 interface DeductionResult {
@@ -69,12 +69,12 @@ export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) 
             <option value="home_office">Home-Office Pauschale (€6/day · max €1.260)</option>
             <option value="verpflegung">Verpflegungsmehraufwand (€14 / €28)</option>
           </select>
-          <input className="input num" value={dedNet} onChange={(e) => setDedNet(e.target.value)} placeholder="Net EUR (e.g. 180.00)" />
+          <input className="input num" value={dedNet} onChange={(e) => setDedNet(e.target.value)} aria-label="Net EUR (e.g. 180.00)" placeholder="Net EUR (e.g. 180.00)" />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, alignItems: 'center' }}>
-          <input className="input" value={dedVendor} onChange={(e) => setDedVendor(e.target.value)} placeholder="Vendor / Anlass" />
+          <input className="input" value={dedVendor} onChange={(e) => setDedVendor(e.target.value)} aria-label="Vendor / Anlass" placeholder="Vendor / Anlass" />
           {dedCat === 'home_office' || dedCat === 'verpflegung' ? (
-            <input className="input num" style={{ width: 95 }} value={dedDays} onChange={(e) => setDedDays(e.target.value)} placeholder="Days/Hrs" />
+            <input className="input num" style={{ width: 95 }} value={dedDays} onChange={(e) => setDedDays(e.target.value)} aria-label="Days/Hrs" placeholder="Days/Hrs" />
           ) : (
             <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, whiteSpace: 'nowrap' }}>
               <input type="checkbox" checked={dedDoc} onChange={(e) => setDedDoc(e.target.checked)} />
@@ -83,7 +83,7 @@ export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) 
           )}
         </div>
         <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-          <Sparkles size={13} /> Evaluate Statutory Split &amp; SKR03 Account
+          <SlidersHorizontal size={13} /> Evaluate Statutory Split &amp; SKR03 Account
         </button>
       </form>
       {dedRes && (

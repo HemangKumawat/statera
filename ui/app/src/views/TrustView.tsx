@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, Download, KeyRound, Layers, Mail, ShieldCheck, Sparkles, Store, Wrench } from 'lucide-react';
+import { Bot, Building2, CheckCircle2, Code2, Cpu, DatabaseBackup, Download, KeyRound, Layers, Mail, ShieldCheck, SlidersHorizontal, Store, Wrench } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, RoleKey, UxMode } from '../types';
 import { fmtEur, postJson } from '../api';
 import { V4CapabilitiesPanel } from '../components/V4CapabilitiesPanel';
@@ -22,17 +22,17 @@ interface Props {
 }
 
 const LEAN_MODULES = [
-  { name: 'OtaUpdateSafety.lean (IWinter ML-DSA-65 OTA · Anti-Rollback · A/B Watchdog)', theorems: 12, scope: 'Mandatory ML-DSA-65 manifest signature & SHA3-256 digest, TUF monotonic sequence anti-rollback, manifest expiry anti-freeze, security-only channel gate, active-service deferral, pre-backup & Canary Ring 1 soak gating, unconditional auto-rollback on health/ledger failure' },
-  { name: 'StaffAccessAndDiagnostics.lean (Temp Leases · Sweeper→Tech · Break-Glass)', theorems: 12, scope: 'Fail-closed auto-expiry for temp/contractor leases, scope-pinned break-glass diagnostic grants, zero CCTV video frames, zero secrets, zero financial PII' },
-  { name: 'NgoOperations.lean (SKR42 · § 10b · ZPP · Krishi Moats & Syndicator)', theorems: 20, scope: 'SKR42 4-sphere conservation, § 10b receipts, § 3 Nr. 26/26a stipends, ZPP >=80% packet, hash-locked ad/media gate, FTS5 quote gate, AEO safety, anti-spam watch, lineage board reports & Andreas bilingual social syndicator' },
-  { name: 'CalmMail.lean (HEY Screener · Non-Destructive Block · SSE Sync)', theorems: 7, scope: 'Auto-routing never drops mail to spam, human-only block moves existing+future to searchable reversible spam, monotonic mailRev & GoBD preservation' },
+  { name: 'OtaUpdateSafety.lean (IWinter ML-DSA-65 OTA, Anti-Rollback, A/B Watchdog)', theorems: 12, scope: 'Mandatory ML-DSA-65 manifest signature & SHA3-256 digest, TUF monotonic sequence anti-rollback, manifest expiry anti-freeze, security-only channel gate, active-service deferral, pre-backup & Canary Ring 1 soak gating, unconditional auto-rollback on health/ledger failure' },
+  { name: 'StaffAccessAndDiagnostics.lean (Temp Leases, Sweeper→Tech, Break-Glass)', theorems: 12, scope: 'Fail-closed auto-expiry for temp/contractor leases, scope-pinned break-glass diagnostic grants, zero CCTV video frames, zero secrets, zero financial PII' },
+  { name: 'NgoOperations.lean (SKR42, § 10b, ZPP, Krishi Moats & Syndicator)', theorems: 20, scope: 'SKR42 4-sphere conservation, § 10b receipts, § 3 Nr. 26/26a stipends, ZPP >=80% packet, hash-locked ad/media gate, FTS5 quote gate, AEO safety, anti-spam watch, lineage board reports & Andreas bilingual social syndicator' },
+  { name: 'CalmMail.lean (HEY Screener, Non-Destructive Block, SSE Sync)', theorems: 7, scope: 'Auto-routing never drops mail to spam, human-only block moves existing+future to searchable reversible spam, monotonic mailRev & GoBD preservation' },
   { name: 'OmarchyWorkflows.lean (Modular Ring-1 Gates · Custom TOML Safety)', theorems: 8, scope: 'Forbids Ring-0 ledger/TSE/audit mutation from user workflows, SSRF-safe HTTPS webhooks, recursion depth & action-count caps, dry-run non-mutation & disabled Ring-1 module endpoint blocking' },
-  { name: 'DeliveryAggregators.lean (Lieferando · Wolt · Uber Eats · Direct €0)', theorems: 12, scope: 'Fail-closed HMAC/API-key webhooks, idempotency, German Saldierungsverbot gross booking & cent conservation, 7%/19% Außer-Haus VAT, EU § 13b reverse charge, markup monotonicity, busy pause & exact-cent settlement' },
-  { name: 'PasskeyAndHospitality.lean (Open-Kitchen Auto-Seal · Staff RBAC · Zenchef)', theorems: 16, scope: 'Progressive Open-Kitchen -> Passkey-Only auto-seal, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
-  { name: 'SupportDeskSafety.lean (AI Support Desk · 6-Digit OTP · Portal)', theorems: 10, scope: 'OTP binding & attempt cap, AI escalation silence, custom-domain portal isolation' },
+  { name: 'DeliveryAggregators.lean (Lieferando, Wolt, Uber Eats, Direct €0)', theorems: 12, scope: 'Fail-closed HMAC/API-key webhooks, idempotency, German Saldierungsverbot gross booking & cent conservation, 7%/19% Außer-Haus VAT, EU § 13b reverse charge, markup monotonicity, busy pause & exact-cent settlement' },
+  { name: 'PasskeyAndHospitality.lean (Open-Kitchen Auto-Seal, Staff RBAC, Zenchef)', theorems: 16, scope: 'Progressive Open-Kitchen -> Passkey-Only auto-seal, single-use QR invites, W3C WebAuthn L3 synced vs hardware counter safety, OrderTaker/WaiterPos/KitchenKds/HostDesk isolation, Zenchef service pacing & waitlist promotion' },
+  { name: 'SupportDeskSafety.lean (AI Support Desk, 6-Digit OTP, Portal)', theorems: 10, scope: 'OTP binding & attempt cap, AI escalation silence, custom-domain portal isolation' },
   { name: 'TaxAuditCompliance.lean (§ 193 / § 146b AO · GoBD Z1)', theorems: 10, scope: 'Kassenminusprüfung, Lückenprüfung, float-free Benford N≥30 & non-critical severity, 2026 § 12 Abs. 2 Nr. 15 UStG 7% food / 19% drinks, Z1 AuditorGrant strict scoping' },
-  { name: 'GermanTaxFiling.lean (ELSTER · GewSt · KSt · Deductions)', theorems: 10, scope: 'UStVA § 13b VAT neutrality, Bewirtung 70/30 conservation, GWG €800, Geschenk €50 Freigrenze, Kleinunternehmer 2025 €25k/€100k, GewSt/KSt bounds & 2-step ELSTER submit gate' },
-  { name: 'SecurityPqc.lean (ML-DSA-65 · ML-KEM-1024 · TLS 1.3)', theorems: 10, scope: 'Universal non-PQ profile rejection, native ML-KEM-1024+X25519 backup sealing & inductive collision-resistant audit-chain history uniqueness' },
+  { name: 'GermanTaxFiling.lean (ELSTER, GewSt, KSt, Deductions)', theorems: 10, scope: 'UStVA § 13b VAT neutrality, Bewirtung 70/30 conservation, GWG €800, Geschenk €50 Freigrenze, Kleinunternehmer 2025 €25k/€100k, GewSt/KSt bounds & 2-step ELSTER submit gate' },
+  { name: 'SecurityPqc.lean (ML-DSA-65, ML-KEM-1024, TLS 1.3)', theorems: 10, scope: 'Universal non-PQ profile rejection, native ML-KEM-1024+X25519 backup sealing & inductive collision-resistant audit-chain history uniqueness' },
   { name: 'Phase 3 Enterprise Accounting & HR (×6)', theorems: 28, scope: 'ConsolidationControlGate (6), CashBasisVatConservation (5), FxRevaluationBalance (5), AvcoFifoGlEquality (4), ArbzgMilogCompliance (4), MinijobCrossEntityAlert (4)' },
   { name: 'Phase 4 Growth, Agency & Banking (×3)', theorems: 13, scope: 'MultiTenantSnapshotIsolation (5), BegIvDsgvoShredding (4), FintsEbicsIdempotency (4)' },
   { name: 'WasmCapabilityConfinement.lean', theorems: 5, scope: 'Phase 5 fuel-metered WASM sandbox confinement & zero ambient-authority imports' },
@@ -162,7 +162,7 @@ export function TrustView({ data, activeRole, uxMode = 'simple', initialTab, reo
         )}
         {showEnterpriseTab && (
           <button type="button" className={`tab-btn ${tab === 'v4' ? 'active' : ''}`} onClick={() => setTab('v4')}>
-            <Sparkles size={14} /> Enterprise Console
+            <SlidersHorizontal size={14} /> Enterprise Console
           </button>
         )}
         {canSeeSecurity && (
@@ -396,7 +396,7 @@ export function TrustView({ data, activeRole, uxMode = 'simple', initialTab, reo
       <div className="card">
         <div className="card-head">
           <h3 className="card-title">
-            Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems · 0 sorryAx · {data.lean_oracle_vectors ?? 103} Oracle Vectors)
+            Kernel-Checked Lean 4 Proof Suite ({data.lean_theorems} Theorems, 0 sorryAx, {data.lean_oracle_vectors ?? 103} Oracle Vectors)
           </h3>
           <span className="badge badge-ok"><CheckCircle2 size={12} /> All {data.lean_modules ?? 46} Modules Passing</span>
         </div>

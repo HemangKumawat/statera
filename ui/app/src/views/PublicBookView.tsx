@@ -229,7 +229,7 @@ export function PublicBookView() {
               <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {managePath && (
                   <a className="btn btn-primary" href={managePath}>
-                    Manage / Confirm / Cancel Booking →
+                    Manage / Confirm / Cancel Booking
                   </a>
                 )}
                 <button type="button" className="btn" onClick={() => { setSubmittedMsg(''); setSelSlot(null); setSelBanquet(null); }}>
@@ -323,9 +323,9 @@ export function PublicBookView() {
                   </div>
                   {error && <div className="badge badge-danger">{error}</div>}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-                    <input className="input" required placeholder="Full Name *" value={name} onChange={(e) => setName(e.target.value)} />
-                    <input className="input" required type="email" placeholder="Email (for confirmation link) *" value={email} onChange={(e) => setEmail(e.target.value)} />
-                    <input className="input" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                    <input className="input" required aria-label="Full Name *" placeholder="Full Name *" value={name} onChange={(e) => setName(e.target.value)} />
+                    <input className="input" required type="email" aria-label="Email (for confirmation link) *" placeholder="Email (for confirmation link) *" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <input className="input" aria-label="Phone / WhatsApp" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600 }}>Dietary / Occasion:</span>
@@ -340,7 +340,7 @@ export function PublicBookView() {
                       </button>
                     ))}
                   </div>
-                  <input className="input" placeholder="Special request (allergies, wheelchair, terrace preference…)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+                  <input className="input" aria-label="Special request (allergies, wheelchair, terrace preference…)" placeholder="Special request (allergies, wheelchair, terrace preference…)" value={notes} onChange={(e) => setNotes(e.target.value)} />
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
                     <input type="checkbox" checked={marketingOptIn} onChange={(e) => setMarketingOptIn(e.target.checked)} />
                     Optional (DSGVO Art. 7 / UWG): Send me seasonal menu offers &amp; invitations (opt out anytime).
@@ -394,12 +394,12 @@ export function PublicBookView() {
                   <div style={{ fontWeight: 700 }}>Hall: {selBanquet.room_name} · {selBanquet.date} ({selBanquet.start}–{selBanquet.end})</div>
                   {error && <div className="badge badge-danger">{error}</div>}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                    <input className="input" required placeholder="Your Name" value={name} onChange={(e) => setName(e.target.value)} />
-                    <input className="input" required type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <input className="input" required aria-label="Your Name" placeholder="Your Name" value={name} onChange={(e) => setName(e.target.value)} />
+                    <input className="input" required type="email" aria-label="Email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 10 }}>
-                    <input className="input" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                    <input className="input num" type="number" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} placeholder="Guests" />
+                    <input className="input" aria-label="Phone / WhatsApp" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                    <input className="input num" type="number" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} aria-label="Guests" placeholder="Guests" />
                   </div>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
                     <input type="checkbox" checked={marketingOptIn} onChange={(e) => setMarketingOptIn(e.target.checked)} />

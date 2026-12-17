@@ -10,8 +10,8 @@
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  min-height: 34px;
-  padding: 4px 14px;
+  min-height: 38px;
+  padding: 5px 14px;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
@@ -58,7 +58,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 10px;
+  min-height: 26px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;

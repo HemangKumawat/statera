@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { getJson, postJson } from '../../api';
 import { ReorderableSectionGrid, type ReorderableBox } from '../../components/ReorderableSectionGrid';
 
@@ -271,7 +271,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
             </div>
           ))}
           <form onSubmit={connectChannel} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-            <input className="input" style={{ flex: 1, minWidth: 140 }} value={newChHandle} onChange={(e) => setNewChHandle(e.target.value)} placeholder="@handle or page name" required />
+            <input className="input" style={{ flex: 1, minWidth: 140 }} value={newChHandle} onChange={(e) => setNewChHandle(e.target.value)} aria-label="@handle or page name" placeholder="@handle or page name" required />
             <select className="select" style={{ width: 135 }} value={newChProvider} onChange={(e) => setNewChProvider(e.target.value)}>
               <option value="postiz_bridge">Postiz Bridge</option>
               <option value="direct_api">Direct API</option>
@@ -307,14 +307,14 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
               <option value="tiktok">TikTok</option>
             </select>
           </div>
-          <input className="input" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="ISO Schedule" />
-          <textarea className="input" rows={3} value={copyText} onChange={(e) => setCopyText(e.target.value)} placeholder="Write bilingual post copy — any edit automatically resets approval to draft..." required />
+          <input className="input" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} aria-label="ISO Schedule" placeholder="ISO Schedule" />
+          <textarea className="input" rows={3} value={copyText} onChange={(e) => setCopyText(e.target.value)} aria-label="Write bilingual post copy: any edit automatically resets approval to draft" placeholder="Write bilingual post copy: any edit automatically resets approval to draft..." required />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <input className="input" value={mediaRef} onChange={(e) => setMediaRef(e.target.value)} placeholder="Media path or URL" />
-            <input className="input" value={imageAlt} onChange={(e) => setImageAlt(e.target.value)} placeholder="Accessible image alt text" />
+            <input className="input" value={mediaRef} onChange={(e) => setMediaRef(e.target.value)} aria-label="Media path or URL" placeholder="Media path or URL" />
+            <input className="input" value={imageAlt} onChange={(e) => setImageAlt(e.target.value)} aria-label="Accessible image alt text" placeholder="Accessible image alt text" />
           </div>
           <button type="submit" className="btn btn-primary btn-sm" data-testid="social-draft-submit">
-            <Sparkles size={13} /> Save Fingerprint-Locked Draft
+            <SlidersHorizontal size={13} /> Save Fingerprint-Locked Draft
           </button>
         </form>
       ),
@@ -365,8 +365,8 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
       render: () => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <form onSubmit={syncComment} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 170 }} value={commentAuthor} onChange={(e) => setCommentAuthor(e.target.value)} placeholder="Author" />
-            <input className="input" style={{ flex: 1, minWidth: 220 }} value={commentText} onChange={(e) => setCommentText(e.target.value)} placeholder="Paste social comment (DE/EN) to score into Sentiment Radar + auto-flag complaints..." required />
+            <input className="input" style={{ width: 170 }} value={commentAuthor} onChange={(e) => setCommentAuthor(e.target.value)} aria-label="Author" placeholder="Author" />
+            <input className="input" style={{ flex: 1, minWidth: 220 }} value={commentText} onChange={(e) => setCommentText(e.target.value)} aria-label="Paste social comment (DE/EN) to score into Sentiment Radar + auto-flag complaints" placeholder="Paste social comment (DE/EN) to score into Sentiment Radar + auto-flag complaints..." required />
             <button type="submit" className="btn btn-sm btn-primary" data-testid="sync-social-comment-btn">
               <MessageSquareWarning size={13} /> Sync to Sentiment Radar
             </button>
