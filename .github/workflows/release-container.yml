@@ -168,14 +168,17 @@ jobs:
           case "$VER" in *sec*|*patch*) SEV="security_patch" ;; esac
           RELEASE_SEQ="$(python3 -c 'import re,sys; s=sys.argv[1]; m=re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-sec(\d+))?", s); print((int(m.group(1))*1000000 + int(m.group(2))*10000 + int(m.group(3))*100 + int(m.group(4) or 0)) if m else 80200)' "${VER}")"
 
-          # Extract true static ELF binaries from the immutable digest-pinned manifest list
+          # Extract true static ELF binaries via per-arch digests (avoids Docker non-containerd
+          # "cannot overwrite digest" when pulling amd64 + arm64 from the same manifest list)
           OTA_DIR="$(mktemp -d)"
           trap 'rm -rf "${OTA_DIR}"' EXIT
-          CID_AMD64="$(docker create --platform linux/amd64 "${{ env.IMAGE }}@${DIGEST}")"
+          AMD64_HASH="$(grep -rl '^linux/amd64$' /tmp/digests | head -n 1 | xargs -n1 basename)"
+          ARM64_HASH="$(grep -rl '^linux/arm64$' /tmp/digests | head -n 1 | xargs -n1 basename)"
+          CID_AMD64="$(docker create --platform linux/amd64 "${{ env.IMAGE }}@sha256:${AMD64_HASH}")"
           docker cp "${CID_AMD64}:/usr/local/bin/statera" "${OTA_DIR}/statera-linux-amd64"
           docker rm -f "${CID_AMD64}" >/dev/null
           chmod +x "${OTA_DIR}/statera-linux-amd64"
-          CID_ARM64="$(docker create --platform linux/arm64 "${{ env.IMAGE }}@${DIGEST}")"
+          CID_ARM64="$(docker create --platform linux/arm64 "${{ env.IMAGE }}@sha256:${ARM64_HASH}")"
           docker cp "${CID_ARM64}:/usr/local/bin/statera" "${OTA_DIR}/statera-linux-arm64"
           docker rm -f "${CID_ARM64}" >/dev/null
           chmod +x "${OTA_DIR}/statera-linux-arm64"
@@ -195,7 +198,7 @@ jobs:
           docker run --rm --platform linux/amd64 \
             --user "$(id -u):$(id -g)" \
             -v "${OTA_DIR}:/ota" \
-            "${{ env.IMAGE }}@${DIGEST}" \
+            "${{ env.IMAGE }}@sha256:${AMD64_HASH}" \
             /usr/local/bin/statera ota sign-manifest \
               --version "${VER}" \
               --seq "${RELEASE_SEQ}" \
