@@ -189,4 +189,50 @@ async fn phase20_iwinter_pqc_ota_anti_rollback_and_ab_watchdog() {
     let (st_health, body_health, _) = send_req(&app, Method::GET, "/health", &[], None).await;
     assert_eq!(st_health, StatusCode::OK);
     assert_eq!(body_health, "ok");
+
+    // 9. End-to-end CLI `ota keygen` -> `sign-manifest` -> `verify-manifest` roundtrip (0600 keyfile)
+    let key_path = ws.vault_dir.join("ota-root-test.json");
+    let fake_bin = ws.vault_dir.join("statera-fake-bin");
+    let manifest_path = ws.vault_dir.join("ota-manifest-test.json");
+    std::fs::write(&fake_bin, b"statera-release-binary-bytes").expect("write bin");
+    statera_cli::cli::ota_cli::run_ota_cli(statera_cli::cli::ota_cli::OtaCliAction::Keygen {
+        out: key_path.clone(),
+        key_id: "test-ota-root".to_owned(),
+    })
+    .expect("ota keygen");
+    // Adversarial checks: refuse overwrite of existing keyfile & reject blank key_id
+    assert!(
+        statera_cli::cli::ota_cli::run_ota_cli(statera_cli::cli::ota_cli::OtaCliAction::Keygen {
+            out: key_path.clone(),
+            key_id: "test-ota-root".to_owned(),
+        })
+        .is_err()
+    );
+    assert!(
+        statera_cli::cli::ota_cli::run_ota_cli(statera_cli::cli::ota_cli::OtaCliAction::Keygen {
+            out: ws.vault_dir.join("ota-blank-id.json"),
+            key_id: "   ".to_owned(),
+        })
+        .is_err()
+    );
+    let (_kid, kp) = statera_pqc::load_audit_keypair_file(&key_path).expect("load keyfile");
+    statera_cli::cli::ota_cli::run_ota_cli(statera_cli::cli::ota_cli::OtaCliAction::SignManifest {
+        version: "0.8.3".to_owned(),
+        seq: 80300,
+        severity: "feature_release".to_owned(),
+        binary: fake_bin.clone(),
+        arm64_binary: None,
+        keyfile: key_path,
+        container_digest: "ghcr.io/hemangkumawat/statera@sha256:0123456789abcdef".to_owned(),
+        cves: String::new(),
+        out: Some(manifest_path.clone()),
+    })
+    .expect("ota sign-manifest");
+    statera_cli::cli::ota_cli::run_ota_cli(statera_cli::cli::ota_cli::OtaCliAction::VerifyManifest {
+        manifest: manifest_path,
+        binary: Some(fake_bin),
+        pubkey: Some(kp.public_key_hex.clone()),
+        min_seq: 80200,
+    })
+    .expect("ota verify-manifest");
 }

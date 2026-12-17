@@ -165,6 +165,16 @@ impl StateraDb {
 /// cartridge's `signature.hex` (zero private keys written into the repository!).
 pub fn sign_cartridges_dir_public_only(dir: &Path) -> Result<CartridgeVerifyReport, StoreError> {
     let kp = statera_pqc::generate_ml_dsa_65_keypair()?;
+    sign_cartridges_dir_with_keypair(dir, &kp)
+}
+
+/// Sign every `cartridges/<slug>/manifest.toml` in `dir` with a caller-supplied canonical `ML-DSA-65`
+/// release keypair, writing ONLY the public key (`release-pubkey.ml-dsa-65.hex`) and each
+/// cartridge's `signature.hex`.
+pub fn sign_cartridges_dir_with_keypair(
+    dir: &Path,
+    kp: &statera_pqc::AuditKeypair,
+) -> Result<CartridgeVerifyReport, StoreError> {
     fs::write(dir.join("release-pubkey.ml-dsa-65.hex"), format!("{}\n", kp.public_key_hex))
         .map_err(|e| StoreError::Integrity(format!("write pubkey: {e}")))?;
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -179,7 +189,7 @@ pub fn sign_cartridges_dir_public_only(dir: &Path) -> Result<CartridgeVerifyRepo
             continue;
         }
         let bytes = fs::read(&mpath).map_err(|e| StoreError::Integrity(format!("read manifest: {e}")))?;
-        let sig = sign_detached(&kp, &bytes)?;
+        let sig = sign_detached(kp, &bytes)?;
         fs::write(ent.path().join("signature.hex"), format!("{sig}\n"))
             .map_err(|e| StoreError::Integrity(format!("write sig: {e}")))?;
     }

@@ -14,12 +14,19 @@ use statera_core::ota_update::{
     OtaChannel, ReleaseSeverity, canonical_ota_signing_payload, render_ota_runner_bundle,
 };
 use statera_pqc::{
-    PINNED_RELEASE_PUBKEY_HEX, SigDomain, load_audit_keypair_file, sha3_256_hex, sign_detached_in,
-    verify_detached_in,
+    PINNED_RELEASE_PUBKEY_HEX, SigDomain, generate_ml_dsa_65_keypair, load_audit_keypair_file,
+    save_audit_keypair_0600, sha3_256_hex, sign_detached_in, verify_detached_in,
 };
 
 #[derive(Debug, Subcommand)]
 pub enum OtaCliAction {
+    /// Generate a fresh NIST FIPS 204 `ML-DSA-65` OTA/cartridge root release keypair (`0600` JSON, zero secret printed)
+    Keygen {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "statera-ota-root-v1")]
+        key_id: String,
+    },
     /// Sign a release binary + container digest with `ML-DSA-65` (`SigDomain::OtaRelease`)
     SignManifest {
         #[arg(long)]
@@ -78,6 +85,28 @@ pub struct SignedOtaManifestFile {
 
 pub fn run_ota_cli(action: OtaCliAction) -> Result<(), Box<dyn std::error::Error>> {
     match action {
+        OtaCliAction::Keygen { out, key_id } => {
+            let trimmed_id = key_id.trim();
+            if trimmed_id.is_empty() {
+                return Err("--key-id must not be empty".into());
+            }
+            if out.exists() {
+                return Err(format!("refusing to overwrite existing keyfile: {}", out.display()).into());
+            }
+            let kp = generate_ml_dsa_65_keypair()?;
+            save_audit_keypair_0600(&out, trimmed_id, &kp)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "key_id": trimmed_id,
+                    "alg": "ML-DSA-65",
+                    "out": out,
+                    "public_key_sha3_256": sha3_256_hex(kp.public_key_hex.as_bytes()),
+                }))?
+            );
+            Ok(())
+        }
         OtaCliAction::SignManifest {
             version,
             seq,
