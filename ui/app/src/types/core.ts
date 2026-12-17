@@ -1,6 +1,7 @@
 export type AppRoute =
   | 'overview'
   | 'inbox'
+  | 'meetings'
   | 'support'
   | 'pipeline'
   | 'banquet'

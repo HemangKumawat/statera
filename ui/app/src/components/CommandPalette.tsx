@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase, CalendarDays, CheckSquare, Clock, CreditCard, FileSignature, FileText,
-  Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Microscope, Package,
+  Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Mic, Microscope, Package,
   Radio, Search, Settings, Store, Users, UtensilsCrossed,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
@@ -18,6 +18,7 @@ interface Props {
 const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof Inbox }[] = [
   { route: 'overview', label: 'Overview', hint: 'Executive command center & daily KPIs', Icon: LayoutDashboard },
   { route: 'inbox', label: 'Inbox & Conversations', hint: 'Calm Mail Screener, WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
+  { route: 'meetings', label: 'Meetings & Promises', hint: 'Local-first call transcripts, two-way I-Owe/They-Owe ledger, scorecards & warm intros', Icon: Mic },
   { route: 'support', label: 'AI Support Desk', hint: '1-line /w.js widget, SQLite FTS5 KB, 6-digit OTP & Host-locked portal', Icon: Headphones },
   { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & inline deal editor', Icon: Briefcase },
   { route: 'banquet', label: 'Banquet & Calendar', hint: 'Room Gantt, BEO PDF, .ics calendar feed & overlap guard', Icon: CalendarDays },

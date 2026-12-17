@@ -19,6 +19,8 @@ pub mod crm;
 pub mod delivery_api;
 pub mod delivery_ops_api;
 pub mod intake_api;
+pub mod meetings_actions;
+pub mod meetings_api;
 pub mod modules_api;
 pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
@@ -447,4 +449,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(agent_native_api::agent_native_routes())
         .merge(blackbox_api::blackbox_and_surface_routes())
         .merge(intake_api::intake_routes())
+        .merge(meetings_api::meetings_routes())
 }

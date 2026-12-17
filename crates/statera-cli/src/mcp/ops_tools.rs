@@ -82,7 +82,7 @@ pub fn build_live_agent_manifest(
         "mcp": {
             "stdio": "statera --db <path> mcp",
             "http_jsonrpc": "POST /api/v3/mcp",
-            "resources": ["statera://doctor", "statera://manifest", "statera://skills/statera", "statera://commands"],
+            "resources": ["statera://doctor", "statera://manifest", "statera://skills/statera", "statera://skills/raw-data-intake", "statera://skills/meeting-crm", "statera://commands", "statera://notes"],
         },
         "verification": {
             "lean_proof_modules": statera_core::LEAN_PROOF_MODULES,

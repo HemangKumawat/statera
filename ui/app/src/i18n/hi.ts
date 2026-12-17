@@ -4,6 +4,7 @@ import type { MessageKey } from './en';
 export const HI_MESSAGES: Record<MessageKey, string> = {
   'nav.overview': 'सारांश',
   'nav.inbox': 'इनबॉक्स और संदेश',
+  'nav.meetings': 'मीटिंग्स और वादे',
   'nav.support': 'एआई सपोर्ट और पोर्टल',
   'nav.pipeline': 'सीआरएम पाइपलाइन',
   'nav.banquet': 'बैंक्वेट और कैलेंडर',

@@ -422,10 +422,10 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         .await;
         assert_eq!(parse_j(&r)["result"]["isError"], Value::Bool(true), "MCP {tool}.{action} must be blocked");
     }
-    // 9b. Live agent manifest emits mcp_tools array with 42 tools (incl. statera_ngo + intake/email tools); diag_blackbox_logs probe runs cleanly
+    // 9b. Live agent manifest emits mcp_tools array with 48 tools (incl. statera_ngo + intake/email + 6 meeting-crm tools); diag_blackbox_logs probe runs cleanly
     let (st_man, man_raw, _) = send_req(&app, Method::GET, "/api/v1/agent/manifest.json", &owner_h, None).await;
     assert_eq!(st_man, StatusCode::OK);
-    assert_eq!(parse_j(&man_raw)["mcp_tools"].as_array().map_or(0, Vec::len), 42);
+    assert_eq!(parse_j(&man_raw)["mcp_tools"].as_array().map_or(0, Vec::len), 48);
     let (_, bb_probe, _) = send_req(
         &app,
         Method::POST,
@@ -441,6 +441,8 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
     assert_eq!(send_req(&app, Method::GET, "/api/v3/omarchy/workflows", &tax_h, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(send_req(&app, Method::GET, "/api/v3/intake/items", &tax_h, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(send_req(&app, Method::GET, "/api/v3/transports/email/status", &tax_h, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::GET, "/api/v3/meetings/overview", &tax_h, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/meetings/ask", &tax_h, Some(json!({ "question": "price" }))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(send_req(&app, Method::GET, "/api/v3/sync/status", &lab_h, None).await.0, StatusCode::OK);
     // 9d. Bearer token role least-privilege: waiter token for Owner MUST NOT elevate; readonly for non-ledger role fails closed
     let low_tok = "statera-p21-owner-lowrole-tok-55667788";

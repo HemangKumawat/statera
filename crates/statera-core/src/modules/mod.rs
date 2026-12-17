@@ -67,6 +67,16 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         default_enabled: false,
     },
     ModuleSpec {
+        id: "meeting-crm",
+        name: "Meeting Intelligence & Promise CRM",
+        ring: ModuleRing::Ring1FirstParty,
+        category: "Sales & Comms",
+        summary: "Local-first call transcripts (Wispr Flow/VTT/SRT/MCP), two-way I-Owe/They-Owe promise ledger, 1-10 call scorecards, Daily Brief, FTS5 Ask-Your-Meetings, Warmest Intro Path & safe recap drafts (Lean-proved private isolation).",
+        routes: &["meetings"],
+        depends_on: &["inbox-crm"],
+        default_enabled: false,
+    },
+    ModuleSpec {
         id: "growth-automation",
         name: "Growth Workflows, Campaigns & AI KB",
         ring: ModuleRing::Ring1FirstParty,
