@@ -19,6 +19,7 @@ export const AR_MESSAGES: Record<MessageKey, string> = {
   'nav.ngo': 'مركز المنظمات',
   'nav.edge': 'الكاميرات والواي فاي',
   'nav.science': 'المختبر العلمي',
+  'nav.forge': 'ستاتيرا فورج',
   'nav.team': 'الفريق والورديات',
   'nav.apps': 'متجر التطبيقات',
   'nav.trust': 'الإعدادات',

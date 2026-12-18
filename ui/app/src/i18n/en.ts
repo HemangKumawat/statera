@@ -16,6 +16,7 @@ export const EN_MESSAGES = {
   'nav.ngo': 'NGO Hub',
   'nav.edge': 'CCTV & Wi-Fi',
   'nav.science': 'Science Lab',
+  'nav.forge': 'Statera Forge',
   'nav.team': 'Team & Shifts',
   'nav.apps': 'App Store',
   'nav.trust': 'Settings',

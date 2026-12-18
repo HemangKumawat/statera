@@ -16,6 +16,7 @@ export type AppRoute =
   | 'ngo'
   | 'edge'
   | 'science'
+  | 'forge'
   | 'team'
   | 'apps'
   | 'trust';

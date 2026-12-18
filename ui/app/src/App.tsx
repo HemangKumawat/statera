@@ -18,7 +18,7 @@ import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/sync
 
 const FloatingMicBlackbox = lazy(() => import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox })));
 import {
-  AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, InboxView,
+  AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, ForgeView, InboxView,
   InventoryView, MarketingView, MeetingsView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
   PublicBookView, PublicBookingManageView, PublicEnquiryView, PublicEnrollView, PublicGutscheinView, PublicOrderView,
   PublicSignView, PublicWithdrawalView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
@@ -458,6 +458,7 @@ function WorkspaceApp() {
                 {effectiveRoute === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} fiscalMode={fiscalMode} onNotify={notify} />}
                 {effectiveRoute === 'edge' && <EdgeOpsView data={data} activeRole={session.role} reorganiseMode={reorganiseMode} onNotify={notify} />}
                 {effectiveRoute === 'science' && <ScienceLabView reorganiseMode={reorganiseMode} onNotify={notify} />}
+                {effectiveRoute === 'forge' && <ForgeView onNotify={notify} />}
                 {effectiveRoute === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
                 {effectiveRoute === 'apps' && <AppStoreView data={data} activeRole={session.role} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
                 {effectiveRoute === 'trust' && <TrustView data={data} activeRole={session.role} uxMode={uxMode} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}

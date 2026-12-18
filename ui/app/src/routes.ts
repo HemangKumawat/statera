@@ -20,6 +20,7 @@ import {
   Store,
   Users,
   UtensilsCrossed,
+  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from './types';
@@ -43,6 +44,7 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   ngo: { title: 'NGO Hub', subtitle: 'SKR42 funds, grants, courses, chapters & outreach' },
   edge: { title: 'CCTV & Wi-Fi', subtitle: 'Local DSGVO cameras, alerts & multi-venue Wi-Fi tuning' },
   science: { title: 'Science Lab', subtitle: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting' },
+  forge: { title: 'Statera Forge', subtitle: 'Maintainer control plane: roadmap, releases, module matrix & regulatory radar' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster, timeclock & payroll export' },
   apps: { title: 'App Store', subtitle: 'Install apps & plugins from GitHub or custom servers' },
   trust: { title: 'Settings', subtitle: 'Workspace setup, backups, staff passkeys, updates & security' },
@@ -83,6 +85,7 @@ export function buildNavGroups(
     { route: 'ngo', label: lbl('ngo', 'NGO Hub'), Icon: HeartHandshake },
     { route: 'edge', label: lbl('edge', 'CCTV & Wi-Fi'), Icon: Radio },
     { route: 'science', label: lbl('science', 'Science Lab'), Icon: Microscope },
+    { route: 'forge', label: lbl('forge', 'Statera Forge'), Icon: Wrench },
   ]);
 
   if (uxMode === 'simple') {
@@ -159,6 +162,7 @@ export const MarketingView = lazy(() => import('./views/MarketingView').then((m)
 export const NgoView = lazy(() => import('./views/NgoView').then((m) => ({ default: m.NgoView })));
 export const EdgeOpsView = lazy(() => import('./views/EdgeOpsView').then((m) => ({ default: m.EdgeOpsView })));
 export const ScienceLabView = lazy(() => import('./views/ScienceLabView').then((m) => ({ default: m.ScienceLabView })));
+export const ForgeView = lazy(() => import('./views/ForgeView').then((m) => ({ default: m.ForgeView })));
 export const TeamView = lazy(() => import('./views/TeamView').then((m) => ({ default: m.TeamView })));
 export const AppStoreView = lazy(() => import('./views/AppStoreView').then((m) => ({ default: m.AppStoreView })));
 export const TrustView = lazy(() => import('./views/TrustView').then((m) => ({ default: m.TrustView })));
