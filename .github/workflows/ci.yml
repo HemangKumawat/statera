@@ -17,7 +17,7 @@ jobs:
     name: Source File Size (<= 500 LOC) & UI Typecheck/Build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Enforce <= 500 LOC per source file (.rs/.ts/.tsx/.css)
         run: |
@@ -38,7 +38,7 @@ jobs:
             fi
           done
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -56,7 +56,7 @@ jobs:
     name: Rust Clippy, Tests, Lean 4 Proofs + Oracle & Zero-CVE Trivy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
