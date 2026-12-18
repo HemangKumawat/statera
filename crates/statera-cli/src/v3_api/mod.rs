@@ -1,7 +1,4 @@
-//! Statera v3 REST API: SSE live stream, paginated workspace reads (`D16`),
-//! HGB § 290/§ 311 consolidated trial balance (`D2`), multi-line invoices, credit notes,
-//! DIN 5008 / BEO / E-Sign PDFs, RFC 5545 `Europe/Berlin` `.ics`, KDS, split-bill POS,
-//! campaigns, custom forms, inventory/FIFO/POs, and real attendance payroll (`D20`).
+//! Statera v3 REST API: SSE, books, POS, CRM, modules, intake, meetings, and Workspace Studio.
 
 pub mod agent_native_api;
 pub mod ai_probe;
@@ -17,6 +14,7 @@ pub mod cartridge_pack_api;
 pub mod compliance_2027_api;
 pub mod connectors_api;
 pub mod crm;
+pub mod decision_inbox_api;
 pub mod delivery_api;
 pub mod delivery_ops_api;
 pub mod forge_api;
@@ -24,6 +22,7 @@ pub mod gutschein_api;
 pub mod intake_api;
 pub mod meetings_actions;
 pub mod meetings_api;
+pub mod workspace_studio_api;
 pub mod modules_api;
 pub mod omarchy_workflows_api;
 pub mod ops_daily_api;
@@ -31,12 +30,14 @@ pub mod orders_bills;
 pub mod phase17_api;
 pub mod pos_booking;
 pub mod pos_sign;
+pub mod prompt_commons_api;
 pub mod pwa_sync_api;
 pub mod remote_kvm_api;
 pub mod reputation_api;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;
+pub mod upgrades_api;
 pub mod zenchef_api;
 pub mod zenchef_host_api;
 
@@ -121,8 +122,6 @@ async fn api_v3_events(
         .into_response()
 }
 
-/// Real-time Server-Sent Events stream (`GET /api/v3/stream`) replacing full-DB polling (`D16`),
-/// strictly tenant-, role-, and venue-filtered.
 async fn api_v3_stream(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
@@ -460,4 +459,8 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(gutschein_api::gutschein_protected_routes())
         .merge(forge_api::forge_routes())
         .merge(remote_kvm_api::remote_kvm_routes())
+        .merge(workspace_studio_api::workspace_studio_routes())
+        .merge(decision_inbox_api::decision_inbox_routes())
+        .merge(prompt_commons_api::prompt_commons_routes())
+        .merge(upgrades_api::upgrades_routes())
 }

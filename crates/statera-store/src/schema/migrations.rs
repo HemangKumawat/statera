@@ -419,6 +419,9 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     add_column_if_missing(conn, "delivery_orders", "packaging_mode", "TEXT NOT NULL DEFAULT 'disposable'")?;
     add_column_if_missing(conn, "meetings", "recording_consent_confirmed", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "meetings", "recording_consent_at", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "upgrade_proposals", "project_task_id", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "upgrade_proposals", "share_scope", "TEXT NOT NULL DEFAULT 'merge_request'")?;
+    add_column_if_missing(conn, "upgrade_proposals", "share_approval_status", "TEXT NOT NULL DEFAULT 'pending_admin'")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_crm_inbox_company_extref
          ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';",

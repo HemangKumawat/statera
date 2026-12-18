@@ -13,6 +13,10 @@ import {
   LayoutDashboard,
   Megaphone,
   Mic,
+  ShieldCheck,
+  Compass,
+  Cpu,
+  GitPullRequest,
   Microscope,
   Package,
   Radio,
@@ -29,6 +33,7 @@ import { type LocaleCode, isLocaleCode, t } from './i18n';
 export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   overview: { title: 'Overview', subtitle: 'Your active workspace at a glance' },
   inbox: { title: 'Inbox & Conversations', subtitle: 'WhatsApp, Email, SMS, GBP & guest messaging' },
+  decisions: { title: 'Decision Inbox', subtitle: 'Calm human decisions, safety floors & inspectable taste rules' },
   meetings: { title: 'Meetings & Promises', subtitle: 'Call transcripts, two-way promises, scorecards & warm intros' },
   support: { title: 'AI Support Desk', subtitle: 'Website widget, knowledge base & guest self-service portal' },
   pipeline: { title: 'CRM Pipeline', subtitle: 'Enquiries, proposals & event deal stages' },
@@ -42,6 +47,9 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   sign: { title: 'E-Sign Contracts', subtitle: 'Digital contracts & cryptographic PDF certificates' },
   marketing: { title: 'Marketing & Social', subtitle: 'Campaigns, social scheduler, reviews & web reach' },
   ngo: { title: 'NGO Hub', subtitle: 'SKR42 funds, grants, courses, chapters & outreach' },
+  workspace: { title: 'Workspace & Tools', subtitle: 'Best-practice baseline, 28 org & nonprofit tools, teams & drive guide' },
+  prompts: { title: 'AI Commons', subtitle: 'Share mega-prompt tasks with members who have spare AI credits' },
+  upgrades: { title: 'Upgrades & Consolidation', subtitle: 'GitHub-linked community proposals, feature polls & Omarchy release train' },
   edge: { title: 'Edge Ops & Remote Desk', subtitle: 'Local DSGVO cameras, Wi-Fi tuning, 4K 240Hz HDR10 Remote Desk & hardware IP-KVM' },
   science: { title: 'Science Lab', subtitle: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting' },
   forge: { title: 'Statera Forge', subtitle: 'Maintainer control plane: roadmap, releases, module matrix & regulatory radar' },
@@ -66,22 +74,56 @@ export function resolveRouteMeta(
   return custom ? { title: custom, subtitle: base.subtitle } : base;
 }
 
+export const SEVA_VOLUNTEER_ROUTES: readonly AppRoute[] = [
+  'overview',
+  'prompts',
+  'upgrades',
+  'apps',
+  'workspace',
+  'projects',
+  'decisions',
+  'meetings',
+];
+
+export function isSevaNgoProfile(profileSlug?: string | null): boolean {
+  if (!profileSlug) return false;
+  return profileSlug === 'seva-hub-aol-de' || profileSlug.startsWith('ngo-');
+}
+
 export function buildNavGroups(
   data: BootstrapPayload | null,
   uxMode: UxMode,
-  locale: LocaleCode = 'en'
+  locale: LocaleCode = 'en',
+  simplifiedVolunteer = false
 ): Array<{ label: string; items: NavItemSpec[] }> {
   const allowed = data?.modules?.allowed_routes;
   const labels = data?.modules?.route_labels ?? {};
   const lbl = (route: AppRoute, fallback: string) =>
     labels[route] ?? (locale !== 'en' ? t(locale, `nav.${route}`) : fallback);
   const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
+
+  if (simplifiedVolunteer) {
+    const volunteerItems = keep([
+      { route: 'overview', label: 'Home & My Perks', Icon: LayoutDashboard },
+      { route: 'prompts', label: lbl('prompts', 'AI Commons'), Icon: Cpu },
+      { route: 'upgrades', label: lbl('upgrades', 'Upgrades'), Icon: GitPullRequest },
+      { route: 'apps', label: 'Plugin Store', Icon: Store },
+      { route: 'workspace', label: lbl('workspace', 'Workspace & Tools'), Icon: Compass },
+      { route: 'projects', label: lbl('projects', 'Sankalpas & Live Ideas'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+      { route: 'decisions', label: lbl('decisions', 'Decision Inbox'), Icon: ShieldCheck },
+      { route: 'meetings', label: lbl('meetings', 'Meetings & Promises'), Icon: Mic },
+    ]);
+    return [{ label: 'Seva Hub', items: volunteerItems }].filter((g) => g.items.length > 0);
+  }
   const hasPos = !allowed || allowed.includes('pos');
   const platformItems = keep([
     { route: 'apps', label: lbl('apps', 'App Store'), Icon: Store },
     { route: 'trust', label: lbl('trust', 'Settings'), Icon: Settings },
   ]);
   const addonItems = keep([
+    { route: 'prompts', label: lbl('prompts', 'AI Commons'), Icon: Cpu },
+    { route: 'upgrades', label: lbl('upgrades', 'Upgrades'), Icon: GitPullRequest },
+    { route: 'workspace', label: lbl('workspace', 'Workspace & Tools'), Icon: Compass },
     { route: 'ngo', label: lbl('ngo', 'NGO Hub'), Icon: HeartHandshake },
     { route: 'edge', label: lbl('edge', 'CCTV & Wi-Fi'), Icon: Radio },
     { route: 'science', label: lbl('science', 'Science Lab'), Icon: Microscope },
@@ -92,6 +134,7 @@ export function buildNavGroups(
     const simpleItems = keep([
       { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
       { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+      { route: 'decisions', label: lbl('decisions', 'Decision Inbox'), Icon: ShieldCheck },
       { route: 'meetings', label: lbl('meetings', 'Meetings'), Icon: Mic },
       { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
       { route: 'pos', label: lbl('pos', 'POS & Floor'), Icon: UtensilsCrossed },
@@ -115,6 +158,7 @@ export function buildNavGroups(
       items: keep([
         { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
         { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
+        { route: 'decisions', label: lbl('decisions', 'Decision Inbox'), Icon: ShieldCheck },
         { route: 'meetings', label: lbl('meetings', 'Meetings & Promises'), Icon: Mic },
         { route: 'support', label: lbl('support', 'AI Support'), Icon: Headphones },
         { route: 'pipeline', label: lbl('pipeline', 'Pipeline Deals'), Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
@@ -146,6 +190,7 @@ export function buildNavGroups(
 }
 
 export const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
+export const SevaHomeView = lazy(() => import('./views/SevaHomeView').then((m) => ({ default: m.SevaHomeView })));
 export const InboxView = lazy(() => import('./views/InboxView').then((m) => ({ default: m.InboxView })));
 export const MeetingsView = lazy(() => import('./views/MeetingsView').then((m) => ({ default: m.MeetingsView })));
 export const SupportView = lazy(() => import('./views/SupportView').then((m) => ({ default: m.SupportView })));
@@ -166,6 +211,10 @@ export const ForgeView = lazy(() => import('./views/ForgeView').then((m) => ({ d
 export const TeamView = lazy(() => import('./views/TeamView').then((m) => ({ default: m.TeamView })));
 export const AppStoreView = lazy(() => import('./views/AppStoreView').then((m) => ({ default: m.AppStoreView })));
 export const TrustView = lazy(() => import('./views/TrustView').then((m) => ({ default: m.TrustView })));
+export const WorkspaceStudioView = lazy(() => import('./views/WorkspaceStudioView').then((m) => ({ default: m.WorkspaceStudioView })));
+export const DecisionInboxView = lazy(() => import('./views/DecisionInboxView').then((m) => ({ default: m.DecisionInboxView })));
+export const PromptCommonsView = lazy(() => import('./views/PromptCommonsView').then((m) => ({ default: m.PromptCommonsView })));
+export const UpgradesView = lazy(() => import('./views/UpgradesView').then((m) => ({ default: m.UpgradesView })));
 export const PublicSignView = lazy(() => import('./views/PublicSignView').then((m) => ({ default: m.PublicSignView })));
 export const PublicEnquiryView = lazy(() => import('./views/PublicEnquiryView').then((m) => ({ default: m.PublicEnquiryView })));
 export const PublicBookView = lazy(() => import('./views/PublicBookView').then((m) => ({ default: m.PublicBookView })));

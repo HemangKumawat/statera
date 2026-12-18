@@ -135,6 +135,7 @@ pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
                 policy.passkey_only,
                 master_passkeys,
             );
+            let google_cfg = st.google_sso.as_deref();
             (
                 StatusCode::OK,
                 Json(json!({
@@ -148,6 +149,10 @@ pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
                     "fiscal_mode": fiscal.as_str(),
                     "lean_theorems": statera_core::LEAN_THEOREMS,
                     "sandbox_accounts": sandbox_accounts,
+                    "google_sso_enabled": google_cfg.is_some(),
+                    "google_sso_only": google_cfg.is_some_and(|c| c.sso_only),
+                    "google_sso_domain": google_cfg.map(|c| c.hosted_domain.as_str()),
+                    "google_sso_start_url": google_cfg.map(|_| "/auth/google/start"),
                 })),
             )
                 .into_response()

@@ -7,6 +7,7 @@ import type { AppRoute, BootstrapPayload, CompanyModuleState, RoleKey } from '..
 import { getJson, postJson } from '../api';
 import type { RegistryEntry } from '../components/CartridgeStudioDrawer';
 import { AppStoreRemoteBar } from '../components/AppStoreRemoteBar';
+import { AgentPluginBuilderBanner } from '../components/AgentPluginBuilderBanner';
 import {
   CATEGORY_PILLS,
   type CategoryId,
@@ -251,6 +252,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
       </div>
 
       {/* GitHub & Custom Plugin Hosting Server Bar (kept mounted across tab switches) */}
+      <AgentPluginBuilderBanner isOwner={isOwner} onNavigate={onNavigate} onNotify={onNotify} />
       <div style={{ display: tab === 'templates' ? 'none' : undefined }}>
         <AppStoreRemoteBar
           isOwner={isOwner}
@@ -416,6 +418,11 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
                   onOpen={setOpenPackSlug}
                   onInstall={(entry) => void installPlugin(entry)}
                   onUninstall={(slug, name) => void uninstallPlugin(slug, name)}
+                  onCopyAgentPrompt={(entry) => {
+                    const origin = window.location.origin;
+                    const txt = `Customize or extend the Statera Ring-2 plugin "${entry.name}" (${entry.slug}) for Seva AI Hub.\n1. Read the Rust-only / Lean-4 / Ring-2 build guide first: ${origin}/agent-build-guide.md\n2. Inspect the plugin manifest: ${entry.manifest_url}\n3. Connect Remote MCP (67 tools): ${origin}/api/v3/mcp\n4. Keep changes in a private GitHub repo, grant read-only collaborator access, and submit for Admin approval via \`statera upgrades propose --server ${origin} --visibility private_collaborator\`.`;
+                    void navigator.clipboard.writeText(txt).then(() => onNotify(`Copied AI agent prompt for "${entry.name}".`));
+                  }}
                 />
               )}
             </div>

@@ -4,6 +4,7 @@
 //! kernel-checked Lean 4 proof modules (zero hand-copied mirror predicates).
 
 mod cases_phase3;
+mod cases_phase4;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -417,7 +418,7 @@ fn build_differential_cases() -> Vec<(String, String)> {
 }
 
 pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/hemang".to_owned());
+    let home = std::env::var("HOME").unwrap_or_default();
     let elan_lean = PathBuf::from(&home).join(".elan/bin/lean");
     let lean_bin = if elan_lean.is_file() {
         elan_lean
@@ -451,6 +452,7 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
 
     let mut cases = build_differential_cases();
     cases.extend(cases_phase3::phase3_differential_cases());
+    cases.extend(cases_phase4::phase4_differential_cases());
     let mut cmd = Command::new(&lean_bin);
     cmd.env("LEAN_PATH", &build_dir)
         .arg("--run")

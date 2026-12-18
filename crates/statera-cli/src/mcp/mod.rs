@@ -5,13 +5,17 @@
 //! co-sign tokens (`D7`), and transactional idempotency (`proof/Idempotency.lean`).
 
 mod blackbox_tools;
+mod decision_inbox_tools;
 mod intake_tools;
 mod meeting_tools;
+mod workspace_studio_tools;
 pub mod ops_tools;
 mod phase17_tools;
 mod phase18_tools;
+mod prompt_commons_tools;
 mod reputation_tools;
 mod tools;
+mod upgrades_tools;
 
 pub use ops_tools::build_live_agent_manifest;
 pub use tools::mcp_post_move_payload_hash;
@@ -53,6 +57,10 @@ pub(crate) fn all_tool_definitions() -> Vec<Value> {
     list.extend(phase18_tools::phase18_tool_definitions());
     list.extend(intake_tools::intake_tool_definitions());
     list.extend(meeting_tools::meeting_tool_definitions());
+    list.extend(workspace_studio_tools::workspace_studio_tool_definitions());
+    list.extend(decision_inbox_tools::decision_inbox_tool_definitions());
+    list.extend(prompt_commons_tools::prompt_commons_tool_definitions());
+    list.extend(upgrades_tools::upgrades_tool_definitions());
     list
 }
 
@@ -65,6 +73,18 @@ pub fn dispatch_mcp_tool_call(
 ) -> Value {
     if cap.revoked {
         return json!({ "isError": true, "content": [{ "type": "text", "text": "AgentGate: capability revoked" }] });
+    }
+    if let Some(res) = decision_inbox_tools::handle_decision_inbox_tool_call(db, cap, name, args) {
+        return res;
+    }
+    if let Some(res) = prompt_commons_tools::handle_prompt_commons_tool_call(db, cap, name, args) {
+        return res;
+    }
+    if let Some(res) = upgrades_tools::handle_upgrades_tool_call(db, cap, name, args) {
+        return res;
+    }
+    if let Some(res) = workspace_studio_tools::handle_workspace_studio_tool_call(db, cap, name, args) {
+        return res;
     }
     if let Some(res) = meeting_tools::handle_meeting_tool_call(db, cap, name, args) {
         return res;
@@ -90,7 +110,11 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                 let params = req.get("params").cloned().unwrap_or(Value::Null);
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                meeting_tools::handle_meeting_tool_call(db, cap, name, &args)
+                decision_inbox_tools::handle_decision_inbox_tool_call(db, cap, name, &args)
+                    .or_else(|| prompt_commons_tools::handle_prompt_commons_tool_call(db, cap, name, &args))
+                    .or_else(|| upgrades_tools::handle_upgrades_tool_call(db, cap, name, &args))
+                    .or_else(|| workspace_studio_tools::handle_workspace_studio_tool_call(db, cap, name, &args))
+                    .or_else(|| meeting_tools::handle_meeting_tool_call(db, cap, name, &args))
                     .unwrap_or_else(|| tools::handle_tool_call(db, cap, name, &args))
             }
         }
@@ -102,6 +126,12 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                     "name": "Meeting Intelligence & Wispr Flow Sync Playbook",
                     "mimeType": "text/markdown",
                     "description": "Zero-cloud Wispr Flow, VTT/SRT & call transcript sync guide for the optional meeting-crm plugin."
+                }));
+                arr.push(json!({
+                    "uri": "statera://skills/agent-build-guide",
+                    "name": "Build & Contribute Guide (Rust-Only, Lean 4, Ring-2 & Private GitHub)",
+                    "mimeType": "text/markdown",
+                    "description": "Authoritative engineering contract for AI agents building plugins, workflows, mini-apps, or Rust PRs for Statera."
                 }));
             }
             val
@@ -117,6 +147,8 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                     .unwrap_or("");
                 if uri == "statera://skills/meeting-crm" {
                     json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": statera_core::agent_manifest::RUNTIME_SKILL_MEETING_CRM }] })
+                } else if uri == "statera://skills/agent-build-guide" || uri == "statera://skills/build-for-seva-hub" {
+                    json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": statera_core::agent_manifest::render_agent_build_guide(env!("CARGO_PKG_VERSION"), statera_core::LEAN_THEOREMS) }] })
                 } else {
                     ops_tools::mcp_resources_read(db, cap, uri)
                 }

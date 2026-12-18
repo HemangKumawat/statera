@@ -276,6 +276,16 @@ pub enum Commands {
         #[command(subcommand)]
         action: crate::cli::agent_cli::AgentAction,
     },
+    /// AI Commons spare-credit mega-prompt queue (`list`, `submit`, `donor-set`, `distribute`, `claim`, `release`, `complete`)
+    Prompts {
+        #[command(subcommand)]
+        action: crate::cli::prompts_cli::PromptsAction,
+    },
+    /// GitHub-linked volunteer upgrades & Omarchy release consolidation (`list`, `link-github`, `propose`, `promote`, `apply-migration`)
+    Upgrades {
+        #[command(subcommand)]
+        action: crate::cli::upgrades_cli::UpgradesAction,
+    },
     /// Universal raw-data intake scanning, staging, and confidence-gated commit (`scan`, `list`, `commit`)
     Intake {
         #[command(subcommand)]
@@ -416,42 +426,26 @@ pub enum LedgerAction {
         period: u64,
     },
     SepaPain001 {
-        #[arg(long)]
-        msg_id: String,
-        #[arg(long)]
-        debtor_iban: String,
-        #[arg(long)]
-        creditor: String,
-        #[arg(long)]
-        creditor_iban: String,
-        #[arg(long)]
-        amount_minor: u64,
-        #[arg(long)]
-        remittance: String,
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long)] msg_id: String,
+        #[arg(long)] debtor_iban: String,
+        #[arg(long)] creditor: String,
+        #[arg(long)] creditor_iban: String,
+        #[arg(long)] amount_minor: u64,
+        #[arg(long)] remittance: String,
+        #[arg(long)] out: PathBuf,
     },
-    GobdExport {
-        #[arg(long)]
-        out_dir: PathBuf,
-    },
+    GobdExport { #[arg(long)] out_dir: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ProductAction {
     Add {
-        #[arg(long)]
-        sku: String,
-        #[arg(long, default_value = "")]
-        barcode: String,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        price_minor: u64,
-        #[arg(long, default_value_t = 1900)]
-        vat_bps: u64,
-        #[arg(long, default_value_t = 0)]
-        cost_minor: u64,
+        #[arg(long)] sku: String,
+        #[arg(long, default_value = "")] barcode: String,
+        #[arg(long)] name: String,
+        #[arg(long)] price_minor: u64,
+        #[arg(long, default_value_t = 1900)] vat_bps: u64,
+        #[arg(long, default_value_t = 0)] cost_minor: u64,
     },
     List,
 }
@@ -459,40 +453,16 @@ pub enum ProductAction {
 #[derive(Debug, Subcommand)]
 pub enum OrderAction {
     Create {
-        #[arg(long)]
-        reference: String,
-        #[arg(long)]
-        buyer: String,
-        #[arg(long, default_value = "")]
-        buyer_vat: String,
-        #[arg(long)]
-        product_id: u64,
-        #[arg(long)]
-        qty: u64,
-        #[arg(long)]
-        unit_net_minor: u64,
-        #[arg(long, default_value_t = 1900)]
-        vat_bps: u64,
+        #[arg(long)] reference: String,
+        #[arg(long)] buyer: String,
+        #[arg(long, default_value = "")] buyer_vat: String,
+        #[arg(long)] product_id: u64,
+        #[arg(long)] qty: u64,
+        #[arg(long)] unit_net_minor: u64,
+        #[arg(long, default_value_t = 1900)] vat_bps: u64,
     },
-    Confirm {
-        #[arg(long)]
-        id: u64,
-    },
-    Deliver {
-        #[arg(long)]
-        id: u64,
-        #[arg(long, default_value_t = 1)]
-        src: u64,
-        #[arg(long, default_value_t = 2)]
-        dest: u64,
-    },
-    Invoice {
-        #[arg(long)]
-        id: u64,
-        #[arg(long, default_value_t = 202_612)]
-        period: u64,
-        #[arg(long)]
-        xml_out: Option<PathBuf>,
-    },
+    Confirm { #[arg(long)] id: u64 },
+    Deliver { #[arg(long)] id: u64, #[arg(long, default_value_t = 1)] src: u64, #[arg(long, default_value_t = 2)] dest: u64 },
+    Invoice { #[arg(long)] id: u64, #[arg(long, default_value_t = 202_612)] period: u64, #[arg(long)] xml_out: Option<PathBuf> },
     List,
 }

@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
-import { CalendarDays, CheckCircle2, Plus } from 'lucide-react';
-import type { BootstrapPayload } from '../types';
-import { postJson } from '../api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CalendarDays, CheckCircle2, ExternalLink, GitPullRequest, Lock, Plus, Terminal } from 'lucide-react';
+import type { BootstrapPayload, ProjectTask, UpgradeProposalItem, UpgradesOverviewPayload } from '../types';
+import { getJson, postJson } from '../api';
+import { ProjectAgentModal } from './projects/ProjectAgentModal';
 
 interface Props {
   data: BootstrapPayload;
@@ -19,6 +20,33 @@ const COLS = [
 export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [filterProj, setFilterProj] = useState('ALL');
   const [showNew, setShowNew] = useState(false);
+  const [upgrades, setUpgrades] = useState<UpgradesOverviewPayload | null>(null);
+  const [agentTask, setAgentTask] = useState<ProjectTask | null>(null);
+
+  const loadUpgrades = useCallback(async () => {
+    try {
+      const res = await getJson<UpgradesOverviewPayload>('/api/v3/upgrades/overview');
+      setUpgrades(res);
+    } catch {
+      /* upgrade-consolidation module optional */
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUpgrades();
+  }, [loadUpgrades, data.company?.id]);
+
+  const proposalsByTask = useMemo(() => {
+    const map = new Map<number, UpgradeProposalItem[]>();
+    for (const p of upgrades?.proposals ?? []) {
+      if (p.project_task_id > 0) {
+        const list = map.get(p.project_task_id) ?? [];
+        list.push(p);
+        map.set(p.project_task_id, list);
+      }
+    }
+    return map;
+  }, [upgrades?.proposals]);
 
   const venueOptions = useMemo(() => {
     const names = Array.from(new Set(data.venues.map((v) => v.venue_name).filter(Boolean)));
@@ -115,6 +143,7 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                   const bk = t.linked_booking_id
                     ? data.banquet_bookings.find((b) => b.id === t.linked_booking_id)
                     : undefined;
+                  const linkedMods = proposalsByTask.get(t.id) ?? [];
                   return (
                     <div key={t.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
@@ -123,8 +152,9 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                           {t.priority}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                        {t.project_name} · {t.venue_name}
+                      <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <span>{t.project_name}</span>
+                        <span>{t.venue_name}</span>
                       </div>
                       {t.description && (
                         <div style={{ fontSize: 12.5, marginTop: 6, color: 'var(--ink-secondary)' }}>{t.description}</div>
@@ -134,18 +164,59 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                           <CalendarDays size={12} /> BEO: {bk.title}
                         </div>
                       )}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                      {linkedMods.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+                          {linkedMods.map((m) => (
+                            <div
+                              key={m.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                                padding: '5px 8px',
+                                borderRadius: 6,
+                                background: 'var(--surface)',
+                                border: '1px solid var(--border)',
+                                fontSize: 11.5,
+                              }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                <GitPullRequest size={11} />
+                                <strong>{m.title}</strong>
+                                <span className={`badge ${m.stage === 'stable' ? 'badge-ok' : m.stage === 'rc' ? 'badge-warn' : ''}`}>
+                                  {m.stage}
+                                </span>
+                                {m.visibility !== 'public' && <Lock size={10} />}
+                              </span>
+                              <a href={m.repo_url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent)' }}>
+                                Repo <ExternalLink size={10} />
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                         <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                          {t.assignee} · Due <span className="num">{t.due_date}</span>
+                          {t.assignee} <span className="num">{t.due_date}</span>
                         </span>
-                        <div style={{ display: 'flex', gap: 4 }}>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setAgentTask(t)}
+                            data-testid={`project-agent-btn-${t.id}`}
+                          >
+                            <Terminal size={12} /> Build with AI
+                          </button>
                           {col.key !== 'in_progress' && col.key !== 'done' && (
-                            <button className="btn btn-sm" onClick={() => void moveStage(t.id, 'in_progress')}>
+                            <button type="button" className="btn btn-sm" onClick={() => void moveStage(t.id, 'in_progress')}>
                               Start
                             </button>
                           )}
                           {col.key !== 'done' && (
-                            <button className="btn btn-sm btn-ok" onClick={() => void moveStage(t.id, 'done')}>
+                            <button type="button" className="btn btn-sm btn-ok" onClick={() => void moveStage(t.id, 'done')}>
                               <CheckCircle2 size={12} /> Done
                             </button>
                           )}
@@ -164,6 +235,20 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
           );
         })}
       </div>
+
+      {agentTask && (
+        <ProjectAgentModal
+          task={agentTask}
+          upgrades={upgrades}
+          linkedProposals={proposalsByTask.get(agentTask.id) ?? []}
+          onClose={() => setAgentTask(null)}
+          onCreated={async () => {
+            await loadUpgrades();
+            await onRefresh();
+          }}
+          onNotify={onNotify}
+        />
+      )}
 
       {showNew && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">

@@ -3,6 +3,8 @@ import type { MessageKey } from './en';
 export const DE_MESSAGES: Record<MessageKey, string> = {
   'nav.overview': 'Übersicht',
   'nav.inbox': 'Posteingang & Kanäle',
+  'nav.decisions': 'Entscheidungs-Postfach',
+  'nav.workspace': 'Arbeitsbereich & Werkzeuge',
   'nav.meetings': 'Meetings & Zusagen',
   'nav.support': 'KI-Support & Portal',
   'nav.pipeline': 'CRM Pipeline',
@@ -12,6 +14,8 @@ export const DE_MESSAGES: Record<MessageKey, string> = {
   'nav.pos': 'Kasse (POS) & Küche',
   'nav.inventory': 'Lager & Einkauf',
   'nav.projects': 'Projekte & Checklisten',
+  'nav.prompts': 'KI-Commons',
+  'nav.upgrades': 'Upgrades',
   'nav.contacts': 'Kontakte & Segmente',
   'nav.sign': 'E-Signatur Verträge',
   'nav.marketing': 'Marketing & Workflows',

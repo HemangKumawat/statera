@@ -40,6 +40,15 @@ export function LoginGate({ onSignedIn }: Props) {
   const [error, setError] = useState('');
   const [serverOffline, setServerOffline] = useState(false);
   const secureCtx = browserSupportsWebAuthn();
+  const ssoErrCode = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('sso_error') : null;
+  const ssoErrText = ssoErrCode
+    ? (({
+        wrong_domain: 'Please sign in using your organization Google Workspace account.',
+        email_unverified: 'Your Google account email must be verified to enter.',
+        access_denied: 'Google sign-in was cancelled. Click below to try again.',
+        invalid_state: 'Sign-in session timed out. Click below to start fresh.',
+      } as Record<string, string>)[ssoErrCode] ?? `Sign-in could not complete (${ssoErrCode}). Please try again.`)
+    : '';
 
   const loadPolicy = () => {
     setServerOffline(false);
@@ -103,20 +112,25 @@ export function LoginGate({ onSignedIn }: Props) {
 
   const isSandbox = policy?.fiscal_mode === 'dev_sandbox' && (policy.sandbox_accounts?.length ?? 0) > 0;
   const isOpenKitchen = policy !== null && policy.passkey_only === false;
+  const hasGoogleSso = Boolean(policy?.google_sso_enabled);
+  const googleSsoOnly = Boolean(policy?.google_sso_enabled && policy?.google_sso_only);
+  const googleDomain = policy?.google_sso_domain || 'your-org.org';
 
   return (
     <div className="auth-gate">
       <div className="auth-card" style={{ maxWidth: isSandbox ? 560 : 440, width: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-          <div className="brand-cube">S</div>
+          <div className="brand-cube">{googleSsoOnly ? 'AoL' : 'S'}</div>
           <div>
             <h1 style={{ margin: 0, fontWeight: 700, fontSize: 18, letterSpacing: '-0.02em' }}>
               {policy?.rp_name || 'Statera'}
             </h1>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              {isOpenKitchen
-                ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
-                : 'Passkey-protected workspace hosted on your own server'}
+              {googleSsoOnly
+                ? `Sign in with your @${googleDomain} Google account`
+                : isOpenKitchen
+                  ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
+                  : 'Passkey-protected workspace hosted on your own server'}
             </div>
           </div>
         </div>
@@ -128,6 +142,32 @@ export function LoginGate({ onSignedIn }: Props) {
           </div>
         )}
 
+        {ssoErrText && (
+          <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
+            {ssoErrText}
+          </div>
+        )}
+
+        {hasGoogleSso && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: googleSsoOnly ? 4 : 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: 12.5 }}>
+              <ShieldCheck size={16} style={{ color: 'var(--ok)', flexShrink: 0 }} />
+              <span>
+                <strong>Verified @{googleDomain} access:</strong> One click with your existing Google account. No extra password needed.
+              </span>
+            </div>
+            <a
+              className="btn btn-primary btn-lg"
+              href={policy?.google_sso_start_url || '/auth/google/start'}
+              style={{ textDecoration: 'none', justifyContent: 'center', minHeight: 46 }}
+            >
+              <span>Sign in with Google (@{googleDomain})</span>
+            </a>
+          </div>
+        )}
+
+        {!googleSsoOnly && (
+        <>
         <div
           style={{
             display: 'flex',
@@ -248,6 +288,8 @@ export function LoginGate({ onSignedIn }: Props) {
               <KeyRound size={13} /> Enroll
             </button>
           </form>
+        )}
+        </>
         )}
 
         {isSandbox && (

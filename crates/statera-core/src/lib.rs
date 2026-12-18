@@ -12,6 +12,8 @@ pub mod calm_mail;
 pub mod cartridge_registry;
 pub mod commerce;
 pub mod connectors;
+pub mod consolidation_release;
+pub mod decision_inbox;
 pub mod delivery;
 pub mod docvault;
 pub mod enterprise_math;
@@ -19,6 +21,7 @@ pub mod extensions;
 pub mod forge_control;
 pub mod german_tax;
 pub mod ghl_parity;
+pub mod google_sso;
 pub mod growth;
 pub mod gutschein_revenue;
 pub mod hospitality;
@@ -34,6 +37,7 @@ pub mod ota_update;
 pub mod passkey_hospitality;
 pub mod pons_inspect;
 pub mod pos;
+pub mod prompt_commons;
 pub mod reconcile;
 pub mod remote_desk_kvm;
 pub mod science_autosort;
@@ -48,6 +52,7 @@ pub mod transports;
 pub mod valuation;
 pub mod verified_kernels;
 pub mod wasm_ext;
+pub mod workspace_studio;
 
 pub type CompanyId = u64;
 pub type AccountId = u64;
@@ -58,9 +63,9 @@ pub type MinorUnits = u64;
 pub type Qty = u64;
 
 /// Single source of truth for Statera's kernel-checked Lean 4 verification suite
-/// (matches `bash proof/check.sh`: 44 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 51 modules, 416 theorems).
+/// (matches `bash proof/check.sh`: 48 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 55 modules, 515 theorems).
 pub const LANYON_VERIFIED_SPECS: usize = verified_kernels::VERIFIED_SPEC_COUNT;
-pub const LEAN_SPEC_MODULES: usize = 50;
-pub const LEAN_PROOF_MODULES: usize = 51;
-pub const LEAN_THEOREMS: usize = 416;
-pub const LEAN_ORACLE_VECTORS: usize = 103;
+pub const LEAN_SPEC_MODULES: usize = 54;
+pub const LEAN_PROOF_MODULES: usize = 55;
+pub const LEAN_THEOREMS: usize = 515;
+pub const LEAN_ORACLE_VECTORS: usize = 131;

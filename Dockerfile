@@ -55,11 +55,11 @@ RUN apk add --no-cache ca-certificates=20261020-r0 \
 
 FROM scratch
 LABEL org.opencontainers.image.title="Statera" \
-      org.opencontainers.image.description="Formally verified (416 Lean 4 theorems / 51 modules, 6 Lanyon specs), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1), AI-native Rust ERP, POS, Delivery, Science Lab & Growth CRM" \
+      org.opencontainers.image.description="Formally verified (515 Lean 4 theorems / 55 modules, 6 Lanyon specs), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1), AI-native Rust OS for organizations, ERP, POS, Science Lab, AI Commons & Remote Desk" \
       org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.9.0"
+      org.opencontainers.image.version="0.10.0"
 COPY --from=runtime-deps /rootfs /
 COPY --from=age-builder /out/age /usr/bin/age
 COPY --from=age-builder /out/age-keygen /usr/bin/age-keygen

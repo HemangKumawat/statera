@@ -143,8 +143,9 @@ pub fn resolve_session_from_headers(
             }
             if let Some((email, role_s, cid, allowed_venues)) = db.verify_bearer_token_scoped(&raw)? {
                 let Some(role) = Role::parse(&role_s) else { return Ok(None); };
+                let user_id = db.get_auth_user_by_email(&email)?.map_or(0, |u| u.id);
                 return Ok(Some(AuthenticatedSession {
-                    user_id: 0,
+                    user_id,
                     user_email: email,
                     role,
                     active_company_id: cid,
@@ -278,6 +279,11 @@ pub async fn api_auth_login(
             Ok((p1 || pc, m))
         })
         .unwrap_or((true, 1));
+    let google_sso_configured = st.google_sso.is_some();
+    let google_sso_only = st.google_sso.as_deref().is_some_and(|c| c.sso_only);
+    if !statera_core::google_sso::allow_password_fallback(google_sso_configured, google_sso_only, false) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "code": "google_sso_only", "error": "Password login is disabled on this workspace. Sign in with your Google Workspace account." }))).into_response();
+    }
     if eval_login_policy(effective_passkey_only(st.fiscal_mode == FiscalMode::DeProd, stored_passkey_only, master_passkeys), true, false, false, LoginMethod::Password)
         == LoginOutcome::DenyPasskeyOnly
     {

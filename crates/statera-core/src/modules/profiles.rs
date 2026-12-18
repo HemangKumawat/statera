@@ -41,7 +41,7 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "Full restaurant operations: POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, banquet halls, kitchen recipes, staff shifts & custom workflows.",
         default_chart_preset: "de_skr03",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "hospitality-pos", "reservations-host",
+            "core-ledger", "inbox-crm", "decision-inbox", "hospitality-pos", "reservations-host",
             "delivery-aggregators", "banquet-events", "inventory-mrp", "team-hr-de",
             "omarchy-workflows",
         ],
@@ -108,6 +108,8 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
             "omarchy-workflows", "compliance-estate",
             "ngo-funds-grants", "ngo-courses-zpp", "ngo-outreach-chapters",
             "ngo-social-syndicator", "ngo-ads-studio", "ngo-watch-knowledge",
+            "meeting-crm", "workspace-studio", "decision-inbox", "prompt-commons",
+            "upgrade-consolidation",
         ],
         recommended_cartridges: &[
             "seva-sankalpa-mentoring",
@@ -126,7 +128,8 @@ pub const VERTICAL_PROFILES: &[VerticalProfileSpec] = &[
         summary: "DFG/BMBF/EU Drittmittel budgets, immutable ELN, .czi/.lif/.nd2/.ome.zarr/.h5 auto-sorting, GefStoffV § 6 Abs. 12 Gefahrstoffkataster, OpenIRIS lab booking, campus eduroam & air-gapped Instrument VLANs, HiWi/WissZeitVG radar & x_sci.* add-on hooks.",
         default_chart_preset: "de_uni_drittmittel",
         enabled_modules: &[
-            "core-ledger", "inbox-crm", "banquet-events",
+            "core-ledger", "inbox-crm", "decision-inbox", "prompt-commons",
+            "upgrade-consolidation", "banquet-events",
             "venue-edge-ops", "science-lab-ops", "inventory-mrp", "projects-field",
             "team-hr-de", "omarchy-workflows", "compliance-estate",
         ],
@@ -264,6 +267,10 @@ pub fn route_labels_for_profile(profile_slug: Option<&str>) -> BTreeMap<String, 
             ("accounting", "SKR42 e.V./gGmbH & Bank"),
             ("documents", "Receipts & GoBD Vault"),
             ("marketing", "Outreach, Social & Reach"),
+            ("workspace", "Workspace & Tools"),
+            ("decisions", "Decision Inbox"),
+            ("prompts", "AI Commons"),
+            ("upgrades", "Upgrades"),
         ],
         "university-lab-de" => &[
             ("banquet", "Labs & Lecture Rooms"),

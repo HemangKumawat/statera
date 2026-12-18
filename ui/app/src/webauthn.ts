@@ -19,6 +19,10 @@ export interface AuthPolicyResponse {
   fiscal_mode: string;
   lean_theorems?: number;
   sandbox_accounts: SandboxDemoAccount[];
+  google_sso_enabled?: boolean;
+  google_sso_only?: boolean;
+  google_sso_domain?: string | null;
+  google_sso_start_url?: string | null;
 }
 
 export function b64urlToBytes(b64url: string): Uint8Array<ArrayBuffer> {

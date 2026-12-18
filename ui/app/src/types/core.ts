@@ -1,6 +1,7 @@
 export type AppRoute =
   | 'overview'
   | 'inbox'
+  | 'decisions'
   | 'meetings'
   | 'support'
   | 'pipeline'
@@ -14,6 +15,9 @@ export type AppRoute =
   | 'sign'
   | 'marketing'
   | 'ngo'
+  | 'workspace'
+  | 'prompts'
+  | 'upgrades'
   | 'edge'
   | 'science'
   | 'forge'

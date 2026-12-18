@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde_json::Value;
 use statera_core::agent_gate::AgentCapability;
-use statera_core::agent_manifest::render_llms_txt;
+use statera_core::agent_manifest::{render_agent_build_guide, render_llms_txt};
 use statera_core::banking::{Action, Role};
 
 use crate::mcp::{build_live_agent_manifest, handle_mcp_jsonrpc};
@@ -34,6 +34,15 @@ pub async fn api_llms_txt() -> impl IntoResponse {
             statera_core::LEAN_THEOREMS,
             statera_core::LANYON_VERIFIED_SPECS,
         ),
+    )
+}
+
+/// Public `/agent-build-guide.md` complete Rust-only / Lean-4 / Ring-2 build guide for AI agents.
+pub async fn api_agent_build_guide() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        render_agent_build_guide(env!("CARGO_PKG_VERSION"), statera_core::LEAN_THEOREMS),
     )
 }
 
