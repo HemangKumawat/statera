@@ -25,6 +25,7 @@ mod tables_phase20_ota;
 mod tables_phase21_mail_intake;
 mod tables_phase22_meetings;
 mod tables_phase23_compliance;
+mod tables_phase24_gutschein;
 mod tables_reputation;
 mod tables_support;
 
@@ -67,6 +68,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase21_mail_intake::PHASE21_MAIL_INTAKE_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase22_meetings::PHASE22_MEETINGS_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase23_compliance::PHASE23_COMPLIANCE_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase24_gutschein::PHASE24_GUTSCHEIN_REVENUE_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -89,5 +91,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 19, "real_imap_sync_and_llm_raw_data_intake")?;
     migrations::record_migration(conn, 20, "meeting_crm_plugin_fts5_promises_scorecards")?;
     migrations::record_migration(conn, 21, "de_eu_2027_compliance_rulepack_kassenmeldung_widerruf")?;
+    migrations::record_migration(conn, 22, "online_gutschein_shop_card_guarantee_lifecycle")?;
     Ok(())
 }

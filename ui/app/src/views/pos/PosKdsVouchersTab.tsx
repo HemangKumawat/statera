@@ -14,6 +14,25 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
   const [vCode, setVCode] = useState(`GIFT-${Math.floor(100 + Math.random() * 899)}`);
   const [vRecipient, setVRecipient] = useState('');
   const [vEur, setVEur] = useState('100.00');
+  const [rCode, setRCode] = useState('');
+  const [rFoodEur, setRFoodEur] = useState('0.00');
+  const [rDrinkEur, setRDrinkEur] = useState('0.00');
+
+  const redeemSplit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await postJson<{ result: { remaining_minor: number } }>('/api/v3/gutschein/redeem-split', {
+        code: rCode.trim().toUpperCase(),
+        food_7_minor: parseEurToMinor(rFoodEur),
+        drink_19_minor: parseEurToMinor(rDrinkEur),
+      });
+      setRCode('');
+      onNotify(`Voucher redeemed (7%/19% split) · remaining ${fmtEur(res.result.remaining_minor)}`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
 
   const issueVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,9 +261,30 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
           </form>
         </div>
         <div className="card col-8">
-          <div className="card-head">
-            <h3 className="card-title">Active Gift Vouchers (Zero SaaS Fee)</h3>
+          <div className="card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <h3 className="card-title">Active Gift Vouchers (0% SaaS Fee)</h3>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <a className="btn btn-sm btn-primary" href="/gutschein" target="_blank" rel="noopener noreferrer">
+                Open Online Gutschein Shop
+              </a>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(`<script src="${window.location.origin}/gutschein.js" async></script>`);
+                  onNotify('Copied 1-line /gutschein.js embed tag');
+                }}
+              >
+                Copy Embed Tag
+              </button>
+            </div>
           </div>
+          <form onSubmit={(e) => void redeemSplit(e)} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--surface-2)', alignItems: 'center' }}>
+            <input className="input mono" style={{ flex: '1 1 130px' }} aria-label="Voucher code to redeem" placeholder="Scan/enter code" value={rCode} onChange={(e) => setRCode(e.target.value)} required />
+            <input className="input num" style={{ width: 110 }} placeholder="Food 7% €" value={rFoodEur} onChange={(e) => setRFoodEur(e.target.value)} aria-label="Food 7% EUR" />
+            <input className="input num" style={{ width: 110 }} placeholder="Drinks 19% €" value={rDrinkEur} onChange={(e) => setRDrinkEur(e.target.value)} aria-label="Drinks 19% EUR" />
+            <button type="submit" className="btn btn-sm btn-primary">Redeem 7%/19%</button>
+          </form>
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -253,6 +293,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                   <th>Recipient</th>
                   <th>Initial</th>
                   <th>Remaining Balance</th>
+                  <th>PDF</th>
                 </tr>
               </thead>
               <tbody>
@@ -263,6 +304,11 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                     <td className="num">{fmtEur(v.initial_minor)}</td>
                     <td className="num" style={{ fontWeight: 700, color: v.balance_minor > 0 ? 'var(--ok)' : 'var(--ink-muted)' }}>
                       {fmtEur(v.balance_minor)}
+                    </td>
+                    <td>
+                      <a className="btn btn-sm" href={`/api/v3/public/gutschein/${encodeURIComponent(v.code)}/voucher.pdf`} target="_blank" rel="noopener noreferrer">
+                        PDF
+                      </a>
                     </td>
                   </tr>
                 ))}

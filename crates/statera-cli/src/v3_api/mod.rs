@@ -19,6 +19,7 @@ pub mod connectors_api;
 pub mod crm;
 pub mod delivery_api;
 pub mod delivery_ops_api;
+pub mod gutschein_api;
 pub mod intake_api;
 pub mod meetings_actions;
 pub mod meetings_api;
@@ -288,7 +289,9 @@ async fn api_v3_consolidated_tb(
 }
 
 pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
-    compliance_2027_api::attach_compliance_2027_public_routes(router)
+    gutschein_api::attach_gutschein_public_routes(
+        compliance_2027_api::attach_compliance_2027_public_routes(router),
+    )
         .route("/book", get(crate::v2_api::serve_spa_index))
         .route(
             "/api/v2/public/slots",
@@ -452,4 +455,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(intake_api::intake_routes())
         .merge(meetings_api::meetings_routes())
         .merge(compliance_2027_api::compliance_2027_routes())
+        .merge(gutschein_api::gutschein_protected_routes())
 }

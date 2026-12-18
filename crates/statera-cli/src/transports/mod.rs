@@ -7,6 +7,7 @@ pub mod imap_client;
 pub mod mail_api;
 pub mod mail_mime;
 pub mod mail_sync_svc;
+pub mod payment_checkout;
 pub mod smtp_imap;
 
 use axum::Json;
@@ -99,6 +100,25 @@ pub async fn webhook_stripe(
     let obj = v.pointer("/data/object").unwrap_or(&Value::Null);
     let obj_status = obj.get("status").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let pay_status = obj.get("payment_status").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let meta_kind = obj.pointer("/metadata/kind").and_then(Value::as_str).unwrap_or("").trim();
+    if event_type == "checkout.session.completed"
+        && meta_kind == "reservation_guarantee"
+        && let Some(res_id) = obj.pointer("/metadata/reference").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok())
+    {
+        let pm = obj.get("setup_intent").or_else(|| obj.get("id")).and_then(Value::as_str).unwrap_or(event_id);
+        let _ = st.pool.write(|db| db.authorize_reservation_guarantee(company_id, res_id, pm));
+        return (StatusCode::OK, Json(json!({ "ok": true, "guarantee_authorized": res_id }))).into_response();
+    }
+    if event_type == "checkout.session.completed"
+        && meta_kind == "voucher_order"
+        && pay_status == "paid"
+        && let Some(oref) = obj.pointer("/metadata/reference").and_then(Value::as_str)
+    {
+        return match st.pool.write(|db| db.fulfill_voucher_order_paid(oref, true)) {
+            Ok((ord, dec)) => (StatusCode::OK, Json(json!({ "ok": true, "voucher_decision": dec, "voucher_code": ord.voucher_code }))).into_response(),
+            Err(e) => store_err_response(&e),
+        };
+    }
     let kind_opt = match event_type {
         "payment_intent.succeeded" if obj_status.is_empty() || obj_status == "succeeded" => Some(PaymentEventKind::Capture),
         "checkout.session.completed" if pay_status == "paid" => Some(PaymentEventKind::Capture),

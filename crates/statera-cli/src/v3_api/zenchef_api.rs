@@ -139,23 +139,17 @@ pub async fn api_public_zenchef_availability(
 
 #[derive(Debug, Deserialize)]
 pub struct PublicZenchefBookBody {
-    #[serde(default)]
-    pub company_id: Option<u64>,
+    #[serde(default)] pub company_id: Option<u64>,
     pub venue_name: String,
     pub res_date: String,
     pub start_time: String,
     pub party_size: u64,
     pub guest_name: String,
-    #[serde(default)]
-    pub guest_email: String,
-    #[serde(default)]
-    pub guest_phone: String,
-    #[serde(default)]
-    pub dietary_tags: String,
-    #[serde(default)]
-    pub notes: String,
-    #[serde(default)]
-    pub dsgvo_consent: bool,
+    #[serde(default)] pub guest_email: String,
+    #[serde(default)] pub guest_phone: String,
+    #[serde(default)] pub dietary_tags: String,
+    #[serde(default)] pub notes: String,
+    #[serde(default)] pub dsgvo_consent: bool,
 }
 
 pub async fn api_public_zenchef_book(
@@ -200,6 +194,7 @@ pub async fn api_public_zenchef_book(
                 db.initiate_double_opt_in(c.id, Channel::Email, "zenchef-online-book")?;
             }
         }
+        crate::v3_api::gutschein_api::on_public_booking_created(db, cid, &booking);
         Ok(booking)
     });
     match res {
@@ -223,6 +218,7 @@ pub async fn api_public_zenchef_book(
                     "ok": true,
                     "reservation": sanitize_public_reservation(&booking),
                     "manage_path": manage_path,
+                    "ics_path": format!("/api/v3/public/reservations/{}/invite.ics", booking.manage_token),
                 })),
             )
                 .into_response()
