@@ -38,6 +38,8 @@ pub struct DirectOrderReq {
     pub allergy_note: String,
     #[serde(default)]
     pub cutlery_requested: bool,
+    #[serde(default = "default_packaging")]
+    pub packaging_mode: String,
     #[serde(default)]
     pub tip_minor: u64,
     pub items: Vec<DirectOrderItemReq>,
@@ -45,6 +47,9 @@ pub struct DirectOrderReq {
 
 fn default_pickup() -> String {
     "pickup".to_owned()
+}
+fn default_packaging() -> String {
+    "disposable".to_owned()
 }
 
 pub(crate) fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeliveryOrderRow> {
@@ -65,6 +70,7 @@ pub(crate) fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Delivery
         delivery_address: r.get(11)?,
         courier_pin: r.get(12)?,
         cutlery_requested: r.get::<_, i64>(13)? != 0,
+        packaging_mode: r.get::<_, String>(34).unwrap_or_else(|_| "disposable".to_owned()),
         allergy_note: r.get(14)?,
         items,
         food_7pct_minor: u64::try_from(r.get::<_, i64>(16)?).unwrap_or(0),
@@ -94,7 +100,7 @@ pub(crate) const ORDER_SELECT: &str = "SELECT id, company_id, channel_id, platfo
     food_7pct_minor, drinks_19pct_minor, delivery_fee_minor, tip_minor, deposit_pfand_minor,
     gross_total_minor, commission_minor, commission_vat_minor, reverse_charge_13b,
     net_payout_minor, payment_status, prep_mins, promised_at, kds_ticket_id, tse_receipt_id,
-    settlement_batch_id, created_at, updated_at FROM delivery_orders";
+    settlement_batch_id, created_at, updated_at, COALESCE(packaging_mode, 'disposable') FROM delivery_orders";
 
 fn verify_channel_auth(
     ch: &DeliveryChannelSecret,
@@ -383,10 +389,22 @@ impl StateraDb {
         }
         let fulfillment = DeliveryFulfillment::parse_str(&req.fulfillment);
         let delivery_fee = if fulfillment == DeliveryFulfillment::OwnDriver { 250 } else { 0 };
+        let packaging_mode = match req.packaging_mode.trim() {
+            "reusable_pfand" => "reusable_pfand",
+            "own_container" => "own_container",
+            _ => "disposable",
+        };
+        let food_qty: u64 = norm_items.iter().filter(|i| i.vat_bps == 700).map(|i| i.qty).sum();
+        let pfand_minor = if packaging_mode == "reusable_pfand" {
+            food_qty.saturating_mul(100)
+        } else {
+            0
+        };
         let gross = food_7
             .saturating_add(drinks_19)
             .saturating_add(delivery_fee)
-            .saturating_add(req.tip_minor);
+            .saturating_add(req.tip_minor)
+            .saturating_add(pfand_minor);
         if gross > 50_000_000 {
             return Err(StoreError::Integrity("direct order gross total exceeds €500,000 limit".to_owned()));
         }
@@ -406,8 +424,8 @@ impl StateraDb {
               food_7pct_minor, drinks_19pct_minor, delivery_fee_minor, tip_minor,
               deposit_pfand_minor, gross_total_minor, commission_minor, commission_vat_minor,
               reverse_charge_13b, net_payout_minor, payment_status, prep_mins, promised_at,
-              raw_payload_json, created_at, updated_at)
-             VALUES (?1,?2,'direct',?3,?4,?4,?5,'incoming',?6,?7,?8,?4,?9,?10,?11,?12,?13,?14,?15,0,?16,0,0,0,?16,'direct_online',?17,'','{}',?18,?18)",
+              packaging_mode, raw_payload_json, created_at, updated_at)
+             VALUES (?1,?2,'direct',?3,?4,?4,?5,'incoming',?6,?7,?8,?4,?9,?10,?11,?12,?13,?14,?15,?16,?17,0,0,0,?17,'direct_online',?18,'',?19,'{}',?20,?20)",
             params![
                 to_i64(company_id)?,
                 to_i64(ch.id)?,
@@ -424,8 +442,10 @@ impl StateraDb {
                 to_i64(drinks_19)?,
                 to_i64(delivery_fee)?,
                 to_i64(req.tip_minor)?,
+                to_i64(pfand_minor)?,
                 to_i64(settle.booked_gross_revenue)?,
                 to_i64(ch.default_prep_mins)?,
+                packaging_mode,
                 now
             ],
         )?;

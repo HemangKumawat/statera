@@ -286,6 +286,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: crate::cli::container_cli::ContainerAction,
     },
+    /// Signed statutory rulepacks (`status`, `verify`, `sign`, `sync`)
+    Rules { #[command(subcommand)] action: crate::cli::rules_cli::RulesAction },
 }
 
 #[derive(Debug, Subcommand)]

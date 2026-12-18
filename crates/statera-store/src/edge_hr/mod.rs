@@ -258,25 +258,30 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        Ok(match row {
-            Some((cap_m, warn_m, night_b, sun_b, hol_b)) => PayrollSettingsRow {
+        Ok(if let Some((cap_m, warn_m, night_b, sun_b, hol_b)) = row {
+            PayrollSettingsRow {
                 minijob_cap_minor: to_u64(cap_m)?,
                 warn_margin_minor: to_u64(warn_m)?,
                 night_surcharge_bps: to_u64(night_b)?,
                 sunday_surcharge_bps: to_u64(sun_b)?,
                 holiday_surcharge_bps: to_u64(hol_b)?,
-            },
-            None => PayrollSettingsRow {
-                minijob_cap_minor: 60_300,
+            }
+        } else {
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let rp = statera_core::statutory_rules::embedded_de_rulepack();
+            let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
+            PayrollSettingsRow {
+                minijob_cap_minor: active.minijob_cap_minor,
                 warn_margin_minor: 5_000,
                 night_surcharge_bps: 2_500,
                 sunday_surcharge_bps: 5_000,
                 holiday_surcharge_bps: 12_500,
-            },
+            }
         })
     }
 
     /// Register a worker (shared across group entities so cross-entity Minijob aggregation works automatically).
+    /// Enforces the active effective-dated German statutory `Mindestlohn` (`€13.90` 2026 -> `€14.60` 2027).
     pub fn register_staff_worker(
         &self,
         full_name: &str,
@@ -285,6 +290,20 @@ impl StateraDb {
         hourly_rate_minor: MinorUnits,
         personal_nr: &str,
     ) -> Result<u64, StoreError> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let rp = statera_core::statutory_rules::embedded_de_rulepack();
+        let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
+        if hourly_rate_minor > 0
+            && statera_core::statutory_rules::eval_mindestlohn(&rp, &today, hourly_rate_minor)
+                == statera_core::statutory_rules::WageCheckDecision::RejectBelowMindestlohn
+        {
+            return Err(StoreError::Integrity(format!(
+                "Hourly wage €{:.2} is below active statutory German Mindestlohn €{:.2}/h ({})",
+                f64::from(u32::try_from(hourly_rate_minor).unwrap_or(u32::MAX)) / 100.0,
+                f64::from(u32::try_from(active.hourly_minor).unwrap_or(u32::MAX)) / 100.0,
+                active.source
+            )));
+        }
         let pin_hash = sha3_256_hex(kiosk_pin.as_bytes());
         self.conn.execute(
             "INSERT INTO staff_workers (full_name, pin_sha3_hex, minijob_flag, hourly_rate_minor, tax_class, personal_nr, created_at)

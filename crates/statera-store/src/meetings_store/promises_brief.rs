@@ -89,7 +89,8 @@ impl StateraDb {
             .query_row(
                 "SELECT id, title, occurred_at, duration_mins, external_source, external_id,
                         transcript, summary, decisions_json, topics_json, tags_json,
-                        is_private, archived, recap_sent_at
+                        is_private, archived, recap_sent_at,
+                        COALESCE(recording_consent_confirmed, 0), recording_consent_at
                  FROM meetings WHERE id = ?1 AND company_id = ?2",
                 params![mid_i, cid_i],
                 |r| {
@@ -108,11 +109,13 @@ impl StateraDb {
                         r.get::<_, i64>(11)? != 0,
                         r.get::<_, i64>(12)? != 0,
                         r.get::<_, Option<String>>(13)?,
+                        r.get::<_, i64>(14)? != 0,
+                        r.get::<_, Option<String>>(15)?.filter(|s| !s.is_empty()),
                     ))
                 },
             )
             .optional()?;
-        let Some((id, title, occurred_at, duration_mins, external_source, external_id, transcript, summary, dec_j, top_j, tag_j, is_private, archived, recap_sent_at)) = base else {
+        let Some((id, title, occurred_at, duration_mins, external_source, external_id, transcript, summary, dec_j, top_j, tag_j, is_private, archived, recap_sent_at, recording_consent_confirmed, recording_consent_at)) = base else {
             return Err(StoreError::NotFound(format!("meeting #{meeting_id} not found")));
         };
         if is_private && !allow_private {
@@ -185,6 +188,8 @@ impl StateraDb {
             is_private,
             archived,
             recap_sent_at,
+            recording_consent_confirmed,
+            recording_consent_at,
             participants,
             promises,
             scorecard,

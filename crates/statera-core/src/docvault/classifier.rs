@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(plan_inv.venue_slug, "Seeblick-Pavillon");
         assert_eq!(plan_inv.doc_date, "2026-11-14");
         assert_eq!(plan_inv.amount_minor, 148_250);
-        assert_eq!(plan_inv.retention_years, 10);
+        assert_eq!(plan_inv.retention_years, 8);
         assert!(plan_inv.path_safe);
         assert!(
             plan_inv

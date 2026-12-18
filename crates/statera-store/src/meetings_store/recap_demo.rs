@@ -180,6 +180,8 @@ impl StateraDb {
                     ("Anna Weber".to_owned(), "anna.weber@nordic-events.de".to_owned()),
                     ("Lukas Berg".to_owned(), "lukas.berg@spandau-catering.de".to_owned()),
                 ],
+                has_audio_recording: false,
+                recording_consent_confirmed: true,
             },
             IngestMeetingInput {
                 title: "Autumn Partner Press Dinner Sync".to_owned(),
@@ -198,6 +200,8 @@ impl StateraDb {
                     ("Lukas Berg".to_owned(), "lukas.berg@spandau-catering.de".to_owned()),
                     ("Sofia Klein".to_owned(), "sofia@atelier-berlin.de".to_owned()),
                 ],
+                has_audio_recording: false,
+                recording_consent_confirmed: true,
             },
         ];
         let mut created = 0_u64;

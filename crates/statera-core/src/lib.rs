@@ -38,6 +38,7 @@ pub mod security;
 pub mod sentiment;
 pub mod service_connectors;
 pub mod staff_diagnostics;
+pub mod statutory_rules;
 pub mod support_desk;
 pub mod tax_audit;
 pub mod transports;
@@ -54,9 +55,9 @@ pub type MinorUnits = u64;
 pub type Qty = u64;
 
 /// Single source of truth for Statera's kernel-checked Lean 4 verification suite
-/// (matches `bash proof/check.sh`: 40 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 47 modules, 369 theorems).
+/// (matches `bash proof/check.sh`: 41 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 48 modules, 382 theorems).
 pub const LANYON_VERIFIED_SPECS: usize = verified_kernels::VERIFIED_SPEC_COUNT;
-pub const LEAN_SPEC_MODULES: usize = 46;
-pub const LEAN_PROOF_MODULES: usize = 47;
-pub const LEAN_THEOREMS: usize = 369;
+pub const LEAN_SPEC_MODULES: usize = 47;
+pub const LEAN_PROOF_MODULES: usize = 48;
+pub const LEAN_THEOREMS: usize = 382;
 pub const LEAN_ORACLE_VECTORS: usize = 103;

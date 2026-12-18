@@ -61,6 +61,7 @@ pub enum SigDomain {
     Export,
     Webhook,
     OtaRelease,
+    StatutoryRulepack,
 }
 
 impl SigDomain {
@@ -73,6 +74,7 @@ impl SigDomain {
             Self::Export => b"statera/export/v1",
             Self::Webhook => b"statera/webhook/v1",
             Self::OtaRelease => b"statera/ota-release/v1",
+            Self::StatutoryRulepack => b"statera/statutory-rulepack/v1",
         }
     }
 }

@@ -254,7 +254,7 @@ impl ArbzgVerdict {
 }
 
 pub const fn required_break_mins(net_work_mins: u64) -> u64 {
-    let p = arbzg_minijob::Parameters { minijob_cap_minor: 55_600, hospitality_rest_exception: false };
+    let p = arbzg_minijob::Parameters { minijob_cap_minor: 60_300, hospitality_rest_exception: false };
     let u = arbzg_minijob::State { net_work_mins, break_mins: 0, rest_mins: 0, days_lag: 0, total_monthly_minor: 0 };
     arbzg_minijob::required_break_mins(&p, &u)
 }
@@ -266,7 +266,7 @@ pub const fn evaluate_shift_compliance(
     hospitality_rest_exception: bool,
     days_lag_to_record: u64,
 ) -> ArbzgVerdict {
-    let p = arbzg_minijob::Parameters { minijob_cap_minor: 55_600, hospitality_rest_exception };
+    let p = arbzg_minijob::Parameters { minijob_cap_minor: 60_300, hospitality_rest_exception };
     let u = arbzg_minijob::State { net_work_mins, break_mins, rest_mins: rest_since_prior_end_mins, days_lag: days_lag_to_record, total_monthly_minor: 0 };
     let min_rest = arbzg_minijob::min_rest_mins(&p, &u);
     if net_work_mins > 600 {

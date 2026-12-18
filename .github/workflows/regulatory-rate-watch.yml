@@ -1,0 +1,62 @@
+name: Weekly Germany & EU Regulatory Rate Watch
+
+on:
+  schedule:
+    - cron: "30 5 * * 1" # Weekly Monday 05:30 UTC (06:30/07:30 Berlin)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  regulatory-watch:
+    name: Poll Official Statutory Cliffs & KoSIT/ZUGFeRD Releases
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Regulatory Radar Against rules/de-statutory.toml
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/regulatory_watch.py --rulepack rules/de-statutory.toml --write-snapshot rules/regulatory-radar-latest.json
+          python3 scripts/regulatory_watch.py --rulepack rules/de-statutory.toml --markdown > /tmp/regulatory-report.md
+          cat /tmp/regulatory-report.md
+
+      - name: Check If Upstream Standards Snapshot Changed
+        id: diff
+        run: |
+          if git diff --quiet rules/regulatory-radar-latest.json && ! git ls-files --others --exclude-standard | grep -qx 'rules/regulatory-radar-latest.json'; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat rules/regulatory-radar-latest.json || true
+          fi
+
+      - name: Open / Update Regulatory Watch Review PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BRANCH="compliance/regulatory-rate-watch"
+          git config user.name "statera-regulatory-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add rules/regulatory-radar-latest.json
+          git commit -m "compliance(rules): weekly Germany/EU regulatory radar snapshot ($(date -u +%Y-%m-%d))"
+          git fetch origin "$BRANCH" || true
+          git push --force-with-lease origin "$BRANCH"
+          if ! gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -qE '^[0-9]+$'; then
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "compliance(rules): Weekly Germany & EU Regulatory Radar ($(date -u +%Y-%m-%d))" \
+              --body-file /tmp/regulatory-report.md
+          fi

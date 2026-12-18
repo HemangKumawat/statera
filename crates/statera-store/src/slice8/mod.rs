@@ -221,20 +221,34 @@ mod tests {
             .expect("venue 2");
         db.add_venue_space(1, "Ecklokal Nord", "Hauptraum", 45, 70, "Neighborhood bistro")
             .expect("venue 3");
-        let item_in = db
+        let item_drink = db
             .add_menu_item(
                 1,
                 &NewMenuItem {
                     venue_name: "Seeblick Pavillon".to_owned(),
-                    category: "Bankett".to_owned(),
+                    category: "Getränke & Bar".to_owned(),
+                    name: "Riesling Hauswein 0.75l".to_owned(),
+                    price_minor: 3200,
+                    dining_mode: DiningMode::DineIn,
+                    allergens: "O".to_owned(),
+                },
+            )
+            .expect("menu 19 drink");
+        assert_eq!(item_drink.vat_bps, 1900);
+        let item_in_food = db
+            .add_menu_item(
+                1,
+                &NewMenuItem {
+                    venue_name: "Seeblick Pavillon".to_owned(),
+                    category: "Hauptgerichte".to_owned(),
                     name: "Hochzeitsbuffet Deluxe".to_owned(),
                     price_minor: 8900,
                     dining_mode: DiningMode::DineIn,
                     allergens: "A,G".to_owned(),
                 },
             )
-            .expect("menu 19");
-        assert_eq!(item_in.vat_bps, 1900);
+            .expect("menu 7 dine-in food 2026+");
+        assert_eq!(item_in_food.vat_bps, 700);
         let item_to_go = db
             .add_menu_item(
                 1,
@@ -322,7 +336,7 @@ mod tests {
             .expect("doc ingest");
         assert_eq!(doc_res.outcome, DocIngestOutcome::Stored);
         assert!(doc_res.document.canonical_rel_path.starts_with("2026/01_Eingangsrechnungen/2026-11-14_Seeblick-Pavillon_"));
-        assert_eq!(doc_res.document.retention_years, 10);
+        assert_eq!(doc_res.document.retention_years, 8);
 
         let dup_res = db
             .ingest_and_autosort_document(

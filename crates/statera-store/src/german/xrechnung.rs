@@ -9,9 +9,54 @@ use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
 
 use crate::german::{DeInvoiceSpec, format_eur, xml_escape};
 
+/// EN 16931 VAT category for `0%` lines (`Z` zero-rated, `E` Kleinunternehmer § 19 `UStG`,
+/// `AE` Reverse Charge § 13b `UStG`, `K` Intra-EU B2B delivery).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZeroVatCategory {
+    #[default]
+    ZeroRatedZ,
+    KleinunternehmerE,
+    ReverseChargeAe,
+    IntraEuK,
+}
+
+impl ZeroVatCategory {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ZeroRatedZ => "Z",
+            Self::KleinunternehmerE => "E",
+            Self::ReverseChargeAe => "AE",
+            Self::IntraEuK => "K",
+        }
+    }
+
+    #[must_use]
+    pub const fn exemption_reason_code(self) -> Option<&'static str> {
+        match self {
+            Self::ZeroRatedZ => None,
+            Self::KleinunternehmerE => Some("VATEX-EU-O"),
+            Self::ReverseChargeAe => Some("VATEX-EU-AE"),
+            Self::IntraEuK => Some("VATEX-EU-IC"),
+        }
+    }
+
+    #[must_use]
+    pub const fn exemption_reason_text(self) -> Option<&'static str> {
+        match self {
+            Self::ZeroRatedZ => None,
+            Self::KleinunternehmerE => Some("Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG"),
+            Self::ReverseChargeAe => Some("Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)"),
+            Self::IntraEuK => Some("Steuerfreie innergemeinschaftliche Lieferung (§ 4 Nr. 1b UStG)"),
+        }
+    }
+}
+
 /// Extended EN 16931 / `KoSIT` `XRechnung 3.0` invoice metadata covering mandatory
 /// `BG-5` Seller `PostalAddress`, `BG-6` Seller Contact, `BG-8` Buyer `PostalAddress`,
-/// `BG-16` SEPA `PaymentMeans`, `BT-10` `BuyerReference`, `BT-20` `PaymentTerms`, and electronic addresses.
+/// `BG-16` SEPA `PaymentMeans`, `BT-10` `BuyerReference`, `BT-20` `PaymentTerms`,
+/// `BT-3` `InvoiceTypeCode` (`380` Invoice / `381` `CreditNote`), and electronic addresses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeInvoiceExtended {
     pub base: DeInvoiceSpec,
@@ -33,6 +78,16 @@ pub struct DeInvoiceExtended {
     pub payment_terms_note: String,
     #[serde(default)]
     pub seller_legal_footer: String,
+    #[serde(default = "default_invoice_type_380")]
+    pub invoice_type_code: u16,
+    #[serde(default)]
+    pub billing_reference_id: String,
+    #[serde(default)]
+    pub zero_vat_category: ZeroVatCategory,
+}
+
+const fn default_invoice_type_380() -> u16 {
+    380
 }
 
 impl DeInvoiceExtended {
@@ -59,6 +114,9 @@ impl DeInvoiceExtended {
             buyer_email: String::new(),
             payment_terms_note: "Zahlbar innerhalb von 14 Tagen ohne Abzug.".to_owned(),
             seller_legal_footer: String::new(),
+            invoice_type_code: 380,
+            billing_reference_id: String::new(),
+            zero_vat_category: ZeroVatCategory::ZeroRatedZ,
         }
     }
 }
@@ -68,7 +126,7 @@ fn non_empty<'a>(val: &'a str, fallback: &'a str) -> &'a str {
     if t.is_empty() { fallback } else { t }
 }
 
-fn render_ubl_tax_subtotals(lines: &[InvoiceLine]) -> String {
+fn render_ubl_tax_subtotals(lines: &[InvoiceLine], zero_cat: ZeroVatCategory) -> String {
     let s = summarize_de_invoice(lines);
     let mut xml = String::new();
     if s.net_19 > 0 {
@@ -88,9 +146,18 @@ fn render_ubl_tax_subtotals(lines: &[InvoiceLine]) -> String {
         );
     }
     if s.net_0 > 0 {
+        let cat_id = zero_cat.code();
+        let ex_code = zero_cat
+            .exemption_reason_code()
+            .map(|c| format!("<cbc:TaxExemptionReasonCode>{c}</cbc:TaxExemptionReasonCode>"))
+            .unwrap_or_default();
+        let ex_txt = zero_cat
+            .exemption_reason_text()
+            .map(|t| format!("<cbc:TaxExemptionReason>{}</cbc:TaxExemptionReason>", xml_escape(t)))
+            .unwrap_or_default();
         let _ = write!(
             xml,
-            "\n    <cac:TaxSubtotal>\n      <cbc:TaxableAmount currencyID=\"EUR\">{}</cbc:TaxableAmount>\n      <cbc:TaxAmount currencyID=\"EUR\">0.00</cbc:TaxAmount>\n      <cac:TaxCategory><cbc:ID>Z</cbc:ID><cbc:Percent>0.00</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>\n    </cac:TaxSubtotal>",
+            "\n    <cac:TaxSubtotal>\n      <cbc:TaxableAmount currencyID=\"EUR\">{}</cbc:TaxableAmount>\n      <cbc:TaxAmount currencyID=\"EUR\">0.00</cbc:TaxAmount>\n      <cac:TaxCategory><cbc:ID>{cat_id}</cbc:ID><cbc:Percent>0.00</cbc:Percent>{ex_code}{ex_txt}<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>\n    </cac:TaxSubtotal>",
             format_eur(s.net_0)
         );
     }
@@ -131,9 +198,17 @@ pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
     let _ = writeln!(xml, "  <cbc:ID>{}</cbc:ID>", xml_escape(&spec.invoice_number));
     let _ = writeln!(xml, "  <cbc:IssueDate>{}</cbc:IssueDate>", xml_escape(&spec.issue_date));
     let _ = writeln!(xml, "  <cbc:DueDate>{}</cbc:DueDate>", xml_escape(non_empty(&ext.due_date, &spec.issue_date)));
-    xml.push_str("  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>\n");
+    let type_code = if ext.invoice_type_code == 381 { 381 } else { 380 };
+    let _ = writeln!(xml, "  <cbc:InvoiceTypeCode>{type_code}</cbc:InvoiceTypeCode>");
     xml.push_str("  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>\n");
     let _ = writeln!(xml, "  <cbc:BuyerReference>{}</cbc:BuyerReference>", xml_escape(buyer_ref));
+    if !ext.billing_reference_id.trim().is_empty() {
+        let _ = writeln!(
+            xml,
+            "  <cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>{}</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>",
+            xml_escape(ext.billing_reference_id.trim())
+        );
+    }
 
     // BG-4 Seller + BG-5 PostalAddress + BG-6 Contact + BT-34 EndpointID
     let seller_street_xml = if ext.seller_street.trim().is_empty() {
@@ -224,7 +299,7 @@ pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
         xml,
         "  <cac:TaxTotal>\n    <cbc:TaxAmount currencyID=\"EUR\">{}</cbc:TaxAmount>{}\n  </cac:TaxTotal>",
         format_eur(vat_total),
-        render_ubl_tax_subtotals(&spec.lines),
+        render_ubl_tax_subtotals(&spec.lines, ext.zero_vat_category),
     );
 
     // BG-22 LegalMonetaryTotal
@@ -239,7 +314,7 @@ pub fn render_xrechnung_ubl_extended(ext: &DeInvoiceExtended) -> String {
 
     for (idx, line) in spec.lines.iter().enumerate() {
         let pct = format!("{}.{:02}", line.rate_bps / 100, line.rate_bps % 100);
-        let cat = if line.rate_bps == 0 { "Z" } else { "S" };
+        let cat = if line.rate_bps == 0 { ext.zero_vat_category.code() } else { "S" };
         let _ = writeln!(
             xml,
             "  <cac:InvoiceLine>\n    <cbc:ID>{}</cbc:ID>\n    <cbc:InvoicedQuantity unitCode=\"C62\">1</cbc:InvoicedQuantity>\n    <cbc:LineExtensionAmount currencyID=\"EUR\">{}</cbc:LineExtensionAmount>\n    <cac:Item>\n      <cbc:Name>{}</cbc:Name>\n      <cac:ClassifiedTaxCategory><cbc:ID>{cat}</cbc:ID><cbc:Percent>{pct}</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory>\n    </cac:Item>\n    <cac:Price><cbc:PriceAmount currencyID=\"EUR\">{}</cbc:PriceAmount></cac:Price>\n  </cac:InvoiceLine>",
@@ -276,16 +351,17 @@ pub fn render_facturx_cii_xml(ext: &DeInvoiceExtended) -> String {
     xml.push_str("xmlns:ram=\"urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100\" ");
     xml.push_str("xmlns:udt=\"urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100\">\n");
     xml.push_str("  <rsm:ExchangedDocumentContext>\n    <ram:GuidelineSpecifiedDocumentContextParameter>\n      <ram:ID>urn:cen.eu:en16931:2017</ram:ID>\n    </ram:GuidelineSpecifiedDocumentContextParameter>\n  </rsm:ExchangedDocumentContext>\n");
+    let cii_type_code = if ext.invoice_type_code == 381 { 381 } else { 380 };
     let _ = writeln!(
         xml,
-        "  <rsm:ExchangedDocument>\n    <ram:ID>{}</ram:ID>\n    <ram:TypeCode>380</ram:TypeCode>\n    <ram:IssueDateTime><udt:DateTimeString format=\"102\">{}</udt:DateTimeString></ram:IssueDateTime>\n  </rsm:ExchangedDocument>",
+        "  <rsm:ExchangedDocument>\n    <ram:ID>{}</ram:ID>\n    <ram:TypeCode>{cii_type_code}</ram:TypeCode>\n    <ram:IssueDateTime><udt:DateTimeString format=\"102\">{}</udt:DateTimeString></ram:IssueDateTime>\n  </rsm:ExchangedDocument>",
         xml_escape(&spec.invoice_number),
         xml_escape(&issue_102),
     );
     xml.push_str("  <rsm:SupplyChainTradeTransaction>\n");
     for (idx, line) in spec.lines.iter().enumerate() {
         let pct = format!("{}.{:02}", line.rate_bps / 100, line.rate_bps % 100);
-        let cat = if line.rate_bps == 0 { "Z" } else { "S" };
+        let cat = if line.rate_bps == 0 { ext.zero_vat_category.code() } else { "S" };
         let _ = writeln!(
             xml,
             "    <ram:IncludedSupplyChainTradeLineItem>\n      <ram:AssociatedDocumentLineDocument><ram:LineID>{}</ram:LineID></ram:AssociatedDocumentLineDocument>\n      <ram:SpecifiedTradeProduct><ram:Name>{}</ram:Name></ram:SpecifiedTradeProduct>\n      <ram:SpecifiedLineTradeAgreement><ram:NetPriceProductTradePrice><ram:ChargeAmount>{}</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>\n      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode=\"C62\">1</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>\n      <ram:SpecifiedLineTradeSettlement>\n        <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>{cat}</ram:CategoryCode><ram:RateApplicablePercent>{pct}</ram:RateApplicablePercent></ram:ApplicableTradeTax>\n        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>{}</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>\n      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>",
@@ -341,12 +417,19 @@ pub fn render_facturx_cii_xml(ext: &DeInvoiceExtended) -> String {
     for (basis, tax, cat, pct) in [
         (s.net_19, s.vat_19, "S", "19.00"),
         (s.net_7, s.vat_7, "S", "7.00"),
-        (s.net_0, 0, "Z", "0.00"),
+        (s.net_0, 0, ext.zero_vat_category.code(), "0.00"),
     ] {
         if basis > 0 {
+            let ex_xml = if pct == "0.00" {
+                let c = ext.zero_vat_category.exemption_reason_code().map(|v| format!("<ram:ExemptionReasonCode>{v}</ram:ExemptionReasonCode>")).unwrap_or_default();
+                let r = ext.zero_vat_category.exemption_reason_text().map(|v| format!("<ram:ExemptionReason>{}</ram:ExemptionReason>", xml_escape(v))).unwrap_or_default();
+                format!("{r}{c}")
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 xml,
-                "      <ram:ApplicableTradeTax><ram:CalculatedAmount>{}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>{}</ram:BasisAmount><ram:CategoryCode>{cat}</ram:CategoryCode><ram:RateApplicablePercent>{pct}</ram:RateApplicablePercent></ram:ApplicableTradeTax>",
+                "      <ram:ApplicableTradeTax><ram:CalculatedAmount>{}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>{ex_xml}<ram:BasisAmount>{}</ram:BasisAmount><ram:CategoryCode>{cat}</ram:CategoryCode><ram:RateApplicablePercent>{pct}</ram:RateApplicablePercent></ram:ApplicableTradeTax>",
                 format_eur(tax),
                 format_eur(basis),
             );

@@ -41,12 +41,73 @@ pub enum VoucherRedeemOutcome {
     RejectedInsufficient,
 }
 
-/// Mirrors `Statera.HospitalityAndDocs.hospitalityVatBps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuItemTaxKind {
+    Food,
+    Drink,
+    ComboBuffet,
+    TaxExempt,
+}
+
+impl MenuItemTaxKind {
+    #[must_use]
+    pub fn parse_from_category(category: &str) -> Self {
+        let low = category.trim().to_ascii_lowercase();
+        if low.contains("getränk")
+            || low.contains("getraenk")
+            || low.contains("drink")
+            || low.contains("bar")
+            || low.contains("wein")
+            || low.contains("wine")
+            || low.contains("bier")
+            || low.contains("beer")
+            || low.contains("cocktail")
+            || low.contains("kaffee")
+            || low.contains("coffee")
+            || low.contains("beverage")
+        {
+            Self::Drink
+        } else if low.contains("buffet") || low.contains("kombi") || low.contains("combo") || low.contains("pauschale") {
+            Self::ComboBuffet
+        } else if low.contains("exempt") || low.contains("steuerfrei") {
+            Self::TaxExempt
+        } else {
+            Self::Food
+        }
+    }
+}
+
+/// Mirrors `Statera.HospitalityAndDocs.hospitalityVatBps` (legacy mode-only mapping).
 pub const fn hospitality_vat_bps(mode: DiningMode) -> u32 {
     match mode {
         DiningMode::DineIn => 1900,
         DiningMode::Takeaway => 700,
         DiningMode::TaxExempt => 0,
+    }
+}
+
+/// Effective-dated German gastronomy VAT rate in basis points (`§ 12 Abs. 2 Nr. 15 UStG`):
+/// - `2026-01-01+`: ALL food (dine-in AND takeaway) = **7%** (`700` bps); drinks = **19%** (`1900` bps).
+/// - `2024..=2025`: dine-in food = 19%, takeaway food = 7%.
+#[must_use]
+pub fn hospitality_vat_bps_effective(iso_date: &str, kind: MenuItemTaxKind, mode: DiningMode) -> u32 {
+    if matches!(mode, DiningMode::TaxExempt) || matches!(kind, MenuItemTaxKind::TaxExempt) {
+        return 0;
+    }
+    let rp = crate::statutory_rules::embedded_de_rulepack();
+    match kind {
+        MenuItemTaxKind::Drink => u32::try_from(rp.gastro_drink_vat_bps).unwrap_or(1900),
+        MenuItemTaxKind::Food | MenuItemTaxKind::ComboBuffet => {
+            let entry = crate::statutory_rules::resolve_gastro_food_vat(&rp, iso_date);
+            let bps = match mode {
+                DiningMode::DineIn => entry.dine_in_bps,
+                DiningMode::Takeaway => entry.takeaway_bps,
+                DiningMode::TaxExempt => 0,
+            };
+            u32::try_from(bps).unwrap_or(700)
+        }
+        MenuItemTaxKind::TaxExempt => 0,
     }
 }
 

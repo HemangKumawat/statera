@@ -91,10 +91,12 @@ def evaluateDocMutation (gobdLocked pqcSigned : Bool) (op : DocMutation) : DocMu
   | .supersede =>
       if !pqcSigned then .denyUnsignedPqc else .allowed
 
-/-- Minimum statutory German GoBD retention period in years per document category. -/
+/-- Minimum statutory German GoBD retention period in years per document category
+    (`BEG IV` § 147 Abs. 3 AO: 8y Buchungsbelege, 10y TaxNotice/Annual Accounts, 6y Letters). -/
 def gobdRetentionYears (cat : DocCategory) : Nat :=
   match cat with
-  | .incomingInvoice | .outgoingInvoice | .bankStatement | .taxNotice | .posZReport => 10
+  | .taxNotice => 10
+  | .incomingInvoice | .outgoingInvoice | .bankStatement | .posZReport => 8
   | .contractLease | .payrollHr | .eventBanquet => 6
   | .general => 2
 
@@ -160,11 +162,11 @@ theorem doc_gobd_locked_cannot_overwrite (pqc : Bool) :
   rfl
 
 theorem doc_retention_years_financial_floor :
-    gobdRetentionYears .incomingInvoice = 10 ∧
-    gobdRetentionYears .outgoingInvoice = 10 ∧
-    gobdRetentionYears .bankStatement = 10 ∧
+    gobdRetentionYears .incomingInvoice = 8 ∧
+    gobdRetentionYears .outgoingInvoice = 8 ∧
+    gobdRetentionYears .bankStatement = 8 ∧
     gobdRetentionYears .taxNotice = 10 ∧
-    gobdRetentionYears .posZReport = 10 := by
+    gobdRetentionYears .posZReport = 8 := by
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 #print axioms hospitality_vat_rate_exact

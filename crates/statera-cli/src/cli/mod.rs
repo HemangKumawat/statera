@@ -10,6 +10,7 @@ pub mod ledger_ops;
 pub mod oracle;
 pub mod ota_cli;
 pub mod plugin_store_url;
+pub mod rules_cli;
 pub mod workflow_cli;
 
 use std::fs;
@@ -164,6 +165,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Doc { action } => growth_ops::handle_doc(&cli.db, action)?,
         Commands::Intake { action } => intake_cli::handle_intake(&cli.db, action)?,
         Commands::Container { action } => container_cli::run_container_cli(&cli.db, action).await?,
+        Commands::Rules { action } => rules_cli::run_rules_cli(&cli.db, action).await?,
         Commands::Bank { action } => growth_ops::handle_bank(&cli.db, action)?,
         Commands::Hospitality { action } => growth_ops::handle_hospitality(&cli.db, action)?,
         Commands::SignWebhook { file, secret } => {
