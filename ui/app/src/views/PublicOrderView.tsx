@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bike, CheckCircle2, Minus, Plus, ShieldCheck, ShoppingBag, Store } from 'lucide-react';
 import { fmtEur, postJson } from '../api';
+import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
 interface PublicMenuItem {
   id: number;
@@ -47,6 +48,7 @@ export function PublicOrderView() {
   const [address, setAddress] = useState('');
   const [allergy, setAllergy] = useState('');
   const [cutlery, setCutlery] = useState(false);
+  const [packagingMode, setPackagingMode] = useState<'disposable' | 'reusable_pfand' | 'own_container'>('disposable');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [placed, setPlaced] = useState<{ order: PlacedOrder; saved: number } | null>(null);
@@ -81,8 +83,10 @@ export function PublicOrderView() {
   }, [cart, menu]);
 
   const subtotal = cartLines.reduce((s, l) => s + l.item.price_minor * l.qty, 0);
+  const foodQty = cartLines.reduce((s, l) => s + (l.item.vat_bps === 700 ? l.qty : 0), 0);
+  const pfandFee = packagingMode === 'reusable_pfand' ? foodQty * 100 : 0;
   const deliveryFee = fulfillment === 'own_driver' && cartLines.length > 0 ? 250 : 0;
-  const total = subtotal + deliveryFee;
+  const total = subtotal + deliveryFee + pfandFee;
 
   const setQty = (id: number, delta: number) => {
     setCart((c) => {
@@ -112,6 +116,7 @@ export function PublicOrderView() {
           delivery_address: fulfillment === 'own_driver' ? address.trim() : '',
           allergy_note: allergy.trim(),
           cutlery_requested: cutlery,
+          packaging_mode: packagingMode,
           items: cartLines.map((l) => ({ menu_item_id: l.item.id, qty: l.qty })),
         }
       );
@@ -235,6 +240,11 @@ export function PublicOrderView() {
                       <span>Own-Driver Delivery</span><span className="num">{fmtEur(deliveryFee)}</span>
                     </div>
                   )}
+                  {pfandFee > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--ink-muted)' }}>
+                      <span>Mehrweg-Pfand (0% MwSt, rückzahlbar)</span><span className="num">{fmtEur(pfandFee)}</span>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: 14, marginTop: 4 }}>
                     <span>Total</span><span className="num">{fmtEur(total)}</span>
                   </div>
@@ -247,6 +257,21 @@ export function PublicOrderView() {
                 <input className="input" aria-label="Delivery Street, House No., Floor *" placeholder="Delivery Street, House No., Floor *" value={address} onChange={(e) => setAddress(e.target.value)} required />
               )}
               <input className="input" aria-label="Allergies / Kitchen Note (optional)" placeholder="Allergies / Kitchen Note (optional)" value={allergy} onChange={(e) => setAllergy(e.target.value)} />
+              <div>
+                <label htmlFor="ord-pack" style={{ display: 'block', fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 4 }}>
+                  Verpackung (VerpackDG / EU PPWR)
+                </label>
+                <select
+                  id="ord-pack"
+                  className="select"
+                  value={packagingMode}
+                  onChange={(e) => setPackagingMode(e.target.value as 'disposable' | 'reusable_pfand' | 'own_container')}
+                >
+                  <option value="disposable">Standard-Verpackung</option>
+                  <option value="reusable_pfand">Mehrweg-Box (+€1,00 Pfand pro Gericht)</option>
+                  <option value="own_container">Eigener Behälter bei Abholung (PPWR, €0)</option>
+                </select>
+              </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                 <input type="checkbox" checked={cutlery} onChange={(e) => setCutlery(e.target.checked)} /> Include cutlery / Besteck
               </label>
@@ -257,6 +282,7 @@ export function PublicOrderView() {
             </form>
           </div>
         )}
+        {!embed && <PublicLegalFooter />}
       </div>
     </div>
   );

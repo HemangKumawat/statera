@@ -58,6 +58,20 @@ impl StateraDb {
         } else {
             input.external_source.trim()
         };
+        let audio_source = input.has_audio_recording
+            || matches!(
+                source.to_ascii_lowercase().as_str(),
+                "audio" | "recording" | "zoom" | "meet" | "teams" | "whisper" | "call_recording" | "voice"
+            );
+        if statera_core::statutory_rules::eval_recording_consent(
+            audio_source,
+            input.recording_consent_confirmed,
+        ) == statera_core::statutory_rules::RecordingConsentDecision::DenyUnconsentedRecording
+        {
+            return Err(StoreError::Integrity(
+                "§ 201 StGB: All-party recording consent (recording_consent_confirmed=true) is required for recorded audio/call transcripts".to_owned(),
+            ));
+        }
         let ext_id = input.external_id.trim();
         let sha = sha3_hex(&format!("{title}\n{}", input.transcript.trim()));
 
@@ -105,14 +119,19 @@ impl StateraDb {
         let topics_json = serde_json::to_string(&intel.topics).unwrap_or_else(|_| "[]".to_owned());
         let tags_json = serde_json::to_string(&input.tags).unwrap_or_else(|_| "[]".to_owned());
 
+        let consent_at = if input.recording_consent_confirmed {
+            now.as_str()
+        } else {
+            ""
+        };
         let contacts = self.list_crm_contacts(company_id)?;
         let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO meetings
              (company_id, title, occurred_at, duration_mins, external_source, external_id,
               content_sha3_256, transcript, summary, decisions_json, topics_json, tags_json,
-              is_private, archived, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14)",
+              is_private, archived, recording_consent_confirmed, recording_consent_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?16)",
             params![
                 cid_i,
                 title,
@@ -127,6 +146,8 @@ impl StateraDb {
                 topics_json,
                 tags_json,
                 i64::from(is_private),
+                i64::from(input.recording_consent_confirmed),
+                consent_at,
                 now,
             ],
         )?;

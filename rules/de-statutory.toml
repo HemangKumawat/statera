@@ -1,0 +1,116 @@
+# Statera Canonical Signed Statutory Rulepack — Germany & EU (DE/EU)
+# Single source of truth for effective-dated tax, wage, invoicing, retention, and consumer law rules.
+# Signed with Statera's canonical ML-DSA-65 root key (`rules/signature.hex`) and polled via
+# `statera rules sync` + `.github/workflows/regulatory-rate-watch.yml`.
+
+schema_version = 1
+rulepack_id = "de-eu-statutory"
+rulepack_seq = 2026121801
+published_utc = "2026-12-18T21:00:00Z"
+expires_utc = "2027-06-30T23:59:59Z"
+jurisdiction = "DE-EU"
+
+[schemas]
+xrechnung_version = "3.0.2"
+zugferd_version = "2.3"
+sepa_pain001 = "pain.001.001.09"
+sepa_camt053 = "camt.053.001.08"
+dsfinvk_version = "2.3"
+
+[retention_beg4]
+# BEG IV (§ 147 Abs. 3 AO / § 257 HGB)
+buchungsbelege_years = 8
+jahresabschluss_years = 10
+geschaeftsbriefe_years = 6
+general_years = 2
+
+[deductions]
+gwg_max_minor = 80000
+geschenk_freigrenze_minor = 5000
+bewirtung_deductible_pct = 70
+home_office_day_minor = 600
+home_office_max_days = 210
+verpflegung_over_8h_minor = 1400
+verpflegung_24h_minor = 2800
+
+[kleinunternehmer]
+# § 19 UStG (2025+ reform)
+prior_year_max_minor = 2500000
+current_year_hard_cliff_minor = 10000000
+
+[einvoice]
+# Wachstumschancengesetz / § 14 UStG
+receive_mandatory_from = "2025-01-01"
+issue_over_800k_from = "2027-01-01"
+issue_over_800k_threshold_minor = 80000000
+issue_all_b2b_from = "2028-01-01"
+kleinbetrag_exempt_minor = 25000
+
+[cliffs]
+kassenmeldung_active_from = "2025-07-01"
+kassenmeldung_deadline_days = 30
+bfsg_active_from = "2025-06-28"
+widerrufsbutton_active_from = "2026-06-19"
+eu_ai_act_art50_active_from = "2026-08-02"
+ppwr_own_container_active_from = "2027-02-12"
+
+[gastro_vat]
+drink_vat_bps = 1900
+combo_drink_share_bps = 3000
+
+[[gastro_food_vat_schedule]]
+effective_from = "2024-01-01"
+dine_in_bps = 1900
+takeaway_bps = 700
+source = "§ 12 Abs. 2 Nr. 15 UStG (2024-2025)"
+
+[[gastro_food_vat_schedule]]
+effective_from = "2026-01-01"
+dine_in_bps = 700
+takeaway_bps = 700
+source = "§ 12 Abs. 2 Nr. 15 UStG (permanent 7% food from 2026-01-01)"
+
+[[mindestlohn_schedule]]
+effective_from = "2025-01-01"
+hourly_minor = 1282
+minijob_cap_minor = 55600
+midijob_upper_minor = 200000
+source = "MiLoV4 / Minijob-Zentrale 2025"
+
+[[mindestlohn_schedule]]
+effective_from = "2026-01-01"
+hourly_minor = 1390
+minijob_cap_minor = 60300
+midijob_upper_minor = 200000
+source = "Mindestlohnkommission 2026 (€13.90/h, €603/mo)"
+
+[[mindestlohn_schedule]]
+effective_from = "2027-01-01"
+hourly_minor = 1460
+minijob_cap_minor = 63300
+midijob_upper_minor = 200000
+source = "Mindestlohnkommission 2027 (€14.60/h, €633/mo)"
+
+[[est_grundfreibetrag_schedule]]
+effective_from = "2026-01-01"
+grundfreibetrag_eur = 12348
+zone2_end_eur = 17799
+zone3_end_eur = 69878
+zone4_end_eur = 277825
+source = "§ 32a EStG 2026"
+
+[[est_grundfreibetrag_schedule]]
+effective_from = "2027-01-01"
+grundfreibetrag_eur = 12564
+zone2_end_eur = 18100
+zone3_end_eur = 71000
+zone4_end_eur = 277825
+source = "EStG 2027 Grundfreibetrag schedule"
+
+[[est_grundfreibetrag_schedule]]
+effective_from = "2028-01-01"
+grundfreibetrag_eur = 12900
+zone2_end_eur = 18500
+zone3_end_eur = 72000
+zone4_end_eur = 277825
+source = "EStG 2028 Grundfreibetrag schedule"

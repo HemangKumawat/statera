@@ -18,6 +18,7 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
   const [selfName, setSelfName] = useState('Owner');
   const [tagsRaw, setTagsRaw] = useState('');
   const [isPrivate, setIsPrivate] = useState(false);
+  const [recordingConsent, setRecordingConsent] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -59,9 +60,15 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
     }
   };
 
+  const needsRecordingConsent = source === 'zoom' || source === 'recording';
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !transcript.trim()) return;
+    if (needsRecordingConsent && !recordingConsent) {
+      onNotify('§ 201 StGB: Please confirm all participants consented to recording before importing.', true);
+      return;
+    }
     setSaving(true);
     try {
       const tags = tagsRaw
@@ -76,6 +83,8 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
           self_name: selfName.trim(),
           transcript,
           tags,
+          has_audio_recording: needsRecordingConsent,
+          recording_consent_confirmed: recordingConsent,
           ...(isPrivate ? { is_private: true } : {}),
         }
       );
@@ -157,7 +166,8 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
                 <option value="manual">Manual Notes</option>
                 <option value="vtt">WebVTT (.vtt)</option>
                 <option value="srt">SRT (.srt)</option>
-                <option value="zoom">Zoom / Google Meet</option>
+                <option value="zoom">Zoom / Google Meet (Audio Recording)</option>
+                <option value="recording">Recorded Phone / Call Audio</option>
               </select>
             </div>
             <div>
@@ -209,6 +219,32 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
                 : 'Mark private (never indexed in Ask, Brief, Recap Email, Intro Path, or MCP)'}
             </span>
           </label>
+
+          {needsRecordingConsent && (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                fontSize: 12.5,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--warn)',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={recordingConsent}
+                onChange={(e) => setRecordingConsent(e.target.checked)}
+                required
+              />
+              <span>
+                <strong>§ 201 StGB Recording Consent:</strong> I confirm all participants explicitly consented to recording this conversation.
+              </span>
+            </label>
+          )}
 
           <div>
             <label htmlFor="imp-transcript" style={{ display: 'block', fontSize: 12, color: 'var(--ink-muted)', marginBottom: 4 }}>

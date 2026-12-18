@@ -14,6 +14,7 @@ pub mod blackbox_api;
 pub mod calm_mail_api;
 pub mod campaigns_inv;
 pub mod cartridge_pack_api;
+pub mod compliance_2027_api;
 pub mod connectors_api;
 pub mod crm;
 pub mod delivery_api;
@@ -287,7 +288,7 @@ async fn api_v3_consolidated_tb(
 }
 
 pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
-    router
+    compliance_2027_api::attach_compliance_2027_public_routes(router)
         .route("/book", get(crate::v2_api::serve_spa_index))
         .route(
             "/api/v2/public/slots",
@@ -450,4 +451,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(blackbox_api::blackbox_and_surface_routes())
         .merge(intake_api::intake_routes())
         .merge(meetings_api::meetings_routes())
+        .merge(compliance_2027_api::compliance_2027_routes())
 }

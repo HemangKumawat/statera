@@ -30,7 +30,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
                 guest_email: "elena@seeblick-guest.de".to_owned(),
                 guest_phone: "+49170123456".to_owned(),
                 party_size: 4,
-                res_date: "2026-12-18".to_owned(),
+                res_date: "2029-06-15".to_owned(),
                 start_time: "18:00".to_owned(),
                 end_time: "20:00".to_owned(),
                 notes: "Seeterrasse".to_owned(),
@@ -166,7 +166,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
         Some(json!({
             "session_token": sess_tok,
             "reservation_id": res.id,
-            "new_date": "2026-12-18",
+            "new_date": "2029-06-15",
             "new_start_time": "20:00",
             "new_end_time": "22:00",
         })),
@@ -221,7 +221,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
         Some(json!({
             "session_token": sess_tok,
             "reservation_id": res.id,
-            "new_date": "2026-12-18",
+            "new_date": "2029-06-15",
             "new_start_time": "20:00",
             "new_end_time": "22:00",
         })),

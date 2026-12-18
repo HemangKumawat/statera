@@ -26,6 +26,10 @@ pub struct IngestMeetingInput {
     pub is_private: Option<bool>,
     #[serde(default)]
     pub participant_emails: Vec<(String, String)>,
+    #[serde(default)]
+    pub has_audio_recording: bool,
+    #[serde(default)]
+    pub recording_consent_confirmed: bool,
 }
 
 const fn default_duration() -> u32 { 30 }
@@ -138,6 +142,8 @@ pub struct MeetingDetail {
     pub is_private: bool,
     pub archived: bool,
     pub recap_sent_at: Option<String>,
+    pub recording_consent_confirmed: bool,
+    pub recording_consent_at: Option<String>,
     pub participants: Vec<MeetingParticipantRow>,
     pub promises: Vec<MeetingPromiseRow>,
     pub scorecard: Option<MeetingScorecardRow>,

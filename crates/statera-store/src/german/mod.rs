@@ -8,9 +8,11 @@
 //! - `PAdES` eIDAS SES/AES signed PDF (`ML-DSA-65` seal + optional RFC 3161 TSA)
 
 pub mod datev_gobd_elster;
+pub mod einvoice_parse;
 pub mod pades;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
+pub mod sepa_vop;
 pub mod steuerberater_pack;
 pub mod tax_audit_store;
 pub mod tax_exports;
@@ -34,6 +36,10 @@ pub use datev_gobd_elster::{
     render_elster_kasse_146a_xml, render_elster_oss_xml, render_elster_ustva_xml,
     render_elster_zm_xml, render_gobd_index_xml,
 };
+pub use einvoice_parse::{
+    ParsedEinvoice, ParsedEinvoiceLine, extract_embedded_einvoice_xml_from_pdf,
+    parse_inbound_einvoice_bytes,
+};
 pub use pades::{PadesSignSpec, render_pades_signed_pdf};
 pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
 pub use sepa_camt::{
@@ -41,8 +47,12 @@ pub use sepa_camt::{
     parse_camt053_entries, render_sepa_pain001_batch_xml, render_sepa_pain001_xml,
     render_sepa_pain008_batch_xml,
 };
+pub use sepa_vop::{
+    SepaPostalAddress, SepaStructuredTransfer, VopStatus,
+    render_sepa_pain001_v09_structured_xml,
+};
 pub use xrechnung::{
-    DeInvoiceExtended, render_facturx_cii_xml, render_xrechnung_ubl_extended,
+    DeInvoiceExtended, ZeroVatCategory, render_facturx_cii_xml, render_xrechnung_ubl_extended,
     render_xrechnung_ubl_xml, validate_xrechnung_br_de,
 };
 

@@ -21,7 +21,7 @@ import {
   AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, InboxView,
   InventoryView, MarketingView, MeetingsView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
   PublicBookView, PublicBookingManageView, PublicEnquiryView, PublicEnrollView, PublicOrderView,
-  PublicSignView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
+  PublicSignView, PublicWithdrawalView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
   initialParams, resolveRouteMeta,
 } from './routes';
 
@@ -39,6 +39,7 @@ export function App() {
   if (p.startsWith('/forms/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnquiryView slug={tail('/forms/') || 'banquet-enquiry'} /></Suspense>;
   if (p === '/book' || p === '/book/') return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
   if (p === '/order' || p === '/order/') return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
+  if (p === '/widerruf' || p === '/widerruf/') return <Suspense fallback={<ViewSkeleton />}><PublicWithdrawalView /></Suspense>;
   if (p.startsWith('/enroll/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={tail('/enroll/')} /></Suspense>;
   if (p.startsWith('/booking/')) return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={tail('/booking/')} /></Suspense>;
   return <WorkspaceApp />;

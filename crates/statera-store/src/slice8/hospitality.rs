@@ -3,8 +3,8 @@
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use statera_core::hospitality::{
-    DiningMode, VoucherRedeemOutcome, add_loyalty_points, can_issue_voucher, hospitality_vat_bps,
-    redeem_voucher,
+    DiningMode, MenuItemTaxKind, VoucherRedeemOutcome, add_loyalty_points, can_issue_voucher,
+    hospitality_vat_bps_effective, redeem_voucher,
 };
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::{CompanyId, MinorUnits, PeriodId};
@@ -93,7 +93,9 @@ impl StateraDb {
         company_id: CompanyId,
         item: &NewMenuItem,
     ) -> Result<MenuItemRow, StoreError> {
-        let vat_bps = hospitality_vat_bps(item.dining_mode);
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let kind = MenuItemTaxKind::parse_from_category(&item.category);
+        let vat_bps = hospitality_vat_bps_effective(&today, kind, item.dining_mode);
         self.conn_ref().execute(
             "INSERT INTO hospitality_menu_items
              (company_id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens)
@@ -227,16 +229,20 @@ impl StateraDb {
         })
     }
 
-    /// Redeem a Gift Voucher against `SKR03 1718`, strictly enforcing Lean-proved
-    /// non-overdraw & conservation (`new_balance + redeem_minor == old_balance`).
-    pub fn redeem_gift_voucher(
+    /// Redeem a Gift Voucher against `SKR03 1718` with explicit 7% food vs 19% drink split
+    /// (`§ 12 Abs. 2 Nr. 15 UStG` 2026+ permanent 7% food VAT + `§ 3 Abs. 15 UStG` Mehrzweckgutschein).
+    pub fn redeem_gift_voucher_split(
         &mut self,
         company_id: CompanyId,
         period_id: PeriodId,
         code: &str,
-        redeem_minor: MinorUnits,
+        food_7_minor: MinorUnits,
+        drink_19_minor: MinorUnits,
         venue_name: &str,
     ) -> Result<VoucherRedeemResult, StoreError> {
+        let redeem_minor = food_7_minor
+            .checked_add(drink_19_minor)
+            .ok_or_else(|| StoreError::Integrity("voucher redemption overflow".to_owned()))?;
         let clean_code = code.trim().to_ascii_uppercase();
         self.run_atomic_tx("redeem_gift_voucher", |db| {
             let row: Option<(i64, i64)> = db
@@ -258,16 +264,55 @@ impl StateraDb {
                 });
             };
 
-            let net_minor = u64::try_from((u128::from(redeem_minor) * 10_000) / 11_900)
-                .map_err(|_| StoreError::Integrity("voucher VAT calculation overflow".to_owned()))?;
-            let vat_minor = redeem_minor.saturating_sub(net_minor);
             let ca = db.chart_accounts(company_id)?;
-            let mut lines = vec![
-                JournalLine { company_id, account_id: ca.voucher_liability, debit: redeem_minor, credit: 0, label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()) },
-                JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: net_minor, label: format!("Voucher Revenue 19% ({})", venue_name.trim()) },
-            ];
-            if vat_minor > 0 {
-                lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: vat_minor, label: format!("USt 19% Voucher {clean_code}") });
+            let mut lines = vec![JournalLine {
+                company_id,
+                account_id: ca.voucher_liability,
+                debit: redeem_minor,
+                credit: 0,
+                label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()),
+            }];
+            if food_7_minor > 0 {
+                let net7 = u64::try_from((u128::from(food_7_minor) * 10_000) / 10_700)
+                    .map_err(|_| StoreError::Integrity("voucher 7% VAT overflow".to_owned()))?;
+                let vat7 = food_7_minor.saturating_sub(net7);
+                lines.push(JournalLine {
+                    company_id,
+                    account_id: ca.rev7,
+                    debit: 0,
+                    credit: net7,
+                    label: format!("Voucher Food Revenue 7% ({})", venue_name.trim()),
+                });
+                if vat7 > 0 {
+                    lines.push(JournalLine {
+                        company_id,
+                        account_id: ca.output_vat7,
+                        debit: 0,
+                        credit: vat7,
+                        label: format!("USt 7% Voucher {clean_code}"),
+                    });
+                }
+            }
+            if drink_19_minor > 0 {
+                let net19 = u64::try_from((u128::from(drink_19_minor) * 10_000) / 11_900)
+                    .map_err(|_| StoreError::Integrity("voucher 19% VAT overflow".to_owned()))?;
+                let vat19 = drink_19_minor.saturating_sub(net19);
+                lines.push(JournalLine {
+                    company_id,
+                    account_id: ca.rev19,
+                    debit: 0,
+                    credit: net19,
+                    label: format!("Voucher Revenue 19% ({})", venue_name.trim()),
+                });
+                if vat19 > 0 {
+                    lines.push(JournalLine {
+                        company_id,
+                        account_id: ca.output_vat19,
+                        debit: 0,
+                        credit: vat19,
+                        label: format!("USt 19% Voucher {clean_code}"),
+                    });
+                }
             }
             let draft = JournalMove {
                 id: 0, company_id, period_id, state: MoveState::Draft,
@@ -282,13 +327,28 @@ impl StateraDb {
                 "UPDATE gift_vouchers SET balance_minor = ?1 WHERE id = ?2",
                 params![to_i64(new_balance)?, voucher_id_i],
             )?;
-            let audit = format!("voucher.redeem|code={clean_code}|amt={redeem_minor}|rem={new_balance}|venue={}", venue_name.trim());
+            let audit = format!(
+                "voucher.redeem|code={clean_code}|amt={redeem_minor}|food7={food_7_minor}|drink19={drink_19_minor}|rem={new_balance}|venue={}",
+                venue_name.trim()
+            );
             signer.append_tx(&tx, "voucher.redeem", audit.as_bytes())?;
             tx.commit()?;
             Ok(VoucherRedeemResult {
                 code: clean_code, outcome, remaining_minor: new_balance, move_id: post.move_id,
             })
         })
+    }
+
+    /// Redeem a Gift Voucher against `SKR03 1718` (default 19% when no food/drink split is supplied).
+    pub fn redeem_gift_voucher(
+        &mut self,
+        company_id: CompanyId,
+        period_id: PeriodId,
+        code: &str,
+        redeem_minor: MinorUnits,
+        venue_name: &str,
+    ) -> Result<VoucherRedeemResult, StoreError> {
+        self.redeem_gift_voucher_split(company_id, period_id, code, 0, redeem_minor, venue_name)
     }
 
     pub fn list_gift_vouchers(&self, company_id: CompanyId) -> Result<Vec<GiftVoucherRow>, StoreError> {

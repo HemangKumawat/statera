@@ -66,6 +66,7 @@ pub struct DeliveryOrderRow {
     pub delivery_address: String,
     pub courier_pin: String,
     pub cutlery_requested: bool,
+    pub packaging_mode: String,
     pub allergy_note: String,
     pub items: Vec<NormalizedDeliveryItem>,
     pub food_7pct_minor: MinorUnits,

@@ -416,6 +416,9 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     }
     add_column_if_missing(conn, "banquet_bookings", "quote_template_id", "INTEGER")?;
     add_column_if_missing(conn, "crm_inbox_messages", "doc_vault_id", "INTEGER")?;
+    add_column_if_missing(conn, "delivery_orders", "packaging_mode", "TEXT NOT NULL DEFAULT 'disposable'")?;
+    add_column_if_missing(conn, "meetings", "recording_consent_confirmed", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "meetings", "recording_consent_at", "TEXT NOT NULL DEFAULT ''")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_crm_inbox_company_extref
          ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';",

@@ -9,6 +9,7 @@ pub mod blackbox_store;
 pub mod bridges;
 pub mod calm_mail_store;
 pub mod compliance;
+pub mod compliance_2027_store;
 pub mod connectors_store;
 pub mod ontology_rules;
 pub mod cutover;

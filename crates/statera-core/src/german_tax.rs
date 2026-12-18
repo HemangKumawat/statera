@@ -276,32 +276,38 @@ pub fn compute_kst_and_solz_minor(profit_minor: i64) -> (u64, u64) {
     (kst, solz)
 }
 
-/// Progressive German income tax estimate (`§ 32a EStG` 2026 Grundtarif) for solo owners / freelancers.
-pub fn estimate_est_single_minor(profit_minor: i64) -> u64 {
+/// Progressive German income tax estimate (`§ 32a EStG`) using the active effective-dated
+/// statutory rulepack (`2026: €12,348`, `2027: €12,564`, `2028: €12,900`).
+pub fn estimate_est_single_minor_for_date(profit_minor: i64, iso_date: &str) -> u64 {
     if profit_minor <= 0 {
         return 0;
     }
+    let rp = crate::statutory_rules::embedded_de_rulepack();
+    let b = crate::statutory_rules::resolve_est_brackets(&rp, iso_date);
     let eur = u64::try_from(profit_minor).unwrap_or(0) / 100;
-    // 2026 Grundfreibetrag €12,348; smooth progressive brackets up to 42% (> €69,878) & 45% (> €277,825)
-    let tax_eur = if eur <= 12_348 {
+    let tax_eur = if eur <= b.grundfreibetrag_eur {
         0
-    } else if eur <= 17_799 {
-        let span = eur - 12_348;
-        span * 19 / 100
-    } else if eur <= 69_878 {
-        let base = (17_799 - 12_348) * 19 / 100;
-        let span = eur - 17_799;
-        base + span * 32 / 100
-    } else if eur <= 277_825 {
-        let base = (17_799 - 12_348) * 19 / 100 + (69_878 - 17_799) * 32 / 100;
-        base + (eur - 69_878) * 42 / 100
+    } else if eur <= b.zone2_end_eur {
+        (eur - b.grundfreibetrag_eur) * 19 / 100
+    } else if eur <= b.zone3_end_eur {
+        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100;
+        base + (eur - b.zone2_end_eur) * 32 / 100
+    } else if eur <= b.zone4_end_eur {
+        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100
+            + b.zone3_end_eur.saturating_sub(b.zone2_end_eur) * 32 / 100;
+        base + (eur - b.zone3_end_eur) * 42 / 100
     } else {
-        let base = (17_799 - 12_348) * 19 / 100
-            + (69_878 - 17_799) * 32 / 100
-            + (277_825 - 69_878) * 42 / 100;
-        base + (eur - 277_825) * 45 / 100
+        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100
+            + b.zone3_end_eur.saturating_sub(b.zone2_end_eur) * 32 / 100
+            + b.zone4_end_eur.saturating_sub(b.zone3_end_eur) * 42 / 100;
+        base + (eur - b.zone4_end_eur) * 45 / 100
     };
     tax_eur.saturating_mul(100)
+}
+
+/// Progressive German income tax estimate (`§ 32a EStG` 2026 Grundtarif) for solo owners / freelancers.
+pub fn estimate_est_single_minor(profit_minor: i64) -> u64 {
+    estimate_est_single_minor_for_date(profit_minor, "2026-12-18")
 }
 
 /// Check `§ 19 UStG` (2025/2026 reform: €25,000 prior year / €100,000 current year).

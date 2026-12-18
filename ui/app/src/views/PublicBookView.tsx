@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, Clock, Send, Star, Users, UtensilsCrossed } from 'lucide-react';
 import { postJson } from '../api';
+import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
 interface ZenchefSlot {
   service_name: string;
@@ -412,6 +413,7 @@ export function PublicBookView() {
           )}
         </div>
       </div>
+      {!isEmbed && <PublicLegalFooter />}
     </main>
   );
 }

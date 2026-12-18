@@ -4,6 +4,7 @@
 //! plus `DSFinV-K 2.3/3.0` ZIP & 1-Click `§ 146b AO` `Kassennachschau` bundle generation.
 
 pub mod dsfinvk;
+pub mod kassenmeldung;
 
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
@@ -15,6 +16,9 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
 pub use dsfinvk::{
     build_dsfinvk_zip, build_kassennachschau_zip, render_dsfinvk_index_xml,
+};
+pub use kassenmeldung::{
+    KassenmeldungRegisterEntry, KassenmeldungReport, render_kassenmeldung_brutto_xml,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

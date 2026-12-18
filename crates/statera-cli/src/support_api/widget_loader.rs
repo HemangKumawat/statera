@@ -126,7 +126,8 @@ pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
 .skel{{height:42px;border-radius:10px;background:linear-gradient(90deg,var(--bd) 25%,var(--surf) 50%,var(--bd) 75%);background-size:200% 100%;animation:sh 1.2s infinite}}
 @keyframes sh{{0%{{background-position:200% 0}}100%{{background-position:-200% 0}}}}
 </style></head><body>
-<div class="hd"><div><div class="hd-t">{brand}</div><div class="hd-s" id="st">AI Grounded Support · $0/Resolution</div></div><button class="hd-b" id="cls" title="Close">✕</button></div>
+<div class="hd"><div><div class="hd-t">{brand}</div><div class="hd-s" id="st">KI-Assistent (EU AI Act Art. 50) · Antwortet automatisch</div></div><button class="hd-b" id="cls" title="Close">✕</button></div>
+<div class="bar" role="note" aria-label="AI Transparency Notice" style="background:rgba(15,118,110,.08);font-size:11px;color:var(--muted)"><span>Hinweis nach Art. 50 EU AI Act: Sie chatten mit einem KI-System.</span></div>
 <div class="bar"><button class="pill" id="hum">Mit Mensch sprechen</button><button class="pill" id="res">Gelöst ✓</button><a class="pill" href="/support/{slug}" target="_blank" rel="noopener" style="margin-left:auto;text-decoration:none">Portal ↗</a></div>
 <div class="log" id="log"><div class="msg ai">{welcome}</div></div>
 <div class="card" id="otpCard">

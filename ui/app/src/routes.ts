@@ -168,6 +168,7 @@ export const PublicBookView = lazy(() => import('./views/PublicBookView').then((
 export const PublicEnrollView = lazy(() => import('./views/PublicEnrollView').then((m) => ({ default: m.PublicEnrollView })));
 export const PublicBookingManageView = lazy(() => import('./views/PublicBookingManageView').then((m) => ({ default: m.PublicBookingManageView })));
 export const PublicOrderView = lazy(() => import('./views/PublicOrderView').then((m) => ({ default: m.PublicOrderView })));
+export const PublicWithdrawalView = lazy(() => import('./views/PublicWithdrawalView').then((m) => ({ default: m.PublicWithdrawalView })));
 
 export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRoute; locale: LocaleCode } {
   const qs = new URLSearchParams(window.location.search);

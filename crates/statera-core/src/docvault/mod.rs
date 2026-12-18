@@ -119,14 +119,14 @@ pub enum DocMutationOutcome {
     DenyUnsignedPqc,
 }
 
-/// Mirrors `Statera.HospitalityAndDocs.gobdRetentionYears`.
+/// Mirrors `Statera.HospitalityAndDocs.gobdRetentionYears` (`BEG IV` § 147 Abs. 3 AO).
 pub const fn gobd_retention_years(cat: DocCategory) -> u32 {
     match cat {
+        DocCategory::TaxNotice => 10,
         DocCategory::IncomingInvoice
         | DocCategory::OutgoingInvoice
         | DocCategory::BankStatement
-        | DocCategory::TaxNotice
-        | DocCategory::PosZReport => 10,
+        | DocCategory::PosZReport => 8,
         DocCategory::ContractLease | DocCategory::PayrollHr | DocCategory::EventBanquet => 6,
         DocCategory::General => 2,
     }
