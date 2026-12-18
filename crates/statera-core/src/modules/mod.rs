@@ -296,6 +296,16 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
         depends_on: &["core-ledger"],
         default_enabled: false,
     },
+    ModuleSpec {
+        id: "statera-forge",
+        name: "Statera Forge (Maintainer Control Plane)",
+        ring: ModuleRing::Ring1FirstParty,
+        category: "Platform Engineering & Governance",
+        summary: "Opt-in control plane for Statera maintainers: Ring 0/1/2 module & bank-driver version matrix, Regulatory & IWinter CVE radar, Blackbox-to-Roadmap intake & canary-gated fleet rollouts.",
+        routes: &["forge"],
+        depends_on: &["core-ledger"],
+        default_enabled: false,
+    },
 ];
 
 pub fn find_module(id: &str) -> Option<&'static ModuleSpec> {

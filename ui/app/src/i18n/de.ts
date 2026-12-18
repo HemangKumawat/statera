@@ -18,6 +18,7 @@ export const DE_MESSAGES: Record<MessageKey, string> = {
   'nav.ngo': 'NGO-Hub',
   'nav.edge': 'CCTV & WLAN',
   'nav.science': 'Forschungslabor',
+  'nav.forge': 'Statera Forge',
   'nav.team': 'Team & Dienstplan',
   'nav.apps': 'App Store',
   'nav.trust': 'Einstellungen',

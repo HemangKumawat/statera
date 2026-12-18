@@ -19,6 +19,7 @@ pub mod connectors_api;
 pub mod crm;
 pub mod delivery_api;
 pub mod delivery_ops_api;
+pub mod forge_api;
 pub mod gutschein_api;
 pub mod intake_api;
 pub mod meetings_actions;
@@ -456,4 +457,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(meetings_api::meetings_routes())
         .merge(compliance_2027_api::compliance_2027_routes())
         .merge(gutschein_api::gutschein_protected_routes())
+        .merge(forge_api::forge_routes())
 }

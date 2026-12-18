@@ -21,6 +21,7 @@ pub mod edge_ops_store;
 pub mod edge_tuning_store;
 pub mod enterprise_acct;
 pub mod ext_wasm;
+pub mod forge_store;
 pub mod german;
 pub mod growth_v4;
 pub mod gutschein_store;

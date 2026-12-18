@@ -19,6 +19,7 @@ export const HI_MESSAGES: Record<MessageKey, string> = {
   'nav.ngo': 'एनजीओ हब',
   'nav.edge': 'सीसीटीवी और वाई-फाई',
   'nav.science': 'विज्ञान प्रयोगशाला',
+  'nav.forge': 'स्टैटेरा फोर्ज',
   'nav.team': 'टीम और शिफ्ट',
   'nav.apps': 'ऐप स्टोर',
   'nav.trust': 'सेटिंग्स',
