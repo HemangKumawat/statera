@@ -23,6 +23,7 @@ pub mod enterprise_acct;
 pub mod ext_wasm;
 pub mod german;
 pub mod growth_v4;
+pub mod gutschein_store;
 pub mod intake_store;
 pub mod meetings_store;
 pub mod migrate_odoo;

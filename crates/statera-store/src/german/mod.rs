@@ -10,6 +10,7 @@
 pub mod datev_gobd_elster;
 pub mod einvoice_parse;
 pub mod pades;
+pub mod pdf_gutschein;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
 pub mod sepa_vop;
@@ -41,6 +42,7 @@ pub use einvoice_parse::{
     parse_inbound_einvoice_bytes,
 };
 pub use pades::{PadesSignSpec, render_pades_signed_pdf};
+pub use pdf_gutschein::{BrandedGutscheinPdfSpec, render_branded_gutschein_pdf};
 pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
 pub use sepa_camt::{
     Camt053Entry, SepaCreditTransfer, SepaDirectDebitItem, SepaMandateRow, StandingOrderRow,

@@ -63,6 +63,7 @@ export function PublicBookView() {
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState('');
   const [managePath, setManagePath] = useState('');
+  const [icsPath, setIcsPath] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -133,7 +134,7 @@ export function PublicBookView() {
           `You are on the priority Waitlist for ${selSlot.date} at ${selSlot.start} (${partySize} guests). As soon as a table pays & clears, the host can seat you immediately.`
         );
       } else {
-        const res = await postJson<{ manage_path?: string; reservation?: { table_label: string } }>(
+        const res = await postJson<{ manage_path?: string; ics_path?: string; reservation?: { table_label: string } }>(
           '/api/v3/public/reservations/book',
           {
             venue_name: tableVenue || tableVenues[0] || '',
@@ -149,6 +150,7 @@ export function PublicBookView() {
           }
         );
         setManagePath(res.manage_path ?? '');
+        setIcsPath(res.ics_path ?? '');
         setSubmittedMsg(
           `Table confirmed (${res.reservation?.table_label ?? selSlot.assigned_table_label}) for ${selSlot.date} at ${selSlot.start}–${selSlot.end} (${partySize} guests).`
         );
@@ -231,6 +233,11 @@ export function PublicBookView() {
                 {managePath && (
                   <a className="btn btn-primary" href={managePath}>
                     Manage / Confirm / Cancel Booking
+                  </a>
+                )}
+                {icsPath && (
+                  <a className="btn" href={icsPath}>
+                    Add to Calendar (.ics)
                   </a>
                 )}
                 <button type="button" className="btn" onClick={() => { setSubmittedMsg(''); setSelSlot(null); setSelBanquet(null); }}>
