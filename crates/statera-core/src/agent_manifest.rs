@@ -92,7 +92,9 @@ pub const CLI_COMMAND_CATALOG: &[CliCommandMeta] = &[
     CliCommandMeta { group: "agent", route: "statera agent make", summary: "Generate an Omarchy-style skill prompt & scaffold for a new cartridge, workflow or verified spec", args: "<cartridge|workflow|spec> [--slug <name>]", examples: "statera agent make cartridge --slug bakery-oven", safety: "draft", http_equivalent: "POST /api/v3/modules/cartridges/upload" },
     CliCommandMeta { group: "agent", route: "statera agent notes", summary: "List, add, or resolve items in the owner/agent task & bug queue", args: "[--company 1] [--add 'title|body'] [--resolve <id>]", examples: "statera --db app.sqlite agent notes --resolve 3", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/agent/notes" },
     CliCommandMeta { group: "agent", route: "statera agent look", summary: "Render a live Statera page in headless Chrome/Chromium, capture screenshot & fail on console errors", args: "<url> [--out /tmp/look.png] [--after 2000]", examples: "statera agent look http://127.0.0.1:18432/?mode=pro&view=trust", safety: "read", http_equivalent: "" },
-    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (48 tools + 7 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
+    CliCommandMeta { group: "agent", route: "statera mcp", summary: "Run local stdio JSON-RPC 2.0 MCP server (67 tools + 8 resources, AgentGate.lean bounded)", args: "[--max-auto-commit-minor 50000] [--allow-live-commit]", examples: "statera --db app.sqlite mcp", safety: "commit_gated", http_equivalent: "POST /api/v3/mcp" },
+    CliCommandMeta { group: "agent", route: "statera prompts list|submit|donor-set|distribute|claim|release|complete", summary: "AI Commons spare-credit mega-prompt queue over local SQLite or remote PQC HTTPS (--server --token)", args: "<subcommand> [--server <url>] [--token <bearer>]", examples: "statera prompts list --server https://statera.example.org", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/prompts/*" },
+    CliCommandMeta { group: "agent", route: "statera upgrades list|link-github|propose|promote|apply-migration", summary: "Community GitHub-linked upgrades, zero-secret private-repo sharing handoff & Lean-4 Omarchy release train", args: "<subcommand> [--server <url>] [--token <bearer>]", examples: "statera upgrades propose --server https://statera.example.org --title ... --repo-url ...", safety: "commit_gated", http_equivalent: "GET/POST /api/v3/upgrades/*" },
     CliCommandMeta { group: "ota", route: "statera ota sign-manifest|verify-manifest|export-runner", summary: "IWinter ML-DSA-65 OTA manifest signing/verification & atomic A/B updater/Quadlet export", args: "<subcommand> [args]", examples: "statera ota verify-manifest --manifest ota-manifest.json", safety: "admin", http_equivalent: "GET/POST /api/v3/ota/*" },
     CliCommandMeta { group: "module", route: "statera module list", summary: "List Ring-0/1 active modules, route labels & installed Ring-2 cartridges", args: "[--company 1]", examples: "statera --db app.sqlite module list", safety: "read", http_equivalent: "GET /api/v3/modules" },
     CliCommandMeta { group: "module", route: "statera module enable|disable", summary: "Toggle a Ring-1 module cleanly with DAG dependency validation", args: "<id> [--cascade] [--company 1]", examples: "statera --db app.sqlite module disable delivery-aggregators --cascade", safety: "admin", http_equivalent: "POST /api/v3/modules/{id}/toggle" },
@@ -122,6 +124,10 @@ pub const HTTP_SURFACE_CATALOG: &[HttpSurfaceMeta] = &[
     HttpSurfaceMeta { module_id: "core-ledger", method: "GET|POST", path: "/api/v3/intake/*", summary: "Universal LLM raw-data intake staging queue, entity reassignment & 1-click commit", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "inbox-crm", method: "POST", path: "/api/v3/ai/assist", summary: "Draft-only BYO-AI assistant (user's own CLI login / Ollama / vault key)", safety: "draft" },
     HttpSurfaceMeta { module_id: "meeting-crm", method: "GET|POST", path: "/api/v3/meetings/*", summary: "Local-first Meeting Intelligence & Promise CRM: Daily Brief, two-way I-Owe/They-Owe ledger, 1-10 scorecards, FTS5 Ask-Your-Meetings, Warmest Intro Path & safe recap drafts", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "workspace-studio", method: "GET|POST", path: "/api/v3/workspace-studio/*", summary: "Workspace Studio baseline, 28 nonprofit tools, steward enrollment, and the privacy-safe volunteer drive guide", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "decision-inbox", method: "GET|POST", path: "/api/v3/decisions/*", summary: "Lean-4-proved Decision Inbox: Now/Glance/Quiet lanes, safety floors, pre-click consequence gate & inspectable taste rules", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "prompt-commons", method: "GET|POST", path: "/api/v3/prompts/*", summary: "Opt-In Spare-AI-Credit Mega-Prompt Commons: verbatim prompt queue, T-24h pre-reset auto-distribution, exclusive 6h leases & Decision Inbox bridge", safety: "commit_gated" },
+    HttpSurfaceMeta { module_id: "upgrade-consolidation", method: "GET|POST", path: "/api/v3/upgrades/*", summary: "Omarchy-style Upgrade Consolidation: volunteer GitHub linking, zero-secret private repo sharing for agents, Admin Decision Inbox review & Lean-4 Proposal -> RC -> Stable train", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/menu/{id}/availability", summary: "Auto-86 sold-out lock & portion countdown (syncs floor + delivery)", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "hospitality-pos", method: "POST", path: "/api/v2/pos/tables/{id}/void-item", summary: "Immutable GoBD / KassenSichV Storno void audit entry", safety: "commit_gated" },
     HttpSurfaceMeta { module_id: "reservations-host", method: "POST", path: "/api/v3/zenchef/external-sync", summary: "Idempotent Zenchef / Reserve-with-Google table booking sync", safety: "commit_gated" },
@@ -200,28 +206,76 @@ pub fn filter_http_surfaces(enabled_modules: &[String]) -> Vec<&'static HttpSurf
 #[must_use]
 pub fn render_llms_txt(version: &str, lean_theorems: usize, lanyon_specs: usize) -> String {
     format!(
-        "# Statera v{version} — AI-Native, Formally Verified ERP / CRM / Hospitality OS\n\
+        "# Statera v{version} — Agent-Native, Formally Verified Seva Hub / ERP / Collaboration OS\n\
          \n\
          > DHH Majestic Monolith x Omarchy Agent-Native Architecture · {lean_theorems} Lean 4 theorems ({lanyon_specs} Lanyon spec-synthesized kernels, 0 sorryAx) · ML-DSA-65 + X25519MLKEM768.\n\
          \n\
-         ## Live Agent Entrypoints\n\
-         - Live Company Capability Manifest (auth required): `GET /api/v1/agent/manifest.json`\n\
-         - Remote JSON-RPC 2.0 MCP Server (auth required): `POST /api/v3/mcp` (tools + `statera://` resources)\n\
+         ## Live Agent Entrypoints (Claude Code, Antigravity, Cursor, Grok, Codex, OpenCode)\n\
+         - **Complete Architecture & Build Contract (READ FIRST!):** `GET /agent-build-guide.md` (Rust-only backend, Lean 4 proofs, Ring-2 cartridges, Organic Calm UI, private GitHub sharing & Admin approval rules)\n\
+         - Remote JSON-RPC 2.0 MCP Server (67 live tools + `statera://` skills): `POST /api/v3/mcp` (`Authorization: Bearer <token>`)\n\
+         - Live Company Capability Manifest (enabled modules, routes, models, `x_*` schemas): `GET /api/v1/agent/manifest.json`\n\
+         - Optional Plugin Store Registry (50+ signed Ring-2 cartridges): `GET /api/v3/modules/registry`\n\
          - Ground-Truth Health & Open Agent Notes: `GET /api/v3/agent/doctor`\n\
          - Universal Query/Aggregation API: `POST /json/2/{{model}}/{{search_read|read_group|create|write|unlink}}`\n\
-         - Public Passkey Policy: `GET /api/v3/auth/policy`\n\
          \n\
-         ## Local CLI (Single Binary — Zero Bloat)\n\
+         ## Build, Modify & Push Upgrades via Private GitHub Repos (Zero Secrets Shared)\n\
+         1. Link contributor GitHub handle once: `statera upgrades link-github --server <url> --handle <github>` (or MCP `statera_upgrades_link_github`)\n\
+         2. Scaffold a Ring-2 plugin or Omarchy workflow: `statera agent make cartridge --slug <name>` or `statera agent make workflow --slug <name>`\n\
+         3. Share your private GitHub repo read-only with the org reviewer: `gh api -X PUT repos/<owner>/<repo>/collaborators/<reviewer> -f permission=pull`\n\
+         4. Push upgrade linked to any project card: `statera upgrades propose --server <url> --project-task-id <id> --title \"...\" --summary \"...\" --repo-url https://github.com/<owner>/<repo> --visibility private_collaborator` (or MCP `statera_upgrades_propose`)\n\
+         5. Admins review in Decision Inbox & promote through Lean-4-gated Omarchy Consolidation (`proposal -> rc -> stable`) + monotonic migrations.\n\
+         \n\
+         ## Spare AI Credits (AI Commons — Verbatim Mega-Prompts)\n\
+         - List / submit / run T-24h reset-window distribution: `statera prompts list|submit|donor-set|distribute|claim|complete --server <url>` (or MCP `statera_prompts_*`)\n\
+         \n\
+         ## Local CLI (Single Portable Binary — Zero Bloat)\n\
          - `statera commands --json` — complete machine-readable CLI catalog\n\
          - `statera agent skills-link` — symlink embedded runtime skills into Claude, Antigravity, Codex, Cursor, OpenCode & Pi\n\
-         - `statera agent mcp-config` — copy-paste MCP client JSON (stdio or remote HTTP)\n\
+         - `statera agent mcp-config --url <url>` — ready-to-paste MCP client JSON\n\
          - `statera --db <path> doctor` — live ground-truth sensor & open agent notes\n\
          - `statera --db <path> mcp` — stdio MCP server\n\
          \n\
          ## Safety Envelope\n\
-         - Posted ledger moves and POS Storno voids are immutable (Ring 0).\n\
-         - Simulate before commit (`simulate_only: true`); spends above `max_auto_commit_minor` require a server-minted `stepup_token` (`AgentGate.lean`).\n\
-         - All custom features live in Ring 2 (`ring = 2`, `x_*` models) via `.toml` upload or PQC TLS 1.3 GitHub registry.\n"
+         - Ring-0 ledger/audit/SSO/consolidation invariants are kernel-checked in Lean 4; custom volunteer extensions live cleanly in Ring-2 (`x_*` cartridges, `.toml` workflows, or `/auth/forward` mini-apps).\n\
+         - Zero passwords, cookies, or master OAuth tokens are ever collected for GitHub or AI subscriptions.\n"
+    )
+}
+
+/// Complete, authoritative agent build guide served at `GET /agent-build-guide.md`
+/// and MCP resource `statera://skills/agent-build-guide` (alias `statera://skills/build-for-seva-hub`).
+#[must_use]
+pub fn render_agent_build_guide(version: &str, lean_theorems: usize) -> String {
+    format!(
+        "# How to Build & Contribute Upgrades for Statera v{version}\n\
+         \n\
+         Welcome, AI Agent! Follow these engineering rules strictly so your contributor's upgrade passes CI, Lean 4 verification, visual checks, and Admin consolidation on the very first review.\n\
+         \n\
+         ## 1. Architecture & Language Rules (Non-Negotiable)\n\
+         - **Core & Backend = Pure Rust ONLY (Edition 2024, `#![forbid(unsafe_code)]`, `cargo clippy --workspace --all-targets -- -D warnings`).**\n\
+           Do NOT introduce Python, Node.js, Go, PHP, Ruby, or Docker sidecars for core hub features. Everything compiles into ONE portable Rust binary + ONE SQLite WAL file + encrypted `age1pq1` backups.\n\
+         - **Formal Safety = Lean 4 (`proof/*.lean`, {lean_theorems} theorems, 0 `sorryAx`, 0 custom `axiom`).**\n\
+           Any new access control, routing gate, money/quota invariant, or release transition MUST have a matching Lean 4 specification + 1-to-1 Rust kernel + live `proof/Oracle.lean` differential vector.\n\
+         - **Frontend = React 19 + TypeScript strict (`tsc -b && vite build`) + Organic Calm CSS tokens.**\n\
+           Use `<div className=\"skeleton\" />` (never spinners or 'Loading...'), real `<label>` elements on every input, zero nested `.card` inside `.card`, zero `unslop-anything` findings, and 4-locale i18n parity (`en`, `de`, `hi`, `ar`).\n\
+         - **File Size Discipline:** Keep every `.rs`, `.ts`, and `.tsx` file strictly `<= 500` lines.\n\
+         - **Zero Secrets:** Never ask for, store, commit, or transmit passwords, cookies, API keys, or broad GitHub OAuth tokens.\n\
+         \n\
+         ## 2. Choose the Lightest Extension Ring First\n\
+         1. **Ring-2 Cartridge Plugin (`.toml` manifest — Preferred!):** Adds custom `x_*` models, forms, and views with ZERO Rust recompile. Scaffold via `statera agent make cartridge --slug <name>`.\n\
+         2. **Omarchy Declarative Workflow (`.toml`):** Event-driven automations bounded by Lean 4. Scaffold via `statera agent make workflow --slug <name>`.\n\
+         3. **Standalone Mini-App behind `/auth/forward`:** Static HTML/JS or small app automatically protected by your organization's Google Workspace SSO domain.\n\
+         4. **Ring-1 Rust Module / Core PR:** Use only when native SQLite tables, Lean 4 theorems, REST endpoints, MCP tools, and CLI subcommands are genuinely required.\n\
+         \n\
+         ## 3. Private GitHub Repo Workflow & Admin Approval Gate\n\
+         1. Link the contributor's GitHub username once (zero tokens stored):\n\
+            `statera upgrades link-github --server <hub-url> --token \"$STATERA_TOKEN\" --handle <github> --visibility private_collaborator`\n\
+         2. Build and test in the contributor's **private GitHub repo** (or your organization's self-hosted Forgejo/Gitea instance configured in `GET /api/v3/upgrades/overview`).\n\
+         3. Grant **read-only** review access to the org reviewer handle listed in `GET /api/v3/upgrades/overview`:\n\
+            `gh api -X PUT repos/<owner>/<repo>/collaborators/<reviewer> -f permission=pull`\n\
+         4. Push the upgrade proposal (optionally linked to a project card `--project-task-id <id>`, choosing `--share-scope merge_request` or `--share-scope share_with_volunteers`):\n\
+            `statera upgrades propose --server <hub-url> --token \"$STATERA_TOKEN\" --project-task-id <id> --title \"...\" --summary \"...\" --repo-url https://github.com/<owner>/<repo> --visibility private_collaborator --share-scope merge_request`\n\
+         5. **Admin Approval Gate:** Workspace Admins review private-repo sharing requests and merge proposals in **Decision Inbox** & **Upgrades**, then consolidate via the Lean-4-proved Omarchy release train (`Proposal -> RC -> Stable`) and strictly monotonic migrations.\n\
+         6. Check active **Feature Polls** (`GET /api/v3/upgrades/overview` -> `polls`) so your build aligns with what members voted to approve next!\n"
     )
 }
 

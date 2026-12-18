@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod blackbox_ring;
+pub mod google_sso;
 pub mod live;
 pub mod passkey_routes;
 pub mod staff_passkey_api;
@@ -45,6 +46,8 @@ pub struct AppState {
     pub tx_live: broadcast::Sender<LiveEvent>,
     pub blackbox_ring: blackbox_ring::BlackboxRing,
     pub eric_sidecar_url: Option<Arc<String>>,
+    pub google_sso: Option<Arc<google_sso::GoogleSsoConfig>>,
+    pub google_sso_states: google_sso::GoogleSsoStateStore,
 }
 
 impl AppState {
@@ -69,6 +72,8 @@ impl AppState {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(Arc::new),
+            google_sso: google_sso::GoogleSsoConfig::from_env().map(Arc::new),
+            google_sso_states: google_sso::GoogleSsoStateStore::default(),
         })
     }
 
@@ -305,7 +310,8 @@ async fn odoo_json1_stock_quant(State(st): State<AppState>, AuthCtx(session): Au
 ///
 /// Legacy `/ui/*` and `/legacy` SSR routes are completely deleted.
 pub fn build_router(state: AppState) -> Router {
-    let public = crate::v3_api::blackbox_api::attach_pwa_public_routes(
+    let public = crate::web::google_sso::attach_google_sso_public_routes(
+        crate::v3_api::blackbox_api::attach_pwa_public_routes(
         crate::v3_api::delivery_api::attach_delivery_public_routes(
         crate::web::passkey_routes::attach_passkey_public_routes(
         crate::v3_api::zenchef_api::attach_zenchef_public_routes(
@@ -319,6 +325,7 @@ pub fn build_router(state: AppState) -> Router {
                                     .route("/up", get(health_up))
                                     .route("/health", get(health_up))
                                     .route("/llms.txt", get(crate::v3_api::agent_native_api::api_llms_txt))
+                                    .route("/agent-build-guide.md", get(crate::v3_api::agent_native_api::api_agent_build_guide))
                                     .route("/web/version", get(crate::json2::web_version))
                                     .route(
                                         "/xmlrpc",
@@ -346,7 +353,7 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         ),
-    )));
+    ))));
 
     let protected = crate::v3_api::omarchy_workflows_api::attach_omarchy_workflow_routes(
         crate::v3_api::delivery_api::attach_delivery_protected_routes(

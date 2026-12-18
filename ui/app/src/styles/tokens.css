@@ -15,6 +15,7 @@
   --border: rgba(32, 29, 24, 0.09);
   --border-strong: rgba(32, 29, 24, 0.17);
   --brand: #265949;
+  --accent: #265949;
   --brand-hover: #1e483b;
   --brand-fill: #265949;
   --brand-fill-hover: #1e483b;
@@ -53,6 +54,7 @@
   --border: rgba(243, 241, 236, 0.09);
   --border-strong: rgba(243, 241, 236, 0.18);
   --brand: #63b597;
+  --accent: #63b597;
   --brand-hover: #79c6aa;
   --brand-fill: #2d7a60;
   --brand-fill-hover: #246851;

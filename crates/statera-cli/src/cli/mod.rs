@@ -10,7 +10,9 @@ pub mod ledger_ops;
 pub mod oracle;
 pub mod ota_cli;
 pub mod plugin_store_url;
+pub mod prompts_cli;
 pub mod rules_cli;
+pub mod upgrades_cli;
 pub mod workflow_cli;
 
 use std::fs;
@@ -431,6 +433,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Commands { group, json } => agent_cli::run_commands_cli(&group, json)?,
         Commands::Agent { action } => agent_cli::run_agent_cli(&cli.db, action)?,
+        Commands::Prompts { action } => {
+            let out = prompts_cli::run_prompts_cli(&cli.db, action).await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::Upgrades { action } => {
+            let out = upgrades_cli::run_upgrades_cli(&cli.db, action).await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
         Commands::Ota { action } => ota_cli::run_ota_cli(action)?,
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {

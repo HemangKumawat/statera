@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase, CalendarDays, CheckSquare, Clock, CreditCard, FileSignature, FileText,
   Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Mic, Microscope, Package,
+  ShieldCheck, Compass, Cpu, GitPullRequest,
   Radio, Search, Settings, Store, Users, UtensilsCrossed,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
@@ -11,6 +12,7 @@ interface Props {
   open: boolean;
   onClose: () => void;
   data: BootstrapPayload;
+  allowedRoutes?: string[];
   onNavigate: (route: AppRoute) => void;
   onSelectRecord: (route: AppRoute, id: number) => void;
 }
@@ -18,6 +20,7 @@ interface Props {
 const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof Inbox }[] = [
   { route: 'overview', label: 'Overview', hint: 'Executive command center & daily KPIs', Icon: LayoutDashboard },
   { route: 'inbox', label: 'Inbox & Conversations', hint: 'Calm Mail Screener, WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
+  { route: 'decisions', label: 'Decision Inbox', hint: 'Calm human decisions, safety floors and inspectable taste rules', Icon: ShieldCheck },
   { route: 'meetings', label: 'Meetings & Promises', hint: 'Local-first call transcripts, two-way I-Owe/They-Owe ledger, scorecards & warm intros', Icon: Mic },
   { route: 'support', label: 'AI Support Desk', hint: '1-line /w.js widget, SQLite FTS5 KB, 6-digit OTP & Host-locked portal', Icon: Headphones },
   { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & inline deal editor', Icon: Briefcase },
@@ -30,6 +33,9 @@ const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof In
   { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, edit, merge, GHL/CSV import', Icon: Users },
   { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & sealed PDF', Icon: FileSignature },
   { route: 'marketing', label: 'Marketing & Social', hint: 'Workflows, social autopilot, sentiment radar & web reach', Icon: Megaphone },
+  { route: 'workspace', label: 'Workspace & Tools', hint: 'Best-practice baseline, 28 nonprofit tools, teams and the volunteer drive guide', Icon: Compass },
+  { route: 'prompts', label: 'AI Commons', hint: 'Share mega-prompt tasks with volunteers who have spare AI credits', Icon: Cpu },
+  { route: 'upgrades', label: 'Upgrades', hint: 'Push GitHub-linked volunteer upgrades for Omarchy-style Admin consolidation', Icon: GitPullRequest },
   { route: 'ngo', label: 'NGO Hub', hint: 'SKR42 funds, grants, ZPP courses, chapters & outreach', Icon: HeartHandshake },
   { route: 'edge', label: 'CCTV & Wi-Fi', hint: 'Local DSGVO cameras, alerts & multi-venue Wi-Fi tuning', Icon: Radio },
   { route: 'science', label: 'Science Lab', hint: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting', Icon: Microscope },
@@ -38,7 +44,7 @@ const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof In
   { route: 'trust', label: 'Settings', hint: 'Setup, backups, staff passkeys, updates & security audit', Icon: Settings },
 ];
 
-export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord }: Props) {
+export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate, onSelectRecord }: Props) {
   const [q, setQ] = useState('');
 
   useEffect(() => {
@@ -47,7 +53,7 @@ export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord
 
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const allowed = data.modules?.allowed_routes;
+    const allowed = allowedRoutes ?? data.modules?.allowed_routes;
     const apps = APP_ITEMS
       .filter((a) => !allowed || allowed.includes(a.route))
       .map((a) =>
@@ -87,7 +93,7 @@ export function CommandPalette({ open, onClose, data, onNavigate, onSelectRecord
           .slice(0, 4)
       : [];
     return { apps, deals, contacts, docs, bookings };
-  }, [q, data]);
+  }, [q, data, allowedRoutes]);
 
   if (!open) return null;
 

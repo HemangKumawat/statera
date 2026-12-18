@@ -1,6 +1,8 @@
 export const EN_MESSAGES = {
   'nav.overview': 'Overview',
   'nav.inbox': 'Inbox & Conversations',
+  'nav.decisions': 'Decision Inbox',
+  'nav.workspace': 'Workspace & Tools',
   'nav.meetings': 'Meetings & Promises',
   'nav.support': 'AI Support Desk & Portal',
   'nav.pipeline': 'CRM Pipeline',
@@ -10,6 +12,8 @@ export const EN_MESSAGES = {
   'nav.pos': 'Restaurant POS & KDS',
   'nav.inventory': 'Inventory & Purchases',
   'nav.projects': 'Projects & Checklists',
+  'nav.prompts': 'AI Commons',
+  'nav.upgrades': 'Upgrades',
   'nav.contacts': 'Contacts & Smart Lists',
   'nav.sign': 'E-Sign Contracts',
   'nav.marketing': 'Marketing, Flows & Forms',

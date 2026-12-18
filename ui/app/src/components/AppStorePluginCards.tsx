@@ -1,4 +1,4 @@
-import { Download, ExternalLink, FolderOpen, Trash2 } from 'lucide-react';
+import { Download, ExternalLink, FolderOpen, Terminal, Trash2 } from 'lucide-react';
 import type { AppRoute, CompanyModuleState, InstalledCartridgeRow } from '../types';
 import type { RegistryEntry } from './CartridgeStudioDrawer';
 
@@ -19,7 +19,8 @@ export type CategoryId = (typeof CATEGORY_PILLS)[number]['id'];
 export function categoryForModule(m: CompanyModuleState): CategoryId {
   if (m.id === 'science-lab-ops') return 'science';
   if (m.id === 'venue-edge-ops') return 'edge';
-  if (m.id.startsWith('ngo-')) return 'ngo';
+  if (m.id === 'prompt-commons' || m.id === 'upgrade-consolidation' || m.id === 'workspace-studio' || m.id.startsWith('ngo-')) return 'ngo';
+  if (m.id === 'decision-inbox') return 'comms';
   if (['hospitality-pos', 'reservations-host', 'delivery-aggregators', 'banquet-events'].includes(m.id)) return 'hospitality';
   if (['inbox-crm', 'support-desk', 'meeting-crm'].includes(m.id)) return 'comms';
   if (['growth-automation', 'reputation-reach', 'postiz-social-autopilot', 'agency-multitenant'].includes(m.id)) return 'marketing';
@@ -94,6 +95,7 @@ interface CatalogProps {
   onOpen: (slug: string) => void;
   onInstall: (entry: RegistryEntry) => void;
   onUninstall: (slug: string, name: string) => void;
+  onCopyAgentPrompt?: (entry: RegistryEntry) => void;
 }
 
 function safeManifestHref(url: string): string | null {
@@ -112,6 +114,7 @@ export function CatalogPluginGrid({
   onOpen,
   onInstall,
   onUninstall,
+  onCopyAgentPrompt,
 }: CatalogProps) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
@@ -165,11 +168,25 @@ export function CatalogPluginGrid({
                   >
                     <Download size={12} /> {busyId === `plug:${entry.slug}` ? 'Installing…' : needsDep ? `Install (+ ${depLabel.slice(0, 14)})` : 'Install'}
                   </button>
-                ) : safeManifestHref(entry.manifest_url) ? (
-                  <a className="btn btn-sm" href={safeManifestHref(entry.manifest_url) ?? undefined} target="_blank" rel="noreferrer">
-                    <ExternalLink size={12} /> View
-                  </a>
-                ) : null}
+                ) : (
+                  <>
+                    {onCopyAgentPrompt && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => onCopyAgentPrompt(entry)}
+                        data-testid={`plugin-agent-${entry.slug}`}
+                      >
+                        <Terminal size={12} /> Customize with AI
+                      </button>
+                    )}
+                    {safeManifestHref(entry.manifest_url) && (
+                      <a className="btn btn-sm" href={safeManifestHref(entry.manifest_url) ?? undefined} target="_blank" rel="noreferrer">
+                        <ExternalLink size={12} /> View
+                      </a>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>

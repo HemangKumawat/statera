@@ -9,6 +9,7 @@ interface TopBarControlsProps {
   onLocaleChange: (loc: LocaleCode) => void;
   uxMode: UxMode;
   onUxModeChange: (m: UxMode) => void;
+  simplifiedVolunteer?: boolean;
   theme: ThemeMode;
   onToggleTheme: () => void;
   inkOpen: boolean;
@@ -29,6 +30,7 @@ export function TopBarControls({
   onLocaleChange,
   uxMode,
   onUxModeChange,
+  simplifiedVolunteer = false,
   theme,
   onToggleTheme,
   inkOpen,
@@ -81,22 +83,24 @@ export function TopBarControls({
       >
         <PenTool size={15} />
       </button>
-      <div className="seg-toggle topbar-mode-toggle" title="Switch Owner Simple vs Full Pro Mode">
-        <button
-          type="button"
-          className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
-          onClick={() => onUxModeChange('simple')}
-        >
-          {t(locale, 'topbar.owner')}
-        </button>
-        <button
-          type="button"
-          className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
-          onClick={() => onUxModeChange('pro')}
-        >
-          {t(locale, 'topbar.pro')}
-        </button>
-      </div>
+      {!simplifiedVolunteer && (
+        <div className="seg-toggle topbar-mode-toggle" title="Switch Owner Simple vs Full Pro Mode">
+          <button
+            type="button"
+            className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
+            onClick={() => onUxModeChange('simple')}
+          >
+            {t(locale, 'topbar.owner')}
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
+            onClick={() => onUxModeChange('pro')}
+          >
+            {t(locale, 'topbar.pro')}
+          </button>
+        </div>
+      )}
       <button
         type="button"
         className="btn btn-icon"

@@ -28,6 +28,10 @@ mod tables_phase23_compliance;
 mod tables_phase24_gutschein;
 mod tables_phase25_forge;
 mod tables_phase26_remote_kvm;
+mod tables_phase23_workspace_studio;
+mod tables_phase24_decision_inbox;
+mod tables_phase25_prompt_commons;
+mod tables_phase26_upgrades;
 mod tables_reputation;
 mod tables_support;
 
@@ -73,6 +77,11 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase24_gutschein::PHASE24_GUTSCHEIN_REVENUE_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase25_forge::PHASE25_FORGE_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase26_remote_kvm::PHASE26_REMOTE_KVM_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase23_workspace_studio::PHASE23_WORKSPACE_STUDIO_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase24_decision_inbox::PHASE24_DECISION_INBOX_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase24_decision_inbox::PHASE24_FAIL_CLOSED_RULE_MIGRATION_SQL)?;
+    conn.execute_batch(tables_phase25_prompt_commons::PHASE25_PROMPT_COMMONS_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase26_upgrades::PHASE26_UPGRADES_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -98,5 +107,9 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 22, "online_gutschein_shop_card_guarantee_lifecycle")?;
     migrations::record_migration(conn, 23, "statera_forge_control_plane_plugin")?;
     migrations::record_migration(conn, 24, "edge_remote_desk_and_ipkvm")?;
+    migrations::record_migration(conn, 25, "workspace_studio_baseline_stewards_snapshot")?;
+    migrations::record_migration(conn, 26, "decision_inbox_lean_safety_and_taste_rules")?;
+    migrations::record_migration(conn, 27, "prompt_commons_spare_ai_credit_queue")?;
+    migrations::record_migration(conn, 28, "upgrade_consolidation_github_release_train")?;
     Ok(())
 }

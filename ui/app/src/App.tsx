@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LogOut, Menu, ShieldCheck, X } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, ThemeMode, UxMode } from './types';
 import {
   TAB_ID, UnauthorizedError, fetchBootstrap, fetchMe, logoutSession,
@@ -12,25 +12,16 @@ import { LoginGate } from './components/LoginGate';
 import { QuickSliceDock } from './components/QuickSliceDock';
 import { SyncLockBanner } from './components/SyncLockBanner';
 import { TopBarControls } from './components/TopBarControls';
-import { ViewErrorBoundary } from './components/ViewErrorBoundary';
 import { useViewportProfile } from './layout/useViewportProfile';
 import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/syncGuard';
 
 const FloatingMicBlackbox = lazy(() => import('./components/FloatingMicBlackbox').then((m) => ({ default: m.FloatingMicBlackbox })));
 import {
-  AccountingView, AppStoreView, BanquetView, ContactsView, DocumentsView, EdgeOpsView, ForgeView, InboxView,
-  InventoryView, MarketingView, MeetingsView, NgoView, OverviewView, PipelineView, PosView, ProjectsView,
   PublicBookView, PublicBookingManageView, PublicEnquiryView, PublicEnrollView, PublicGutscheinView, PublicOrderView,
-  PublicSignView, PublicWithdrawalView, ScienceLabView, SignView, SupportView, TeamView, TrustView, buildNavGroups,
-  initialParams, resolveRouteMeta,
+  PublicSignView, PublicWithdrawalView, SEVA_VOLUNTEER_ROUTES, buildNavGroups, initialParams, isSevaNgoProfile, resolveRouteMeta,
 } from './routes';
-
-const ViewSkeleton = () => (
-  <div className="kpi-grid">
-    <div className="skeleton col-6" style={{ height: 180 }} /><div className="skeleton col-6" style={{ height: 180 }} />
-    <div className="skeleton col-12" style={{ height: 340 }} />
-  </div>
-);
+import { AppSidebar } from './components/AppSidebar';
+import { RouteStage, ViewSkeleton } from './views/RouteStage';
 
 export function App() {
   const p = window.location.pathname;
@@ -66,6 +57,7 @@ function WorkspaceApp() {
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const [sseConnected, setSseConnected] = useState(true);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [volunteerPreview, setVolunteerPreview] = useState(false);
   const [surfaceSyncTick, setSurfaceSyncTick] = useState(0);
   const [reorganiseMode, setReorganiseMode] = useState(false);
   const [tabHint, setTabHint] = useState<{ route: AppRoute; tab: string } | null>(null);
@@ -169,7 +161,13 @@ function WorkspaceApp() {
     session?.role === 'host_desk';
   const floorCanBanquet = session?.role === 'host_desk' || session?.role === 'kitchen_kds';
 
-  const allowedRoutes = data?.modules?.allowed_routes;
+  const isSevaProfile = isSevaNgoProfile(data?.modules?.active_profile);
+  const simplifiedVolunteer = isSevaProfile && (session?.role !== 'owner' || volunteerPreview);
+  const rawAllowedRoutes = data?.modules?.allowed_routes;
+  const allowedRoutes = useMemo(() => {
+    if (!simplifiedVolunteer) return rawAllowedRoutes;
+    return SEVA_VOLUNTEER_ROUTES.filter((r) => !rawAllowedRoutes || rawAllowedRoutes.includes(r));
+  }, [simplifiedVolunteer, rawAllowedRoutes]);
   const effectiveRoute: AppRoute = useMemo(() => {
     if (isFloorRole && route !== 'pos' && !(floorCanBanquet && route === 'banquet')) {
       return 'pos';
@@ -257,12 +255,10 @@ function WorkspaceApp() {
     clearEntityState();
   };
 
-  const venueNames = useMemo(() => {
-    if (!data) return [];
-    return Array.from(new Set(data.venues.map((v) => v.venue_name)));
-  }, [data]);
-
-  const navGroups = useMemo(() => buildNavGroups(data, uxMode, locale), [data, uxMode, locale]);
+  const navGroups = useMemo(
+    () => buildNavGroups(data, uxMode, locale, simplifiedVolunteer),
+    [data, uxMode, locale, simplifiedVolunteer]
+  );
 
   if (!authChecked) {
     return (
@@ -284,128 +280,43 @@ function WorkspaceApp() {
   }
 
   const meta = resolveRouteMeta(effectiveRoute, data);
-  const canSci = Boolean(allowedRoutes?.includes('science'));
-  const canEdge = Boolean(allowedRoutes?.includes('edge'));
-  const footerTarget: AppRoute =
-    session.role === 'lab_technician' && canSci
-      ? 'science'
-      : session.role === 'technician' && canEdge
-        ? 'edge'
-        : 'trust';
-  const footerLabel =
-    footerTarget === 'science'
-      ? 'Science Lab'
-      : footerTarget === 'edge'
-        ? 'CCTV & Wi-Fi'
-        : session.role === 'lab_technician' || session.role === 'technician'
-          ? 'Diagnostics'
-          : t(locale, 'topbar.proofs');
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
-        <div className="sidebar-brand">
-          <div className="brand-mark">
-            <div className="brand-cube">S</div>
-            <div>
-              <div>Statera</div>
-              <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)', lineHeight: 1.1 }}>
-                {data?.company.name ?? 'Workspace'}
-              </div>
-            </div>
-          </div>
-          <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(false)} aria-label="Close menu">
-            <X size={16} />
-          </button>
-        </div>
-
-        {((data?.company_entities?.length ?? 0) > 1 || venueNames.length > 0) && (
-          <div className="venue-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {(data?.company_entities?.length ?? 0) > 1 && (
-              <select
-                className="venue-select"
-                value={session.active_company_id}
-                onChange={(e) => void handleCompanySwitch(Number(e.target.value))}
-                aria-label="Active legal entity"
-              >
-                {(data?.company_entities ?? []).map((ent) => (
-                  <option key={ent.id} value={ent.id}>{ent.name}</option>
-                ))}
-              </select>
-            )}
-            {venueNames.length > 0 && (
-              <select
-                className="venue-select"
-                value={selectedVenue}
-                onChange={(e) => setSelectedVenue(e.target.value)}
-                aria-label="Filter by venue"
-              >
-                <option value="ALL">All Venues ({venueNames.length})</option>
-                {venueNames.map((v) => (
-                  <option key={v} value={v}>{v}</option>
-                ))}
-              </select>
-            )}
-          </div>
-        )}
-
-        <nav className="nav-scroll">
-          {navGroups.map((g) => (
-            <div key={g.label} className="nav-group">
-              <div className="nav-group-label">{g.label}</div>
-              {g.items.map((item) => (
-                <button
-                  key={item.route}
-                  type="button"
-                  className={`nav-item ${route === item.route ? 'active' : ''}`}
-                  onClick={() => navigate(item.route)}
-                >
-                  <item.Icon size={16} />
-                  <span>{item.label}</span>
-                  {item.badge !== undefined && item.badge > 0 && (
-                    <span className="nav-badge">{item.badge}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{session.user_email}</div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textTransform: 'capitalize' }}>
-                {session.role.replace(/_/g, ' ')}{fiscalMode === 'dev_sandbox' ? ' · Preview' : ''}
-              </div>
-            </div>
-            <button className="btn btn-icon" onClick={() => void handleSignOut()} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
-              <LogOut size={14} />
-            </button>
-          </div>
-          {(session.role === 'owner' || session.role === 'manager' || session.role === 'tax_advisor' || session.role === 'betriebspruefer' || session.role === 'ai_agent' || session.role === 'lab_technician' || session.role === 'technician') && (
-            <button type="button" className="trust-pill" onClick={() => navigate(footerTarget)}>
-              <ShieldCheck size={15} />
-              <span>{footerLabel}</span>
-            </button>
-          )}
-        </div>
-      </aside>
+      <AppSidebar
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+        data={data}
+        session={session}
+        fiscalMode={fiscalMode}
+        locale={locale}
+        selectedVenue={selectedVenue}
+        onVenue={setSelectedVenue}
+        navGroups={navGroups}
+        route={route}
+        onNavigate={navigate}
+        onCompany={(id) => void handleCompanySwitch(id)}
+        onSignOut={() => void handleSignOut()}
+        allowedRoutes={allowedRoutes}
+        simplifiedVolunteer={simplifiedVolunteer}
+      />
 
       <div className="main-col">
-        <QuickSliceDock
-          activeRoute={effectiveRoute}
-          activeRole={session.role}
-          data={data}
-          allowedRoutes={
-            isFloorRole
-              ? (floorCanBanquet ? ['pos', 'banquet'] : ['pos'])
-              : (data?.modules?.allowed_routes as AppRoute[] | undefined)
-          }
-          reorganiseMode={reorganiseMode}
-          onToggleReorganise={() => setReorganiseMode((v) => !v)}
-          onJump={jumpQuick}
-        />
+        {!simplifiedVolunteer && (
+          <QuickSliceDock
+            activeRoute={effectiveRoute}
+            activeRole={session.role}
+            data={data}
+            allowedRoutes={
+              isFloorRole
+                ? (floorCanBanquet ? ['pos', 'banquet'] : ['pos'])
+                : (data?.modules?.allowed_routes as AppRoute[] | undefined)
+            }
+            reorganiseMode={reorganiseMode}
+            onToggleReorganise={() => setReorganiseMode((v) => !v)}
+            onJump={jumpQuick}
+          />
+        )}
         <header className="topbar">
           <div className="topbar-left">
             <button className="btn btn-icon mobile-menu-btn" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
@@ -417,6 +328,7 @@ function WorkspaceApp() {
 
           <TopBarControls
             data={data} locale={locale} onLocaleChange={setLocale} uxMode={uxMode} onUxModeChange={setUxMode}
+            simplifiedVolunteer={simplifiedVolunteer}
             theme={theme} onToggleTheme={() => setTheme((prev) => (prev === 'chalk' ? 'obsidian' : 'chalk'))}
             inkOpen={inkOpen} onToggleInk={() => setInkOpen((prev) => !prev)} onOpenCommand={() => setCmdOpen(true)}
             syncConnected={sseConnected && !syncLocked} syncOpen={syncOpen} onSyncOpen={() => setSyncOpen(true)}
@@ -436,41 +348,37 @@ function WorkspaceApp() {
           {!data ? (
             <ViewSkeleton />
           ) : (
-            <ViewErrorBoundary resetKey={`${session.active_company_id}:${effectiveRoute}`}>
-              <div key={effectiveRoute} className="organic-stage">
-              <Suspense fallback={<ViewSkeleton />}>
-                {effectiveRoute === 'overview' && <OverviewView data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick} syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode} selectedVenue={selectedVenue} onNavigate={navigate} onJump={jumpQuick} onNotify={notify} />}
-                {effectiveRoute === 'inbox' && <InboxView data={data} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
-                {effectiveRoute === 'meetings' && <MeetingsView onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'support' && <SupportView onNotify={notify} />}
-                {effectiveRoute === 'pipeline' && <PipelineView data={data} focusId={focusRecord?.route === 'pipeline' ? focusRecord.id : null} onClearFocus={clearFocus} onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />}
-                {effectiveRoute === 'banquet' && <BanquetView data={data} selectedVenue={selectedVenue} focusId={focusRecord?.route === 'banquet' ? focusRecord.id : null} onClearFocus={clearFocus} prefillDraft={banquetDraft} onClearPrefill={() => setBanquetDraft(null)} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'documents' && <DocumentsView data={data} focusId={focusRecord?.route === 'documents' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'accounting' && <AccountingView data={data} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'pos' && <PosView data={data} selectedVenue={selectedVenue} initialTab={tabHint?.route === 'pos' ? tabHint.tab : undefined} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'inventory' && <InventoryView data={data} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'projects' && <ProjectsView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'contacts' && (
-                  <ContactsView data={data} focusId={focusRecord?.route === 'contacts' ? focusRecord.id : null} onClearFocus={clearFocus} onRefresh={refresh} onNotify={notify} />
-                )}
-                {effectiveRoute === 'sign' && <SignView data={data} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'marketing' && <MarketingView data={data} initialTab={tabHint?.route === 'marketing' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'ngo' && <NgoView enabledModules={data.modules?.enabled_ids} fiscalMode={fiscalMode} onNotify={notify} />}
-                {effectiveRoute === 'edge' && <EdgeOpsView data={data} activeRole={session.role} reorganiseMode={reorganiseMode} onNotify={notify} />}
-                {effectiveRoute === 'science' && <ScienceLabView reorganiseMode={reorganiseMode} onNotify={notify} />}
-                {effectiveRoute === 'forge' && <ForgeView onNotify={notify} />}
-                {effectiveRoute === 'team' && <TeamView data={data} selectedVenue={selectedVenue} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'apps' && <AppStoreView data={data} activeRole={session.role} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
-                {effectiveRoute === 'trust' && <TrustView data={data} activeRole={session.role} uxMode={uxMode} initialTab={tabHint?.route === 'trust' ? tabHint.tab : undefined} reorganiseMode={reorganiseMode} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />}
-              </Suspense>
-              </div>
-            </ViewErrorBoundary>
+            <RouteStage
+              data={data}
+              session={session}
+              viewport={viewport}
+              surfaceSyncTick={surfaceSyncTick}
+              syncLocked={syncLocked}
+              reorganiseMode={reorganiseMode}
+              uxMode={uxMode}
+              selectedVenue={selectedVenue}
+              fiscalMode={fiscalMode}
+              effectiveRoute={effectiveRoute}
+              focusRecord={focusRecord}
+              onClearFocus={clearFocus}
+              banquetDraft={banquetDraft}
+              onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }}
+              onClearPrefill={() => setBanquetDraft(null)}
+              tabHint={tabHint}
+              simplifiedVolunteer={simplifiedVolunteer}
+              volunteerPreview={volunteerPreview}
+              onToggleVolunteerPreview={() => setVolunteerPreview((v) => !v)}
+              onRefresh={refresh}
+              onNotify={notify}
+              onNavigate={navigate}
+              onJump={jumpQuick}
+            />
           )}
         </main>
       </div>
 
       {data && (
-        <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} onNavigate={navigate} onSelectRecord={handleSelectRecord} />
+        <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} allowedRoutes={allowedRoutes} onNavigate={navigate} onSelectRecord={handleSelectRecord} />
       )}
       <InkOverlay
         scopeKey={`workspace:c${session.active_company_id}:${route}:${selectedVenue}`}

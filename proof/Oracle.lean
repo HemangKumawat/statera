@@ -1,6 +1,7 @@
 import OracleCore
 import OracleOps
 import OraclePhase3
+import OraclePhase4
 
 /-!
 # Statera.Oracle — Direct-Import Executable Lean 4 Differential Reference Oracle
@@ -127,6 +128,34 @@ def evalLine (line : String) : String :=
       checkCalmMailRoute r (parseBool c) (parseBool i) (parseBool n)
   | ["effective_passkey", dp, pp, m] =>
       checkEffectivePasskey (parseBool dp) (parseBool pp) (m.toNat?.getD 0)
+  | ["google_sso", cfg, st, ew, ev, hd, dm, adm] =>
+      checkGoogleSso (parseBool cfg) (parseBool st) (parseBool ew) (parseBool ev)
+        (parseBool hd) (parseBool dm) (parseBool adm)
+  | ["studio_action", adm, org, act] =>
+      checkStudioAction (parseBool adm) (parseBool org) act
+  | ["decision_admit", p, s, t1, a9, dst, prv] =>
+      checkDecisionAdmit p s (parseBool t1) (parseBool a9) (parseBool dst) (parseBool prv)
+  | ["decision_mint", fl, un, conf, dwell, spec, inv, hum, lrn] =>
+      checkDecisionMint fl un (conf.toNat?.getD 0) (dwell.toNat?.getD 0) (spec.toNat?.getD 0)
+        (parseBool inv) (parseBool hum) (parseBool lrn)
+  | ["decision_score", base, up, down, op] =>
+      checkDecisionScore (base.toNat?.getD 0) (up.toNat?.getD 0) (down.toNat?.getD 0) (parseBool op)
+  | ["consol_promote", cur, tgt, act, ci, lean, vis, soak, pq, idem, snap] =>
+      checkConsolidationPromote cur tgt act (parseBool ci) (parseBool lean) (parseBool vis)
+        (parseBool soak) (parseBool pq) (parseBool idem) (parseBool snap)
+  | ["consol_migrate", ts, last, snap, idem] =>
+      checkConsolidationMigrate (ts.toNat?.getD 0) (last.toNat?.getD 0) (parseBool snap) (parseBool idem)
+  | ["seva_route", adm, seva, r] =>
+      checkSevaRoute (parseBool adm) (parseBool seva) r
+  | ["prompt_assign", did, rid, rst, win, usd, mxc, now, opt, aut, alw, crd, lsa, cmp, sens] =>
+      checkPromptAutoAssign (did.toNat?.getD 0) (rid.toNat?.getD 0) (rst.toNat?.getD 0)
+        (win.toNat?.getD 0) (usd.toNat?.getD 0) (mxc.toNat?.getD 0) (now.toNat?.getD 0)
+        (parseBool opt) (parseBool aut) (parseBool alw) (parseBool crd) (parseBool lsa) (parseBool cmp) sens
+  | ["consol_submit", org, gh, uok, pr, mt, vis] =>
+      checkConsolidationSubmit (parseBool org) (parseBool gh) (parseBool uok)
+        (parseBool pr) (parseBool mt) vis
+  | ["consol_share_approve", act] =>
+      checkConsolidationShareApprove act
   | _ => "invalid_query"
 
 end Statera.Oracle
