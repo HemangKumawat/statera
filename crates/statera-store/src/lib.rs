@@ -37,6 +37,7 @@ pub mod ota_store;
 pub mod pg_serializable;
 pub mod pons;
 pub mod pool;
+pub mod remote_kvm_store;
 pub mod reputation_store;
 mod schema;
 pub mod science_lab_store;

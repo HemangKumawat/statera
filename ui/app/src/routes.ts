@@ -42,7 +42,7 @@ export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }>
   sign: { title: 'E-Sign Contracts', subtitle: 'Digital contracts & cryptographic PDF certificates' },
   marketing: { title: 'Marketing & Social', subtitle: 'Campaigns, social scheduler, reviews & web reach' },
   ngo: { title: 'NGO Hub', subtitle: 'SKR42 funds, grants, courses, chapters & outreach' },
-  edge: { title: 'CCTV & Wi-Fi', subtitle: 'Local DSGVO cameras, alerts & multi-venue Wi-Fi tuning' },
+  edge: { title: 'Edge Ops & Remote Desk', subtitle: 'Local DSGVO cameras, Wi-Fi tuning, 4K 240Hz HDR10 Remote Desk & hardware IP-KVM' },
   science: { title: 'Science Lab', subtitle: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting' },
   forge: { title: 'Statera Forge', subtitle: 'Maintainer control plane: roadmap, releases, module matrix & regulatory radar' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster, timeclock & payroll export' },

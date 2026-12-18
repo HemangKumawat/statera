@@ -158,10 +158,10 @@ pub const MODULE_CATALOG: &[ModuleSpec] = &[
     },
     ModuleSpec {
         id: "venue-edge-ops",
-        name: "Local CCTV (UniFi Protect / Frigate) & Venue Wi-Fi",
+        name: "Edge Ops: CCTV, Wi-Fi, Remote Desk (4K 240Hz HDR10) & IP-KVM",
         ring: ModuleRing::Ring1FirstParty,
         category: "Infrastructure & Edge Ops",
-        summary: "DSGVO-enforced local-only CCTV (UniFi Protect 48–72h & Frigate, zero audio/cloud) and unified venue/campus Wi-Fi monitoring for LANCOM, FRITZ!Box, UniFi, MikroTik & OpenWrt.",
+        summary: "DSGVO local CCTV, multi-venue Wi-Fi, plus vendor-neutral Remote Desk (Apollo/Sunshine/Wolf/Selkies 4K 240Hz HDR10 4:4:4 AV1, RustDesk) & hardware IP-KVM (JetKVM/PiKVM/NanoKVM/UniFi/Redfish).",
         routes: &["edge"],
         depends_on: &["core-ledger"],
         default_enabled: false,
