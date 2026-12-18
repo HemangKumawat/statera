@@ -1,0 +1,306 @@
+//! HTTP REST v3 API for Frontier Edge Ops Remote Desk & Hardware IP-KVM
+//! (Parsec Warp + `TeamViewer` + `UniFi` Remote KVM replacement).
+//!
+//! Strictly gated by `venue-edge-ops` module (`403` when disabled) + Lean-proved
+//! `eval_remote_desk_access` (`WebAuthn` passkey enrollment/verification required, break-glass
+//! lease for technicians, out-of-band hardware check for ATX power / Virtual ISO / Serial).
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde_json::json;
+use statera_core::banking::Role;
+use statera_core::remote_desk_kvm::{
+    RemoteAccessDecision, RemoteActionKind, StreamProfileSpec, render_remote_adapter_bundle,
+};
+use statera_store::remote_kvm_store::UpsertRemoteDeskHostInput;
+
+use crate::web::AppState;
+use crate::web::auth::{AuthCtx, json_err, store_err_response};
+
+pub fn remote_kvm_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v3/edge/remote/overview", get(api_remote_overview))
+        .route("/api/v3/edge/remote/hosts", post(api_remote_upsert_host))
+        .route("/api/v3/edge/remote/hosts/{id}/session", post(api_remote_start_session))
+        .route("/api/v3/edge/remote/hosts/{id}/power", post(api_remote_power_action))
+        .route("/api/v3/edge/remote/hosts/{id}/export-config", get(api_remote_export_config))
+        .route("/api/v3/edge/remote/sessions/{id}/end", post(api_remote_end_session))
+}
+
+fn require_edge_ops_enabled(
+    st: &AppState,
+    cid: u64,
+) -> Result<(), axum::response::Response> {
+    match st.pool.read(|db| db.is_module_enabled(cid, "venue-edge-ops")) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Module 'venue-edge-ops' is disabled for this workspace (enable it in App Store)",
+        )),
+        Err(e) => Err(store_err_response(&e)),
+    }
+}
+
+fn require_remote_role(role: Role, write_hosts: bool) -> Result<(), axum::response::Response> {
+    let ok = if write_hosts {
+        matches!(role, Role::Owner | Role::Manager)
+    } else {
+        matches!(
+            role,
+            Role::Owner | Role::Manager | Role::Technician | Role::LabTechnician
+        )
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Remote Desk & IP-KVM requires Owner, Manager, or break-glass Technician role",
+        ))
+    }
+}
+
+async fn api_remote_overview(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, false) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    match st.pool.read(|db| db.remote_desk_overview(cid)) {
+        Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "remote": ov }))).into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_remote_upsert_host(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(inp): Json<UpsertRemoteDeskHostInput>,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, true) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    let actor = session.user_email;
+    match st
+        .pool
+        .write(|db| db.upsert_remote_desk_host(cid, &actor, &inp))
+    {
+        Ok(host) => {
+            st.emit_for(
+                cid,
+                "edge_ops",
+                &format!("Registered Remote Desk/IP-KVM host '{}' ({})", host.name, host.adapter_kind),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "host": host }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct StartRemoteSessionBody {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    profile: Option<StreamProfileSpec>,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn api_remote_start_session(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(host_id): AxumPath<u64>,
+    Json(b): Json<StartRemoteSessionBody>,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, false) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    let action = if b.action.trim().is_empty() {
+        RemoteActionKind::ControlInput
+    } else {
+        match RemoteActionKind::parse(&b.action) {
+            Some(a) => a,
+            None => return json_err(StatusCode::BAD_REQUEST, "Invalid remote action kind"),
+        }
+    };
+    let actor = session.user_email;
+    let role = session.role;
+    match st.pool.write(|db| {
+        let passkey_ok = db.user_has_enrolled_passkey(&actor)?;
+        db.launch_remote_desk_session(
+            cid,
+            host_id,
+            &actor,
+            role,
+            passkey_ok,
+            action,
+            b.profile.as_ref(),
+            &b.reason,
+        )
+    }) {
+        Ok(launched) => {
+            if launched.decision != RemoteAccessDecision::AllowSession {
+                let code = match launched.decision {
+                    RemoteAccessDecision::DenyPasskeyRequired
+                    | RemoteAccessDecision::DenyRoleForbidden
+                    | RemoteAccessDecision::DenyLeaseExpired => StatusCode::FORBIDDEN,
+                    _ => StatusCode::CONFLICT,
+                };
+                return (
+                    code,
+                    Json(json!({ "ok": false, "decision": launched.decision })),
+                )
+                    .into_response();
+            }
+            st.emit_for(cid, "edge_ops", &format!("Launched remote session on host #{host_id}"));
+            (StatusCode::OK, Json(json!({ "ok": true, "launch": launched }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RemotePowerActionBody {
+    #[serde(default)]
+    action: String, // "power_atx" | "mount_virtual_iso" | "serial_console"
+    #[serde(default)]
+    reason: String,
+}
+
+async fn api_remote_power_action(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(host_id): AxumPath<u64>,
+    Json(b): Json<RemotePowerActionBody>,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, false) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    let action = match RemoteActionKind::parse(&b.action) {
+        Some(a) if a.is_out_of_band() => a,
+        _ => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "action must be power_atx, mount_virtual_iso, or serial_console",
+            );
+        }
+    };
+    let actor = session.user_email;
+    let role = session.role;
+    match st.pool.write(|db| {
+        let passkey_ok = db.user_has_enrolled_passkey(&actor)?;
+        db.launch_remote_desk_session(
+            cid,
+            host_id,
+            &actor,
+            role,
+            passkey_ok,
+            action,
+            None,
+            &b.reason,
+        )
+    }) {
+        Ok(launched) => {
+            if launched.decision != RemoteAccessDecision::AllowSession {
+                let code = match launched.decision {
+                    RemoteAccessDecision::DenyPasskeyRequired
+                    | RemoteAccessDecision::DenyRoleForbidden
+                    | RemoteAccessDecision::DenyLeaseExpired => StatusCode::FORBIDDEN,
+                    _ => StatusCode::CONFLICT,
+                };
+                return (
+                    code,
+                    Json(json!({ "ok": false, "decision": launched.decision })),
+                )
+                    .into_response();
+            }
+            st.emit_for(
+                cid,
+                "edge_ops",
+                &format!("Executed OOB IP-KVM action '{}' on host #{host_id}", action.as_str()),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "launch": launched }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_remote_export_config(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(host_id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, false) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    match st.pool.read(|db| db.get_remote_desk_host(cid, host_id)) {
+        Ok(host) => {
+            let (filename, content) =
+                render_remote_adapter_bundle(&host.adapter_kind, &host.name, &host.endpoint_address);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "host_id": host.id,
+                    "adapter_kind": host.adapter_kind,
+                    "filename": filename,
+                    "content": content,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_remote_end_session(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(session_id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, false) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    if let Err(r) = require_edge_ops_enabled(&st, cid) {
+        return r;
+    }
+    let actor = session.user_email;
+    match st
+        .pool
+        .write(|db| db.end_remote_desk_session(cid, session_id, &actor))
+    {
+        Ok(row) => {
+            st.emit_for(cid, "edge_ops", &format!("Ended remote session #{session_id}"));
+            (StatusCode::OK, Json(json!({ "ok": true, "session": row }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}

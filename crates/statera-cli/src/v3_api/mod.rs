@@ -32,6 +32,7 @@ pub mod phase17_api;
 pub mod pos_booking;
 pub mod pos_sign;
 pub mod pwa_sync_api;
+pub mod remote_kvm_api;
 pub mod reputation_api;
 pub mod tax_api;
 pub mod tax_audit_api;
@@ -458,4 +459,5 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(compliance_2027_api::compliance_2027_routes())
         .merge(gutschein_api::gutschein_protected_routes())
         .merge(forge_api::forge_routes())
+        .merge(remote_kvm_api::remote_kvm_routes())
 }
