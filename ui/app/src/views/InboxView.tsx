@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentAssistResponse, AppRoute, BootstrapPayload, CalmFilter, CalmMailCounts,
   CalmMailStateRow, CalmMailSummaryResponse, CalmSenderRuleRow, CalmWorkflowFlag,
@@ -12,6 +12,10 @@ import { ContactInspectorPane } from './inbox/ContactInspectorPane';
 import { EmailMessageCard } from './inbox/EmailMessageCard';
 import { InboxComposerForm } from './inbox/InboxComposerForm';
 import { InboxThreadList, buildInboxThreads, messageSubject } from './inbox/InboxThreadList';
+import {
+  buildForwardDraft, mergeSnippetIntoDraft, useInboxDrafts, useInboxShortcuts,
+  type ComposeMode,
+} from './inbox/inboxDrafts';
 
 interface Props {
   data: BootstrapPayload;
@@ -26,19 +30,12 @@ const EMPTY_COUNTS: CalmMailCounts = {
 };
 
 export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
+  const companyId = data.company.id;
   const [calmFilter, setCalmFilter] = useState<CalmFilter>('all');
   const [focusMode, setFocusMode] = useState(false);
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
-  const [replyChannel, setReplyChannel] = useState('email');
-  const [isInternalNote, setIsInternalNote] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [composeSubject, setComposeSubject] = useState('');
-  const [composeCc, setComposeCc] = useState('');
-  const [composeToOverride, setComposeToOverride] = useState('');
-  const [composeInReplyTo, setComposeInReplyTo] = useState('');
-  const [composeMode, setComposeMode] = useState<'reply' | 'reply_all' | 'forward'>('reply');
   const [focusSignal, setFocusSignal] = useState(0);
   const [sending, setSending] = useState(false);
   const [calmBusy, setCalmBusy] = useState(false);
@@ -50,6 +47,17 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [calmStates, setCalmStates] = useState<CalmMailStateRow[]>([]);
   const [senderRules, setSenderRules] = useState<CalmSenderRuleRow[]>([]);
   const [imageAllowedSenders, setImageAllowedSenders] = useState<string[]>([]);
+
+  const messagesPaneRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const activeKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    setSelectedThreadKey('');
+    setSearch('');
+    setAiSuggestions([]);
+    setShowSnippets(false);
+  }, [companyId]);
 
   const loadCalmSummary = useCallback(async () => {
     try {
@@ -69,7 +77,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
 
   useEffect(() => {
     void loadCalmSummary();
-  }, [data.inbox_messages, loadCalmSummary]);
+  }, [data.inbox_messages, companyId, loadCalmSummary]);
 
   const stateByMsgId = useMemo(() => {
     const map = new Map<number, CalmMailStateRow>();
@@ -91,11 +99,25 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const effectiveFilter: CalmFilter = focusMode ? 'reply_later' : calmFilter;
 
   const threads = useMemo(
-    () => buildInboxThreads(data.contacts, data.inbox_messages, stateByMsgId, effectiveFilter, channelFilter, search),
-    [data.contacts, data.inbox_messages, stateByMsgId, effectiveFilter, channelFilter, search],
+    () => buildInboxThreads(data.contacts, data.inbox_messages, stateByMsgId, ruleBySender, effectiveFilter, channelFilter, search),
+    [data.contacts, data.inbox_messages, stateByMsgId, ruleBySender, effectiveFilter, channelFilter, search],
   );
 
+  useEffect(() => {
+    if (threads.length === 0) return;
+    if (!selectedThreadKey || !threads.some((t) => t.key === selectedThreadKey)) {
+      setSelectedThreadKey(threads[0].key);
+    }
+  }, [threads, selectedThreadKey]);
+
   const activeThread = threads.find((t) => t.key === selectedThreadKey) ?? threads[0];
+  const activeKey = activeThread?.key ?? '';
+  activeKeyRef.current = activeKey;
+
+  const { currentDraft, draftKeys, updateDraftFor, clearDraftFor } = useInboxDrafts(companyId, activeThread);
+  const bumpFocus = useCallback(() => setFocusSignal((n) => n + 1), []);
+  useInboxShortcuts(threads, activeKey, searchInputRef, setSelectedThreadKey, bumpFocus);
+
   const activeContact = activeThread?.contact;
   const activeSenderKey = activeThread?.senderKey ?? '';
   const activeBucket: MailBucket = activeThread?.bucket ?? 'screener';
@@ -105,40 +127,46 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const contactDeals = data.opportunities.filter((o) => o.contact_id === activeContact?.id);
   const contactBookings = data.banquet_bookings.filter((b) => b.contact_id === activeContact?.id);
 
-  // Keep composer subject synchronized with active email thread when switching threads.
   useEffect(() => {
-    if (!activeThread) return;
-    setComposeMode('reply');
-    setComposeToOverride('');
-    setComposeCc('');
-    setComposeInReplyTo(activeThread.last?.external_ref?.replace(/^msg:/, '') ?? '');
-    if (activeThread.subject) {
-      const clean = activeThread.subject.trim();
-      setComposeSubject(/^re:/i.test(clean) ? clean : `Re: ${clean}`);
-    } else {
-      setComposeSubject('');
-    }
-    if (activeThread.last?.channel) {
-      setReplyChannel(activeThread.last.channel);
-    }
-  }, [activeThread?.key]);
+    setAiSuggestions([]);
+    setShowSnippets(false);
+  }, [activeKey]);
 
-  const handleCardReply = (m: InboxMessage, mode: 'reply' | 'reply_all' | 'forward') => {
+  const activeMsgCount = activeThread?.msgs.length ?? 0;
+  useEffect(() => {
+    const pane = messagesPaneRef.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [activeKey, activeMsgCount]);
+
+  const handleCardReply = (m: InboxMessage, mode: ComposeMode) => {
+    if (!activeKey) return;
     const subj = messageSubject(m);
-    setIsInternalNote(false);
-    setReplyChannel('email');
-    setComposeMode(mode);
-    setComposeInReplyTo(m.external_ref?.replace(/^msg:/, '') ?? '');
-    if (mode === 'forward') {
-      setComposeSubject(subj ? (/^fwd:/i.test(subj) ? subj : `Fwd: ${subj}`) : 'Fwd: Email');
-      setComposeCc('');
-      setDraft(`\n\n---------- Forwarded message ----------\nFrom: ${activeContact?.name ?? ''} <${activeContact?.email_lower ?? ''}>\nSubject: ${subj}\n\n${m.body}`);
-    } else {
-      setComposeSubject(subj ? (/^re:/i.test(subj) ? subj : `Re: ${subj}`) : '');
-      setComposeToOverride('');
-      setComposeCc(mode === 'reply_all' ? (m.cc_addresses ?? '') : '');
-    }
-    setFocusSignal((n) => n + 1);
+    const inReplyTo = m.external_ref?.replace(/^msg:/, '') ?? '';
+    updateDraftFor(activeKey, (prev) => {
+      if (mode === 'forward') {
+        return {
+          ...prev,
+          isInternalNote: false,
+          channel: 'email',
+          mode: 'forward',
+          inReplyTo,
+          subject: subj ? (/^fwd:/i.test(subj) ? subj : `Fwd: ${subj}`) : 'Fwd: Email',
+          cc: '',
+          body: buildForwardDraft(prev.body, activeContact?.name ?? '', activeContact?.email_lower ?? '', subj, m.body),
+        };
+      }
+      return {
+        ...prev,
+        isInternalNote: false,
+        channel: 'email',
+        mode,
+        inReplyTo,
+        toOverride: '',
+        subject: subj ? (/^(re|aw):/i.test(subj) ? subj : `Re: ${subj}`) : prev.subject,
+        cc: mode === 'reply_all' ? (m.cc_addresses ?? '') : '',
+      };
+    });
+    bumpFocus();
   };
 
   const handleAllowSenderImages = async (senderKey: string) => {
@@ -156,7 +184,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
     setCalmBusy(true);
     try {
       await postJson('/api/v3/calm-mail/screen', { sender_key: activeSenderKey, bucket });
-      onNotify(`Screened ${activeSenderKey} -> ${bucket.replace('_', ' ')}`);
+      onNotify(`Screened ${activeSenderKey} -> ${bucket === 'imbox' ? 'Inbox' : bucket.replace('_', ' ')}`);
       await Promise.all([loadCalmSummary(), onRefresh()]);
     } catch (err) {
       onNotify(String(err), true);
@@ -177,7 +205,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
       onNotify(
         block
           ? `Blocked ${activeSenderKey}: existing & future incoming moved to searchable Spam`
-          : `Unblocked ${activeSenderKey} back to Imbox`
+          : `Unblocked ${activeSenderKey} back to Inbox`
       );
       await Promise.all([loadCalmSummary(), onRefresh()]);
     } catch (err) {
@@ -204,31 +232,31 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeContact || !draft.trim()) return;
+    if (!activeContact || !activeKey || !currentDraft.body.trim()) return;
+    const sentThreadKey = activeKey;
+    const snap = currentDraft;
     setSending(true);
     try {
       const res = await postJson<{ ok: boolean; safe_draft?: boolean; result?: { sent: boolean; reason: string } }>(
         '/api/v2/inbox/reply',
         {
           contact_id: activeContact.id,
-          channel: replyChannel,
-          body: draft.trim(),
-          internal_note: isInternalNote,
-          subject: composeSubject.trim(),
-          cc: composeCc.trim(),
-          to_override: composeMode === 'forward' ? composeToOverride.trim() : '',
-          in_reply_to: composeInReplyTo.trim(),
+          channel: snap.channel,
+          body: snap.body.trim(),
+          internal_note: snap.isInternalNote,
+          subject: snap.subject.trim(),
+          cc: snap.cc.trim(),
+          to_override: snap.mode === 'forward' ? snap.toOverride.trim() : '',
+          in_reply_to: snap.inReplyTo.trim(),
           thread_key: activeThread?.last?.thread_key ?? '',
         }
       );
-      if (!isInternalNote && res.result && !res.result.sent) {
+      if (!snap.isInternalNote && res.result && !res.result.sent) {
         onNotify(`Blocked by Lean 4 DND/DSGVO guard: ${res.result.reason}`, true);
       } else {
-        const isSafeDraft = !isInternalNote && (res.safe_draft || (replyChannel === 'email' && data.transports?.send_mode !== 'live_send'));
-        setDraft('');
-        setComposeMode('reply');
-        setComposeToOverride('');
-        onNotify(isInternalNote ? 'Internal note logged to Chatter' : isSafeDraft ? 'Saved email draft locally (Safe Draft mode)' : `Sent via ${replyChannel.toUpperCase()}`);
+        const isSafeDraft = !snap.isInternalNote && (res.safe_draft || (snap.channel === 'email' && data.transports?.send_mode !== 'live_send'));
+        clearDraftFor(sentThreadKey);
+        onNotify(snap.isInternalNote ? 'Internal note logged to Chatter' : isSafeDraft ? 'Saved email draft locally (Safe Draft mode)' : `Sent via ${snap.channel.toUpperCase()}`);
         await Promise.all([onRefresh(), loadCalmSummary()]);
       }
     } catch (err) {
@@ -239,24 +267,25 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   };
 
   const handleAiAssist = async (mode: 'draft_reply' | 'suggest_replies' | 'internal_note') => {
-    if (!activeContact) return;
+    if (!activeContact || !activeKey) return;
+    const startedKey = activeKey;
+    const startedThread = activeThread;
     setAiDrafting(true);
     try {
-      const lastMsg = activeThread?.msgs[activeThread.msgs.length - 1]?.body ?? '';
+      const lastMsg = startedThread?.msgs[startedThread.msgs.length - 1]?.body ?? '';
       const res = await postJson<AgentAssistResponse>('/api/v3/support/assist', {
         mode,
         contact_name: activeContact.name,
         latest_message: lastMsg,
-        channel: replyChannel,
+        channel: currentDraft.channel,
       });
       if (mode === 'internal_note') {
-        setIsInternalNote(true);
-        setDraft(res.assist.draft);
+        updateDraftFor(startedKey, (prev) => ({ ...prev, isInternalNote: true, body: res.assist.draft }), startedThread);
       } else if (mode === 'suggest_replies') {
-        setAiSuggestions(res.assist.suggestions ?? []);
+        if (activeKeyRef.current === startedKey) setAiSuggestions(res.assist.suggestions ?? []);
       } else {
-        setDraft(res.assist.draft);
-        setAiSuggestions(res.assist.suggestions ?? []);
+        updateDraftFor(startedKey, (prev) => ({ ...prev, body: res.assist.draft }), startedThread);
+        if (activeKeyRef.current === startedKey) setAiSuggestions(res.assist.suggestions ?? []);
       }
       onNotify(`Agent Assist ready via ${res.assist.provider}`);
     } catch (err) {
@@ -321,15 +350,16 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
       <div className="inbox-grid">
         <InboxThreadList
           threads={threads}
-          activeKey={activeThread?.key ?? ''}
+          activeKey={activeKey}
+          draftKeys={draftKeys}
           channelFilter={channelFilter}
           search={search}
+          searchInputRef={searchInputRef}
           onChannelChange={setChannelFilter}
           onSearchChange={setSearch}
           onSelectThread={setSelectedThreadKey}
         />
 
-        {/* Pane 2: Active Threaded Conversation, Calm Triage & Sticky Composer */}
         <div className="inbox-pane">
           {activeContact ? (
             <>
@@ -373,7 +403,10 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                 />
               </div>
 
-              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--bg)' }}>
+              <div
+                ref={messagesPaneRef}
+                style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--bg)' }}
+              >
                 {(activeThread?.msgs ?? []).length === 0 && (
                   <div style={{ textAlign: 'center', color: 'var(--ink-muted)', padding: 40 }}>
                     No messages with {activeContact.name} yet.
@@ -395,14 +428,15 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
               </div>
 
               <InboxComposerForm
-                replyChannel={replyChannel}
-                isInternalNote={isInternalNote}
-                draft={draft}
-                subject={composeSubject}
-                cc={composeCc}
-                toOverride={composeToOverride}
-                composeMode={composeMode}
+                replyChannel={currentDraft.channel}
+                isInternalNote={currentDraft.isInternalNote}
+                draft={currentDraft.body}
+                subject={currentDraft.subject}
+                cc={currentDraft.cc}
+                toOverride={currentDraft.toOverride}
+                composeMode={currentDraft.mode}
                 focusSignal={focusSignal}
+                hasSavedDraft={draftKeys.has(activeKey)}
                 sending={sending}
                 aiDrafting={aiDrafting}
                 aiSuggestions={aiSuggestions}
@@ -412,26 +446,28 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                 contactName={activeContact.name}
                 contactEmail={activeContact.email_lower}
                 contactDnd={activeContact.global_dnd}
-                onChannelChange={setReplyChannel}
-                onInternalNoteChange={setIsInternalNote}
-                onDraftChange={setDraft}
-                onSubjectChange={setComposeSubject}
-                onCcChange={setComposeCc}
-                onToOverrideChange={setComposeToOverride}
-                onResetComposeMode={() => {
-                  setComposeMode('reply');
-                  setComposeToOverride('');
+                onChannelChange={(ch) => updateDraftFor(activeKey, (p) => ({ ...p, channel: ch }))}
+                onInternalNoteChange={(internal) => updateDraftFor(activeKey, (p) => ({ ...p, isInternalNote: internal }))}
+                onDraftChange={(text) => updateDraftFor(activeKey, (p) => ({ ...p, body: text }))}
+                onSubjectChange={(s) => updateDraftFor(activeKey, (p) => ({ ...p, subject: s }))}
+                onCcChange={(c) => updateDraftFor(activeKey, (p) => ({ ...p, cc: c }))}
+                onToOverrideChange={(to) => updateDraftFor(activeKey, (p) => ({ ...p, toOverride: to }))}
+                onResetComposeMode={() =>
+                  updateDraftFor(activeKey, (p) => ({ ...p, mode: 'reply', toOverride: '' }))
+                }
+                onDiscardDraft={() => {
+                  clearDraftFor(activeKey);
+                  onNotify('Draft discarded for this thread');
                 }}
                 onSubmit={handleSend}
                 onAiAssist={(m) => void handleAiAssist(m)}
                 onPickSuggestion={(sg) => {
-                  setIsInternalNote(false);
-                  setDraft(sg);
+                  updateDraftFor(activeKey, (p) => ({ ...p, isInternalNote: false, body: sg }));
                   setAiSuggestions([]);
                 }}
                 onToggleSnippets={() => setShowSnippets((s) => !s)}
                 onPickSnippet={(body) => {
-                  setDraft(body);
+                  updateDraftFor(activeKey, (p) => ({ ...p, body: mergeSnippetIntoDraft(p.body, body) }));
                   setShowSnippets(false);
                 }}
               />
