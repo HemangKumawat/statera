@@ -299,7 +299,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div className="inbox-shell">
       <CalmMailBar
         activeFilter={effectiveFilter}
         counts={counts}

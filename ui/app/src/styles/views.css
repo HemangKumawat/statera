@@ -60,15 +60,22 @@
 .meter-fill.info { background: var(--info); }
 .meter-fill.warn { background: var(--warn); }
 
+.inbox-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--quick-dock-h, 34px) - 108px);
+  min-height: 520px;
+  overflow: hidden;
+}
+
 .inbox-grid {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr) 290px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
-  height: calc(100vh - 165px);
-  min-height: 520px;
-  max-height: calc(100vh - 165px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -313,7 +320,8 @@
 
 @media (max-width: 1100px) {
   .docs-grid { grid-template-columns: 1fr; }
-  .inbox-grid { grid-template-columns: 1fr; min-height: auto; }
+  .inbox-shell { height: auto; min-height: 0; overflow: visible; }
+  .inbox-grid { grid-template-columns: 1fr; min-height: auto; overflow: visible; }
   .pos-layout { grid-template-columns: 1fr; }
 }
 
