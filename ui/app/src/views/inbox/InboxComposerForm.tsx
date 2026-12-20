@@ -1,6 +1,7 @@
-import { useRef, useEffect } from 'react';
-import { BookMarked, Lock, MessageCircle, PenLine, Send, ShieldCheck, StickyNote, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { BookMarked, Lock, MessageCircle, PenLine, Send, ShieldCheck, StickyNote, Trash2, X } from 'lucide-react';
 import type { InboxSnippet, TransportsStatus } from '../../types';
+import type { ComposeMode } from './inboxDrafts';
 
 interface Props {
   replyChannel: string;
@@ -9,8 +10,9 @@ interface Props {
   subject: string;
   cc: string;
   toOverride: string;
-  composeMode: 'reply' | 'reply_all' | 'forward';
+  composeMode: ComposeMode;
   focusSignal: number;
+  hasSavedDraft: boolean;
   sending: boolean;
   aiDrafting: boolean;
   aiSuggestions: string[];
@@ -27,6 +29,7 @@ interface Props {
   onCcChange: (c: string) => void;
   onToOverrideChange: (to: string) => void;
   onResetComposeMode: () => void;
+  onDiscardDraft: () => void;
   onSubmit: (e: React.FormEvent) => void;
   onAiAssist: (mode: 'draft_reply' | 'suggest_replies' | 'internal_note') => void;
   onPickSuggestion: (text: string) => void;
@@ -43,6 +46,7 @@ export function InboxComposerForm({
   toOverride,
   composeMode,
   focusSignal,
+  hasSavedDraft,
   sending,
   aiDrafting,
   aiSuggestions,
@@ -59,6 +63,7 @@ export function InboxComposerForm({
   onCcChange,
   onToOverrideChange,
   onResetComposeMode,
+  onDiscardDraft,
   onSubmit,
   onAiAssist,
   onPickSuggestion,
@@ -66,16 +71,35 @@ export function InboxComposerForm({
   onPickSnippet,
 }: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const toRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (focusSignal > 0) {
-      inputRef.current?.focus();
+      if (composeMode === 'forward' && !toOverride.trim()) {
+        toRef.current?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
     }
-  }, [focusSignal]);
+  }, [focusSignal, composeMode, toOverride]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const next = Math.min(160, Math.max(54, el.scrollHeight));
+    el.style.height = `${next}px`;
+  }, [draft]);
 
   const isEmail = !isInternalNote && replyChannel === 'email';
   const emailLiveSend = transports?.send_mode === 'live_send' && Boolean(transports?.smtp_configured);
   const isDraftEmail = isEmail && !emailLiveSend;
+  const missingForwardRecipient = isEmail && composeMode === 'forward' && !toOverride.trim();
+  const submitDisabled =
+    sending ||
+    !draft.trim() ||
+    missingForwardRecipient ||
+    (contactDnd && !isInternalNote && composeMode !== 'forward');
 
   let stripTone: 'draft' | 'live' | 'blocked' | '' = '';
   let stripText = '';
@@ -92,6 +116,11 @@ export function InboxComposerForm({
     stripText = `Do-Not-Disturb is active for ${contactName || 'this contact'}: outbound delivery is paused until unlocked.`;
     submitLabel = 'Paused (DND)';
     submitClass = 'btn';
+  } else if (missingForwardRecipient) {
+    stripTone = 'draft';
+    stripText = 'Enter a recipient email in the To field before forwarding this message.';
+    submitLabel = isDraftEmail ? 'Save Forward Draft' : 'Forward Email';
+    submitClass = isDraftEmail ? 'btn btn-draft' : 'btn btn-primary';
   } else if (isDraftEmail) {
     stripTone = 'draft';
     stripText = 'Safe Draft Mode: saves your reply locally without sending externally. Enable Live Send in Mailbox Settings whenever ready.';
@@ -149,6 +178,18 @@ export function InboxComposerForm({
               <X size={12} /> {composeMode === 'forward' ? 'Cancel forward' : 'Single reply'}
             </button>
           )}
+          {hasSavedDraft && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="inbox-discard-draft-btn"
+              onClick={onDiscardDraft}
+              title="Discard unsent draft for this thread"
+              style={{ color: 'var(--danger)' }}
+            >
+              <Trash2 size={12} /> Discard draft
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -189,6 +230,7 @@ export function InboxComposerForm({
         <div style={{ display: 'grid', gridTemplateColumns: composeMode === 'forward' ? '1fr 1fr 1fr' : '1fr 1fr', gap: 6 }}>
           {composeMode === 'forward' && (
             <input
+              ref={toRef}
               className="input"
               aria-label="Forward To email address"
               style={{ minHeight: 30, padding: '4px 8px', fontSize: 12 }}
@@ -260,16 +302,20 @@ export function InboxComposerForm({
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && draft.trim() && !sending) {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitDisabled) {
               e.preventDefault();
               e.currentTarget.form?.requestSubmit();
+            } else if (e.key === 'Escape') {
+              if (showSnippets) onToggleSnippets();
+              else if (composeMode !== 'reply') onResetComposeMode();
+              else e.currentTarget.blur();
             }
           }}
         />
         <button
           type="submit"
           className={submitClass}
-          disabled={sending || !draft.trim() || (contactDnd && !isInternalNote && composeMode !== 'forward')}
+          disabled={submitDisabled}
           data-testid="inbox-submit-btn"
           style={{ minHeight: 40, flexShrink: 0 }}
         >

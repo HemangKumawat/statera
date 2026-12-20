@@ -59,7 +59,7 @@ export function CalmMailBar({
   }, [moreOpen]);
 
   const primaryTabs: Array<{ id: CalmFilter; label: string; count?: number; title?: string; icon: React.ReactNode }> = [
-    { id: 'imbox', label: 'Imbox', count: counts.imbox, title: 'Known correspondents, colleagues, bookings & active reply threads', icon: <Inbox size={13} /> },
+    { id: 'imbox', label: 'Inbox', count: counts.imbox, title: 'Known correspondents, colleagues, bookings & active reply threads', icon: <Inbox size={13} /> },
     { id: 'all', label: 'All Mail', title: 'All non-blocked mail across buckets', icon: <Inbox size={13} /> },
     { id: 'screener', label: 'Screener', count: counts.screener, title: 'First-time unknown senders only: approve or block in 1 click', icon: <SlidersHorizontal size={13} /> },
     { id: 'paper_trail', label: 'Paper Trail', count: counts.paper_trail, title: 'Receipts, invoices & GoBD-archived paperwork', icon: <FileText size={13} /> },
