@@ -45,6 +45,41 @@ pub struct InboxMessageRow {
     pub body: String,
     pub external_ref: String,
     pub created_at: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body_html: String,
+    #[serde(default)]
+    pub cc_addresses: String,
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub thread_key: String,
+    #[serde(default)]
+    pub imap_folder: String,
+    #[serde(default)]
+    pub inline_cids: Vec<String>,
+}
+
+/// Optional rich email metadata persisted alongside an inbound message (`Phase 29`).
+#[derive(Debug, Clone, Default)]
+pub struct InboundEmailMeta {
+    pub subject: String,
+    pub body_html: String,
+    pub cc_addresses: String,
+    pub in_reply_to: String,
+    pub imap_folder: String,
+    pub spam_headers_flagged: bool,
+    pub own_mailbox_email: String,
+}
+
+/// Optional rich email headers for outbound `Reply` / `Reply All` / `Forward`.
+#[derive(Debug, Clone, Default)]
+pub struct OutboundReplyMeta {
+    pub subject: String,
+    pub cc_addresses: String,
+    pub in_reply_to: String,
+    pub thread_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

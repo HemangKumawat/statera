@@ -8,7 +8,10 @@ use statera_core::CompanyId;
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::slice6::NewOpportunity;
-use crate::slice7::{InboxMessageRow, InboxReplyResult, MetaLeadFormPayload, MetaLeadIngestResult};
+use crate::slice7::{
+    InboundEmailMeta, InboxMessageRow, InboxReplyResult, MetaLeadFormPayload, MetaLeadIngestResult,
+    OutboundReplyMeta,
+};
 
 impl StateraDb {
     /// Ingest an inbound omnichannel message (`Email`, `SMS`, `Call`, `WhatsApp`, `FB`/`IG`, `GMB`/`Review`).
@@ -21,19 +24,60 @@ impl StateraDb {
         body: &str,
         external_ref: &str,
     ) -> Result<InboxMessageRow, StoreError> {
+        self.ingest_inbox_email_rich(
+            company_id,
+            contact_id,
+            channel,
+            message_type,
+            body,
+            external_ref,
+            &InboundEmailMeta::default(),
+        )
+    }
+
+    /// Ingest an inbound message with full RFC 5322 email headers, sanitized HTML, thread key,
+    /// IMAP source folder, and server spam-header hints (`Phase 29`).
+    #[expect(clippy::too_many_arguments, reason = "rich inbound email persistence")]
+    pub fn ingest_inbox_email_rich(
+        &mut self,
+        company_id: CompanyId,
+        contact_id: u64,
+        channel: SixChannel,
+        message_type: &str,
+        body: &str,
+        external_ref: &str,
+        meta: &InboundEmailMeta,
+    ) -> Result<InboxMessageRow, StoreError> {
         let contact = self.get_crm_contact(contact_id)?;
         if contact.company_id != company_id {
             return Err(StoreError::NotFound(format!("contact {contact_id}")));
         }
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
+        let own_email = if meta.own_mailbox_email.trim().is_empty() {
+            crate::calm_mail_history::company_own_mailbox_email(self, company_id)
+        } else {
+            meta.own_mailbox_email.trim().to_ascii_lowercase()
+        };
+        let eff_subject = meta.subject.trim().to_owned();
+        let eff_folder = if meta.imap_folder.trim().is_empty() {
+            "INBOX".to_owned()
+        } else {
+            meta.imap_folder.trim().to_owned()
+        };
+        let thread_key = statera_core::mail_sanitize::compute_email_thread_key(
+            contact_id,
+            &eff_subject,
+            &meta.in_reply_to,
+        );
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO crm_inbox_messages
-             (company_id, contact_id, channel, direction, message_type, body, external_ref, created_at)
-             VALUES (?1, ?2, ?3, 'inbound', ?4, ?5, ?6, ?7)",
+             (company_id, contact_id, channel, direction, message_type, body, external_ref, created_at,
+              subject, body_html, cc_addresses, in_reply_to, thread_key, imap_folder)
+             VALUES (?1, ?2, ?3, 'inbound', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 to_i64(company_id)?,
                 to_i64(contact_id)?,
@@ -41,17 +85,28 @@ impl StateraDb {
                 message_type.trim(),
                 body.trim(),
                 external_ref.trim(),
-                now
+                now,
+                eff_subject,
+                meta.body_html,
+                meta.cc_addresses.trim(),
+                meta.in_reply_to.trim(),
+                thread_key,
+                eff_folder,
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
-        let (calm_bucket, _) = crate::calm_mail_store::classify_inbound_tx(
+        let (calm_bucket, _) = crate::calm_mail_store::classify_inbound_rich_tx(
             &tx,
             company_id,
             contact_id,
             id,
             &contact.email_lower,
+            &eff_subject,
             body.trim(),
+            &meta.in_reply_to,
+            meta.spam_headers_flagged,
+            crate::calm_mail_history::is_spam_folder_name(&eff_folder),
+            &own_email,
             &now,
         )?;
         let audit = format!(
@@ -86,6 +141,13 @@ impl StateraDb {
             body: body.trim().to_owned(),
             external_ref: external_ref.trim().to_owned(),
             created_at: now,
+            subject: eff_subject,
+            body_html: meta.body_html.clone(),
+            cc_addresses: meta.cc_addresses.trim().to_owned(),
+            in_reply_to: meta.in_reply_to.trim().to_owned(),
+            thread_key,
+            imap_folder: eff_folder,
+            inline_cids: Vec::new(),
         })
     }
 
@@ -97,6 +159,26 @@ impl StateraDb {
         channel: SixChannel,
         message_type: &str,
         body: &str,
+    ) -> Result<InboxReplyResult, StoreError> {
+        self.send_inbox_reply_rich(
+            company_id,
+            contact_id,
+            channel,
+            message_type,
+            body,
+            &OutboundReplyMeta::default(),
+        )
+    }
+
+    /// Send an outbound reply with optional email `Subject`, `Cc`, `In-Reply-To`, and `thread_key`.
+    pub fn send_inbox_reply_rich(
+        &mut self,
+        company_id: CompanyId,
+        contact_id: u64,
+        channel: SixChannel,
+        message_type: &str,
+        body: &str,
+        meta: &OutboundReplyMeta,
     ) -> Result<InboxReplyResult, StoreError> {
         let contact = self.get_crm_contact(contact_id)?;
         if contact.company_id != company_id {
@@ -112,20 +194,34 @@ impl StateraDb {
         }
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
+        let thread_key = if meta.thread_key.trim().is_empty() {
+            statera_core::mail_sanitize::compute_email_thread_key(
+                contact_id,
+                &meta.subject,
+                &meta.in_reply_to,
+            )
+        } else {
+            meta.thread_key.trim().to_owned()
+        };
         let tx = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO crm_inbox_messages
-             (company_id, contact_id, channel, direction, message_type, body, external_ref, created_at)
-             VALUES (?1, ?2, ?3, 'outbound', ?4, ?5, '', ?6)",
+             (company_id, contact_id, channel, direction, message_type, body, external_ref, created_at,
+              subject, body_html, cc_addresses, in_reply_to, thread_key, imap_folder)
+             VALUES (?1, ?2, ?3, 'outbound', ?4, ?5, '', ?6, ?7, '', ?8, ?9, ?10, 'Sent')",
             params![
                 to_i64(company_id)?,
                 to_i64(contact_id)?,
                 channel.as_str(),
                 message_type.trim(),
                 body.trim(),
-                now
+                now,
+                meta.subject.trim(),
+                meta.cc_addresses.trim(),
+                meta.in_reply_to.trim(),
+                thread_key,
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
@@ -155,8 +251,22 @@ impl StateraDb {
         company_id: CompanyId,
         limit: u64,
     ) -> Result<Vec<InboxMessageRow>, StoreError> {
+        let mut cid_map: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+        {
+            let mut mstmt = self.conn_ref().prepare(
+                "SELECT message_id, content_id FROM crm_inbox_inline_media WHERE company_id = ?1",
+            )?;
+            let mrows = mstmt.query_map(params![to_i64(company_id)?], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for pair in mrows.flatten() {
+                cid_map.entry(pair.0).or_default().push(pair.1);
+            }
+        }
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, contact_id, channel, direction, message_type, body, external_ref, created_at
+            "SELECT id, contact_id, channel, direction, message_type, body, external_ref, created_at,
+                    COALESCE(subject, ''), COALESCE(body_html, ''), COALESCE(cc_addresses, ''),
+                    COALESCE(in_reply_to, ''), COALESCE(thread_key, ''), COALESCE(imap_folder, 'INBOX')
              FROM crm_inbox_messages WHERE company_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?, to_i64(limit.max(1))?], |r| {
@@ -169,11 +279,18 @@ impl StateraDb {
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
             ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, cid, ch, dir, mtype, body, eref, created_at) = item?;
+            let (id, cid, ch, dir, mtype, body, eref, created_at, subject, body_html, cc_addresses, in_reply_to, thread_key, imap_folder) = item?;
+            let inline_cids = cid_map.remove(&id).unwrap_or_default();
             out.push(InboxMessageRow {
                 id: to_u64(id)?,
                 company_id,
@@ -184,6 +301,13 @@ impl StateraDb {
                 body,
                 external_ref: eref,
                 created_at,
+                subject,
+                body_html,
+                cc_addresses,
+                in_reply_to,
+                thread_key,
+                imap_folder,
+                inline_cids,
             });
         }
         Ok(out)

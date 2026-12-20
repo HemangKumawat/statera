@@ -12,11 +12,13 @@ use statera_pqc::sha3_256_hex;
 use statera_store::connectors_store::read_connector_secret_0600;
 use statera_store::db::{StateraDb, StoreError};
 use statera_store::pool::DbPool;
+use statera_store::slice7::InboundEmailMeta;
 use statera_store::slice8::DocIngestRequest;
 use statera_store::slice9::FiscalMode;
 use statera_store::transports::UpdateMailCursor;
 
 use crate::transports::imap_client::{ImapSyncOptions, imap_sync_folder};
+use crate::transports::imap_discovery::{ImapDiscoveryResult, imap_discover_sent_and_spam};
 use crate::transports::mail_mime::InboundImapMessage;
 
 pub const MAIL_VAULT_SLUG: &str = "msg-smtp-imap";
@@ -148,7 +150,27 @@ pub async fn sync_company_imap(
         allow_local_plain,
     };
 
-    let batch = match imap_sync_folder(&host, port, use_tls, &cfg.username, &password, &opts).await {
+    // Best-effort IMAP folder discovery (`Sent`/`Gesendete Objekte` + `Spam`/`Junk`) on INBOX sync.
+    let discovery = if folder.eq_ignore_ascii_case("INBOX") {
+        imap_discover_sent_and_spam(&host, port, use_tls, &cfg.username, &password, allow_local_plain).await
+    } else {
+        ImapDiscoveryResult::default()
+    };
+
+    let own_mailbox = if cfg.from_address.trim().is_empty() {
+        cfg.username.trim().to_ascii_lowercase()
+    } else {
+        cfg.from_address.trim().to_ascii_lowercase()
+    };
+
+    // Bootstrap historical Sent recipients before ingesting INBOX so known correspondents land directly in Imbox.
+    if !discovery.sent_recipients.is_empty() || folder.eq_ignore_ascii_case("INBOX") {
+        let _ = pool.write(|db| {
+            db.retriage_screener_from_history(company_id, &own_mailbox, &discovery.sent_recipients)
+        });
+    }
+
+    let mut batch = match imap_sync_folder(&host, port, use_tls, &cfg.username, &password, &opts).await {
         Ok(b) => b,
         Err(err) => {
             let _ = pool.write(|db| {
@@ -169,11 +191,37 @@ pub async fn sync_company_imap(
             return Err(err);
         }
     };
+    for msg in &mut batch.messages {
+        msg.imap_folder.clone_from(&folder);
+    }
+
+    // Best-effort sync of IMAP Spam/Junk folder into visible ProbableSpam (never silent drop).
+    let mut spam_messages: Vec<InboundImapMessage> = Vec::new();
+    if req.folder.is_none()
+        && let Some(ref spam_folder) = discovery.spam_folder
+    {
+        let spam_opts = ImapSyncOptions {
+            folder: spam_folder.clone(),
+            since_uid: None,
+            prev_uid_validity: 0,
+            backfill_days: Some(cfg_backfill.min(30)),
+            unseen_only: false,
+            limit: 30,
+            allow_local_plain,
+        };
+        if let Ok(mut sb) = imap_sync_folder(&host, port, use_tls, &cfg.username, &password, &spam_opts).await {
+            for msg in &mut sb.messages {
+                msg.imap_folder.clone_from(spam_folder);
+                msg.spam_headers_flagged = true;
+            }
+            spam_messages = sb.messages;
+        }
+    }
 
     let vault_root = vault_dir.to_path_buf();
     let (imported, duplicates_skipped, attachments_archived, retired_followups) = pool
         .write(|db| {
-            let res = ingest_parsed_emails_tx(
+            let mut res = ingest_parsed_emails_tx(
                 db,
                 company_id,
                 Some(&vault_root),
@@ -181,6 +229,21 @@ pub async fn sync_company_imap(
                 &batch.messages,
                 "imap",
             )?;
+            if !spam_messages.is_empty() {
+                let sres = ingest_parsed_emails_tx(
+                    db,
+                    company_id,
+                    Some(&vault_root),
+                    0,
+                    &spam_messages,
+                    "imap_spam",
+                )?;
+                res.0 += sres.0;
+                res.1 += sres.1;
+                res.2 += sres.2;
+                res.3 += sres.3;
+            }
+            let _ = db.retriage_screener_from_history(company_id, &own_mailbox, &discovery.sent_recipients);
             let _ = db.record_mail_sync_cursor(&UpdateMailCursor {
                 company_id,
                 mailbox_key: &mailbox_key,
@@ -260,14 +323,37 @@ pub fn ingest_parsed_emails_tx(
             format!("[{}] {}", m.subject, m.body)
         };
         retired += db.retire_answered_for_contact(company_id, contact.id)?;
-        let row = db.ingest_inbox_message(
+        let meta = InboundEmailMeta {
+            subject: m.subject.clone(),
+            body_html: m.body_html.clone(),
+            cc_addresses: m.cc_addresses.clone(),
+            in_reply_to: m.in_reply_to.clone(),
+            imap_folder: if m.imap_folder.is_empty() {
+                "INBOX".to_owned()
+            } else {
+                m.imap_folder.clone()
+            },
+            spam_headers_flagged: m.spam_headers_flagged,
+            own_mailbox_email: String::new(),
+        };
+        let row = db.ingest_inbox_email_rich(
             company_id,
             contact.id,
             SixChannel::Email,
             "email_inbound",
             &body,
             &ext_ref,
+            &meta,
         )?;
+        for img in &m.inline_images {
+            let _ = db.save_inbox_inline_media(
+                company_id,
+                row.id,
+                &img.content_id,
+                &img.content_type,
+                &img.bytes,
+            );
+        }
         for att in &m.attachments {
             let doc_req = DocIngestRequest {
                 original_filename: att.filename.clone(),

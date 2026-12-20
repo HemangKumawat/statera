@@ -227,6 +227,17 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "Connect any German mail hoster (Hetzner, IONOS, Strato, All-Inkl, Gmail App Password).",
         ),
         svc(
+            "msg-gmail-xoauth2",
+            "Gmail Workspace & Personal Mail (XOAUTH2 / App Password)",
+            "messaging",
+            "oauth2",
+            "",
+            "https://gmail.googleapis.com/gmail/v1",
+            "",
+            &["email_address", "client_id", "refresh_token", "app_password"],
+            "First-class Gmail / Google Workspace connector supporting XOAUTH2 refresh tokens or App Passwords over TLS 1.3.",
+        ),
+        svc(
             "openwa-whatsapp",
             "Self-Hosted WhatsApp Gateway (OpenWA)",
             "messaging",

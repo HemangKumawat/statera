@@ -466,6 +466,12 @@ pub async fn api_email_ingest_batch(
             subject: item.subject.clone(),
             message_id: item.message_id.clone(),
             body: item.body.clone(),
+            body_html: String::new(),
+            cc_addresses: String::new(),
+            in_reply_to: String::new(),
+            imap_folder: "INBOX".to_owned(),
+            spam_headers_flagged: false,
+            inline_images: Vec::new(),
             attachments: atts,
         });
     }

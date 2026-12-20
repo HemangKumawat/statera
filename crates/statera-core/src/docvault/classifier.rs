@@ -127,9 +127,19 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
     if low.contains("finanzamt")
         || low.contains("ustva")
         || low.contains("umsatzsteuer-voranmeldung")
+        || low.contains("umsatzsteuer")
         || low.contains("steuerbescheid")
+        || low.contains("steuerberater")
+        || low.contains("steuernummer")
         || low.contains("datev")
         || low.contains("elster")
+        || low.contains("betriebswirtschaftliche auswertung")
+        || low.contains("summen- und saldenliste")
+        || low.contains("gewinn- und verlust")
+        || low.contains("jahresabschluss")
+        || low.contains("bilanz")
+        || original_filename.to_ascii_lowercase().contains("bwa")
+        || original_filename.to_ascii_lowercase().contains("susa")
     {
         return DocCategory::TaxNotice;
     }
@@ -137,8 +147,15 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
         || low.contains("gehaltsabrechnung")
         || low.contains("entgeltabrechnung")
         || low.contains("sozialversicherung")
+        || low.contains("sv-meldung")
         || low.contains("minijob")
         || low.contains("personalbogen")
+        || low.contains("krankenkasse")
+        || low.contains("dienstplan")
+        || low.contains("schichtplan")
+        || low.contains("urlaubsantrag")
+        || low.contains("arbeitszeitnachweis")
+        || low.contains("kuendigung mitarbeiter")
     {
         return DocCategory::PayrollHr;
     }
@@ -146,9 +163,49 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
         || low.contains("pachtvertrag")
         || low.contains("arbeitsvertrag")
         || low.contains("rahmenvertrag")
+        || low.contains("liefervertrag")
+        || low.contains("bierlieferungsvertrag")
+        || low.contains("kooperationsvertrag")
+        || low.contains("vertrag")
+        || low.contains("nachtrag")
+        || low.contains("vereinbarung")
+        || low.contains("absichtserklaerung")
+        || low.contains("absichtserklärung")
+        || low.contains("letter of intent")
+        || low.contains("handelsregister")
+        || low.contains("hrb ")
+        || low.contains("hrb-")
+        || low.contains("hrb_")
+        || low.contains("gesellschaftsvertrag")
+        || low.contains("satzung")
+        || low.contains("vollmacht")
+        || low.contains("uebernahme")
+        || low.contains("übernahme")
+        || low.contains("kaufvertrag")
+        || low.contains("agb")
+        || low.contains("allgemeine geschaeftsbedingungen")
+        || low.contains("allgemeine geschäftsbedingungen")
+        || low.contains("ihk-bescheinigung")
+        || low.contains("ihk ")
+        || low.contains("ihk-")
+        || low.contains("ihk_")
+        || low.contains("gewerbeanmeldung")
+        || low.contains("gewerbeerlaubnis")
+        || low.contains("gaststaettenerlaubnis")
+        || low.contains("gaststättenerlaubnis")
+        || low.contains("schankerlaubnis")
+        || low.contains("konzession")
+        || low.contains("versicherung")
+        || low.contains("haftpflicht")
+        || low.contains("police")
+        || low.contains("berufsgenossenschaft")
         || low.contains("vertragslaufzeit")
         || low.contains("kuendigungsfrist")
         || low.contains("kündigungsfrist")
+        || low.contains("kaution")
+        || low.contains("betriebskosten")
+        || low.contains("nebenkostenabrechnung")
+        || low.contains("grundriss")
     {
         return DocCategory::ContractLease;
     }
@@ -156,10 +213,21 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
         || low.contains("hochzeit")
         || low.contains("menuevorschlag")
         || low.contains("menüvorschlag")
+        || low.contains("speisekarte")
+        || low.contains("getraenkekarte")
+        || low.contains("getränkekarte")
         || low.contains("veranstaltungsplan")
+        || low.contains("veranstaltung")
         || low.contains("buffet")
-        || low.contains("catering-angebot")
+        || low.contains("catering")
         || low.contains("tischplan")
+        || low.contains("tischplaene")
+        || low.contains("tischpläne")
+        || low.contains("bestuhlungsplan")
+        || low.contains("privatfeier")
+        || low.contains("firmenfeier")
+        || low.contains("weihnachtsfeier")
+        || low.contains("angebot")
     {
         return DocCategory::EventBanquet;
     }
@@ -391,5 +459,22 @@ mod tests {
             evaluate_doc_mutation(true, true, DocMutation::Delete),
             DocMutationOutcome::DenyGobdImmutable
         );
+
+        // Real-world German hospitality PDF filenames must NEVER dump into 09_Sonstiges
+        for (fname, expected) in [
+            ("FULL-MIETVERTRAG.pdf", DocCategory::ContractLease),
+            ("Vertrag Brauerei - Gasthaus.pdf", DocCategory::ContractLease),
+            ("Nachtrag 1.pdf", DocCategory::ContractLease),
+            ("Absichtserklaerung.pdf", DocCategory::ContractLease),
+            ("Handelsregisterauszug_HRB_12345.pdf", DocCategory::ContractLease),
+            ("AGB_2026.pdf", DocCategory::ContractLease),
+            ("Grundriss_Saal.pdf", DocCategory::ContractLease),
+            ("IHK-Bescheinigung.pdf", DocCategory::ContractLease),
+            ("Tischplaene_Sommer.pdf", DocCategory::EventBanquet),
+            ("BWA_2026_11.pdf", DocCategory::TaxNotice),
+        ] {
+            let p = classify_and_plan_document(fname, "", "0123456789abcdef", &venues, "Venue", "2026-12-20", None);
+            assert_eq!(p.category, expected, "filename {fname} misclassified as {:?}", p.category);
+        }
     }
 }

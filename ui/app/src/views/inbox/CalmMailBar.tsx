@@ -58,12 +58,15 @@ export function CalmMailBar({
     };
   }, [moreOpen]);
 
-  const primaryTabs: Array<{ id: CalmFilter; label: string; count?: number; icon: React.ReactNode }> = [
-    { id: 'all', label: 'All Mail', icon: <Inbox size={13} /> },
-    { id: 'screener', label: 'Screener', count: counts.screener, icon: <SlidersHorizontal size={13} /> },
-    { id: 'imbox', label: 'Imbox', count: counts.imbox, icon: <Inbox size={13} /> },
-    { id: 'paper_trail', label: 'Paper Trail', count: counts.paper_trail, icon: <FileText size={13} /> },
-    { id: 'reply_later', label: 'Reply Later', count: counts.reply_later, icon: <Clock size={13} /> },
+  const primaryTabs: Array<{ id: CalmFilter; label: string; count?: number; title?: string; icon: React.ReactNode }> = [
+    { id: 'imbox', label: 'Imbox', count: counts.imbox, title: 'Known correspondents, colleagues, bookings & active reply threads', icon: <Inbox size={13} /> },
+    { id: 'all', label: 'All Mail', title: 'All non-blocked mail across buckets', icon: <Inbox size={13} /> },
+    { id: 'screener', label: 'Screener', count: counts.screener, title: 'First-time unknown senders only: approve or block in 1 click', icon: <SlidersHorizontal size={13} /> },
+    { id: 'paper_trail', label: 'Paper Trail', count: counts.paper_trail, title: 'Receipts, invoices & GoBD-archived paperwork', icon: <FileText size={13} /> },
+    { id: 'reply_later', label: 'Reply Later', count: counts.reply_later, title: 'Queued for batch Focus & Reply', icon: <Clock size={13} /> },
+    ...(counts.probable_spam > 0
+      ? [{ id: 'probable_spam' as CalmFilter, label: 'Spam', count: counts.probable_spam + counts.spam, title: 'Auto-filtered phishing, cold pitches & blocked senders', icon: <ShieldAlert size={13} /> }]
+      : []),
   ];
 
   const secondaryTabs: Array<{ id: CalmFilter; label: string; count?: number; icon: React.ReactNode }> = [
@@ -101,6 +104,7 @@ export function CalmMailBar({
             <button
               key={tab.id}
               type="button"
+              title={tab.title}
               data-testid={`calm-tab-${tab.id}`}
               className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
               style={{ minHeight: 30, padding: '4px 11px', fontSize: 12, gap: 6 }}

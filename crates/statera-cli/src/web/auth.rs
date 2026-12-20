@@ -216,34 +216,33 @@ pub struct LoginBody {
     pub company_id: Option<CompanyId>,
 }
 
-/// Global security-header + CSRF origin-verification middleware.
-/// - Cookie-authenticated mutating methods MUST pass `Sec-Fetch-Site` (`same-origin`|`none`)
-///   or `Origin == Host` (Bearer API automation and public `/book`/`/forms`/`/sign` stay untouched).
-/// - Attaches `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `CSP`.
+fn authority_hostname(authority: &str) -> &str {
+    let t = authority.trim();
+    t.strip_prefix('[').map_or_else(|| t.split(':').next().unwrap_or(t), |r| r.split(']').next().unwrap_or(t))
+}
+
+pub(crate) fn csrf_origin_matches_host(h: &axum::http::HeaderMap) -> bool {
+    if let Some(site) = h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        return matches!(site, "same-origin" | "none");
+    }
+    let Some(orig) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else { return true };
+    let Some((_, rest)) = orig.split_once("://") else { return false };
+    let orig_auth = rest.split('/').next().unwrap_or(rest).trim();
+    let orig_host = authority_hostname(orig_auth);
+    if orig_host.is_empty() { return false; }
+    let matches_cand = |cand: &str| !cand.is_empty() && (orig_auth.eq_ignore_ascii_case(cand) || orig_host.eq_ignore_ascii_case(authority_hostname(cand)));
+    let host_hdr = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let fwd_hdr = h.get("x-forwarded-host").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).unwrap_or("").trim();
+    matches_cand(host_hdr) || matches_cand(fwd_hdr)
+}
+
+/// Global security-header + CSRF origin-verification middleware (handles Tailscale/Caddy port stripping).
 pub async fn security_and_csrf_layer(req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
     let has_cookie = !h.contains_key(header::AUTHORIZATION)
-        && h.get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|c| c.contains(SESSION_COOKIE_NAME));
-    if has_cookie && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
-        let same_origin = match h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-            Some(site) => matches!(site, "same-origin" | "none"),
-            None => h
-                .get(header::ORIGIN)
-                .and_then(|v| v.to_str().ok())
-                .is_none_or(|orig| {
-                    h.get(header::HOST)
-                        .and_then(|v| v.to_str().ok())
-                        .is_some_and(|host| {
-                            orig.split_once("://")
-                                .is_some_and(|(_, auth)| auth.eq_ignore_ascii_case(host))
-                        })
-                }),
-        };
-        if !same_origin {
-            return json_err(StatusCode::FORBIDDEN, "cross-origin cookie request refused");
-        }
+        && h.get(header::COOKIE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains(SESSION_COOKIE_NAME));
+    if has_cookie && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !csrf_origin_matches_host(h) {
+        return json_err(StatusCode::FORBIDDEN, "cross-origin cookie request refused");
     }
     let mut resp = next.run(req).await;
     let out = resp.headers_mut();

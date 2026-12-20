@@ -19,6 +19,14 @@ pub struct InboundMailAttachment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineMailImage {
+    pub content_id: String,
+    pub content_type: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboundImapMessage {
     pub uid: String,
     pub from_name: String,
@@ -26,6 +34,18 @@ pub struct InboundImapMessage {
     pub subject: String,
     pub message_id: String,
     pub body: String,
+    #[serde(default)]
+    pub body_html: String,
+    #[serde(default)]
+    pub cc_addresses: String,
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub imap_folder: String,
+    #[serde(default)]
+    pub spam_headers_flagged: bool,
+    #[serde(default)]
+    pub inline_images: Vec<InlineMailImage>,
     pub attachments: Vec<InboundMailAttachment>,
 }
 
@@ -133,7 +153,50 @@ pub fn strip_html_to_text(html: &str) -> String {
     lines.join("\n")
 }
 
-/// Parse a raw RFC 5322 email byte slice into clean UTF-8 fields and archivable attachments.
+fn detect_spam_headers(raw: &[u8]) -> bool {
+    let head_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or_else(|| raw.len().min(32 * 1024));
+    let header_block = String::from_utf8_lossy(&raw[..head_end.min(32 * 1024)]).to_ascii_lowercase();
+    for line in header_block.lines() {
+        let l = line.trim();
+        if l.starts_with("x-spam-flag:") && l.contains("yes") {
+            return true;
+        }
+        if l.starts_with("x-spam-status:") && l.contains("yes") {
+            return true;
+        }
+        if l.starts_with("x-spam-level:") && l.contains("*****") {
+            return true;
+        }
+        if l.starts_with("x-ui-junk:") && (l.contains("yes") || l.contains("spam")) {
+            return true;
+        }
+        if l.starts_with("x-spam-score:") {
+            let num = l
+                .trim_start_matches("x-spam-score:")
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            if num >= 5.0 {
+                return true;
+            }
+        }
+        if l.starts_with("authentication-results:")
+            && (l.contains("dmarc=fail")
+                || (l.contains("spf=fail") && l.contains("dkim=fail")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse a raw RFC 5322 email byte slice into clean UTF-8 fields, sanitized HTML, inline `cid:`
+/// images, spam-header flags, and archivable attachments.
 pub fn parse_raw_rfc5322(uid: String, raw: &[u8]) -> Option<InboundImapMessage> {
     let parsed = MessageParser::default().parse(raw)?;
     let (from_name, from_email) = parsed
@@ -157,19 +220,85 @@ pub fn parse_raw_rfc5322(uid: String, raw: &[u8]) -> Option<InboundImapMessage> 
 
     let subject = parsed.subject().unwrap_or_default().trim().to_owned();
     let message_id = parsed.message_id().unwrap_or_default().trim().to_owned();
+    let in_reply_to = parsed
+        .in_reply_to()
+        .as_text()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    let cc_addresses = parsed
+        .cc()
+        .map(|al| {
+            al.iter()
+                .filter_map(|a| a.address())
+                .map(|e| e.trim().to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let spam_headers_flagged = detect_spam_headers(raw);
+
+    let raw_html = parsed
+        .body_html(0)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default();
+    let body_html = if raw_html.trim().is_empty() {
+        String::new()
+    } else {
+        let mut end = raw_html.len().min(120 * 1024);
+        while end > 0 && !raw_html.is_char_boundary(end) {
+            end -= 1;
+        }
+        raw_html[..end].to_owned()
+    };
 
     let body_raw = parsed
         .body_text(0)
         .map(|cow| cow.trim().to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            parsed
-                .body_html(0)
-                .map(|html| strip_html_to_text(&html))
-                .filter(|s| !s.is_empty())
+            if body_html.is_empty() {
+                None
+            } else {
+                let stripped = strip_html_to_text(&body_html);
+                (!stripped.is_empty()).then_some(stripped)
+            }
         })
         .unwrap_or_default();
     let body: String = body_raw.chars().take(MAX_BODY_CHARS).collect();
+
+    let mut inline_images = Vec::new();
+    for part in &parsed.parts {
+        if inline_images.len() >= 16 {
+            break;
+        }
+        if let Some(cid) = part.content_id() {
+            let clean_cid = cid.trim().trim_matches(['<', '>']);
+            let ct = part.content_type().map_or_else(
+                String::new,
+                |c| {
+                    c.subtype().map_or_else(
+                        || c.ctype().to_ascii_lowercase(),
+                        |sub| format!("{}/{sub}", c.ctype()).to_ascii_lowercase(),
+                    )
+                },
+            );
+            let bytes = part.contents();
+            if !clean_cid.is_empty()
+                && ct.starts_with("image/")
+                && !ct.contains("svg")
+                && !bytes.is_empty()
+                && bytes.len() <= 4 * 1024 * 1024
+            {
+                inline_images.push(InlineMailImage {
+                    content_id: clean_cid.to_owned(),
+                    content_type: ct,
+                    bytes: bytes.to_vec(),
+                });
+            }
+        }
+    }
 
     let mut attachments = Vec::new();
     let mut total_att_bytes = 0_usize;
@@ -214,6 +343,12 @@ pub fn parse_raw_rfc5322(uid: String, raw: &[u8]) -> Option<InboundImapMessage> 
         subject,
         message_id,
         body,
+        body_html,
+        cc_addresses,
+        in_reply_to,
+        imap_folder: "INBOX".to_owned(),
+        spam_headers_flagged,
+        inline_images,
         attachments,
     })
 }

@@ -26,6 +26,8 @@ pub fn calm_mail_routes() -> Router<AppState> {
         .route("/api/v3/calm-mail/screen", post(api_v3_calm_mail_screen))
         .route("/api/v3/calm-mail/block", post(api_v3_calm_mail_block))
         .route("/api/v3/calm-mail/workflow", post(api_v3_calm_mail_workflow))
+        .route("/api/v3/calm-mail/image-pref", post(api_v3_calm_mail_image_pref))
+        .route("/api/v3/calm-mail/retriage", post(api_v3_calm_mail_retriage))
 }
 
 async fn api_v3_calm_mail_summary(
@@ -40,6 +42,10 @@ async fn api_v3_calm_mail_summary(
         Ok(None) => st.pool.write(|db| db.calm_mail_summary(cid)),
         Err(e) => Err(e),
     };
+    let img_allowed = st
+        .pool
+        .read(|db| db.list_calm_mail_image_allowed_senders(cid))
+        .unwrap_or_default();
     match summary_res {
         Ok(summary) => (
             StatusCode::OK,
@@ -49,6 +55,7 @@ async fn api_v3_calm_mail_summary(
                 "counts": summary.counts,
                 "states": summary.states,
                 "sender_rules": summary.sender_rules,
+                "image_allowed_senders": img_allowed,
             })),
         )
             .into_response(),
@@ -166,6 +173,61 @@ async fn api_v3_calm_mail_workflow(
                 })),
             )
                 .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ImagePrefBody {
+    sender_key: String,
+    allow_remote_images: bool,
+}
+
+async fn api_v3_calm_mail_image_pref(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<ImagePrefBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail image preferences") { return resp; }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.set_calm_mail_image_pref(cid, &b.sender_key, b.allow_remote_images))
+    {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "sender_key": b.sender_key.trim().to_ascii_lowercase(),
+                "allow_remote_images": b.allow_remote_images,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_v3_calm_mail_retriage(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail retriage") { return resp; }
+    let cid = session.active_company_id;
+    match st
+        .pool
+        .write(|db| db.retriage_screener_from_history(cid, "", &[]))
+    {
+        Ok(res) => {
+            let msg = format!(
+                "Re-triaged Screener: {} -> Imbox, {} -> Probable Spam",
+                res.promoted_imbox, res.filtered_probable_spam
+            );
+            st.emit_for(cid, "calm_mail", &msg);
+            st.emit_for(cid, "inbox", &msg);
+            (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

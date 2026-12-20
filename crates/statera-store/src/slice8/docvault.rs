@@ -379,4 +379,64 @@ impl StateraDb {
         }
         Ok(outcome)
     }
+
+    /// Re-run the upgraded German `GoBD` classifier over existing `general` (`09_Sonstiges`)
+    /// documents' metadata (`category`, `folder`, `retention_years`) without touching or
+    /// mutating any immutable `SHA3-256` original file, recording an `ML-DSA-65` audit entry.
+    pub fn reclassify_general_documents(&mut self, company_id: CompanyId) -> Result<(u64, u64), StoreError> {
+        let cid = to_i64(company_id)?;
+        let (known_venues, default_venue) = self.known_venue_names(company_id)?;
+        let rows: Vec<(i64, String, String, String, String)> = {
+            let mut stmt = self.conn_ref().prepare(
+                "SELECT id, original_name, extracted_text, sha3_256, doc_date
+                 FROM doc_vault
+                 WHERE company_id = ?1 AND category = 'general'",
+            )?;
+            stmt.query_map(params![cid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let inspected = u64::try_from(rows.len()).unwrap_or(0);
+        if rows.is_empty() {
+            return Ok((0, 0));
+        }
+        let signer = self.audit_signer()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut updated = 0_u64;
+        for (id, orig, text, sha3, doc_date) in rows {
+            let plan = classify_and_plan_document(
+                &orig,
+                &text,
+                &sha3,
+                &known_venues,
+                &default_venue,
+                &doc_date,
+                None,
+            );
+            if plan.category != DocCategory::General {
+                tx.execute(
+                    "UPDATE doc_vault
+                     SET category = ?2, folder = ?3, retention_years = ?4, summary = ?5
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        plan.category.as_str(),
+                        plan.folder,
+                        i64::from(plan.retention_years),
+                        plan.summary
+                    ],
+                )?;
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            let audit = format!("doc.vault.reclassify|company={company_id}|inspected={inspected}|updated={updated}");
+            signer.append_tx(&tx, "doc.vault.reclassify", audit.as_bytes())?;
+        }
+        tx.commit()?;
+        Ok((inspected, updated))
+    }
 }

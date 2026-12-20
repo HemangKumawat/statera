@@ -192,6 +192,13 @@ export interface InboxMessage {
   body: string;
   external_ref: string;
   created_at: string;
+  subject?: string;
+  body_html?: string;
+  cc_addresses?: string;
+  in_reply_to?: string;
+  thread_key?: string;
+  imap_folder?: string;
+  inline_cids?: string[];
 }
 
 export interface InboxSnippet {

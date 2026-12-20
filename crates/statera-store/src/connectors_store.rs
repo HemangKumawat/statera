@@ -410,6 +410,15 @@ impl StateraDb {
             .filter(|b| detect_cli_on_host(b))
             .map(str::to_owned)
             .collect();
+        let active_ai = active_ai.or_else(|| {
+            detected_clis.first().map(|cli| {
+                if cli == "ollama" {
+                    "ai-ollama-local".to_owned()
+                } else {
+                    format!("ai-{cli}-cli")
+                }
+            })
+        }).or_else(|| Some("builtin-deterministic".to_owned()));
         Ok(DoctorReport {
             ok: ver.ok,
             generated_at: Utc::now().to_rfc3339(),

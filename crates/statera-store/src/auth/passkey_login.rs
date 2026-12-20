@@ -8,7 +8,7 @@ use statera_core::CompanyId;
 use statera_core::banking::Role;
 use statera_core::passkey_hospitality::{LoginMethod, LoginOutcome, eval_login_policy};
 use statera_pqc::{
-    WebAuthnAlg, WebAuthnLoginAssertionInput, random_token_hex, verify_webauthn_login_assertion,
+    WebAuthnAlg, WebAuthnLoginAssertionInput, verify_webauthn_login_assertion,
 };
 
 use crate::auth::AuthenticatedSession;
@@ -381,7 +381,20 @@ impl StateraDb {
         }
         let kp = Ed25519KeyPair::generate()
             .map_err(|_| StoreError::Integrity("sandbox Ed25519 keygen failed".to_owned()))?;
-        let cred_id = format!("sandbox-passkey-{}", random_token_hex(8)?);
+        let id_digest = digest(
+            &SHA256,
+            format!("sandbox-passkey|{}|{email_norm}", user.default_company_id).as_bytes(),
+        );
+        let cred_id = format!(
+            "sandbox-passkey-{}",
+            hex::encode(&id_digest.as_ref()[..8])
+        );
+        // Reuse ONE deterministic synthetic credential per user (cleaning up any legacy duplicates).
+        self.conn_ref().execute(
+            "DELETE FROM passkey_credentials
+             WHERE company_id = ?1 AND LOWER(user_email) = ?2 AND credential_id LIKE 'sandbox-passkey-%'",
+            params![to_i64(user.default_company_id)?, email_norm],
+        )?;
         self.enroll_webauthn_passkey(
             user.default_company_id,
             &email_norm,

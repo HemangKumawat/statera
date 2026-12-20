@@ -5,8 +5,9 @@ use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params}
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::calm_mail::{
-    CalmWorkflowFlag, MailBucket, SenderRule, detect_heuristic_signals, normalize_sender_key,
-    route_incoming,
+    CalmWorkflowFlag, MailBucket, SenderRule, detect_email_heuristic_signals,
+    is_reply_thread_email, is_same_org_colleague, is_trusted_booking_platform,
+    normalize_sender_key, route_incoming,
 };
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
@@ -88,15 +89,22 @@ pub(crate) fn bump_mail_rev_tx(
     to_u64(rev)
 }
 
-/// Classifies a newly ingested inbound message strictly according to `CalmMail.lean`
-/// inside the caller's active `SQLite` transaction.
-pub(crate) fn classify_inbound_tx(
+/// Rich inbound classifier honoring existing sender rules, same-domain business colleagues,
+/// trusted hospitality booking platforms, active `Re:`/`In-Reply-To` reply threads,
+/// server spam headers, and IMAP Spam/Junk folders (`Phase 29`).
+#[expect(clippy::too_many_arguments, reason = "transaction-scoped Calm Mail classifier")]
+pub(crate) fn classify_inbound_rich_tx(
     tx: &Transaction<'_>,
     company_id: CompanyId,
     contact_id: u64,
     message_id: u64,
     sender_email: &str,
+    subject: &str,
     body: &str,
+    in_reply_to: &str,
+    spam_headers_flagged: bool,
+    from_spam_folder: bool,
+    own_mailbox_email: &str,
     now: &str,
 ) -> Result<(MailBucket, u64), StoreError> {
     let cid = to_i64(company_id)?;
@@ -108,10 +116,31 @@ pub(crate) fn classify_inbound_tx(
             |r| r.get(0),
         )
         .optional()?;
-    let rule = existing_rule
+    let mut rule = existing_rule
         .as_deref()
         .map_or(SenderRule::Unscreened, SenderRule::parse);
-    let signals = detect_heuristic_signals(sender_email, body);
+    let (eff_subj, eff_body) = crate::calm_mail_history::effective_subject_and_body(subject, body);
+    let signals = detect_email_heuristic_signals(
+        sender_email,
+        eff_subj,
+        eff_body,
+        spam_headers_flagged,
+        from_spam_folder,
+    );
+    if rule == SenderRule::Unscreened && !signals.looks_like_cold_pitch && !from_spam_folder {
+        let auto_known = is_same_org_colleague(sender_email, own_mailbox_email)
+            || is_trusted_booking_platform(sender_email)
+            || is_reply_thread_email(eff_subj, in_reply_to);
+        if auto_known {
+            let _ = tx.execute(
+                "INSERT OR IGNORE INTO calm_mail_sender_rules
+                 (company_id, sender_key, rule, decided_by, updated_at)
+                 VALUES (?1, ?2, 'allow_imbox', 'history_bootstrap', ?3)",
+                params![cid, sender_key, now],
+            );
+            rule = SenderRule::AllowImbox;
+        }
+    }
     let bucket = route_incoming(rule, signals);
 
     tx.execute(
@@ -124,7 +153,8 @@ pub(crate) fn classify_inbound_tx(
     Ok((bucket, rev))
 }
 
-/// Records an outbound reply cleanly in `Imbox` and advances `mail_rev`.
+/// Records an outbound reply cleanly in `Imbox`, auto-allows future replies from the
+/// recipient into `Imbox` (without overriding explicit blocks), and advances `mail_rev`.
 pub(crate) fn record_outbound_tx(
     tx: &Transaction<'_>,
     company_id: CompanyId,
@@ -135,6 +165,12 @@ pub(crate) fn record_outbound_tx(
 ) -> Result<u64, StoreError> {
     let cid = to_i64(company_id)?;
     let sender_key = normalize_sender_key(sender_email, contact_id);
+    let _ = tx.execute(
+        "INSERT OR IGNORE INTO calm_mail_sender_rules
+         (company_id, sender_key, rule, decided_by, updated_at)
+         VALUES (?1, ?2, 'allow_imbox', 'outbound_reply', ?3)",
+        params![cid, sender_key, now],
+    );
     tx.execute(
         "INSERT OR REPLACE INTO calm_mail_message_state
          (message_id, company_id, contact_id, sender_key, bucket, workflow_flag, bubble_up_at, gobd_preserved, updated_at)
@@ -145,7 +181,8 @@ pub(crate) fn record_outbound_tx(
 }
 
 impl StateraDb {
-    /// Fast-path read-only summary when all inbox messages are already classified (zero write lock).
+    /// Fast-path read-only summary when all inbox messages are already classified and history
+    /// bootstrap isn't needed (zero write lock).
     pub fn calm_mail_summary_readonly(
         &self,
         company_id: CompanyId,
@@ -160,14 +197,35 @@ impl StateraDb {
         if missing != 0 {
             return Ok(None);
         }
-        self.read_calm_mail_summary(company_id).map(Some)
+        let summary = self.read_calm_mail_summary(company_id)?;
+        // Upgrade rescue: if an existing DB has messages stuck in Screener with 0 Imbox and zero
+        // history_bootstrap rules yet, trigger the write path once to graduate known correspondents
+        // & filter obvious DE/EN phishing into ProbableSpam automatically.
+        let has_bootstrap = summary
+            .sender_rules
+            .iter()
+            .any(|r| r.decided_by.starts_with("history_"));
+        if summary.counts.screener > 0 && summary.counts.imbox == 0 && !has_bootstrap {
+            return Ok(None);
+        }
+        Ok(Some(summary))
     }
 
     /// Ensures any pre-existing `crm_inbox_messages` rows have non-destructive
-    /// Calm Mail states populated, then returns the full company summary.
+    /// Calm Mail states populated (and runs one-time history rescue when upgrading an older DB),
+    /// then returns the full company summary.
     pub fn calm_mail_summary(&mut self, company_id: CompanyId) -> Result<CalmMailSummary, StoreError> {
         self.backfill_unclassified_inbox_messages(company_id)?;
-        self.read_calm_mail_summary(company_id)
+        let pre = self.read_calm_mail_summary(company_id)?;
+        let has_bootstrap = pre
+            .sender_rules
+            .iter()
+            .any(|r| r.decided_by.starts_with("history_"));
+        if pre.counts.screener > 0 && pre.counts.imbox == 0 && !has_bootstrap {
+            let _ = self.retriage_screener_from_history(company_id, "", &[]);
+            return self.read_calm_mail_summary(company_id);
+        }
+        Ok(pre)
     }
 
     fn read_calm_mail_summary(&self, company_id: CompanyId) -> Result<CalmMailSummary, StoreError> {
@@ -413,53 +471,5 @@ impl StateraDb {
             moved_existing_count: u64::try_from(moved).unwrap_or(0),
             mail_rev,
         })
-    }
-
-    fn backfill_unclassified_inbox_messages(&mut self, company_id: CompanyId) -> Result<(), StoreError> {
-        let cid = to_i64(company_id)?;
-        let missing: Vec<(i64, i64, String, String, String)> = {
-            let mut stmt = self.conn_ref().prepare(
-                "SELECT m.id, m.contact_id, COALESCE(c.email_lower, ''), m.body, m.direction
-                 FROM crm_inbox_messages m
-                 LEFT JOIN crm_contacts c ON c.id = m.contact_id
-                 LEFT JOIN calm_mail_message_state s ON s.message_id = m.id
-                 WHERE m.company_id = ?1 AND s.message_id IS NULL
-                 ORDER BY m.id ASC",
-            )?;
-            let rows = stmt.query_map(params![cid], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (mid, ct, email, body, direction) in missing {
-            let message_id = to_u64(mid)?;
-            let contact_id = to_u64(ct)?;
-            if direction == "outbound" {
-                let sender_key = normalize_sender_key(&email, contact_id);
-                tx.execute(
-                    "INSERT OR IGNORE INTO calm_mail_message_state
-                     (message_id, company_id, contact_id, sender_key, bucket, workflow_flag, bubble_up_at, gobd_preserved, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 'imbox', 'none', '', 1, ?5)",
-                    params![mid, cid, ct, sender_key, now],
-                )?;
-            } else {
-                let _ = classify_inbound_tx(&tx, company_id, contact_id, message_id, &email, &body, &now)?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
     }
 }

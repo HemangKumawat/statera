@@ -8,6 +8,8 @@ mod blackbox_tools;
 mod decision_inbox_tools;
 mod intake_tools;
 mod meeting_tools;
+mod onboarding_defs;
+mod onboarding_tools;
 mod workspace_studio_tools;
 pub mod ops_tools;
 mod phase17_tools;
@@ -61,6 +63,7 @@ pub(crate) fn all_tool_definitions() -> Vec<Value> {
     list.extend(decision_inbox_tools::decision_inbox_tool_definitions());
     list.extend(prompt_commons_tools::prompt_commons_tool_definitions());
     list.extend(upgrades_tools::upgrades_tool_definitions());
+    list.extend(onboarding_defs::onboarding_tool_definitions());
     list
 }
 
@@ -89,6 +92,9 @@ pub fn dispatch_mcp_tool_call(
     if let Some(res) = meeting_tools::handle_meeting_tool_call(db, cap, name, args) {
         return res;
     }
+    if let Some(res) = onboarding_tools::handle_onboarding_tool_call(db, cap, name, args) {
+        return res;
+    }
     tools::handle_tool_call(db, cap, name, args)
 }
 
@@ -115,6 +121,7 @@ pub fn handle_mcp_jsonrpc(db: &mut StateraDb, cap: &AgentCapability, req: &Value
                     .or_else(|| upgrades_tools::handle_upgrades_tool_call(db, cap, name, &args))
                     .or_else(|| workspace_studio_tools::handle_workspace_studio_tool_call(db, cap, name, &args))
                     .or_else(|| meeting_tools::handle_meeting_tool_call(db, cap, name, &args))
+                    .or_else(|| onboarding_tools::handle_onboarding_tool_call(db, cap, name, &args))
                     .unwrap_or_else(|| tools::handle_tool_call(db, cap, name, &args))
             }
         }

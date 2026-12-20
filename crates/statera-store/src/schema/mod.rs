@@ -32,6 +32,7 @@ mod tables_phase23_workspace_studio;
 mod tables_phase24_decision_inbox;
 mod tables_phase25_prompt_commons;
 mod tables_phase26_upgrades;
+mod tables_phase29_email_ux;
 mod tables_reputation;
 mod tables_support;
 
@@ -82,6 +83,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     conn.execute_batch(tables_phase24_decision_inbox::PHASE24_FAIL_CLOSED_RULE_MIGRATION_SQL)?;
     conn.execute_batch(tables_phase25_prompt_commons::PHASE25_PROMPT_COMMONS_SCHEMA_SQL)?;
     conn.execute_batch(tables_phase26_upgrades::PHASE26_UPGRADES_SCHEMA_SQL)?;
+    conn.execute_batch(tables_phase29_email_ux::PHASE29_EMAIL_UX_SCHEMA_SQL)?;
     migrations::ensure_canonical_columns(conn)?;
     migrations::record_migration(conn, 1, "canonical_unified_schema_phase0")?;
     migrations::record_migration(conn, 2, "phase1_transports_dag_fiscal_rails")?;
@@ -111,5 +113,6 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
     migrations::record_migration(conn, 26, "decision_inbox_lean_safety_and_taste_rules")?;
     migrations::record_migration(conn, 27, "prompt_commons_spare_ai_credit_queue")?;
     migrations::record_migration(conn, 28, "upgrade_consolidation_github_release_train")?;
+    migrations::record_migration(conn, 29, "email_html_inline_cid_threads_and_history_calm_mail")?;
     Ok(())
 }
