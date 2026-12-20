@@ -120,6 +120,13 @@ pub async fn api_v2_search_docs(
 pub struct DocUploadQuery {
     #[serde(default = "default_upload_name")]
     pub filename: String,
+    #[serde(default)] pub category: Option<String>,
+    #[serde(default)] pub folder: Option<String>,
+    #[serde(default)] pub venue: Option<String>,
+    #[serde(default)] pub counterparty: Option<String>,
+    #[serde(default)] pub doc_date: Option<String>,
+    #[serde(default)] pub doc_ref: Option<String>,
+    #[serde(default)] pub summary: Option<String>,
 }
 
 fn default_upload_name() -> String {
@@ -150,6 +157,21 @@ pub async fn api_v2_upload_doc(
             }
         })
         .collect();
+    let cat_hint = q.category.or(q.folder).filter(|s| !s.trim().is_empty());
+    let has_hint = cat_hint.is_some()
+        || q.venue.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.counterparty.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.doc_date.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.doc_ref.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.summary.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let hint = has_hint.then_some(statera_core::docvault::ClassifierHint {
+        category: cat_hint,
+        venue: q.venue.filter(|s| !s.trim().is_empty()),
+        counterparty: q.counterparty.filter(|s| !s.trim().is_empty()),
+        doc_date: q.doc_date.filter(|s| !s.trim().is_empty()),
+        doc_ref: q.doc_ref.filter(|s| !s.trim().is_empty()),
+        summary: q.summary.filter(|s| !s.trim().is_empty()),
+    });
     let req = DocIngestRequest {
         original_filename: if safe_name.trim().is_empty() {
             "upload.bin".to_owned()
@@ -158,7 +180,7 @@ pub async fn api_v2_upload_doc(
         },
         raw_bytes: body.to_vec(),
         text_override: None,
-        hint: None,
+        hint,
         classifier_source: "builtin-v2-upload".to_owned(),
     };
     match st.pool.write(|db| {
@@ -173,6 +195,22 @@ pub async fn api_v2_upload_doc(
                 &format!("Auto-sorted document {}", res.document.canonical_filename),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+pub async fn api_v2_reclassify_docs(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault reclassification") { return resp; }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.reclassify_general_documents(cid)) {
+        Ok((inspected, reclassified)) => {
+            st.emit_for(cid, "docs", &format!("Reclassified {reclassified}/{inspected} documents"));
+            (StatusCode::OK, Json(json!({ "ok": true, "inspected": inspected, "reclassified": reclassified }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

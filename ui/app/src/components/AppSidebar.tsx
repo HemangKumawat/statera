@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { LogOut, ShieldCheck, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, LogOut, ShieldCheck, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload } from '../types';
 import type { LocaleCode } from '../i18n';
 import { t } from '../i18n';
@@ -23,14 +23,68 @@ interface Props {
   simplifiedVolunteer?: boolean;
 }
 
+const ALWAYS_PRIMARY_ROUTES = new Set<AppRoute>([
+  'overview',
+  'inbox',
+  'documents',
+  'contacts',
+  'banquet',
+  'accounting',
+  'apps',
+  'trust',
+]);
+
+function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, activeRoute: AppRoute): boolean {
+  if (!data || item.route === activeRoute || ALWAYS_PRIMARY_ROUTES.has(item.route)) return false;
+  if (item.badge !== undefined && item.badge > 0) return false;
+  switch (item.route) {
+    case 'pos':
+      return data.pos_tables.length === 0 && data.kitchen_tickets.length === 0 && data.pos_sessions.length === 0;
+    case 'team':
+      return data.shifts.length === 0 && data.employees.length === 0;
+    case 'projects':
+      return data.project_tasks.length === 0;
+    case 'marketing':
+      return data.campaigns.length === 0 && data.custom_forms.length === 0;
+    case 'inventory':
+      return data.stock_levels.length === 0 && data.purchase_orders.length === 0;
+    case 'pipeline':
+      return data.opportunities.length === 0;
+    case 'sign':
+      return data.sign_requests.length === 0 && data.sign_templates.length === 0;
+    case 'support':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function AppSidebar({
   mobileOpen, onCloseMobile, data, session, fiscalMode, locale, selectedVenue, onVenue,
   navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false,
 }: Props) {
+  const [readyWireOpen, setReadyWireOpen] = useState(false);
   const venueNames = useMemo(() => {
     if (!data) return [];
     return Array.from(new Set(data.venues.map((v) => v.venue_name)));
   }, [data]);
+  const { visibleGroups, emptyItems } = useMemo(() => {
+    const empty: NavItemSpec[] = [];
+    const groups = navGroups
+      .map((g) => {
+        const kept: NavItemSpec[] = [];
+        for (const item of g.items) {
+          if (isRouteEmptyOptional(item, data, route)) {
+            empty.push(item);
+          } else {
+            kept.push(item);
+          }
+        }
+        return { label: g.label, items: kept };
+      })
+      .filter((g) => g.items.length > 0);
+    return { visibleGroups: groups, emptyItems: empty };
+  }, [navGroups, data, route]);
   const canSci = Boolean(allowedRoutes?.includes('science'));
   const canEdge = Boolean(allowedRoutes?.includes('edge'));
   const footerTarget: AppRoute = session.role === 'lab_technician' && canSci
@@ -83,7 +137,7 @@ export function AppSidebar({
         </div>
       )}
       <nav className="nav-scroll">
-        {navGroups.map((g) => (
+        {visibleGroups.map((g) => (
           <div key={g.label} className="nav-group">
             <div className="nav-group-label">{g.label}</div>
             {g.items.map((item) => (
@@ -95,6 +149,27 @@ export function AppSidebar({
             ))}
           </div>
         ))}
+        {emptyItems.length > 0 && (
+          <div className="nav-group" data-testid="sidebar-ready-to-wire">
+            <button
+              type="button"
+              className="nav-item"
+              aria-expanded={readyWireOpen}
+              style={{ color: 'var(--ink-muted)', fontSize: 12 }}
+              onClick={() => setReadyWireOpen((v) => !v)}
+            >
+              {readyWireOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span>Ready to wire</span>
+              <span className="nav-badge">{emptyItems.length}</span>
+            </button>
+            {readyWireOpen && emptyItems.map((item) => (
+              <button key={item.route} type="button" className={`nav-item ${route === item.route ? 'active' : ''}`} style={{ paddingInlineStart: 22, opacity: 0.88 }} onClick={() => onNavigate(item.route)}>
+                <item.Icon size={15} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </nav>
       <div className="sidebar-footer">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>

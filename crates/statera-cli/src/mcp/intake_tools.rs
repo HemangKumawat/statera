@@ -353,6 +353,12 @@ fn handle_email_batch(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -
             subject: item.get("subject").and_then(Value::as_str).unwrap_or("").to_owned(),
             message_id: item.get("message_id").and_then(Value::as_str).unwrap_or("").to_owned(),
             body: item.get("body").and_then(Value::as_str).unwrap_or("").to_owned(),
+            body_html: item.get("body_html").and_then(Value::as_str).unwrap_or("").to_owned(),
+            cc_addresses: item.get("cc_addresses").and_then(Value::as_str).unwrap_or("").to_owned(),
+            in_reply_to: item.get("in_reply_to").and_then(Value::as_str).unwrap_or("").to_owned(),
+            imap_folder: item.get("imap_folder").and_then(Value::as_str).unwrap_or("INBOX").to_owned(),
+            spam_headers_flagged: item.get("spam_headers_flagged").and_then(Value::as_bool).unwrap_or(false),
+            inline_images: Vec::new(),
             attachments: atts,
         });
     }

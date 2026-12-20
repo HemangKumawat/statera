@@ -7,6 +7,7 @@ pub mod bank_drivers_store;
 pub mod banking_rails;
 pub mod blackbox_store;
 pub mod bridges;
+pub mod calm_mail_history;
 pub mod calm_mail_store;
 pub mod compliance;
 pub mod compliance_2027_store;

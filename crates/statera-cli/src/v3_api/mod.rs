@@ -20,6 +20,7 @@ pub mod delivery_ops_api;
 pub mod forge_api;
 pub mod gutschein_api;
 pub mod intake_api;
+pub mod mail_media_api;
 pub mod meetings_actions;
 pub mod meetings_api;
 pub mod workspace_studio_api;
@@ -450,6 +451,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         )
         .merge(tax_audit_api::tax_routes())
         .merge(calm_mail_api::calm_mail_routes())
+        .merge(mail_media_api::mail_media_routes())
         .merge(cartridge_pack_api::cartridge_pack_routes())
         .merge(agent_native_api::agent_native_routes())
         .merge(blackbox_api::blackbox_and_surface_routes())

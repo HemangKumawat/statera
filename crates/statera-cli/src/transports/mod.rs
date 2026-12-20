@@ -4,6 +4,7 @@
 
 pub mod dispatcher;
 pub mod imap_client;
+pub mod imap_discovery;
 pub mod mail_api;
 pub mod mail_mime;
 pub mod mail_sync_svc;

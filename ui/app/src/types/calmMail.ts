@@ -48,4 +48,5 @@ export interface CalmMailSummaryResponse {
   counts: CalmMailCounts;
   states: CalmMailStateRow[];
   sender_rules: CalmSenderRuleRow[];
+  image_allowed_senders?: string[];
 }

@@ -142,6 +142,7 @@ pub fn attach_v2_protected_routes(router: Router<AppState>) -> Router<AppState> 
             post(banquet_docs::api_v2_upload_doc)
                 .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
+        .route("/api/v2/docs/reclassify", post(banquet_docs::api_v2_reclassify_docs))
         .route("/api/v2/docs/{id}", get(banquet_docs::api_v2_get_doc))
         .route(
             "/api/v2/docs/{id}/file",

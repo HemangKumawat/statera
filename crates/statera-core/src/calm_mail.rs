@@ -154,6 +154,20 @@ pub struct HeuristicSignals {
 
 /// Deterministic German + English keyword classifier for unscreened incoming mail.
 pub fn detect_heuristic_signals(sender_email: &str, text: &str) -> HeuristicSignals {
+    detect_email_heuristic_signals(sender_email, "", text, false, false)
+}
+
+/// Full email heuristic classifier incorporating server spam/SPF/DKIM headers and IMAP Junk folders.
+///
+/// Always advisory: for unscreened senders, `looks_like_cold_pitch = true` routes strictly to
+/// visible `MailBucket::ProbableSpam` (NEVER destructive or human-blocked `Spam`).
+pub fn detect_email_heuristic_signals(
+    sender_email: &str,
+    subject: &str,
+    text: &str,
+    spam_headers_flagged: bool,
+    from_spam_folder: bool,
+) -> HeuristicSignals {
     const COLD_PITCH_MARKERS: &[&str] = &[
         "seo audit",
         "backlink",
@@ -169,6 +183,35 @@ pub fn detect_heuristic_signals(sender_email: &str, text: &str) -> HeuristicSign
         "kostenlose website-analyse",
         "marketing agency pitch",
         "cold outreach",
+        // Real-world DE/EN phishing & giveaway lures caught in production mailboxes
+        "hohe warnstufe",
+        "abonnement ist gefährdet",
+        "abonnement ist gefaehrdet",
+        "ihr konto wird gesperrt",
+        "konto wurde gesperrt",
+        "sofort verifizieren",
+        "winter-set",
+        "notfall-set",
+        "löffel natron",
+        "loeffel natron",
+        "trixig",
+        "gewinnspiel",
+        "herzlichen glückwunsch sie haben",
+        "kostenloses paket",
+        "letzte mahnung paket",
+        "zollgebühr",
+        "zollgebuehr",
+        "packstation gesperrt",
+        "account suspended",
+        "verify your account immediately",
+        "urgent action required",
+        "claim your free",
+        "you have won",
+        "casino bonus",
+        "millionen euro erbschaft",
+    ];
+    const SUSPICIOUS_COLD_TLDS: &[&str] = &[
+        ".xyz", ".top", ".click", ".icu", ".cfd", ".sbs", ".gq", ".tk", ".ml", ".buzz", ".work",
     ];
     const INVOICE_MARKERS: &[&str] = &[
         "rechnung",
@@ -192,25 +235,35 @@ pub fn detect_heuristic_signals(sender_email: &str, text: &str) -> HeuristicSign
         "mailing list",
     ];
 
-    let lower_body = text.to_ascii_lowercase();
-    let lower_sender = sender_email.to_ascii_lowercase();
+    let combined = if subject.is_empty() {
+        text.to_ascii_lowercase()
+    } else {
+        format!("{}\n{}", subject.to_ascii_lowercase(), text.to_ascii_lowercase())
+    };
+    let lower_sender = sender_email.trim().to_ascii_lowercase();
+    let sender_domain = lower_sender.split('@').nth(1).unwrap_or("");
 
-    let looks_like_cold_pitch = COLD_PITCH_MARKERS
+    let suspicious_tld = SUSPICIOUS_COLD_TLDS
         .iter()
-        .any(|m| lower_body.contains(m))
+        .any(|tld| sender_domain.ends_with(tld));
+
+    let looks_like_cold_pitch = spam_headers_flagged
+        || from_spam_folder
+        || COLD_PITCH_MARKERS.iter().any(|m| combined.contains(m))
         || lower_sender.starts_with("sales-blast@")
-        || lower_sender.contains("coldpitch");
+        || lower_sender.contains("coldpitch")
+        || suspicious_tld;
 
     let looks_like_invoice_or_receipt = INVOICE_MARKERS
         .iter()
-        .any(|m| lower_body.contains(m))
+        .any(|m| combined.contains(m))
         || lower_sender.starts_with("billing@")
         || lower_sender.starts_with("rechnung@")
         || lower_sender.starts_with("invoices@");
 
     let looks_like_newsletter = NEWSLETTER_MARKERS
         .iter()
-        .any(|m| lower_body.contains(m))
+        .any(|m| combined.contains(m))
         || lower_sender.starts_with("newsletter@")
         || lower_sender.starts_with("news@");
 
@@ -219,6 +272,99 @@ pub fn detect_heuristic_signals(sender_email: &str, text: &str) -> HeuristicSign
         looks_like_invoice_or_receipt,
         looks_like_newsletter,
     }
+}
+
+/// True for well-known public consumer/ISP email domains that must NOT be auto-trusted as
+/// internal same-domain company colleagues (e.g. `restaurant@online.de` must not trust all `@online.de`).
+#[must_use]
+pub fn is_consumer_webmail_domain(domain: &str) -> bool {
+    matches!(
+        domain.trim().to_ascii_lowercase().as_str(),
+        "gmail.com"
+            | "googlemail.com"
+            | "online.de"
+            | "t-online.de"
+            | "gmx.de"
+            | "gmx.net"
+            | "gmx.at"
+            | "gmx.ch"
+            | "web.de"
+            | "freenet.de"
+            | "outlook.com"
+            | "outlook.de"
+            | "hotmail.com"
+            | "hotmail.de"
+            | "live.com"
+            | "live.de"
+            | "yahoo.com"
+            | "yahoo.de"
+            | "icloud.com"
+            | "me.com"
+            | "mac.com"
+            | "proton.me"
+            | "protonmail.com"
+            | "aol.com"
+            | "aol.de"
+            | "posteo.de"
+            | "mailbox.org"
+            | "1und1.de"
+            | "ionos.de"
+            | "arcor.de"
+            | "vodafone.de"
+    )
+}
+
+/// True when `sender_email` belongs to the same custom business domain as `own_email`.
+#[must_use]
+pub fn is_same_org_colleague(sender_email: &str, own_email: &str) -> bool {
+    let s = sender_email.trim().to_ascii_lowercase();
+    let o = own_email.trim().to_ascii_lowercase();
+    let (Some(s_dom), Some(o_dom)) = (s.split('@').nth(1), o.split('@').nth(1)) else {
+        return false;
+    };
+    !s_dom.is_empty()
+        && s_dom == o_dom
+        && !is_consumer_webmail_domain(s_dom)
+        && !s.starts_with("mailer-daemon@")
+        && !s.starts_with("postmaster@")
+}
+
+/// True for live reservation, hospitality, and delivery booking notification platforms
+/// that should land directly in `Imbox` rather than getting stuck behind cold mail in Screener.
+#[must_use]
+pub fn is_trusted_booking_platform(sender_email: &str) -> bool {
+    let s = sender_email.trim().to_ascii_lowercase();
+    let dom = s.split('@').nth(1).unwrap_or("");
+    [
+        "dish.co",
+        "zenchef.com",
+        "opentable.com",
+        "opentable.de",
+        "resy.com",
+        "thefork.com",
+        "quandoo.com",
+        "quandoo.de",
+        "lieferando.de",
+        "takeaway.com",
+        "wolt.com",
+        "ubereats.com",
+    ]
+    .iter()
+    .any(|d| dom == *d || dom.ends_with(&format!(".{d}")))
+}
+
+/// True when subject/headers indicate an active reply thread (`In-Reply-To` or `Re:`/`Aw:`/`Wg:`).
+#[must_use]
+pub fn is_reply_thread_email(subject: &str, in_reply_to: &str) -> bool {
+    if !in_reply_to.trim().is_empty() {
+        return true;
+    }
+    let low = subject.trim_start().to_ascii_lowercase();
+    low.starts_with("re:")
+        || low.starts_with("aw:")
+        || low.starts_with("antwort:")
+        || low.starts_with("wg:")
+        || low.starts_with("fwd:")
 }
 
 /// Routes an incoming message identically to `Statera.CalmMail.routeIncoming`.

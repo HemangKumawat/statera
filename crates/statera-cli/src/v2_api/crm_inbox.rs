@@ -20,8 +20,12 @@ pub struct InboxReplyBody {
     pub contact_id: u64,
     pub channel: String,
     pub body: String,
-    #[serde(default)]
-    pub internal_note: bool,
+    #[serde(default)] pub internal_note: bool,
+    #[serde(default)] pub subject: String,
+    #[serde(default)] pub cc: String,
+    #[serde(default)] pub to_override: String,
+    #[serde(default)] pub in_reply_to: String,
+    #[serde(default)] pub thread_key: String,
 }
 
 pub async fn api_v2_inbox_reply(
@@ -49,23 +53,51 @@ pub async fn api_v2_inbox_reply(
         };
     }
     let ch = SixChannel::parse(&b.channel);
-    let mtype = if ch == SixChannel::Gmb { "review_reply" } else { "reply" };
+    let mtype = if ch == SixChannel::Gmb {
+        "review_reply"
+    } else if !b.to_override.trim().is_empty() {
+        "forward"
+    } else {
+        "reply"
+    };
+    let eff_subject = if b.subject.trim().is_empty() {
+        mtype.to_owned()
+    } else {
+        b.subject.trim().to_owned()
+    };
     let env_live_smtp = std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1");
     let vault_dir = super::vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| {
-        let r = db.send_inbox_reply(cid, b.contact_id, ch, mtype, b.body.trim())?;
+        let reply_meta = statera_store::slice7::OutboundReplyMeta {
+            subject: b.subject.trim().to_owned(),
+            cc_addresses: b.cc.trim().to_owned(),
+            in_reply_to: b.in_reply_to.trim().to_owned(),
+            thread_key: b.thread_key.trim().to_owned(),
+        };
+        let r = db.send_inbox_reply_rich(cid, b.contact_id, ch, mtype, b.body.trim(), &reply_meta)?;
         let mut safe_draft = false;
         if r.sent {
-            let dest = db.get_crm_contact(b.contact_id).ok().map_or_else(
-                || format!("contact#{}", b.contact_id),
-                |c| if matches!(ch, SixChannel::Whatsapp | SixChannel::Sms) && !c.phone_e164.is_empty() { c.phone_e164 } else if !c.email_lower.is_empty() { c.email_lower } else { format!("contact#{}", b.contact_id) },
-            );
-            let payload = json!({ "body": b.body.trim(), "channel": ch.as_str(), "type": mtype });
+            let dest = if !b.to_override.trim().is_empty() && ch == SixChannel::Email {
+                b.to_override.trim().to_ascii_lowercase()
+            } else {
+                db.get_crm_contact(b.contact_id).ok().map_or_else(
+                    || format!("contact#{}", b.contact_id),
+                    |c| if matches!(ch, SixChannel::Whatsapp | SixChannel::Sms) && !c.phone_e164.is_empty() { c.phone_e164 } else if !c.email_lower.is_empty() { c.email_lower } else { format!("contact#{}", b.contact_id) },
+                )
+            };
+            let payload = json!({
+                "body": b.body.trim(),
+                "channel": ch.as_str(),
+                "type": mtype,
+                "subject": eff_subject,
+                "cc": b.cc.trim(),
+                "in_reply_to": b.in_reply_to.trim(),
+            });
             let idem = format!("inbox-reply:{}:{}:{}", b.contact_id, ch.as_str(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
             let job = db.enqueue_outbox_job(&statera_store::transports::NewOutboxJob {
                 company_id: cid, channel: ch.as_str(), contact_id: Some(b.contact_id),
                 thread_key: &format!("contact:{}:{}", b.contact_id, ch.as_str()),
-                destination: &dest, subject: mtype, payload_json: &payload.to_string(),
+                destination: &dest, subject: &eff_subject, payload_json: &payload.to_string(),
                 idempotency_key: &idem, max_attempts: 4,
             })?;
             if ch == SixChannel::Email {

@@ -110,27 +110,32 @@ export function LoginGate({ onSignedIn }: Props) {
     window.location.href = `/enroll/${encodeURIComponent(token.replace(/\/+$/, ''))}`;
   };
 
+  const policyLoaded = policy !== null;
   const isSandbox = policy?.fiscal_mode === 'dev_sandbox' && (policy.sandbox_accounts?.length ?? 0) > 0;
   const isOpenKitchen = policy !== null && policy.passkey_only === false;
+  const isPasskeyOnly = policy !== null && policy.passkey_only === true;
   const hasGoogleSso = Boolean(policy?.google_sso_enabled);
   const googleSsoOnly = Boolean(policy?.google_sso_enabled && policy?.google_sso_only);
   const googleDomain = policy?.google_sso_domain || 'your-org.org';
+  const brandInitial = (policy?.rp_name || 'Statera').trim().slice(0, 1).toUpperCase() || 'S';
 
   return (
     <div className="auth-gate">
       <div className="auth-card" style={{ maxWidth: isSandbox ? 560 : 440, width: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-          <div className="brand-cube">{googleSsoOnly ? 'AoL' : 'S'}</div>
+          <div className="brand-cube">{brandInitial}</div>
           <div>
             <h1 style={{ margin: 0, fontWeight: 700, fontSize: 18, letterSpacing: '-0.02em' }}>
               {policy?.rp_name || 'Statera'}
             </h1>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              {googleSsoOnly
-                ? `Sign in with your @${googleDomain} Google account`
-                : isOpenKitchen
-                  ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
-                  : 'Passkey-protected workspace hosted on your own server'}
+              {!policyLoaded
+                ? 'Checking workspace sign-in policy…'
+                : googleSsoOnly
+                  ? `Sign in with your @${googleDomain} Google account`
+                  : isOpenKitchen
+                    ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
+                    : 'Passkey-protected workspace hosted on your own server'}
             </div>
           </div>
         </div>
@@ -166,8 +171,52 @@ export function LoginGate({ onSignedIn }: Props) {
           </div>
         )}
 
+        {isSandbox && isOpenKitchen && (
+          <div data-testid="sandbox-quick-roles-primary" style={{ marginBottom: 16, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
+                <Users size={14} style={{ color: 'var(--brand)' }} />
+                <span>Quick Role Preview (1-Click Sign In)</span>
+              </div>
+              <span className="badge badge-brand">Open Kitchen</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))', gap: 8 }}>
+              {policy.sandbox_accounts.map((acc) => {
+                const rm = ROLE_META[acc.role] ?? ROLE_META.order_taker;
+                return (
+                  <button
+                    key={acc.email}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSandboxSignIn(acc.email)}
+                    className="btn"
+                    style={{ height: 'auto', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', padding: '9px 11px', gap: 4 }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <UserCheck size={13} style={{ color: 'var(--brand)' }} />
+                        {acc.display_name.split('·')[0].trim()}
+                      </strong>
+                      <span className={`badge ${rm.tone}`} style={{ fontSize: 10.5 }}>{rm.badge}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.3 }}>{rm.scope}</div>
+                    {acc.allowed_venues.length > 0 && (
+                      <div className="mono" style={{ fontSize: 10, color: 'var(--brand)' }}>
+                        Venues: {acc.allowed_venues.join(', ')}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {!googleSsoOnly && (
         <>
+        {!policyLoaded ? (
+          <div className="skeleton" data-testid="auth-policy-skeleton" style={{ height: 42, borderRadius: 'var(--radius-sm)', marginBottom: 14 }} />
+        ) : (
         <div
           style={{
             display: 'flex',
@@ -185,17 +234,18 @@ export function LoginGate({ onSignedIn }: Props) {
           <span>
             {isOpenKitchen ? (
               <>
-                <strong>Open-Kitchen Mode Active:</strong> Evaluate freely with password or preview roles below.
+                <strong>Open-Kitchen Mode Active:</strong> Evaluate freely with Quick Role Preview above or password below.
                 Enrolling your first Owner Passkey automatically locks password login permanently.
               </>
-            ) : (
+            ) : isPasskeyOnly ? (
               <>
                 <strong>Passkey-Only Policy Active:</strong> Password login is disabled for every account.
                 Sign in with FaceID, TouchID, YubiKey, or Bitwarden Passkey.
               </>
-            )}
+            ) : null}
           </span>
         </div>
+        )}
 
         <form
           onSubmit={(e) => void (isOpenKitchen && password ? handlePasswordSignIn(e) : handlePasskeySignIn(e))}
@@ -292,7 +342,7 @@ export function LoginGate({ onSignedIn }: Props) {
         </>
         )}
 
-        {isSandbox && (
+        {isSandbox && !isOpenKitchen && (
           <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>

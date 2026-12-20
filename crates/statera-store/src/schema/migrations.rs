@@ -416,6 +416,16 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     }
     add_column_if_missing(conn, "banquet_bookings", "quote_template_id", "INTEGER")?;
     add_column_if_missing(conn, "crm_inbox_messages", "doc_vault_id", "INTEGER")?;
+    for (col, decl) in [
+        ("subject", "TEXT NOT NULL DEFAULT ''"),
+        ("body_html", "TEXT NOT NULL DEFAULT ''"),
+        ("cc_addresses", "TEXT NOT NULL DEFAULT ''"),
+        ("in_reply_to", "TEXT NOT NULL DEFAULT ''"),
+        ("thread_key", "TEXT NOT NULL DEFAULT ''"),
+        ("imap_folder", "TEXT NOT NULL DEFAULT 'INBOX'"),
+    ] {
+        add_column_if_missing(conn, "crm_inbox_messages", col, decl)?;
+    }
     add_column_if_missing(conn, "delivery_orders", "packaging_mode", "TEXT NOT NULL DEFAULT 'disposable'")?;
     add_column_if_missing(conn, "meetings", "recording_consent_confirmed", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "meetings", "recording_consent_at", "TEXT NOT NULL DEFAULT ''")?;

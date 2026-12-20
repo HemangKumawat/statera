@@ -20,7 +20,7 @@ use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
 use crate::egress;
 use crate::transports::mail_sync_svc::{poll_due_mailboxes, resolve_mail_secret};
-use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail_with_policy};
+use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail_with_headers};
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 
@@ -85,7 +85,9 @@ async fn send_live_channel(
                 .and_then(Value::as_str)
                 .unwrap_or(&job.payload_json);
             let msg_id = format!("statera-job-{}@statera.local", job.id);
-            smtp_send_mail_with_policy(&SmtpEnvelope {
+            let cc = payload.get("cc").and_then(Value::as_str).unwrap_or("");
+            let in_reply_to = payload.get("in_reply_to").and_then(Value::as_str).unwrap_or("");
+            smtp_send_mail_with_headers(&SmtpEnvelope {
                 host: &host,
                 port,
                 tls_mode,
@@ -96,7 +98,7 @@ async fn send_live_channel(
                 subject: if job.subject.is_empty() { "Message from Statera" } else { &job.subject },
                 body,
                 message_id: &msg_id,
-            }, allow_local).await
+            }, cc, in_reply_to, allow_local).await
         }
         "whatsapp" | "openwa" => {
             let provider = extra

@@ -28,6 +28,7 @@ pub mod hospitality;
 pub mod idempotency;
 pub mod inventory;
 pub mod ledger;
+pub mod mail_sanitize;
 pub mod meeting_crm;
 pub mod modules;
 pub mod ngo;

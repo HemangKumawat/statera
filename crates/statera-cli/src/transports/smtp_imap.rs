@@ -2,6 +2,8 @@
 //! and `IMAP` (RFC 3501 plaintext / implicit `IMAPS`) clients built directly over
 //! `tokio::net::TcpStream` + `tokio-rustls` (`aws-lc-rs` `X25519MLKEM768`).
 
+use std::fmt::Write as _;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use rustls::pki_types::ServerName;
@@ -147,12 +149,24 @@ async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(reply)
 }
 
-fn format_rfc5322_body(env: &SmtpEnvelope<'_>) -> String {
+fn format_rfc5322_body(env: &SmtpEnvelope<'_>, cc: &str, in_reply_to: &str) -> String {
     let clean_sub = env.subject.replace(['\r', '\n'], " ");
-    let mut out = format!(
-        "From: {}\r\nTo: {}\r\nSubject: {}\r\nMessage-ID: <{}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
-        env.from, env.to, clean_sub, env.message_id
-    );
+    let clean_cc = cc.replace(['\r', '\n'], " ").trim().to_owned();
+    let clean_reply = in_reply_to.replace(['\r', '\n'], "").trim().to_owned();
+    let mut out = format!("From: {}\r\nTo: {}\r\n", env.from, env.to);
+    if !clean_cc.is_empty() {
+        let _ = write!(out, "Cc: {clean_cc}\r\n");
+    }
+    let _ = write!(out, "Subject: {clean_sub}\r\nMessage-ID: <{}>\r\n", env.message_id);
+    if !clean_reply.is_empty() {
+        let wrapped = if clean_reply.starts_with('<') && clean_reply.ends_with('>') {
+            clean_reply
+        } else {
+            format!("<{clean_reply}>")
+        };
+        let _ = write!(out, "In-Reply-To: {wrapped}\r\nReferences: {wrapped}\r\n");
+    }
+    out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n");
     for line in env.body.lines() {
         let sanitized = line.replace('\r', "");
         if sanitized.starts_with('.') {
@@ -168,6 +182,8 @@ fn format_rfc5322_body(env: &SmtpEnvelope<'_>) -> String {
 async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     env: &SmtpEnvelope<'_>,
+    cc: &str,
+    in_reply_to: &str,
     already_greeted: bool,
 ) -> Result<String, String> {
     if already_greeted {
@@ -187,9 +203,15 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let _ = smtp_cmd(&mut io, &format!("MAIL FROM:<{}>", env.from), "MAIL FROM", 2).await?;
     let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{}>", env.to), "RCPT TO", 2).await?;
+    for raw_cc in cc.split([',', ';']) {
+        let addr = raw_cc.trim();
+        if !addr.is_empty() && addr.contains('@') && validate_envelope_addr("cc", addr).is_ok() {
+            let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{addr}>"), "RCPT TO (CC)", 2).await?;
+        }
+    }
     let _ = smtp_cmd(&mut io, "DATA", "DATA", 3).await?;
 
-    let payload = format_rfc5322_body(env);
+    let payload = format_rfc5322_body(env, cc, in_reply_to);
     io.get_mut()
         .write_all(payload.as_bytes())
         .await
@@ -218,6 +240,16 @@ pub async fn smtp_send_mail(env: &SmtpEnvelope<'_>) -> Result<String, String> {
 }
 
 pub async fn smtp_send_mail_with_policy(env: &SmtpEnvelope<'_>, allow_local: bool) -> Result<String, String> {
+    smtp_send_mail_with_headers(env, "", "", allow_local).await
+}
+
+/// Send an email via native async SMTP with optional RFC 5322 `Cc` and `In-Reply-To`/`References`.
+pub async fn smtp_send_mail_with_headers(
+    env: &SmtpEnvelope<'_>,
+    cc: &str,
+    in_reply_to: &str,
+    allow_local: bool,
+) -> Result<String, String> {
     validate_envelope_addr("from", env.from)?;
     validate_envelope_addr("to", env.to)?;
     validate_envelope_addr("message_id", env.message_id)?;
@@ -249,7 +281,7 @@ pub async fn smtp_send_mail_with_policy(env: &SmtpEnvelope<'_>, allow_local: boo
                     .connect(server_name, tcp)
                     .await
                     .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, false).await
+                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, false).await
             }
             MailTls::StartTls => {
                 let mut io = BufReader::new(tcp);
@@ -267,7 +299,7 @@ pub async fn smtp_send_mail_with_policy(env: &SmtpEnvelope<'_>, allow_local: boo
                     .connect(server_name, raw_tcp)
                     .await
                     .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, true).await
+                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, true).await
             }
             MailTls::Plain => {
                 if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
@@ -276,7 +308,7 @@ pub async fn smtp_send_mail_with_policy(env: &SmtpEnvelope<'_>, allow_local: boo
                             .to_owned(),
                     );
                 }
-                run_smtp_dialog(BufReader::new(tcp), env, false).await
+                run_smtp_dialog(BufReader::new(tcp), env, cc, in_reply_to, false).await
             }
         }
     })
