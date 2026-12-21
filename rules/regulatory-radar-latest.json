@@ -1,0 +1,66 @@
+{
+  "checked_date": "2026-12-21",
+  "ok": true,
+  "rulepack": {
+    "alerts": [
+      "Statutory schedule flip in 11d (2027-01-01): mindestlohn_schedule",
+      "Statutory schedule flip in 11d (2027-01-01): est_grundfreibetrag_schedule",
+      "Statutory schedule flip in 53d (2027-02-12): cliffs.ppwr_own_container_active_from"
+    ],
+    "days_until_expiry": 191,
+    "expires_utc": "2027-06-30T23:59:59Z",
+    "rulepack_id": "de-eu-statutory",
+    "rulepack_seq": 2026121801,
+    "upcoming_cliffs": [
+      {
+        "days_until": 11,
+        "effective_from": "2027-01-01",
+        "row": {
+          "effective_from": "2027-01-01",
+          "hourly_minor": 1460,
+          "midijob_upper_minor": 200000,
+          "minijob_cap_minor": 63300,
+          "source": "Mindestlohnkommission 2027 (\u20ac14.60/h, \u20ac633/mo)"
+        },
+        "section": "mindestlohn_schedule"
+      },
+      {
+        "days_until": 11,
+        "effective_from": "2027-01-01",
+        "row": {
+          "effective_from": "2027-01-01",
+          "grundfreibetrag_eur": 12564,
+          "source": "EStG 2027 Grundfreibetrag schedule",
+          "zone2_end_eur": 18100,
+          "zone3_end_eur": 71000,
+          "zone4_end_eur": 277825
+        },
+        "section": "est_grundfreibetrag_schedule"
+      },
+      {
+        "days_until": 53,
+        "effective_from": "2027-02-12",
+        "row": {
+          "ppwr_own_container_active_from": "2027-02-12"
+        },
+        "section": "cliffs.ppwr_own_container_active_from"
+      }
+    ]
+  },
+  "upstream": {
+    "kosit_xrechnung": {
+      "html_url": "https://github.com/itplr-kosit/xrechnung-schematron/releases/tag/v2.6.0",
+      "ok": true,
+      "published_at": "2026-09-02T14:14:18Z",
+      "repo": "itplr-kosit/xrechnung-schematron",
+      "tag": "v2.6.0"
+    },
+    "zugferd_mustang": {
+      "html_url": "https://github.com/ZUGFeRD/mustangproject/releases/tag/core-2.27.0",
+      "ok": true,
+      "published_at": "2026-12-10T20:27:05Z",
+      "repo": "ZUGFeRD/mustangproject",
+      "tag": "core-2.27.0"
+    }
+  }
+}
