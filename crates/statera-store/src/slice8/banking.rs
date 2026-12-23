@@ -120,7 +120,7 @@ impl StateraDb {
             let (bank_code, receivable_code, payable_code) = (ca.bank, ca.ar, ca.ap);
             let vendor_adv_acc: u64 = if bank_code == 1200 { 1518 } else { 1180 };
             let idem_key = format!("camt053:{company_id}:{acct}:{tx_hash_sha3}");
-            let mut matched_ref_eff = matched_ref.clone();
+            let mut matched_ref_eff = matched_ref;
             let mut settle_order_ref: Option<(String, u64, u64)> = None;
             let mut settle_bill_ref: Option<(String, u64, u64)> = None;
             let lines = if entry.is_credit {
