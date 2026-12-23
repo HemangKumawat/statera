@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, CheckCircle2, Circle, MessageSquarePlus, StickyNote, X } from 'lucide-react';
 import type { ChatterItem } from '../types';
-import { fetchChatter, fmtDateTime, postJson } from '../api';
+import { fetchChatter, fmtDateTime, humanizeEnum, postJson } from '../api';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
   open: boolean;
@@ -27,21 +28,50 @@ export function ChatterDrawer({
   onNotify,
 }: Props) {
   const [items, setItems] = useState<ChatterItem[]>([]);
+  const [loadErr, setLoadErr] = useState('');
   const [kind, setKind] = useState<'note' | 'activity'>('note');
   const [body, setBody] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [saving, setSaving] = useState(false);
+  const activeKeyRef = useRef('');
+  activeKeyRef.current = `${recordType}:${recordId}`;
+  useEscapeKey(open, onClose);
 
-  const load = async () => {
-    const rows = await fetchChatter(recordType, recordId);
-    setItems(rows);
-  };
+  const load = useCallback(async () => {
+    const reqKey = `${recordType}:${recordId}`;
+    setLoadErr('');
+    try {
+      const rows = await fetchChatter(recordType, recordId);
+      if (activeKeyRef.current === reqKey) setItems(rows);
+    } catch (err) {
+      if (activeKeyRef.current === reqKey) setLoadErr(err instanceof Error ? err.message : String(err));
+    }
+  }, [recordType, recordId]);
 
   useEffect(() => {
-    if (open && recordId > 0) {
-      void load();
+    if (!open || recordId <= 0) {
+      setItems([]);
+      setLoadErr('');
+      return;
     }
-  }, [open, recordType, recordId]);
+    let active = true;
+    setItems([]);
+    setLoadErr('');
+    void fetchChatter(recordType, recordId)
+      .then((rows) => {
+        if (active) setItems(rows);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setLoadErr(msg);
+          onNotify(msg, true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, recordType, recordId, onNotify]);
 
   if (!open) return null;
 
@@ -76,7 +106,7 @@ export function ChatterDrawer({
   };
 
   return (
-    <div className="drawer-backdrop" role="dialog" aria-modal="true">
+    <div className="drawer-backdrop" role="dialog" aria-modal="true" aria-label={title}>
       <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
       <div className="drawer-panel">
         <div className="card-head">
@@ -88,7 +118,7 @@ export function ChatterDrawer({
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>{subtitle}</div>
             )}
           </div>
-          <button className="btn btn-icon" onClick={onClose} aria-label="Close drawer">
+          <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close drawer">
             <X size={16} />
           </button>
         </div>
@@ -100,21 +130,23 @@ export function ChatterDrawer({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <span style={{ fontWeight: 700, fontSize: 13.5 }}>Chatter &amp; Scheduled Activities</span>
               {!readOnly && (
-                <div className="seg-toggle">
+                <div className="seg-toggle" role="group" aria-label="Chatter entry type">
                   <button
                     type="button"
+                    aria-pressed={kind === 'note'}
                     className={`seg-btn ${kind === 'note' ? 'active' : ''}`}
                     onClick={() => setKind('note')}
                   >
-                    <StickyNote size={12} style={{ marginRight: 4 }} />
+                    <StickyNote size={12} style={{ marginInlineEnd: 4 }} />
                     Log note
                   </button>
                   <button
                     type="button"
+                    aria-pressed={kind === 'activity'}
                     className={`seg-btn ${kind === 'activity' ? 'active' : ''}`}
                     onClick={() => setKind('activity')}
                   >
-                    <CalendarClock size={12} style={{ marginRight: 4 }} />
+                    <CalendarClock size={12} style={{ marginInlineEnd: 4 }} />
                     Schedule task
                   </button>
                 </div>
@@ -126,9 +158,9 @@ export function ChatterDrawer({
                 <textarea
                   className="textarea"
                   style={{ minHeight: 68 }}
-                  aria-label="Field input" placeholder={
+                  aria-label="Internal note or task details" placeholder={
                     kind === 'activity'
-                      ? 'Follow-up call, menu tasting, contract check...'
+                      ? 'Follow up on proposal, review contract, schedule call...'
                       : 'Write an internal note visible to your team...'
                   }
                   value={body}
@@ -138,6 +170,7 @@ export function ChatterDrawer({
                   {kind === 'activity' && (
                     <input
                       type="date"
+                      aria-label="Due date"
                       className="input"
                       style={{ width: 170 }}
                       value={dueDate}
@@ -153,7 +186,13 @@ export function ChatterDrawer({
             )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {items.length === 0 && (
+              {loadErr && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5 }}>
+                  <span>Could not load chatter: {loadErr}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+                </div>
+              )}
+              {!loadErr && items.length === 0 && (
                 <div style={{ fontSize: 13, color: 'var(--ink-muted)', padding: '12px 0' }}>
                   No notes or scheduled activities yet.
                 </div>
@@ -175,17 +214,18 @@ export function ChatterDrawer({
                         disabled={readOnly}
                         onClick={() => { if (!readOnly) void toggleDone(item.id); }}
                         style={{ border: 0, background: 'transparent', padding: 0, cursor: readOnly ? 'default' : 'pointer', color: item.done ? 'var(--ok)' : 'var(--warn)' }}
+                        aria-label={readOnly ? 'Read-only activity' : item.done ? 'Mark activity incomplete' : 'Mark activity complete'}
                         title={readOnly ? 'Read-only activity' : 'Toggle complete'}
                       >
                         {item.done ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                       </button>
                     )}
                     <span style={{ fontWeight: 600, fontSize: 12.5 }}>{item.author}</span>
-                    <span className="badge badge-neutral">{item.kind}</span>
+                    <span className="badge badge-neutral">{humanizeEnum(item.kind)}</span>
                     {item.due_date && (
                       <span className="badge badge-warn">Due {item.due_date}</span>
                     )}
-                    <span style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    <span style={{ marginInlineStart: 'auto', fontSize: 11.5, color: 'var(--ink-muted)' }}>
                       {fmtDateTime(item.created_at)}
                     </span>
                   </div>

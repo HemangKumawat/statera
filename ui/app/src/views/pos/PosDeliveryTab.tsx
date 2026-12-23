@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bike,
@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   XCircle,
 } from 'lucide-react';
-import { fmtEur, postJson } from '../../api';
+import { fmtEur, getJson, humanizeEnum, postJson } from '../../api';
 import {
   PLAT_COLORS,
   PosDeliveryChannelsPanel,
@@ -94,21 +94,30 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
   const [section, setSection] = useState<'orders' | 'channels' | 'sync'>('orders');
   const [platFilter, setPlatFilter] = useState('ALL');
 
+  const abortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setOv(null);
+    setLoadErr('');
     try {
       const qs = new URLSearchParams();
       if (selectedVenue !== 'ALL') qs.set('venue', selectedVenue);
-      const res = await fetch(`/api/v3/delivery/overview?${qs.toString()}`, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error(`Delivery API unavailable (${res.status})`);
-      setOv((await res.json()) as OverviewRes);
-      setLoadErr('');
+      const json = await getJson<OverviewRes>(`/api/v3/delivery/overview?${qs.toString()}`, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setOv(json);
+        setLoadErr('');
+      }
     } catch (e) {
-      setLoadErr(e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted) setLoadErr(e instanceof Error ? e.message : String(e));
     }
   }, [selectedVenue]);
 
   useEffect(() => {
     void load();
+    return () => abortRef.current?.abort();
   }, [load]);
 
   const act = async (fn: () => Promise<void>, okMsg: string) => {
@@ -123,7 +132,7 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
 
   if (loadErr && !ov) {
     return (
-      <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+      <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
         <span><strong>Delivery Hub error:</strong> {loadErr}</span>
         <button type="button" className="btn btn-sm" onClick={() => void load()}><RefreshCw size={12} /> Retry</button>
       </div>
@@ -158,6 +167,7 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
+            aria-pressed={anyPaused}
             className={`btn btn-sm ${anyPaused ? 'btn-primary' : ''}`}
             onClick={() =>
               void act(
@@ -172,7 +182,7 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
           <a className="btn btn-sm" href="/order" target="_blank" rel="noreferrer">
             <ExternalLink size={13} /> Direct €0 /order
           </a>
-          <button type="button" className="btn btn-sm" onClick={() => void load()}>
+          <button type="button" className="btn btn-sm" aria-label="Refresh delivery orders" onClick={() => void load()}>
             <RefreshCw size={13} />
           </button>
         </div>
@@ -200,14 +210,14 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
       )}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <button type="button" className={`btn btn-sm ${section === 'orders' ? 'btn-primary' : ''}`} onClick={() => setSection('orders')}>
+        <div role="tablist" aria-label="Delivery hub sections" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" role="tab" aria-selected={section === 'orders'} className={`btn btn-sm ${section === 'orders' ? 'btn-primary' : ''}`} onClick={() => setSection('orders')}>
             Live Orders ({ov.orders.length})
           </button>
-          <button type="button" className={`btn btn-sm ${section === 'channels' ? 'btn-primary' : ''}`} onClick={() => setSection('channels')}>
+          <button type="button" role="tab" aria-selected={section === 'channels'} className={`btn btn-sm ${section === 'channels' ? 'btn-primary' : ''}`} onClick={() => setSection('channels')}>
             Platforms &amp; Menu Sync ({ov.channels.length})
           </button>
-          <button type="button" className={`btn btn-sm ${section === 'sync' ? 'btn-primary' : ''}`} onClick={() => setSection('sync')}>
+          <button type="button" role="tab" aria-selected={section === 'sync'} className={`btn btn-sm ${section === 'sync' ? 'btn-primary' : ''}`} onClick={() => setSection('sync')}>
             Auto-86 Outbox ({ov.outbox.length}) &amp; Payouts
           </button>
         </div>
@@ -237,8 +247,8 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {['ALL', 'lieferando', 'wolt', 'ubereats', 'direct', 'glovo', 'boltfood'].map((p) => (
-              <button key={p} type="button" className={`btn btn-sm ${platFilter === p ? 'btn-primary' : ''}`} onClick={() => setPlatFilter(p)}>
-                {p === 'ALL' ? 'All Channels' : p.toUpperCase()}
+              <button key={p} type="button" aria-pressed={platFilter === p} className={`btn btn-sm ${platFilter === p ? 'btn-primary' : ''}`} onClick={() => setPlatFilter(p)}>
+                {p === 'ALL' ? 'All Channels' : humanizeEnum(p)}
               </button>
             ))}
           </div>
@@ -246,18 +256,20 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
             {visibleOrders.map((o) => {
               const accent = PLAT_COLORS[o.platform] ?? '#475569';
               return (
-                <div key={o.id} className="card card-pad col-6" style={{ borderLeft: `4px solid ${accent}` }}>
+                <div key={o.id} className="card card-pad col-6" style={{ borderInlineStart: `4px solid ${accent}` }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span className="badge" style={{ background: accent, color: '#fff', fontWeight: 700 }}>{o.platform.toUpperCase()}</span>
+                      <span className="badge" style={{ background: accent, color: '#fff', fontWeight: 700 }}>{humanizeEnum(o.platform)}</span>
                       <strong className="mono">{o.display_code}</strong>
-                      <span className="badge badge-info">{o.fulfillment_type.replace('_', ' ')}</span>
+                      <span className="badge badge-info">{humanizeEnum(o.fulfillment_type)}</span>
                     </div>
-                    <span className={`badge ${o.status === 'incoming' ? 'badge-warn' : o.status === 'delivered' ? 'badge-ok' : 'badge-brand'}`}>{o.status}</span>
+                    <span className={`badge ${o.status === 'incoming' ? 'badge-warn' : o.status === 'delivered' ? 'badge-ok' : o.status === 'rejected' || o.status === 'cancelled' ? 'badge-danger' : 'badge-brand'}`}>
+                      {humanizeEnum(o.status)}
+                    </span>
                   </div>
                   <div style={{ fontSize: 13, marginBottom: 6 }}>
                     <strong>{o.customer_name}</strong>
-                    {o.courier_pin && <span className="mono" style={{ marginLeft: 8, color: 'var(--ink-muted)' }}>PIN {o.courier_pin}</span>}
+                    {o.courier_pin && <span className="mono" style={{ marginInlineStart: 8, color: 'var(--ink-muted)' }}>PIN {o.courier_pin}</span>}
                     {o.delivery_address && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{o.delivery_address}</div>}
                   </div>
                   {o.allergy_note && (
@@ -271,7 +283,7 @@ export function PosDeliveryTab({ selectedVenue, venueOptions, onRefresh, onNotif
                         <span>
                           <strong>{it.qty}×</strong> {it.name}
                           {it.modifiers.length > 0 && <span style={{ color: 'var(--ink-muted)' }}> ({it.modifiers.join(', ')})</span>}
-                          <span className="mono" style={{ fontSize: 10.5, marginLeft: 6, color: 'var(--ink-muted)' }}>{it.vat_bps / 100}%</span>
+                          <span className="mono" style={{ fontSize: 10.5, marginInlineStart: 6, color: 'var(--ink-muted)' }}>{it.vat_bps / 100}%</span>
                         </span>
                         <span className="num">{fmtEur(it.unit_minor * it.qty)}</span>
                       </div>

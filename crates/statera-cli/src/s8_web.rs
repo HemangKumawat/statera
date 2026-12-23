@@ -3,10 +3,8 @@
 //! - 0%-Fee German SEPA `GiroCode` QR SVG (`GET /api/v1|v2/orders/{id}/girocode.svg`)
 //! - 1-Click `DATEV EXTF` CSV (`GET /api/v1/export/datev.csv`)
 //!
-//! Zero unsafe code, zero extra HTTP client crates (`std::net::TcpStream` for optional Ollama).
+//! Zero unsafe code; optional local Ollama calls use `egress::pqc_client_for_url` (`LoopbackOnly`).
 
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -21,7 +19,7 @@ use statera_core::docvault::ClassifierHint;
 use statera_store::slice8::DocIngestRequest;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 fn vault_dir_for_db(db_path: &std::path::Path) -> PathBuf {
     db_path
@@ -30,51 +28,27 @@ fn vault_dir_for_db(db_path: &std::path::Path) -> PathBuf {
         .map_or_else(|| PathBuf::from("vault"), |p| p.join("vault"))
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let Some(rel_crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_hex = String::from_utf8_lossy(&raw[pos..pos + rel_crlf]);
-        let size_clean = size_hex.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(size_clean, 16) else {
-            break;
-        };
-        pos = match pos.checked_add(rel_crlf + 2) {
-            Some(p) => p,
-            None => break,
-        };
-        let Some(end) = pos.checked_add(chunk_len) else {
-            break;
-        };
-        if chunk_len == 0 || end > raw.len() {
-            break;
-        }
-        out.extend_from_slice(&raw[pos..end]);
-        pos = match end.checked_add(2) {
-            Some(p) => p,
-            None => break,
-        };
-    }
-    out
-}
-
-/// Optional local-GPU Ollama classifier hook (zero external crate deps, pure `TcpStream`).
-pub fn query_ollama_doc_hint(
+/// Optional local-GPU Ollama classifier hook via SSRF-hardened `pqc_client_for_url` (`LoopbackOnly`).
+pub async fn query_ollama_doc_hint_async(
     ollama_url: &str,
     model: &str,
     original_filename: &str,
     extracted_text: &str,
     known_venues: &[String],
 ) -> Option<ClassifierHint> {
-    let stripped = ollama_url
-        .trim()
-        .strip_prefix("http://")
-        .unwrap_or(ollama_url.trim());
-    let host_port = stripped.split('/').next()?.trim();
-    let addr: SocketAddr = host_port.to_socket_addrs().ok()?.next()?;
+    let base = ollama_url.trim().trim_end_matches('/');
+    let gen_url = if base.contains("/api/") {
+        base.to_owned()
+    } else {
+        format!("{base}/api/generate")
+    };
+    let (client, parsed) = crate::egress::pqc_client_for_url(
+        &gen_url,
+        crate::egress::EgressPolicy::LoopbackOnly,
+        Duration::from_secs(30),
+    )
+    .await
+    .ok()?;
 
     let snippet: String = extracted_text.chars().take(1800).collect();
     let venues_csv = if known_venues.is_empty() {
@@ -93,40 +67,46 @@ pub fn query_ollama_doc_hint(
          Original filename: {original_filename}\n\
          Document text:\n{snippet}"
     );
-    let body = serde_json::to_vec(&json!({
-        "model": model,
-        "prompt": prompt,
-        "format": "json",
-        "stream": false,
-        "options": { "temperature": 0.0, "num_predict": 220 }
-    }))
-    .ok()?;
-
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-    let req = format!(
-        "POST /api/generate HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(req.as_bytes()).ok()?;
-    stream.write_all(&body).ok()?;
-    stream.flush().ok()?;
-
-    let mut raw_resp = Vec::new();
-    let _ = stream.read_to_end(&mut raw_resp);
-    let sep = raw_resp.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let header_str = String::from_utf8_lossy(&raw_resp[..sep]).to_ascii_lowercase();
-    let body_bytes = if header_str.contains("transfer-encoding: chunked") {
-        decode_chunked_body(&raw_resp[sep + 4..])
-    } else {
-        raw_resp[sep + 4..].to_vec()
-    };
-
-    let outer: serde_json::Value = serde_json::from_slice(&body_bytes).ok()?;
+    let resp = client
+        .post(parsed)
+        .json(&json!({
+            "model": model,
+            "prompt": prompt,
+            "format": "json",
+            "stream": false,
+            "options": { "temperature": 0.0, "num_predict": 220 }
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let outer: serde_json::Value =
+        crate::egress::read_response_json_capped(resp, 1024 * 1024, "Ollama doc classifier").await.ok()?;
     let inner_str = outer.get("response")?.as_str()?;
     serde_json::from_str::<ClassifierHint>(inner_str.trim()).ok()
+}
+
+/// Synchronous wrapper for CLI document scan commands.
+pub fn query_ollama_doc_hint(
+    ollama_url: &str,
+    model: &str,
+    original_filename: &str,
+    extracted_text: &str,
+    known_venues: &[String],
+) -> Option<ClassifierHint> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(query_ollama_doc_hint_async(
+            ollama_url,
+            model,
+            original_filename,
+            extracted_text,
+            known_venues,
+        ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +122,9 @@ pub async fn api_docs_list(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent && !q.q.trim().is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Full-text GoBD document search requires a human ledger role");
+    }
     let cid = session.active_company_id;
     let strip_non_fiscal_pii = matches!(
         session.role,
@@ -149,11 +132,9 @@ pub async fn api_docs_list(
             | statera_core::banking::Role::TaxAdvisor
             | statera_core::banking::Role::AiAgent
     );
-    match st.pool.read(|db| db.search_doc_vault(cid, &q.q)) {
+    match st.pool.read(|db| db.search_doc_vault_filtered(cid, &q.q, strip_non_fiscal_pii)) {
         Ok(mut rows) => {
-            if strip_non_fiscal_pii {
-                rows.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"));
-            }
+            if session.role == statera_core::banking::Role::AiAgent { for d in &mut rows { crate::json2::redact_ai_doc(d); } }
             (
                 StatusCode::OK,
                 Json(json!({ "count": rows.len(), "documents": rows })),
@@ -194,13 +175,15 @@ pub async fn api_docs_ingest(
         .collect();
     let (hint, source) = if body.use_ollama {
         if let Some(url) = ollama_url.as_deref() {
-            match query_ollama_doc_hint(
+            match query_ollama_doc_hint_async(
                 url,
                 &ollama_model,
                 &body.original_filename,
                 &body.content_text,
                 &venues,
-            ) {
+            )
+            .await
+            {
                 Some(h) => (Some(h), format!("ollama_gpu:{ollama_model}")),
                 None => (None, "builtin".to_owned()),
             }
@@ -235,6 +218,9 @@ pub async fn order_girocode_svg(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "order SEPA GiroCode QR") { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "SEPA GiroCode QR export requires a human ledger role");
+    }
     let cid = session.active_company_id;
     let res = st.pool.read(|db| {
         let comp = db.get_company(cid).ok();
@@ -263,9 +249,14 @@ pub async fn order_girocode_svg(
     let Some(order) = orders.into_iter().find(|o| o.id == order_id) else {
         return (StatusCode::NOT_FOUND, "Sales order not found").into_response();
     };
+    let prepaid = st.pool.read(|db| db.order_down_payments_minor(cid, &order.reference)).unwrap_or(0);
+    let remaining_payable = order.gross_total_minor.saturating_sub(prepaid);
+    if remaining_payable == 0 {
+        return (StatusCode::BAD_REQUEST, "Order already fully prepaid via down payment").into_response();
+    }
     let rem = format!("{} {}", order.reference, order.buyer_name);
     let Some(payload) =
-        render_epc_girocode_payload(&bic, &company, &iban, order.gross_total_minor, &rem)
+        render_epc_girocode_payload(&bic, &company, &iban, remaining_payable, &rem)
     else {
         return (StatusCode::BAD_REQUEST, "Invalid GiroCode parameters").into_response();
     };
@@ -280,28 +271,34 @@ pub async fn order_girocode_svg(
         .into_response()
 }
 
-/// 1-click `DATEV EXTF` Buchungsstapel CSV export (`GET /api/v1/export/datev.csv`).
+#[derive(Debug, Default, Deserialize)]
+pub struct DatevExportQuery {
+    #[serde(default)]
+    pub year: Option<u32>,
+}
+
+/// 1-click `DATEV EXTF` Buchungsstapel CSV export (`GET /api/v1/export/datev.csv?year=YYYY`).
 pub async fn api_export_datev_csv(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    Query(q): Query<DatevExportQuery>,
 ) -> impl IntoResponse {
     if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
         return resp;
     }
+    if let Some(y) = q.year
+        && !(1990..=2100).contains(&y)
+    {
+        return json_err(StatusCode::BAD_REQUEST, "year must be between 1990 and 2100");
+    }
     let cid = session.active_company_id;
-    match st.pool.read(|db| db.export_datev_extf_csv(cid)) {
-        Ok(csv_body) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"statera-datev-extf.csv\"",
-                ),
-            ],
-            csv_body,
-        )
-            .into_response(),
+    match st.pool.read(|db| db.export_datev_extf_csv_for_year(cid, q.year)) {
+        Ok(csv_body) => crate::v3_api::tax_audit_api::signed_export_response(
+            &st,
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"statera-datev-extf.csv\"",
+            csv_body.into_bytes(),
+        ),
         Err(e) => store_err_response(&e),
     }
 }

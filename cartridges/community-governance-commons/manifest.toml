@@ -1,0 +1,13 @@
+id = "community-governance-commons"
+name = "Live Ideas, Chapter Focus Queue & Role Toolkits"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Nonprofit"
+profile = "community-chapter-de"
+summary = "Chapter focus queue, Live Ideas clustering/voting, min-3-people quorum-2 self-building demand loop & 5-question Guided Role persona toolkit onboarding."
+provides_model = "x_community.live_idea"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_community.live_idea"]
+fields = ["title", "cluster_id", "parallel_count", "build_on_count", "votes_count", "overwatch_focus", "demand_people_min3", "persona_toolkit", "lead_decision", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

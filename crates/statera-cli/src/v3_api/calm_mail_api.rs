@@ -37,15 +37,16 @@ async fn api_v3_calm_mail_summary(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
     if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail inbox") { return resp; }
     let cid = session.active_company_id;
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
     let summary_res = match st.pool.read(|db| db.calm_mail_summary_readonly(cid)) {
         Ok(Some(s)) => Ok(s),
-        Ok(None) => st.pool.write(|db| db.calm_mail_summary(cid)),
+        Ok(None) => st.pool.write(|db| db.calm_mail_summary_with_vault(cid, Some(&vault_root))),
         Err(e) => Err(e),
     };
-    let img_allowed = st
-        .pool
-        .read(|db| db.list_calm_mail_image_allowed_senders(cid))
-        .unwrap_or_default();
+    let img_allowed = match st.pool.read(|db| db.list_calm_mail_image_allowed_senders(cid)) {
+        Ok(v) => v,
+        Err(e) => return store_err_response(&e),
+    };
     match summary_res {
         Ok(summary) => (
             StatusCode::OK,
@@ -79,17 +80,13 @@ async fn api_v3_calm_mail_screen(
     let cid = session.active_company_id;
     let bucket = MailBucket::parse(&b.bucket);
     let actor = session.user_email;
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
     match st
         .pool
-        .write(|db| db.calm_mail_screen_sender(cid, &b.sender_key, bucket, &actor))
+        .write(|db| db.calm_mail_screen_sender_with_vault(cid, &b.sender_key, bucket, &actor, Some(&vault_root)))
     {
         Ok(res) => {
-            let msg = format!(
-                "Screened {} -> {} (rev #{})",
-                res.sender_key,
-                res.target_bucket.as_str(),
-                res.mail_rev
-            );
+            let msg = format!("Screened sender -> {} (rev #{})", res.target_bucket.as_str(), res.mail_rev);
             st.emit_for(cid, "calm_mail", &msg);
             st.emit_for(cid, "inbox", &msg);
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
@@ -120,12 +117,13 @@ async fn api_v3_calm_mail_block(
     let cid = session.active_company_id;
     let unblock_bucket = MailBucket::parse(&b.unblock_bucket);
     let actor = session.user_email;
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| {
-        db.calm_mail_set_sender_block(cid, &b.sender_key, b.blocked, unblock_bucket, &actor)
+        db.calm_mail_set_sender_block_with_vault(cid, &b.sender_key, b.blocked, unblock_bucket, &actor, Some(&vault_root))
     }) {
         Ok(res) => {
             let verb = if b.blocked { "Blocked -> spam" } else { "Unblocked" };
-            let msg = format!("{verb} {} (moved {}, rev #{})", res.sender_key, res.moved_existing_count, res.mail_rev);
+            let msg = format!("{verb} sender (moved {}, rev #{})", res.moved_existing_count, res.mail_rev);
             st.emit_for(cid, "calm_mail", &msg);
             st.emit_for(cid, "inbox", &msg);
             (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
@@ -216,9 +214,10 @@ async fn api_v3_calm_mail_retriage(
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
     if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "company Calm Mail retriage") { return resp; }
     let cid = session.active_company_id;
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
     match st
         .pool
-        .write(|db| db.retriage_screener_from_history(cid, "", &[]))
+        .write(|db| db.retriage_screener_from_history_with_vault(cid, "", &[], Some(&vault_root)))
     {
         Ok(res) => {
             let msg = format!(

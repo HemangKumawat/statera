@@ -68,7 +68,7 @@ fn collect_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), st
     Ok(())
 }
 
-/// Statically inspect an Odoo 19.0/20.0 addon directory cleanly in pure Rust.
+/// Statically inspect an external Python addon directory cleanly in pure Rust.
 pub fn inspect_addon_dir(addon_dir: &Path) -> Result<PonsInspectReport, PonsInspectError> {
     let manifest_path = addon_dir.join("__manifest__.py");
     if !manifest_path.is_file() {

@@ -1,4 +1,4 @@
-//! Schema Migration v4: Phase 3 Complete Odoo 19/20 Enterprise Parity (`O1–O8`).
+//! Schema Migration v4: Phase 3 Complete Legacy ERP Enterprise Parity (`O1–O8`).
 //! Covers Group Consolidation (`HGB § 290/§ 311`), Cash-Basis VAT, FX Revaluation,
 //! Bank Reconcile Models, Down Payments, Budgets, Multi-Step Approvals, 3-Level Dunning,
 //! ARAP/PRAP Deferrals, Promotions, Multi-Warehouse/Bin WMS, AVCO/FIFO/Standard Valuation,

@@ -1,7 +1,7 @@
 /-!
 # Statera.GutscheinAndGuarantee — Formal Verification of Online Gutschein Shop,
 # BGB § 195 / § 199 3-Year Calendar-End Expiry, Mixed 7%/19% Voucher Split Conservation,
-# Idempotent Online Checkout Fulfillment, and Zenchef No-Show Card Guarantee Capture.
+# Idempotent Online Checkout Fulfillment, and Hospitality No-Show Card Guarantee Capture.
 
 All 12 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
@@ -49,7 +49,7 @@ def evalCheckoutFulfill (paymentConfirmed alreadyFulfilled : Bool) (amountMinor 
   else if amountMinor == 0 then .rejectInvalidAmount
   else .fulfillAndIssue
 
-/-- Evaluate Zenchef no-show card guarantee capture (fail-closed against unfair or double charges). -/
+/-- Evaluate hospitality no-show card guarantee capture (fail-closed against unfair or double charges). -/
 def evalNoShowCapture
     (hasGuarantee isNoShow cancelledBeforeCutoff alreadyCaptured : Bool)
     (authorizedMinor captureMinor : Nat) : NoShowCaptureDecision :=

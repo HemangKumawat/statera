@@ -1,6 +1,6 @@
-//! AUTO-GENERATED from `specifications/agent_spend_gate.toml` by `scripts/lanyon_synth.py`.
+//! AUTO-GENERATED from `specifications/agent_spend_gate.toml` by `scripts/spec_synth.py`.
 //! DO NOT EDIT BY HAND — drift fails `proof/check.sh` and CI.
-// Spec summary: AgentGate Post-Quantum Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel.
+// Spec summary: Agent Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parameters {

@@ -96,7 +96,7 @@ pub(crate) fn meeting_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_meeting_ask",
-            "description": "Grounded SQLite FTS5 search strictly across non-private meeting transcripts and summaries, returning [Meeting #ID] citations.",
+            "description": "Grounded full-text search strictly across non-private meeting transcripts and summaries, returning [Meeting #ID] citations.",
             "inputSchema": {
                 "type": "object",
                 "required": ["question"],
@@ -117,7 +117,7 @@ fn require_meeting_mcp(
     write: bool,
 ) -> Result<(), Value> {
     if write && !cap.allow_live_commit {
-        return Err(err_text("AgentGate: read-only session cannot mutate Meeting CRM"));
+        return Err(err_text("Authorization guard: read-only session cannot mutate Meeting CRM"));
     }
     match resolve_http_mcp_role(db, cap, cid) {
         Ok(Some(role)) => {

@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::serve::Listener;
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
 use statera_pqc::build_tls13_pqc_server_config;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -105,5 +106,22 @@ impl Listener for Tls13PqcListener {
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
         Ok(self.local)
+    }
+}
+
+/// Wrapper over peer `SocketAddr` implementing `axum::extract::connect_info::Connected`
+/// for both `TcpListener` and `Tls13PqcListener`.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerAddr(pub SocketAddr);
+
+impl Connected<IncomingStream<'_, TcpListener>> for PeerAddr {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+impl Connected<IncomingStream<'_, Tls13PqcListener>> for PeerAddr {
+    fn connect_info(stream: IncomingStream<'_, Tls13PqcListener>) -> Self {
+        Self(*stream.remote_addr())
     }
 }

@@ -1,7 +1,7 @@
-//! Opt-in `postiz-social-autopilot` persistence (writes & sync):
-//! - Clean-room Rust multi-channel scheduler + optional REST bridge to self-hosted Postiz (AGPL firewall)
+//! Opt-in `social-autopilot` persistence (writes & sync):
+//! - Clean-room Rust multi-channel scheduler + optional REST bridge to optional self-hosted social publisher
 //! - Deterministic `SHA3-256` content fingerprint approval lock (any edit resets approval to `draft`)
-//! - Direct social comment → `sentiment_reviews` sync + Sodi's 9-field guest complaint register
+//! - Direct social comment → `sentiment_reviews` sync + 9-field guest complaint register
 //! - Published post reach roll-up directly into `web_presence_listings` (`reputation-reach`)
 
 mod overview;
@@ -216,7 +216,7 @@ impl StateraDb {
                      media_ref = ?5, image_alt = ?6, first_comment = ?7, scheduled_at = ?8,
                      content_fingerprint = ?9, version = version + 1, status = 'draft',
                      approved_by = '', approved_at = '', updated_at = ?10
-                 WHERE id = ?11 AND company_id = ?12",
+                 WHERE id = ?11 AND company_id = ?12 AND status NOT IN ('publishing', 'published')",
                 params![
                     inp.channel_id, inp.venue_name.trim(), platform, copy, inp.media_ref.trim(),
                     inp.image_alt.trim(), inp.first_comment.trim(), inp.scheduled_at.trim(),
@@ -224,7 +224,7 @@ impl StateraDb {
                 ],
             )?;
             if changed == 0 {
-                return Err(StoreError::Integrity(format!("Social post #{pid} not found")));
+                return Err(StoreError::Conflict(format!("Social post #{pid} not found, currently publishing, or already published")));
             }
             return Ok((pid, fp));
         }
@@ -265,60 +265,36 @@ impl StateraDb {
         }
         let next_status = if scheduled_at.trim().is_empty() { "approved" } else { "scheduled" };
         let now = Utc::now().to_rfc3339();
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE social_autopilot_posts
              SET status = ?1, approved_by = ?2, approved_at = ?3, updated_at = ?3
-             WHERE id = ?4 AND company_id = ?5",
+             WHERE id = ?4 AND company_id = ?5 AND status IN ('draft', 'approved', 'scheduled')",
             params![next_status, approver.trim(), now, post_id, to_i64(company_id)?],
         )?;
+        if changed == 0 {
+            return Err(StoreError::Conflict(format!("Social post #{post_id} cannot be approved while publishing or already published")));
+        }
         Ok(next_status.to_owned())
     }
 
     /// Mark an approved/scheduled post published and roll its reach into `web_presence_listings`.
     pub fn publish_autopilot_post(
-        &mut self,
-        company_id: u64,
-        post_id: i64,
-        external_post_url: &str,
-        reach_count: Option<i64>,
-        likes_count: Option<i64>,
-        comments_count: Option<i64>,
+        &mut self, company_id: u64, post_id: i64, external_post_url: &str,
+        reach_count: Option<i64>, likes_count: Option<i64>, comments_count: Option<i64>,
     ) -> Result<(), StoreError> {
-        self.publish_autopilot_post_scoped(company_id, post_id, external_post_url, reach_count, likes_count, comments_count, &[])
+        let _ = self.publish_autopilot_post_scoped(company_id, post_id, external_post_url, reach_count, likes_count, comments_count, &[], false)?;
+        Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "explicit publish metrics and venue allowlist")]
+    #[expect(clippy::too_many_arguments, reason = "explicit publish metrics, venue allowlist, and claim state")]
     pub fn publish_autopilot_post_scoped(
-        &mut self,
-        company_id: u64,
-        post_id: i64,
-        external_post_url: &str,
-        reach_count: Option<i64>,
-        likes_count: Option<i64>,
-        comments_count: Option<i64>,
-        allowed_venues: &[String],
-    ) -> Result<(), StoreError> {
-        let (status, channel_id, venue_name, platform): (String, i64, String, String) = self
-            .conn
-            .query_row(
-                "SELECT status, channel_id, venue_name, platform FROM social_autopilot_posts WHERE id = ?1 AND company_id = ?2",
-                params![post_id, to_i64(company_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .map_err(|_| StoreError::Integrity(format!("Social post #{post_id} not found")))?;
-        if status != "approved" && status != "scheduled" && status != "published" {
-            return Err(StoreError::Integrity(format!(
-                "Cannot publish post #{post_id} in state '{status}'; human approval is required first"
-            )));
-        }
+        &mut self, company_id: u64, post_id: i64, external_post_url: &str,
+        reach_count: Option<i64>, likes_count: Option<i64>, comments_count: Option<i64>,
+        allowed_venues: &[String], from_claimed_publishing: bool,
+    ) -> Result<(String, bool), StoreError> {
         let clean_url = external_post_url.trim();
-        if !clean_url.is_empty()
-            && !clean_url.starts_with("https://")
-            && !clean_url.starts_with("http://")
-        {
-            return Err(StoreError::Integrity(
-                "external_post_url must start with https:// or http://".to_owned(),
-            ));
+        if !clean_url.is_empty() && !clean_url.starts_with("https://") && !clean_url.starts_with("http://") {
+            return Err(StoreError::Integrity("external_post_url must start with https:// or http://".to_owned()));
         }
         let reach_count = reach_count.map(|v| v.max(0));
         let likes_count = likes_count.map(|v| v.max(0));
@@ -326,50 +302,50 @@ impl StateraDb {
         let now = Utc::now().to_rfc3339();
         let missing_reason = if reach_count.is_some() { "" } else { "metrics_pending_sync" };
         let cid_i = to_i64(company_id)?;
-        self.run_atomic_tx("social_publish", |db| {
-            db.conn.execute(
-                "UPDATE social_autopilot_posts
-                 SET status = 'published', external_post_url = ?1, reach_count = ?2,
-                     likes_count = ?3, comments_count = ?4, missing_metrics_reason = ?5, updated_at = ?6
-                 WHERE id = ?7 AND company_id = ?8",
-                params![clean_url, reach_count, likes_count, comments_count, missing_reason, now, post_id, cid_i],
-            )?;
-            db.conn.execute(
-                "UPDATE social_autopilot_channels SET last_posted_at = ?1, last_synced_at = ?1
-                 WHERE id = ?2 AND company_id = ?3",
-                params![now, channel_id, cid_i],
-            )?;
-            if let Some(reach) = reach_count
-                && reach > 0
-                && !clean_url.is_empty()
-            {
+        let res = self.run_atomic_tx("social_publish", |db| {
+            let (status, channel_id, venue_name, platform, approved_by): (String, i64, String, String, String) = db.conn.query_row(
+                "SELECT status, channel_id, venue_name, platform, approved_by FROM social_autopilot_posts WHERE id = ?1 AND company_id = ?2",
+                params![post_id, cid_i], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            ).map_err(|_| StoreError::Integrity(format!("Social post #{post_id} not found")))?;
+            if !allowed_venues.is_empty() && (venue_name.trim().is_empty() || !allowed_venues.iter().any(|v| v.trim().eq_ignore_ascii_case(venue_name.trim()))) {
+                return Err(StoreError::Forbidden(format!("Staff account is not permitted to publish post #{post_id} for venue '{venue_name}'")));
+            }
+            if from_claimed_publishing {
+                if status != "publishing" { return Err(StoreError::Conflict(format!("Social post #{post_id} is no longer in publishing state"))); }
+            } else {
+                if status == "publishing" { return Err(StoreError::Conflict(format!("Social post #{post_id} is currently being published by live bridge"))); }
+                if status != "published" && ((status != "approved" && status != "scheduled") || approved_by.trim().is_empty()) {
+                    return Err(StoreError::Integrity(format!("Cannot publish post #{post_id} in state '{status}'; human approval is required first")));
+                }
+            }
+            let was_published = status == "published";
+            let sql = if from_claimed_publishing {
+                "UPDATE social_autopilot_posts SET status = 'published', external_post_url = ?1, reach_count = ?2, likes_count = ?3, comments_count = ?4, missing_metrics_reason = ?5, updated_at = ?6 WHERE id = ?7 AND company_id = ?8 AND status = 'publishing'"
+            } else {
+                "UPDATE social_autopilot_posts SET status = 'published', external_post_url = ?1, reach_count = ?2, likes_count = ?3, comments_count = ?4, missing_metrics_reason = ?5, updated_at = ?6 WHERE id = ?7 AND company_id = ?8 AND status IN ('approved', 'scheduled', 'published')"
+            };
+            let changed = db.conn.execute(sql, params![clean_url, reach_count, likes_count, comments_count, missing_reason, now, post_id, cid_i])?;
+            if changed == 0 { return Err(StoreError::Conflict(format!("Social post #{post_id} state changed concurrently"))); }
+            db.conn.execute("UPDATE social_autopilot_channels SET last_posted_at = ?1, last_synced_at = ?1 WHERE id = ?2 AND company_id = ?3", params![now, channel_id, cid_i])?;
+            if let Some(reach) = reach_count && reach > 0 && !clean_url.is_empty() {
                 db.upsert_web_presence_listing_scoped(
                     company_id,
                     &UpsertListingInput {
-                        venue_name: venue_name.clone(),
-                        kind: "social_profile".to_owned(),
-                        platform: format!("social_{platform}"),
-                        title: format!("{} Post ({})", platform.to_uppercase(), venue_name),
-                        url: clean_url.to_owned(),
-                        status: "synced".to_owned(),
-                        reach_30d: u64::try_from(reach).unwrap_or(0),
-                        impressions_30d: u64::try_from(reach).unwrap_or(0),
+                        venue_name: venue_name.clone(), kind: "social_profile".to_owned(), platform: format!("social_{platform}"),
+                        title: format!("{} Post ({})", platform.to_uppercase(), venue_name), url: clean_url.to_owned(),
+                        status: "synced".to_owned(), reach_30d: u64::try_from(reach).unwrap_or(0), impressions_30d: u64::try_from(reach).unwrap_or(0),
                         clicks_30d: u64::try_from(likes_count.unwrap_or(0).max(0).saturating_add(comments_count.unwrap_or(0).max(0))).unwrap_or(0),
-                        enquiries_30d: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
-                        rating_tenths: 0,
-                        review_count: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0),
-                        followers_count: 0,
-                        nap_hours_ok: true,
-                        drift_note: String::new(),
-                        scraped_by: "postiz-social-autopilot".to_owned(),
-                        meta: json!({ "post_id": post_id }),
+                        enquiries_30d: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0), rating_tenths: 0,
+                        review_count: u64::try_from(comments_count.unwrap_or(0).max(0)).unwrap_or(0), followers_count: 0,
+                        nap_hours_ok: true, drift_note: String::new(), scraped_by: "social-autopilot".to_owned(), meta: json!({ "post_id": post_id }),
                     },
                     allowed_venues,
                 )?;
             }
-            Ok(())
+            Ok((venue_name, was_published))
         })?;
-        Ok(())
+        let _ = self.fire_omarchy_workflows_for_event(company_id, "social.post.published", &json!({ "post_id": post_id, "external_post_url": external_post_url }));
+        Ok(res)
     }
 
     pub fn sync_social_comment_to_sentiment(
@@ -399,10 +375,10 @@ impl StateraDb {
                 rating_tenths: 0,
                 review_text: inp.comment_text.clone(),
                 language: "auto".to_owned(),
-                preset: inp.preset.clone().unwrap_or_else(|| "hospitality".to_owned()),
+                preset: inp.preset.clone().unwrap_or_else(|| "general".to_owned()),
                 aspects_override: None,
                 source_url: String::new(),
-                scraped_by: "postiz-social-autopilot".to_owned(),
+                scraped_by: "social-autopilot".to_owned(),
                 reviewed_at: now.clone(),
             },
             allowed_venues,
@@ -438,7 +414,7 @@ impl StateraDb {
                     id: None, venue_name: inp.venue_name.clone(), channel: format!("social_{}", inp.platform.trim().to_lowercase()),
                     date_reported: now, subject: subj, theme_tag: theme.to_owned(), first_answer_date: String::new(),
                     action_taken: String::new(), gesture_offered: String::new(),
-                    follow_up: "Move to private venue email/phone per <24h negative SLA".to_owned(),
+                    follow_up: "Move to private contact email/phone per <24h negative SLA".to_owned(),
                     guest_satisfied: "open".to_owned(), linked_review_id: Some(to_i64(review_id)?), sla_tier: "negative_24h".to_owned(),
                 })?;
                 Some(cid)

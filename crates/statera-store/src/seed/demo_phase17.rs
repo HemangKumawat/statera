@@ -1,5 +1,5 @@
 //! Zero-PII demo seed for Phase 17 opt-in modules:
-//! - `postiz-social-autopilot`: 4 social channels (incl. Postiz bridge & token-expiring alert),
+//! - `social-autopilot`: 4 social channels (incl. external social bridge & token-expiring alert),
 //!   3 posts (draft, scheduled, published), 2 guest complaints synced with sentiment radar.
 //! - `venue-edge-ops`: 3 DSGVO-compliant local-only Frigate `OpenVINO` cameras (entrance, delivery,
 //!   `cold_rooms` — zero dining/kitchen/audio/cloud) & 3 `MikroTik`/`FRITZ!Box`/`OpenWrt` Wi-Fi nodes.
@@ -18,9 +18,9 @@ impl StateraDb {
             .upsert_social_channel(
                 company_id,
                 &UpsertChannelInput {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "Lindenhof Gartenhaus".to_owned(),
                     platform: "instagram".to_owned(),
-                    handle: "@seeblick.gastro".to_owned(),
+                    handle: "@lindenhof.gastro".to_owned(),
                     provider: "native".to_owned(),
                     external_integration_id: String::new(),
                     auto_publish_enabled: false,
@@ -35,11 +35,11 @@ impl StateraDb {
             .upsert_social_channel(
                 company_id,
                 &UpsertChannelInput {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "Lindenhof Gartenhaus".to_owned(),
                     platform: "facebook".to_owned(),
-                    handle: "SeeblickPavillonBerlin".to_owned(),
-                    provider: "postiz_bridge".to_owned(),
-                    external_integration_id: "postiz-int-fb-01".to_owned(),
+                    handle: "LindenhofGartenhausBerlin".to_owned(),
+                    provider: "social_bridge".to_owned(),
+                    external_integration_id: "social-int-fb-01".to_owned(),
                     auto_publish_enabled: false,
                     status: "connected".to_owned(),
                     missing_reason: String::new(),
@@ -87,12 +87,12 @@ impl StateraDb {
             &UpsertPostInput {
                 id: None,
                 channel_id: ch_ig,
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 platform: "instagram".to_owned(),
                 copy_text: "Winter-Menü am See: frische Kürbissuppe, hausgemachte Pasta & Kaminfeuer ab 17 Uhr.".to_owned(),
-                media_ref: "/media/seeblick-winter-menu.jpg".to_owned(),
+                media_ref: "/media/lindenhof-winter-menu.jpg".to_owned(),
                 image_alt: "Gedeckter Tisch am Fenster mit Blick auf den See im Abendlicht".to_owned(),
-                first_comment: "Direkt buchen ohne Provision: https://seeblick.example.de/book".to_owned(),
+                first_comment: "Direkt buchen ohne Provision: https://lindenhof.example.de/book".to_owned(),
                 scheduled_at: "2026-12-11T16:30:00Z".to_owned(),
             },
         ) {
@@ -100,22 +100,22 @@ impl StateraDb {
             let _ = self.publish_autopilot_post(
                 company_id,
                 p1,
-                "https://instagram.com/p/seeblick-winter-2026",
+                "https://instagram.com/p/lindenhof-winter-2026",
                 Some(12_400),
                 Some(640),
                 Some(48),
             );
         }
-        // Scheduled post (approved via Postiz bridge)
+        // Scheduled post (approved via external social bridge)
         if let Ok((p2, fp2)) = self.upsert_social_post(
             company_id,
             &UpsertPostInput {
                 id: None,
                 channel_id: ch_fb,
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 platform: "facebook".to_owned(),
                 copy_text: "Silvester Gala im Großen Saal: letzte 14 Plätze verfügbar — Live-Musik & 5-Gänge-Menü.".to_owned(),
-                media_ref: "/media/seeblick-silvester.jpg".to_owned(),
+                media_ref: "/media/lindenhof-silvester.jpg".to_owned(),
                 image_alt: "Festlich beleuchteter Bankettsaal mit Kerzen".to_owned(),
                 first_comment: String::new(),
                 scheduled_at: "2026-12-18T17:00:00Z".to_owned(),
@@ -143,7 +143,7 @@ impl StateraDb {
             company_id,
             &UpsertComplaintInput {
                 id: None,
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 channel: "google_maps".to_owned(),
                 date_reported: "2026-12-09T21:15:00Z".to_owned(),
                 subject: "Freitagabend lange Wartezeit auf Getränke im Gastraum".to_owned(),
@@ -180,7 +180,7 @@ impl StateraDb {
         if let Ok(cam1) = self.upsert_edge_camera(
             company_id,
             &UpsertCameraInput {
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 name: "Haupteingang Süd (Nacht)".to_owned(),
                 zone_role: "entrance".to_owned(),
                 stream_protocol: "http_flv".to_owned(),
@@ -205,7 +205,7 @@ impl StateraDb {
                 &IngestCameraEventInput {
                     camera_id: cam1,
                     event_type: "schedule_verified".to_owned(),
-                    summary: "HA fail-closed schedule verified: recording OFF during opening hours (08:00–23:30)".to_owned(),
+                    summary: "HA automatic safety schedule verified: recording OFF during opening hours (08:00–23:30)".to_owned(),
                     confidence_pct: 100,
                     local_model_name: "frigate-openvino-yolov9t".to_owned(),
                 },
@@ -224,7 +224,7 @@ impl StateraDb {
         let _ = self.upsert_edge_camera(
             company_id,
             &UpsertCameraInput {
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 name: "Lieferantenzugang Hof".to_owned(),
                 zone_role: "delivery_door".to_owned(),
                 stream_protocol: "http_flv".to_owned(),
@@ -272,11 +272,11 @@ impl StateraDb {
         let _ = self.upsert_edge_wifi_node(
             company_id,
             &UpsertWifiNodeInput {
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 name: "MikroTik Core + Cudy openNDS Gateway".to_owned(),
                 vendor: "mikrotik".to_owned(),
                 mgmt_ip: "10.10.1.1".to_owned(),
-                guest_ssid: "Seeblick-Guest".to_owned(),
+                guest_ssid: "Lindenhof-Guest".to_owned(),
                 pos_vlan_id: 20,
                 pos_vlan_isolated: true,
                 camera_vlan_isolated: true,

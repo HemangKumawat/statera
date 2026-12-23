@@ -104,6 +104,13 @@ CREATE TABLE IF NOT EXISTS installed_cartridges (
     PRIMARY KEY(company_id, slug)
 );
 
+CREATE TABLE IF NOT EXISTS installed_cartridge_models (
+    company_id INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    PRIMARY KEY(company_id, slug, model_name)
+);
+
 CREATE TABLE IF NOT EXISTS pos_void_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL,
@@ -170,7 +177,7 @@ CREATE TABLE IF NOT EXISTS tenant_learned_rules (
     match_pattern TEXT NOT NULL,
     target_value TEXT NOT NULL,
     niche_note TEXT NOT NULL DEFAULT '',
-    assurance_band TEXT NOT NULL DEFAULT 'auto',
+    assurance_band TEXT NOT NULL DEFAULT 'prompt',
     times_applied INTEGER NOT NULL DEFAULT 0,
     quarantined INTEGER NOT NULL DEFAULT 0,
     quarantine_reason TEXT NOT NULL DEFAULT '',

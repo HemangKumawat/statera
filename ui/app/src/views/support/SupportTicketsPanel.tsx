@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bot, CheckCircle2, ExternalLink, Globe, MessageSquare, Send, ShieldCheck, Ticket, UserCheck } from 'lucide-react';
 import type {
   SupportMessage,
@@ -7,22 +7,27 @@ import type {
   SupportTicketReply,
   SupportWidgetConfig,
 } from '../../types';
-import { fmtDateTime, postJson } from '../../api';
+import { fmtDateTime, getJson, humanizeEnum, postJson } from '../../api';
 
 interface Props {
   config: SupportWidgetConfig;
   sessions: SupportSession[];
   tickets: SupportTicket[];
+  fiscalMode?: string;
   onReload: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNotify }: Props) {
+export function SupportTicketsPanel({ config, sessions, tickets, fiscalMode, onReload, onNotify }: Props) {
   const [selectedSessionId, setSelectedSessionId] = useState<number>(sessions[0]?.id ?? 0);
   const [sessionMsgs, setSessionMsgs] = useState<SupportMessage[]>([]);
+  const [msgErr, setMsgErr] = useState('');
+  const [msgSeq, setMsgSeq] = useState(0);
   const [liveReply, setLiveReply] = useState('');
   const [selectedTicketId, setSelectedTicketId] = useState<number>(tickets[0]?.id ?? 0);
   const [ticketReplies, setTicketReplies] = useState<SupportTicketReply[]>([]);
+  const [replyErr, setReplyErr] = useState('');
+  const [replySeq, setReplySeq] = useState(0);
   const [ticketReplyText, setTicketReplyText] = useState('');
   const [newSubj, setNewSubj] = useState('');
   const [newBody, setNewBody] = useState('');
@@ -32,41 +37,61 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
 
   const activeSession = sessions.find((s) => s.id === selectedSessionId) ?? sessions[0];
   const activeTicket = tickets.find((t) => t.id === selectedTicketId) ?? tickets[0];
+  const activeSessionIdRef = useRef<number | undefined>(activeSession?.id);
+  const activeTicketIdRef = useRef<number | undefined>(activeTicket?.id);
+  activeSessionIdRef.current = activeSession?.id;
+  activeTicketIdRef.current = activeTicket?.id;
 
   useEffect(() => {
     if (!activeSession) {
       setSessionMsgs([]);
+      setMsgErr('');
       return;
     }
-    void fetch(`/api/v3/support/sessions/${activeSession.id}/messages`, { credentials: 'same-origin' })
-      .then((r) => r.json())
-      .then((j: { messages?: SupportMessage[] }) => setSessionMsgs(j.messages ?? []))
-      .catch(() => setSessionMsgs([]));
-  }, [activeSession?.id, sessions.length]);
+    const ac = new AbortController();
+    setSessionMsgs([]);
+    setMsgErr('');
+    void getJson<{ messages?: SupportMessage[] }>(`/api/v3/support/sessions/${activeSession.id}/messages`, { signal: ac.signal })
+      .then((j) => { if (!ac.signal.aborted) setSessionMsgs(j.messages ?? []); })
+      .catch((e) => {
+        if (!ac.signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) {
+          setSessionMsgs([]);
+          setMsgErr(e instanceof Error ? e.message : 'Failed to load session messages');
+        }
+      });
+    return () => ac.abort();
+  }, [activeSession?.id, sessions.length, msgSeq]);
 
   useEffect(() => {
     if (!activeTicket) {
       setTicketReplies([]);
+      setReplyErr('');
       return;
     }
-    void fetch(`/api/v3/support/tickets/${activeTicket.id}/replies`, { credentials: 'same-origin' })
-      .then((r) => r.json())
-      .then((j: { replies?: SupportTicketReply[] }) => setTicketReplies(j.replies ?? []))
-      .catch(() => setTicketReplies([]));
-  }, [activeTicket?.id, tickets.length]);
+    const ac = new AbortController();
+    setTicketReplies([]);
+    setReplyErr('');
+    void getJson<{ replies?: SupportTicketReply[] }>(`/api/v3/support/tickets/${activeTicket.id}/replies`, { signal: ac.signal })
+      .then((j) => { if (!ac.signal.aborted) setTicketReplies(j.replies ?? []); })
+      .catch((e) => {
+        if (!ac.signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) {
+          setTicketReplies([]);
+          setReplyErr(e instanceof Error ? e.message : 'Failed to load ticket replies');
+        }
+      });
+    return () => ac.abort();
+  }, [activeTicket?.id, tickets.length, replySeq]);
 
   const sendLiveSessionReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSession || !liveReply.trim()) return;
+    const sid = activeSession.id;
     try {
-      await postJson(`/api/v3/support/sessions/${activeSession.id}/reply`, { body: liveReply.trim() });
+      await postJson(`/api/v3/support/sessions/${sid}/reply`, { body: liveReply.trim() });
       setLiveReply('');
-      const r = await fetch(`/api/v3/support/sessions/${activeSession.id}/messages`, { credentials: 'same-origin' });
-      if (r.ok) {
-        const j = (await r.json()) as { messages?: SupportMessage[] };
-        setSessionMsgs(j.messages ?? []);
-      }
-      onNotify('Reply pushed live to visitor widget via SSE & logged to Unified Inbox');
+      const j = await getJson<{ messages?: SupportMessage[] }>(`/api/v3/support/sessions/${sid}/messages`);
+      if (activeSessionIdRef.current === sid) setSessionMsgs(j.messages ?? []);
+      onNotify('Reply sent live to the visitor chat & saved to Unified Inbox');
       await onReload();
     } catch (err) {
       onNotify(String(err), true);
@@ -111,15 +136,15 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
   const replyToTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTicket || !ticketReplyText.trim()) return;
+    const tid = activeTicket.id;
     try {
-      await postJson(`/api/v3/support/tickets/${activeTicket.id}/replies`, {
+      await postJson(`/api/v3/support/tickets/${tid}/replies`, {
         body: ticketReplyText.trim(),
         internal_note: false,
       });
       setTicketReplyText('');
-      const r = await fetch(`/api/v3/support/tickets/${activeTicket.id}/replies`, { credentials: 'same-origin' });
-      const j = (await r.json()) as { replies?: SupportTicketReply[] };
-      setTicketReplies(j.replies ?? []);
+      const j = await getJson<{ replies?: SupportTicketReply[] }>(`/api/v3/support/tickets/${tid}/replies`);
+      if (activeTicketIdRef.current === tid) setTicketReplies(j.replies ?? []);
       onNotify('Ticket reply posted');
     } catch (err) {
       onNotify(String(err), true);
@@ -155,7 +180,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
             )}
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Tenant resolution is strictly locked to the HTTP <code>Host</code> header (Lean-4-proved: spoofed <code>X-Tenant-Id</code> headers are ignored).
+            Tenant isolation is locked strictly to your website&rsquo;s <code>Host</code> header (external tenant override headers are ignored).
             {config.custom_domain && (
               <>
                 {' '}Add TXT record <code>{config.dns_challenge_record}</code> = <code>{config.dns_challenge_token}</code>.
@@ -169,12 +194,14 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
           </a>
           {config.custom_domain && (
             <>
-              <button className="btn btn-sm" disabled={verifyingDns} onClick={() => void verifyDomain(false)}>
+              <button type="button" className="btn btn-sm" disabled={verifyingDns} onClick={() => void verifyDomain(false)}>
                 <ShieldCheck size={13} /> Verify Live DNS TXT
               </button>
-              <button className="btn btn-primary btn-sm" disabled={verifyingDns} onClick={() => void verifyDomain(true)}>
-                Sandbox Verify
-              </button>
+              {fiscalMode === 'dev_sandbox' && (
+                <button type="button" className="btn btn-primary btn-sm" disabled={verifyingDns} onClick={() => void verifyDomain(true)}>
+                  Sandbox Verify
+                </button>
+              )}
             </>
           )}
         </div>
@@ -188,7 +215,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
               <MessageSquare size={15} /> Live Widget Sessions ({sessions.length})
             </strong>
             {activeSession && (
-              <button className="btn btn-sm" onClick={() => void toggleTakeover()}>
+              <button type="button" className="btn btn-sm" onClick={() => void toggleTakeover()}>
                 {activeSession.escalated_to_human ? <><Bot size={12} /> Resume AI</> : <><UserCheck size={12} /> Take Over (Pause AI)</>}
               </button>
             )}
@@ -199,6 +226,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
               <button
                 key={s.id}
                 type="button"
+                aria-pressed={activeSession?.id === s.id}
                 className={`btn btn-sm ${activeSession?.id === s.id ? 'btn-primary' : ''}`}
                 onClick={() => setSelectedSessionId(s.id)}
               >
@@ -214,11 +242,17 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
 
           {activeSession && (
             <>
+              {msgErr && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 6, border: '1px solid var(--danger)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12 }}>
+                  <span>Could not load chat messages: {msgErr}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setMsgSeq((n) => n + 1)}>Retry</button>
+                </div>
+              )}
               <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--bg)' }}>
                 {sessionMsgs.map((m) => (
                   <div key={m.id} style={{ fontSize: 12.5, padding: '6px 9px', borderRadius: 8, background: m.sender_role === 'visitor' ? 'var(--brand-soft)' : 'var(--surface)', border: '1px solid var(--border)' }}>
                     <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginBottom: 2 }}>
-                      <strong>{m.sender_role.toUpperCase()}</strong> · {fmtDateTime(m.created_at)} {m.action_taken ? `· ${m.action_taken}` : ''}
+                      <strong>{humanizeEnum(m.sender_role)}</strong> · {fmtDateTime(m.created_at)} {m.action_taken ? `· ${humanizeEnum(m.action_taken)}` : ''}
                     </div>
                     <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
                   </div>
@@ -227,7 +261,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
               <form onSubmit={sendLiveSessionReply} style={{ display: 'flex', gap: 6 }}>
                 <input className="input" aria-label="Send live human reply directly into visitor's chat iframe" placeholder="Send live human reply directly into visitor's chat iframe..." value={liveReply} onChange={(e) => setLiveReply(e.target.value)} />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={!liveReply.trim()}>
-                  <Send size={13} /> Push SSE
+                  <Send size={13} /> Send Live Reply
                 </button>
               </form>
             </>
@@ -257,10 +291,10 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
                 <button
                   type="button"
                   onClick={() => setSelectedTicketId(t.id)}
-                  style={{ minWidth: 0, flex: 1, textAlign: 'left', border: 0, padding: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+                  style={{ minWidth: 0, flex: 1, textAlign: 'start', border: 0, padding: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' }}
                 >
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{t.ticket_number}: {t.subject}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t.requester_name} ({t.visibility})</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t.requester_name} ({humanizeEnum(t.visibility)})</div>
                 </button>
                 <select
                   className="select"
@@ -276,11 +310,11 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
                     }
                   }}
                 >
-                  <option value="open">open</option>
-                  <option value="pending_customer">pending</option>
-                  <option value="escalated">escalated</option>
-                  <option value="resolved">resolved</option>
-                  <option value="closed">closed</option>
+                  <option value="open">Open</option>
+                  <option value="pending_customer">Pending</option>
+                  <option value="escalated">Escalated</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="closed">Closed</option>
                 </select>
               </div>
             ))}
@@ -291,6 +325,12 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
               <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
                 <strong>{activeTicket.ticket_number}:</strong> {activeTicket.body}
               </div>
+              {replyErr && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 6, border: '1px solid var(--danger)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12 }}>
+                  <span>Could not load ticket replies: {replyErr}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setReplySeq((n) => n + 1)}>Retry</button>
+                </div>
+              )}
               {ticketReplies.map((r) => (
                 <div key={r.id} style={{ fontSize: 12, padding: '4px 8px', background: 'var(--surface-2)', borderRadius: 6 }}>
                   <strong>{r.author_name}:</strong> {r.body}
@@ -306,7 +346,7 @@ export function SupportTicketsPanel({ config, sessions, tickets, onReload, onNot
           <form onSubmit={createTicket} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: 8 }}>
             <input className="input" style={{ flex: 2, minWidth: 140 }} aria-label="New ticket subject" placeholder="New ticket subject..." value={newSubj} onChange={(e) => setNewSubj(e.target.value)} />
             <input className="input" style={{ flex: 1, minWidth: 130 }} aria-label="Email" placeholder="Email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
-            <select className="select" style={{ width: 96 }} value={newVis} onChange={(e) => setNewVis(e.target.value as 'private' | 'public')}>
+            <select className="select" aria-label="Ticket visibility" style={{ width: 96 }} value={newVis} onChange={(e) => setNewVis(e.target.value as 'private' | 'public')}>
               <option value="private">Private</option>
               <option value="public">Public</option>
             </select>

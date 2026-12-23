@@ -1,5 +1,5 @@
 //! Phase 17 HTTP REST API:
-//! - Opt-in `postiz-social-autopilot` (`/api/v3/social-autopilot/*`)
+//! - Opt-in `social-autopilot` (`/api/v3/social-autopilot/*`)
 //! - Opt-in `venue-edge-ops` (`/api/v3/edge/*`)
 
 #[path = "ngo_api.rs"]
@@ -30,7 +30,7 @@ use statera_store::social_autopilot_store::{
 };
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, check_venue_store, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
 pub fn phase17_routes() -> Router<AppState> {
     Router::new()
@@ -85,7 +85,7 @@ async fn api_social_overview(
     if let Err(r) = deny_external_fiscal(&session, "Social Autopilot") { return r; }
     if let Err(r) = enforce_cedar(&session, Action::ExportPii, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
     let req_venue = q.venue.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
     if let Some(v) = req_venue && let Err(r) = enforce_venue_access(&session, v) { return r; }
     let allowed = session.allowed_venues;
@@ -123,19 +123,17 @@ async fn api_social_upsert_channel(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     if let Err(r) = enforce_venue_access(&session, &inp.venue_name) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
-    if !session.allowed_venues.is_empty() {
-        match st.pool.read(|db| db.find_social_channel_venue_by_handle(cid, &inp.platform, &inp.handle)) {
-            Ok(Some(existing_v)) => {
-                if let Err(r) = enforce_venue_access(&session, &existing_v) { return r; }
-            }
-            Ok(None) => {}
-            Err(e) => return store_err_response(&e),
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty()
+            && let Some(existing_v) = db.find_social_channel_venue_by_handle(cid, &inp.platform, &inp.handle)?
+        {
+            check_venue_store(&session, &existing_v)?;
         }
-    }
-    match st.pool.write(|db| db.upsert_social_channel(cid, &inp)) {
+        db.upsert_social_channel(cid, &inp)
+    }) {
         Ok(id) => {
-            st.emit_for(cid, "social_autopilot", &format!("Updated social channel #{id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "social_autopilot", &format!("Updated social channel #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "channel_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -150,18 +148,20 @@ async fn api_social_upsert_post(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     if let Err(r) = enforce_venue_access(&session, &inp.venue_name) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
-    if !session.allowed_venues.is_empty() {
-        if let Some(pid) = inp.id {
-            let cur_v = match st.pool.read(|db| db.get_social_post_venue(cid, pid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-            if let Err(r) = enforce_venue_access(&session, &cur_v) { return r; }
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            if let Some(pid) = inp.id {
+                let cur_v = db.get_social_post_venue(cid, pid)?;
+                check_venue_store(&session, &cur_v)?;
+            }
+            let ch_v = db.get_social_channel_venue(cid, inp.channel_id)?;
+            check_venue_store(&session, &ch_v)?;
         }
-        let ch_v = match st.pool.read(|db| db.get_social_channel_venue(cid, inp.channel_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &ch_v) { return r; }
-    }
-    match st.pool.write(|db| db.upsert_social_post(cid, &inp)) {
+        db.upsert_social_post(cid, &inp)
+    }) {
         Ok((id, fp)) => {
-            st.emit_for(cid, "social_autopilot", &format!("Drafted social post #{id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "social_autopilot", &format!("Drafted social post #{id}"));
             (StatusCode::CREATED, Json(json!({ "ok": true, "post_id": id, "content_fingerprint": fp }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -181,15 +181,15 @@ async fn api_social_approve_post(
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_social_post_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    let approver = session.user_email;
-    match st.pool.write(|db| db.approve_social_post(cid, id, &b.content_fingerprint, &approver)) {
-        Ok(status) => {
-            st.emit_for(cid, "social_autopilot", &format!("Approved social post #{id} -> {status}"));
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
+    let approver = session.user_email.clone();
+    match st.pool.write(|db| {
+        let venue = db.get_social_post_venue(cid, id)?;
+        if !session.allowed_venues.is_empty() { check_venue_store(&session, &venue)?; }
+        Ok((venue, db.approve_social_post(cid, id, &b.content_fingerprint, &approver)?))
+    }) {
+        Ok((venue, status)) => {
+            st.emit_for_venue(cid, &venue, "social_autopilot", &format!("Approved social post #{id} -> {status}"));
             (StatusCode::OK, Json(json!({ "ok": true, "post_id": id, "status": status }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -198,94 +198,71 @@ async fn api_social_approve_post(
 
 #[derive(Debug, Deserialize)]
 struct PublishBody {
-    #[serde(default)]
-    external_post_url: String,
-    #[serde(default)]
-    reach_count: Option<i64>,
-    #[serde(default)]
-    likes_count: Option<i64>,
-    #[serde(default)]
-    comments_count: Option<i64>,
+    #[serde(default)] external_post_url: String,
+    #[serde(default)] reach_count: Option<i64>,
+    #[serde(default)] likes_count: Option<i64>,
+    #[serde(default)] comments_count: Option<i64>,
 }
 
 async fn api_social_publish_post(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<i64>,
-    Json(b): Json<PublishBody>,
+    State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<i64>, Json(b): Json<PublishBody>,
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_social_post_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    // Check approval state + fetch caption before any outbound dispatch.
-    let overview = match st.pool.read(|db| db.social_autopilot_overview(cid, None)) {
-        Ok(o) => o,
-        Err(e) => return store_err_response(&e),
-    };
-    let Some(post) = overview.posts.into_iter().find(|p| p.id == id) else {
-        return json_err(StatusCode::NOT_FOUND, format!("social post #{id} not found"));
-    };
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
     let mut final_url = b.external_post_url.trim().to_owned();
-    let is_metrics_refresh = post.status == "published" && !final_url.is_empty();
-    if !is_metrics_refresh && (post.status != "approved" && post.status != "scheduled" || post.approved_by.trim().is_empty()) {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            format!("post #{id} must be SHA3-256 approved before publishing (current status={})", post.status),
-        );
-    }
-
-    let mut dispatch_mode = if is_metrics_refresh { "metrics_sync" } else { "manual_confirmed" };
-    if final_url.is_empty() {
-        let vault_dir = crate::v2_api::vault_dir_for_db(&st.db_path);
-        let postiz_key = statera_store::connectors_store::read_connector_secret_0600(&vault_dir, cid, "social-postiz");
-        let postiz_ep = st
-            .pool
-            .read(|db| db.list_service_connectors_status(cid))
-            .ok()
-            .and_then(|list| list.into_iter().find(|s| s.installed && s.manifest.slug == "social-postiz"))
-            .and_then(|s| {
-                serde_json::from_str::<serde_json::Value>(&s.config_public_json)
-                    .ok()
-                    .and_then(|v| v["endpoint_url"].as_str().or_else(|| v["target"].as_str()).map(ToOwned::to_owned))
-                    .filter(|u| !u.trim().is_empty())
-                    .or_else(|| (!s.manifest.endpoint_url.is_empty()).then_some(s.manifest.endpoint_url))
-            });
-        let (Some(api_key), Some(ep)) = (postiz_key.filter(|k| !k.is_empty()), postiz_ep) else {
-            return json_err(
-                StatusCode::FAILED_DEPENDENCY,
-                "No live Postiz publisher bridge is connected yet. Connect Postiz in Settings, or provide the live external_post_url after posting manually.",
-            );
-        };
-        let (client, parsed_url) = match crate::egress::pqc_client_for_url(
-            &ep,
-            crate::egress::EgressPolicy::ConnectorOrLocal,
-            std::time::Duration::from_secs(20),
-        )
-        .await
-        {
+    let allowed = session.allowed_venues.clone();
+    let claimed_live = final_url.is_empty();
+    let mut dispatch_mode = "manual_confirmed";
+    if claimed_live {
+        let (post, prev_status) = match st.pool.write(|db| {
+            db.claim_autopilot_post_publishing_scoped(cid, id, &allowed, true)
+        }) {
             Ok(pair) => pair,
-            Err(e) => return json_err(StatusCode::BAD_GATEWAY, format!("Postiz egress rejected: {e}")),
+            Err(e) => return store_err_response(&e),
         };
-        let mut resp = match client
-            .post(parsed_url)
-            .header("Authorization", api_key)
+        let vault_dir = crate::v2_api::vault_dir_for_db(&st.db_path);
+        let social_key = statera_store::connectors_store::read_connector_secret_0600(&vault_dir, cid, "social-bridge");
+        let social_row = st.pool.read(|db| db.list_service_connectors_status(cid)).ok()
+            .and_then(|list| list.into_iter().find(|s| s.installed && s.manifest.slug == "social-bridge"));
+        let social_cfg = social_row.as_ref().and_then(|s| serde_json::from_str::<serde_json::Value>(&s.config_public_json).ok());
+        let social_ep = social_cfg.as_ref()
+            .and_then(|v| v["endpoint_url"].as_str().or_else(|| v["target"].as_str()).map(ToOwned::to_owned))
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| social_row.as_ref().and_then(|s| (!s.manifest.endpoint_url.is_empty()).then(|| s.manifest.endpoint_url.clone())));
+        let (Some(api_key), Some(ep)) = (social_key.filter(|k| !k.is_empty()), social_ep) else {
+            if let Err(re) = st.pool.write(|db| db.revert_autopilot_post_publishing(cid, id, &prev_status)) {
+                eprintln!("[statera][social] failed to revert publishing claim for post #{id}: {re}");
+                st.emit_for_venue(cid, &post.venue_name, "social_autopilot", &format!("Alert: failed to release publishing lock on post #{id}"));
+            }
+            return json_err(StatusCode::FAILED_DEPENDENCY, "No live social publisher bridge is connected yet. Connect a social bridge in Settings, or provide the live external_post_url after posting manually.");
+        };
+        let (client, parsed_url) = match crate::egress::pqc_client_for_url(&ep, crate::egress::EgressPolicy::ConnectorOrLocal, std::time::Duration::from_secs(20)).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                if let Err(re) = st.pool.write(|db| db.revert_autopilot_post_publishing(cid, id, &prev_status)) {
+                    eprintln!("[statera][social] failed to revert publishing claim for post #{id}: {re}");
+                    st.emit_for_venue(cid, &post.venue_name, "social_autopilot", &format!("Alert: failed to release publishing lock on post #{id}"));
+                }
+                return json_err(StatusCode::BAD_GATEWAY, format!("Social publisher bridge egress rejected: {e}"));
+            }
+        };
+        let integration_id = social_cfg.as_ref().and_then(|v| v["integration_id"].as_str().map(ToOwned::to_owned)).unwrap_or_else(|| post.platform.clone());
+        let media_arr: Vec<serde_json::Value> = if post.media_ref.trim().is_empty() { Vec::new() } else { vec![json!({ "path": post.media_ref.trim() })] };
+        let mut resp = match client.post(parsed_url).header("Authorization", api_key)
             .json(&json!({
-                "type": "now",
-                "shortLink": false,
-                "posts": [{
-                    "value": [{ "content": post.copy_text }],
-                    "settings": { "venue": post.venue_name, "post_id": post.id }
-                }]
-            }))
-            .send()
-            .await
+                "type": "now", "date": chrono::Utc::now().to_rfc3339(), "shortLink": false, "tags": [],
+                "posts": [{ "integration": { "id": integration_id }, "value": [{ "content": post.copy_text, "image": media_arr }], "settings": { "__type": post.platform } }]
+            })).send().await
         {
             Ok(r) => r,
-            Err(e) => return json_err(StatusCode::BAD_GATEWAY, format!("Postiz publish request failed: {e}")),
+            Err(e) => {
+                if let Err(re) = st.pool.write(|db| db.revert_autopilot_post_publishing(cid, id, &prev_status)) {
+                    eprintln!("[statera][social] failed to revert publishing claim for post #{id}: {re}");
+                    st.emit_for_venue(cid, &post.venue_name, "social_autopilot", &format!("Alert: failed to release publishing lock on post #{id}"));
+                }
+                return json_err(StatusCode::BAD_GATEWAY, format!("Social publisher bridge publish request failed: {e}"));
+            }
         };
         let status = resp.status();
         let mut body_buf = Vec::new();
@@ -296,8 +273,12 @@ async fn api_social_publish_post(
         }
         let txt = String::from_utf8_lossy(&body_buf).into_owned();
         if !status.is_success() {
+            if let Err(re) = st.pool.write(|db| db.revert_autopilot_post_publishing(cid, id, &prev_status)) {
+                eprintln!("[statera][social] failed to revert publishing claim for post #{id}: {re}");
+                st.emit_for_venue(cid, &post.venue_name, "social_autopilot", &format!("Alert: failed to release publishing lock on post #{id}"));
+            }
             let snippet: String = txt.chars().take(256).collect();
-            return json_err(StatusCode::BAD_GATEWAY, format!("Postiz rejected publish (HTTP {status}): {snippet}"));
+            return json_err(StatusCode::BAD_GATEWAY, format!("Social publisher bridge rejected publish (HTTP {status}): {snippet}"));
         }
         let parsed_url_opt = serde_json::from_str::<serde_json::Value>(&txt).ok().and_then(|v| {
             let obj = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
@@ -309,16 +290,21 @@ async fn api_social_publish_post(
                 .map(ToOwned::to_owned)
         });
         final_url = parsed_url_opt.unwrap_or_default();
-        dispatch_mode = "postiz_live";
+        dispatch_mode = "social_bridge_live";
     }
 
-    let allowed = session.allowed_venues;
     match st.pool.write(|db| {
-        db.publish_autopilot_post_scoped(cid, id, &final_url, b.reach_count, b.likes_count, b.comments_count, &allowed)
+        db.publish_autopilot_post_scoped(cid, id, &final_url, b.reach_count, b.likes_count, b.comments_count, &allowed, claimed_live)
     }) {
-        Ok(()) => {
-            st.emit_for(cid, "social_autopilot", &format!("Published social post #{id} ({dispatch_mode})"));
-            st.emit_for(cid, "marketing", &format!("Synced reach from post #{id} to Web Presence Hub"));
+        Ok((venue, was_pub)) => {
+            if !claimed_live && was_pub { dispatch_mode = "metrics_sync"; }
+            if venue.trim().is_empty() {
+                st.emit_for(cid, "social_autopilot", &format!("Published social post #{id} ({dispatch_mode})"));
+                st.emit_for(cid, "marketing", &format!("Synced reach from post #{id} to Web Presence Hub"));
+            } else {
+                st.emit_for_venue(cid, &venue, "social_autopilot", &format!("Published social post #{id} ({dispatch_mode})"));
+                st.emit_for_venue(cid, &venue, "marketing", &format!("Synced reach from post #{id} to Web Presence Hub"));
+            }
             (StatusCode::OK, Json(json!({ "ok": true, "post_id": id, "status": "published", "dispatch_mode": dispatch_mode, "external_post_url": final_url }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -333,12 +319,12 @@ async fn api_social_sync_comment(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     if let Err(r) = enforce_venue_access(&session, &inp.venue_name) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
     let allowed = session.allowed_venues;
     match st.pool.write(|db| db.sync_social_comment_to_sentiment_scoped(cid, &inp, &allowed)) {
         Ok((review_id, complaint_id)) => {
-            st.emit_for(cid, "marketing", &format!("Synced social comment to Sentiment Radar #{review_id}"));
-            st.emit_for(cid, "social_autopilot", &format!("Social sentiment sync review #{review_id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "marketing", &format!("Synced social comment to Sentiment Radar #{review_id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "social_autopilot", &format!("Social sentiment sync review #{review_id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "review_id": review_id, "complaint_id": complaint_id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -352,15 +338,24 @@ async fn api_social_upsert_complaint(
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_mod(&st, cid, "postiz-social-autopilot") { return r; }
-    if !session.allowed_venues.is_empty() {
-        if let Some(id) = inp.id {
-            let cur_venue = match st.pool.read(|db| db.get_guest_complaint_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-            if let Err(r) = enforce_venue_access(&session, &cur_venue) { return r; }
+    if let Err(r) = require_mod(&st, cid, "social-autopilot") { return r; }
+    if !session.allowed_venues.is_empty() && let Err(r) = enforce_venue_access(&session, &inp.venue_name) { return r; }
+    match st.pool.write(|db| {
+        if let Some(rid) = inp.linked_review_id {
+            let rid_u = u64::try_from(rid).map_err(|_| statera_store::db::StoreError::NotFound(format!("review #{rid}")))?;
+            let rev_venue = db.get_sentiment_review_venue(cid, rid_u)?;
+            if !session.allowed_venues.is_empty() {
+                check_venue_store(&session, &rev_venue)?;
+            }
         }
-        if let Err(r) = enforce_venue_access(&session, &inp.venue_name) { return r; }
-    }
-    match st.pool.write(|db| db.upsert_guest_complaint(cid, &inp)) {
+        if !session.allowed_venues.is_empty()
+            && let Some(id) = inp.id
+        {
+            let cur_venue = db.get_guest_complaint_venue(cid, id)?;
+            check_venue_store(&session, &cur_venue)?;
+        }
+        db.upsert_guest_complaint(cid, &inp)
+    }) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "complaint_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -413,7 +408,7 @@ async fn api_edge_upsert_camera(
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
     match st.pool.write(|db| db.upsert_edge_camera(cid, &inp)) {
         Ok(id) => {
-            st.emit_for(cid, "edge_ops", &format!("Updated local DSGVO camera #{id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "edge_ops", &format!("Updated local DSGVO camera #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "camera_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -428,11 +423,13 @@ async fn api_edge_camera_event(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    match st.pool.write(|db| db.ingest_edge_camera_event(cid, &inp)) {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_edge_camera_venue(cid, inp.camera_id)?;
+            check_venue_store(&session, &venue)?;
+        }
+        db.ingest_edge_camera_event(cid, &inp)
+    }) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "ok": true, "event_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -446,12 +443,14 @@ async fn api_edge_camera_viewing(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
     inp.viewer_email.clone_from(&session.user_email);
-    match st.pool.write(|db| db.log_edge_camera_viewing(cid, &inp)) {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_edge_camera_venue(cid, inp.camera_id)?;
+            check_venue_store(&session, &venue)?;
+        }
+        db.log_edge_camera_viewing(cid, &inp)
+    }) {
         Ok(id) => (StatusCode::CREATED, Json(json!({ "ok": true, "viewing_log_id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -468,7 +467,7 @@ async fn api_edge_upsert_wifi(
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
     match st.pool.write(|db| db.upsert_edge_wifi_node(cid, &inp)) {
         Ok(id) => {
-            st.emit_for(cid, "edge_ops", &format!("Updated venue Wi-Fi node #{id}"));
+            st.emit_for_venue(cid, &inp.venue_name, "edge_ops", &format!("Updated venue Wi-Fi node #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "wifi_node_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -485,11 +484,13 @@ async fn api_edge_wifi_evidence(
     }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_wifi_node_venue(cid, node_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    match st.pool.read(|db| db.build_wifi_abmahnung_evidence_pack(cid, node_id)) {
+    match st.pool.read(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_edge_wifi_node_venue(cid, node_id)?;
+            check_venue_store(&session, &venue)?;
+        }
+        db.build_wifi_abmahnung_evidence_pack(cid, node_id)
+    }) {
         Ok(pack) => (StatusCode::OK, Json(json!({ "ok": true, "evidence_pack": pack }))).into_response(),
         Err(e) => store_err_response(&e),
     }

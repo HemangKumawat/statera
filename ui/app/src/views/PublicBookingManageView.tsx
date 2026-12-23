@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, Clock, Star, Users, XCircle } from 'lucide-react';
-import { postJson } from '../api';
+import { PublicLegalFooter } from '../components/PublicLegalFooter';
+import { postPublicJson } from '../api';
 
 interface ManagedReservation {
   id: number;
@@ -18,9 +19,23 @@ interface ManagedReservation {
   manage_token?: string;
 }
 
+const formatDiningStage = (stage: string) =>
+  ({
+    requested: 'Requested',
+    confirmed: 'Confirmed',
+    seated: 'Seated',
+    mains_served: 'Mains Served',
+    dessert: 'Dessert',
+    check_requested: 'Check Requested',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    no_show: 'No-Show',
+  }[stage] ?? stage.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
+
 export function PublicBookingManageView({ token }: { token: string }) {
   const [activeToken, setActiveToken] = useState(token);
   const [resv, setResv] = useState<ManagedReservation | null>(null);
+  const [companyId, setCompanyId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -41,38 +56,63 @@ export function PublicBookingManageView({ token }: { token: string }) {
 
   useEffect(() => {
     if (!showModify || !resv || !modDate) return;
+    const controller = new AbortController();
+    setAvailSlots([]);
+    setError('');
     const qs = new URLSearchParams({ venue: resv.venue_name, date: modDate, party_size: modParty || '2' });
-    void fetch(`/api/v3/public/reservations/availability?${qs.toString()}`)
-      .then((r) => r.json())
+    void fetch(`/api/v3/public/reservations/availability?${qs.toString()}`, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: { slots?: Array<{ start: string; available: boolean }> }) => {
+        if (controller.signal.aborted) return;
         const list = Array.from(new Set((d.slots ?? []).filter((s) => s.available || s.start === resv.start_time).map((s) => s.start)));
         setAvailSlots(list);
         if (list.length > 0 && !list.includes(modTime)) setModTime(list[0]);
       })
-      .catch(() => setAvailSlots([]));
+      .catch((err) => {
+        if (!controller.signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setAvailSlots([]);
+          setError(`Could not load available times: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+    return () => controller.abort();
   }, [showModify, resv, modDate, modParty]);
 
   useEffect(() => {
-    void fetch(`/api/v3/public/booking/${encodeURIComponent(activeToken)}`)
+    const controller = new AbortController();
+    setLoading(true);
+    setResv(null);
+    setCompanyId(null);
+    setError('');
+    void fetch(`/api/v3/public/booking/${encodeURIComponent(activeToken)}`, { signal: controller.signal })
       .then(async (r) => {
-        const d = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; reservation?: ManagedReservation };
+        const d = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; company_id?: number; reservation?: ManagedReservation };
+        if (controller.signal.aborted) return;
         if (!r.ok || d.ok === false || !d.reservation) {
           throw new Error(d.error ?? 'Reservation link not found.');
         }
         setResv(d.reservation);
+        setCompanyId(d.company_id ?? null);
         setModDate(d.reservation.res_date);
         setModTime(d.reservation.start_time);
         setModParty(String(d.reservation.party_size));
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false));
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [activeToken]);
 
   const runAction = async (action: 'confirm' | 'cancel') => {
     setBusy(true);
     setError('');
     try {
-      const out = await postJson<{ reservation: ManagedReservation }>(
+      const out = await postPublicJson<{ reservation: ManagedReservation }>(
         `/api/v3/public/booking/${encodeURIComponent(activeToken)}/action`,
         { action }
       );
@@ -94,7 +134,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
     setBusy(true);
     setError('');
     try {
-      const out = await postJson<{ reservation: ManagedReservation; manage_path?: string }>(
+      const out = await postPublicJson<{ reservation: ManagedReservation; manage_path?: string }>(
         `/api/v3/public/booking/${encodeURIComponent(activeToken)}/modify`,
         { res_date: modDate, start_time: modTime, party_size: Number(modParty) || 2 }
       );
@@ -118,7 +158,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
     setBusy(true);
     setError('');
     try {
-      await postJson(`/api/v3/public/booking/${encodeURIComponent(activeToken)}/review`, {
+      await postPublicJson(`/api/v3/public/booking/${encodeURIComponent(activeToken)}/review`, {
         rating,
         food_rating: rating,
         service_rating: rating,
@@ -151,14 +191,14 @@ export function PublicBookingManageView({ token }: { token: string }) {
           {loading ? (
             <div className="skeleton" style={{ height: 180 }} />
           ) : !resv ? (
-            <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error || 'Booking not found.'}</div>
+            <div role="alert" style={{ color: 'var(--danger)', fontSize: 13 }}>{error || 'Booking not found.'}</div>
           ) : (
             <>
               <div style={{ padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <strong style={{ fontSize: 16 }}>{resv.venue_name}</strong>
                   <span className={`badge ${resv.status === 'cancelled' ? 'badge-danger' : resv.dining_stage === 'confirmed' || resv.status === 'seated' ? 'badge-ok' : 'badge-warn'}`}>
-                    {resv.dining_stage}
+                    {formatDiningStage(resv.dining_stage)}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginTop: 8, fontSize: 13 }}>
@@ -184,7 +224,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
                 </div>
               )}
               {error && (
-                <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 13 }}>
+                <div role="alert" style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 13 }}>
                   {error}
                 </div>
               )}
@@ -221,18 +261,18 @@ export function PublicBookingManageView({ token }: { token: string }) {
                   </div>
                   {showModify && (
                     <form onSubmit={(e) => void submitModify(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 100px 80px auto', gap: 8, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'end' }}>
-                      <div><label className="field-label">Date</label><input type="date" className="input num" value={modDate} onChange={(e) => setModDate(e.target.value)} required /></div>
+                      <div><label htmlFor="mod-resv-date" className="field-label">Date</label><input id="mod-resv-date" type="date" className="input num" value={modDate} onChange={(e) => setModDate(e.target.value)} required /></div>
                       <div>
-                        <label className="field-label">Time</label>
+                        <label htmlFor="mod-resv-time" className="field-label">Time</label>
                         {availSlots.length > 0 ? (
-                          <select className="select num" value={availSlots.includes(modTime) ? modTime : availSlots[0]} onChange={(e) => setModTime(e.target.value)}>
+                          <select id="mod-resv-time" aria-label="Reservation time slot" className="select num" value={availSlots.includes(modTime) ? modTime : availSlots[0]} onChange={(e) => setModTime(e.target.value)}>
                             {availSlots.map((s) => <option key={s} value={s}>{s}</option>)}
                           </select>
                         ) : (
-                          <input type="time" className="input num" value={modTime} onChange={(e) => setModTime(e.target.value)} required />
+                          <input id="mod-resv-time" type="time" className="input num" value={modTime} onChange={(e) => setModTime(e.target.value)} required />
                         )}
                       </div>
-                      <div><label className="field-label">Guests</label><input type="number" min={1} max={24} className="input num" value={modParty} onChange={(e) => setModParty(e.target.value)} required /></div>
+                      <div><label htmlFor="mod-resv-party" className="field-label">Guests</label><input id="mod-resv-party" type="number" min={1} max={24} className="input num" value={modParty} onChange={(e) => setModParty(e.target.value)} required /></div>
                       <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Save</button>
                     </form>
                   )}
@@ -250,6 +290,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
                       <button
                         key={n}
                         type="button"
+                        aria-pressed={rating === n}
                         className={`btn btn-sm ${rating >= n ? 'btn-primary' : ''}`}
                         onClick={() => setRating(n)}
                       >
@@ -272,6 +313,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
             </>
           )}
         </div>
+        <PublicLegalFooter companyId={companyId} />
       </div>
     </main>
   );

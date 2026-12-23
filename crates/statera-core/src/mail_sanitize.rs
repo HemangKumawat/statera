@@ -107,27 +107,50 @@ fn is_tracker_url(url_lower: &str) -> bool {
     TRACKER_FRAGMENTS.iter().any(|f| url_lower.contains(f))
 }
 
-fn is_tiny_dimension_attr(attrs_lower: &str) -> bool {
-    for pat in [
-        "width=\"1\"",
-        "width='1'",
-        "width=1 ",
-        "width=\"0\"",
-        "width='0'",
-        "height=\"1\"",
-        "height='1'",
-        "height=1 ",
-        "height=\"0\"",
-        "height='0'",
-        "width:1px",
-        "width: 1px",
-        "height:1px",
-        "height: 1px",
-        "display:none",
-        "display: none",
-    ] {
-        if attrs_lower.contains(pat) {
-            return true;
+fn decode_basic_html_entities(raw: &str) -> String {
+    if !raw.contains('&') { return raw.to_owned(); }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        let matched = [
+            ("&amp;", "&"), ("&quot;", "\""), ("&#39;", "'"),
+            ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"),
+        ]
+        .iter()
+        .find(|(pat, _)| after.as_bytes().get(..pat.len()).is_some_and(|s| s.eq_ignore_ascii_case(pat.as_bytes())));
+        if let Some((pat, rep)) = matched {
+            out.push_str(rep);
+            rest = &after[pat.len()..];
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_tiny_px_val(v: &str) -> bool {
+    let low = v.trim().to_ascii_lowercase();
+    let clean = low.trim_end_matches("px").trim();
+    matches!(clean, "0" | "1")
+}
+
+fn is_tiny_img(attrs: &[(String, String)]) -> bool {
+    for (k, v) in attrs {
+        if matches!(k.as_str(), "width" | "height") && is_tiny_px_val(v) { return true; }
+        if k == "style" {
+            for decl in v.split(';') {
+                if let Some((prop, val)) = decl.split_once(':') {
+                    let p = prop.trim().to_ascii_lowercase();
+                    let vl = val.trim().to_ascii_lowercase();
+                    if ((p == "width" || p == "height") && is_tiny_px_val(&vl)) || (p == "display" && vl == "none") {
+                        return true;
+                    }
+                }
+            }
         }
     }
     false
@@ -135,17 +158,30 @@ fn is_tiny_dimension_attr(attrs_lower: &str) -> bool {
 
 fn sanitize_style_value(raw: &str) -> String {
     let low = raw.to_ascii_lowercase();
-    if low.contains("expression(")
-        || low.contains("javascript:")
-        || low.contains("vbscript:")
-        || low.contains("@import")
-        || low.contains("url(")
-        || low.contains("position:fixed")
-        || low.contains("position: fixed")
+    if raw.contains('\\') || low.contains("/*") || low.contains("*/") || low.contains("url")
+        || low.contains("image-set") || low.contains("expression") || low.contains("javascript")
+        || low.contains("vbscript") || low.contains("@import")
     {
         return String::new();
     }
-    raw.chars().filter(|c| !c.is_control()).take(512).collect()
+    let mut kept = Vec::new();
+    for decl in raw.split(';') {
+        let Some((p_raw, v_raw)) = decl.split_once(':') else { continue };
+        let prop = p_raw.trim().to_ascii_lowercase();
+        let val = v_raw.trim();
+        let allowed = matches!(
+            prop.as_str(),
+            "color" | "background-color" | "font-size" | "font-weight" | "font-style" | "font-family"
+                | "text-align" | "text-decoration" | "line-height" | "margin" | "margin-top" | "margin-bottom"
+                | "margin-left" | "margin-right" | "padding" | "padding-top" | "padding-bottom" | "padding-left"
+                | "padding-right" | "border" | "border-top" | "border-bottom" | "border-left" | "border-right"
+                | "border-color" | "border-radius" | "width" | "max-width" | "height" | "vertical-align"
+        );
+        if allowed && !val.is_empty() && !val.chars().any(char::is_control) {
+            kept.push(format!("{prop}:{val}"));
+        }
+    }
+    kept.join(";").chars().take(512).collect()
 }
 
 fn parse_tag_attrs(raw_attrs: &str) -> Vec<(String, String)> {
@@ -197,7 +233,7 @@ fn parse_tag_attrs(raw_attrs: &str) -> Vec<(String, String)> {
             }
         }
         if !name.is_empty() {
-            out.push((name, val));
+            out.push((name, decode_basic_html_entities(&val)));
         }
     }
     out
@@ -219,6 +255,24 @@ fn allowed_tag(name: &str) -> bool {
             | "p" | "pre" | "q" | "s" | "small" | "span" | "strong" | "sub" | "sup" | "table"
             | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "u" | "ul"
     )
+}
+
+fn find_tag_end(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: u8 = 0;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote { quote = 0; }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn skip_block_tag(name: &str) -> bool {
@@ -271,92 +325,78 @@ pub fn sanitize_email_html(
         if skip_until.is_none() && lt > pos {
             out.push_str(&bounded[pos..lt]);
         }
-        if bounded[lt..].starts_with("<!--") {
-            if let Some(end_rel) = bounded[lt + 4..].find("-->") {
-                pos = lt + 4 + end_rel + 3;
-                continue;
+        if let Some(ref skipping) = skip_until {
+            // Rawtext scan inside skipped blocks (<script>/<style>/etc.): never let JS/CSS quotes swallow the closing tag.
+            let tail = &bounded[lt..];
+            if let Some(after_slash) = tail.strip_prefix("</") {
+                let trim_name = after_slash.trim_start();
+                if trim_name.len() >= skipping.len()
+                    && trim_name[..skipping.len()].eq_ignore_ascii_case(skipping)
+                    && trim_name.as_bytes().get(skipping.len()).is_some_and(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
+                    && let Some(gt_rel) = tail.find('>')
+                {
+                    skip_until = None; pos = lt + gt_rel + 1; continue;
+                }
             }
+            pos = lt + 1; continue;
+        }
+        if bounded[lt..].starts_with("<!--") {
+            if bounded[lt..].starts_with("<!-->") { pos = lt + 5; continue; }
+            if bounded[lt..].starts_with("<!--->") { pos = lt + 6; continue; }
+            let after = &bounded[lt + 4..];
+            let end_pos = match (after.find("-->"), after.find("--!>")) {
+                (Some(a), Some(b)) => Some(if a <= b { a + 3 } else { b + 4 }),
+                (Some(a), None) => Some(a + 3),
+                (None, Some(b)) => Some(b + 4),
+                (None, None) => None,
+            };
+            if let Some(rel) = end_pos { pos = lt + 4 + rel; continue; }
             break;
         }
-        let Some(gt_rel) = bounded[lt + 1..].find('>') else {
-            break;
-        };
-        let gt = lt + 1 + gt_rel;
+        if !bytes.get(lt + 1).is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?')) {
+            out.push_str("&lt;"); pos = lt + 1; continue;
+        }
+        let Some(gt) = find_tag_end(bounded, lt + 1) else { out.push_str("&lt;"); pos = lt + 1; continue; };
         let inner = bounded[lt + 1..gt].trim();
         pos = gt + 1;
-
-        if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
-            continue;
-        }
+        if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') { continue; }
         let is_close = inner.starts_with('/');
         let rest = if is_close { inner[1..].trim_start() } else { inner };
-        let name_end = rest
-            .find(|c: char| c.is_ascii_whitespace() || c == '/')
-            .unwrap_or(rest.len());
+        let name_end = rest.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(rest.len());
         let tag_name = rest[..name_end].to_ascii_lowercase();
         let attr_str = rest[name_end..].trim();
-
-        if let Some(ref skipping) = skip_until {
-            if is_close && tag_name == *skipping {
-                skip_until = None;
-            }
+        let is_self_closing = !is_close && inner.ends_with('/');
+        if !is_close && skip_block_tag(&tag_name) {
+            if !is_self_closing || matches!(tag_name.as_str(), "script" | "style") { skip_until = Some(tag_name); }
             continue;
         }
-        if !is_close && skip_block_tag(&tag_name) && !inner.ends_with('/') {
-            skip_until = Some(tag_name);
-            continue;
-        }
-        if !allowed_tag(&tag_name) {
-            continue;
-        }
+        if !allowed_tag(&tag_name) { continue; }
         if is_close {
-            out.push_str("</");
-            out.push_str(&tag_name);
-            out.push('>');
+            out.push_str("</"); out.push_str(&tag_name); out.push('>');
             continue;
         }
 
         let attrs = parse_tag_attrs(attr_str);
         if tag_name == "img" {
-            let attr_low = attr_str.to_ascii_lowercase();
-            let raw_src = attrs
-                .iter()
-                .find(|(k, _)| k == "src")
-                .map_or("", |(_, v)| v.trim());
-            let src_low = raw_src.to_ascii_lowercase();
-            if is_tiny_dimension_attr(&attr_low) || is_tracker_url(&src_low) {
-                stripped_trackers += 1;
-                continue;
-            }
-            let alt = attrs
-                .iter()
-                .find(|(k, _)| k == "alt")
-                .map_or("", |(_, v)| v.as_str());
-            let resolved_src = if let Some(cid) = raw_src
-                .strip_prefix("cid:")
-                .or_else(|| raw_src.strip_prefix("CID:"))
-            {
-                let clean_cid = cid.trim().trim_matches(['<', '>']);
-                if clean_cid.is_empty() {
-                    continue;
-                }
-                format!(
-                    "/api/v3/inbox/messages/{message_id}/cid/{}",
-                    url_encode_component(clean_cid)
-                )
-            } else if src_low.starts_with("data:image/") && !src_low.starts_with("data:image/svg") {
+            let raw_src = attrs.iter().find(|(k, _)| k == "src").map_or("", |(_, v)| v.trim());
+            let raw_clean: String = raw_src.chars().filter(|c| !c.is_control() && !c.is_ascii_whitespace()).collect();
+            let src_norm = raw_clean.to_ascii_lowercase();
+            if is_tiny_img(&attrs) || is_tracker_url(&src_norm) { stripped_trackers += 1; continue; }
+            let alt = attrs.iter().find(|(k, _)| k == "alt").map_or("", |(_, v)| v.as_str());
+            let resolved_src = if src_norm.starts_with("cid:") {
+                let clean_cid = raw_clean[4..].trim_matches(['<', '>']);
+                if clean_cid.is_empty() { continue; }
+                format!("/api/v3/inbox/messages/{message_id}/cid/{}", url_encode_component(clean_cid))
+            } else if matches!(
+                src_norm.split_once(';').map(|(p, _)| p),
+                Some("data:image/png" | "data:image/jpeg" | "data:image/gif" | "data:image/webp" | "data:image/avif")
+            ) {
                 raw_src.to_owned()
-            } else if src_low.starts_with("https://") || src_low.starts_with("http://") {
+            } else if src_norm.starts_with("https://") || src_norm.starts_with("http://") {
                 has_remote_images = true;
                 remote_image_count += 1;
-                if let Some(builder) = proxy_url_builder {
-                    builder(raw_src)
-                } else {
-                    String::new()
-                }
-            } else {
-                continue;
-            };
+                proxy_url_builder.map_or_else(String::new, |builder| builder(raw_src))
+            } else { continue; };
             if resolved_src.is_empty() {
                 if !alt.trim().is_empty() {
                     out.push_str("<span class=\"statera-blocked-img\">[Image: ");
@@ -405,31 +445,15 @@ pub fn sanitize_email_html(
                     }
                 }
                 (_, "colspan" | "rowspan" | "align" | "valign" | "bgcolor" | "color" | "width" | "cellpadding" | "cellspacing" | "border") => {
-                    let clean: String = v
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | '%' | '-' | ' '))
-                        .take(32)
-                        .collect();
-                    if !clean.is_empty() {
-                        out.push(' ');
-                        out.push_str(&k);
-                        out.push_str("=\"");
-                        out.push_str(&clean);
-                        out.push('"');
-                    }
+                    let clean: String = v.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | '%' | '-' | ' ')).take(32).collect();
+                    if !clean.is_empty() { out.push(' '); out.push_str(&k); out.push_str("=\""); out.push_str(&clean); out.push('"'); }
                 }
                 _ => {}
             }
         }
         out.push('>');
     }
-
-    SanitizedEmailHtml {
-        html: out,
-        has_remote_images,
-        remote_image_count,
-        stripped_trackers,
-    }
+    SanitizedEmailHtml { html: out, has_remote_images, remote_image_count, stripped_trackers }
 }
 
 #[cfg(test)]
@@ -439,42 +463,25 @@ mod tests {
     #[test]
     fn strips_xss_and_trackers_and_rewrites_cid_and_proxy() {
         let raw = r#"<html><head><script>alert(1)</script></head><body>
-            <p onclick="evil()">Hello <a href="javascript:alert(1)">bad</a>
-            <a href="https://example.org/menu">Menu</a></p>
-            <img src="cid:logo@venue.de" alt="Logo">
-            <img src="https://cdn.example.org/dish.jpg" alt="Dish">
-            <img src="https://track.example.org/open.gif" width="1" height="1">
-            <iframe src="https://evil.example"></iframe>
-        </body></html>"#;
-
+            <p onclick="evil()" style="color:#222; position:  fixed; background:\75rl(https://t.example/x)">Hello <a href="javascript:alert(1)">bad</a>
+            <a href="https://example.org/menu?a=1&amp;b=2">Menu</a></p>
+            <img src="cid:logo@venue.de" alt="Logo"><img src="https://cdn.example.org/dish.jpg?w=600&amp;sig=ok" style="border-width:1px" alt="Dish">
+            <img src="https://track.example.org/open.gif" width="1" height="1"><iframe src="https://evil.example"></iframe></body></html>"#;
         let blocked = sanitize_email_html(raw, 42, None);
-        assert!(!blocked.html.contains("script"));
-        assert!(!blocked.html.contains("alert(1)"));
-        assert!(!blocked.html.contains("onclick"));
-        assert!(!blocked.html.contains("javascript:"));
-        assert!(!blocked.html.contains("iframe"));
-        assert!(blocked.html.contains("/api/v3/inbox/messages/42/cid/logo%40venue.de"));
-        assert!(blocked.has_remote_images);
-        assert_eq!(blocked.remote_image_count, 1);
-        assert_eq!(blocked.stripped_trackers, 1);
-        assert!(!blocked.html.contains("https://cdn.example.org/dish.jpg"));
-
-        let proxied = sanitize_email_html(
-            raw,
-            42,
-            Some(&|u| format!("/api/v3/inbox/image-proxy?url={}", url_encode_component(u))),
-        );
-        assert!(proxied.html.contains("/api/v3/inbox/image-proxy?url=https%3A%2F%2Fcdn.example.org%2Fdish.jpg"));
-        assert_eq!(proxied.stripped_trackers, 1);
+        assert!(!blocked.html.contains("script") && !blocked.html.contains("onclick") && !blocked.html.contains("javascript:") && !blocked.html.contains("iframe") && !blocked.html.contains("position") && !blocked.html.contains("t.example"));
+        assert!(blocked.html.contains("href=\"https://example.org/menu?a=1&amp;b=2\"") && !blocked.html.contains("&amp;amp;") && blocked.html.contains("/api/v3/inbox/messages/42/cid/logo%40venue.de"));
+        assert!(blocked.has_remote_images && blocked.remote_image_count == 1 && blocked.stripped_trackers == 1);
+        let proxied = sanitize_email_html(raw, 42, Some(&|u| { assert!(!u.contains("&amp;")); format!("/api/v3/inbox/image-proxy?url={}", url_encode_component(u)) }));
+        assert!(proxied.html.contains("dish.jpg%3Fw%3D600%26sig%3Dok") && proxied.stripped_trackers == 1);
+        assert_eq!(sanitize_email_html("<!--><p>Invoice #123</p>", 1, None).html, "<p>Invoice #123</p>");
+        assert_eq!(sanitize_email_html("<p>Price < 50 EUR</p><p>Next</p>", 1, None).html, "<p>Price &lt; 50 EUR</p><p>Next</p>");
+        assert_eq!(sanitize_email_html("<script>var a='<b x=\"';</script><p title=\"ok\">Body</p>", 1, None).html, "<p>Body</p>");
     }
 
     #[test]
     fn normalizes_german_and_english_reply_subjects() {
         assert_eq!(normalize_email_subject("Re: Aw: Privatfeier 40 Personen"), "Privatfeier 40 Personen");
         assert_eq!(normalize_email_subject("WG: Fwd: Angebot Hochzeit"), "Angebot Hochzeit");
-        assert_eq!(
-            compute_email_thread_key(7, "Re: Privatfeier 40p", ""),
-            compute_email_thread_key(7, "Aw: Privatfeier 40p", "")
-        );
+        assert_eq!(compute_email_thread_key(7, "Re: Privatfeier 40p", ""), compute_email_thread_key(7, "Aw: Privatfeier 40p", ""));
     }
 }

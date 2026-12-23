@@ -10,7 +10,7 @@
 - Always confirm SKR03 vs SKR04 with the company's Steuerberater before statutory cutover.
 
 ## 1-Click Cryptographically Signed Steuerberater Sign-Off Pack
-- Endpoint: `GET /api/v3/tax/steuerberater-pack.zip` (requires `Owner` or `TaxAdvisor` role; returns `X-Statera-SHA3-256` and `X-Statera-ML-DSA-65-Signature` headers)
+- Endpoint: `GET /api/v3/tax/steuerberater-pack.zip` (requires `Owner` or `TaxAdvisor` role; returns signed export integrity and SHA3-256 digest headers)
 - Bundles 6 audit files: `01_STEUERBERATER_PRUEFPROTOKOLL.pdf`, `02_DATEV_EXTF_Buchungsstapel.csv`, `03_SuSa_Summen_und_Saldenliste.csv`, `04_ELSTER_UStVA.xml`, `05_GoBD_Z3_IDEA.zip`, `06_VERIFY_MANIFEST.json`.
 
 ## Posting Journal Moves Safely

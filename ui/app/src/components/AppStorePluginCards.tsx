@@ -1,6 +1,20 @@
 import { Download, ExternalLink, FolderOpen, Terminal, Trash2 } from 'lucide-react';
 import type { AppRoute, CompanyModuleState, InstalledCartridgeRow } from '../types';
-import type { RegistryEntry } from './CartridgeStudioDrawer';
+
+export interface RegistryEntry {
+  slug: string;
+  name: string;
+  source_suite: string;
+  category: string;
+  profile: string;
+  provides_model: string;
+  required_module: string;
+  chart: string;
+  verified_official: boolean;
+  manifest_url: string;
+  summary: string;
+  fields: string[];
+}
 
 export const CATEGORY_PILLS = [
   { id: 'all', label: 'All Apps' },
@@ -10,7 +24,7 @@ export const CATEGORY_PILLS = [
   { id: 'ops', label: 'Operations & HR' },
   { id: 'edge', label: 'CCTV & Wi-Fi' },
   { id: 'science', label: 'Science & Labs' },
-  { id: 'ngo', label: 'NGO & SevaHub' },
+  { id: 'ngo', label: 'NGO & Community' },
   { id: 'plugins', label: 'GitHub Plugins' },
 ] as const;
 
@@ -23,7 +37,7 @@ export function categoryForModule(m: CompanyModuleState): CategoryId {
   if (m.id === 'decision-inbox') return 'comms';
   if (['hospitality-pos', 'reservations-host', 'delivery-aggregators', 'banquet-events'].includes(m.id)) return 'hospitality';
   if (['inbox-crm', 'support-desk', 'meeting-crm'].includes(m.id)) return 'comms';
-  if (['growth-automation', 'reputation-reach', 'postiz-social-autopilot', 'agency-multitenant'].includes(m.id)) return 'marketing';
+  if (['growth-automation', 'reputation-reach', 'social-autopilot', 'agency-multitenant'].includes(m.id)) return 'marketing';
   return 'ops';
 }
 
@@ -31,9 +45,9 @@ export function categoryForPlugin(e: RegistryEntry): CategoryId {
   const hay = `${e.category} ${e.source_suite} ${e.slug} ${e.required_module}`.toLowerCase();
   if (hay.includes('sci') || hay.includes('uni')) return 'science';
   if (hay.includes('edge') || hay.includes('cctv') || hay.includes('wifi')) return 'edge';
-  if (hay.includes('ngo') || hay.includes('seva')) return 'ngo';
-  if (hay.includes('hospitality') || hay.includes('hotel') || hay.includes('haccp') || hay.includes('sommelier') || hay.includes('zenchef') || hay.includes('starlight')) return 'hospitality';
-  if (hay.includes('marketing') || hay.includes('ghl') || hay.includes('seo') || hay.includes('whatsapp') || hay.includes('krishi')) return 'marketing';
+  if (hay.includes('ngo') || hay.includes('nonprofit') || hay.includes('community')) return 'ngo';
+  if (hay.includes('hospitality') || hay.includes('hotel') || hay.includes('haccp') || hay.includes('sommelier') || hay.includes('banquet') || hay.includes('reservation')) return 'hospitality';
+  if (hay.includes('marketing') || hay.includes('growth') || hay.includes('seo') || hay.includes('whatsapp') || hay.includes('campaign') || hay.includes('media-dub') || hay.includes('pledge') || hay.includes('press')) return 'marketing';
   return 'ops';
 }
 

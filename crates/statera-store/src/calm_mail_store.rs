@@ -1,7 +1,7 @@
 //! Persistent non-destructive HEY-style Calm Mail store & multi-machine sync revisioning.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::calm_mail::{
@@ -70,7 +70,7 @@ pub struct CalmRuleUpdateResult {
 }
 
 pub(crate) fn bump_mail_rev_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     company_id: CompanyId,
     now: &str,
 ) -> Result<u64, StoreError> {
@@ -94,7 +94,7 @@ pub(crate) fn bump_mail_rev_tx(
 /// server spam headers, and IMAP Spam/Junk folders (`Phase 29`).
 #[expect(clippy::too_many_arguments, reason = "transaction-scoped Calm Mail classifier")]
 pub(crate) fn classify_inbound_rich_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     company_id: CompanyId,
     contact_id: u64,
     message_id: u64,
@@ -128,16 +128,20 @@ pub(crate) fn classify_inbound_rich_tx(
         from_spam_folder,
     );
     if rule == SenderRule::Unscreened && !signals.looks_like_cold_pitch && !from_spam_folder {
+        let verified_reply = is_reply_thread_email(eff_subj, in_reply_to)
+            && crate::calm_mail_history::has_verified_outbound_correspondence_tx(
+                tx, cid, to_i64(contact_id)?, in_reply_to,
+            );
         let auto_known = is_same_org_colleague(sender_email, own_mailbox_email)
             || is_trusted_booking_platform(sender_email)
-            || is_reply_thread_email(eff_subj, in_reply_to);
+            || verified_reply;
         if auto_known {
-            let _ = tx.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO calm_mail_sender_rules
                  (company_id, sender_key, rule, decided_by, updated_at)
                  VALUES (?1, ?2, 'allow_imbox', 'history_bootstrap', ?3)",
                 params![cid, sender_key, now],
-            );
+            )?;
             rule = SenderRule::AllowImbox;
         }
     }
@@ -156,7 +160,7 @@ pub(crate) fn classify_inbound_rich_tx(
 /// Records an outbound reply cleanly in `Imbox`, auto-allows future replies from the
 /// recipient into `Imbox` (without overriding explicit blocks), and advances `mail_rev`.
 pub(crate) fn record_outbound_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     company_id: CompanyId,
     contact_id: u64,
     message_id: u64,
@@ -165,12 +169,12 @@ pub(crate) fn record_outbound_tx(
 ) -> Result<u64, StoreError> {
     let cid = to_i64(company_id)?;
     let sender_key = normalize_sender_key(sender_email, contact_id);
-    let _ = tx.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO calm_mail_sender_rules
          (company_id, sender_key, rule, decided_by, updated_at)
          VALUES (?1, ?2, 'allow_imbox', 'outbound_reply', ?3)",
         params![cid, sender_key, now],
-    );
+    )?;
     tx.execute(
         "INSERT OR REPLACE INTO calm_mail_message_state
          (message_id, company_id, contact_id, sender_key, bucket, workflow_flag, bubble_up_at, gobd_preserved, updated_at)
@@ -205,7 +209,7 @@ impl StateraDb {
             .sender_rules
             .iter()
             .any(|r| r.decided_by.starts_with("history_"));
-        if summary.counts.screener > 0 && summary.counts.imbox == 0 && !has_bootstrap {
+        if summary.mail_rev == 0 && summary.counts.screener > 0 && summary.counts.imbox == 0 && !has_bootstrap {
             return Ok(None);
         }
         Ok(Some(summary))
@@ -215,14 +219,22 @@ impl StateraDb {
     /// Calm Mail states populated (and runs one-time history rescue when upgrading an older DB),
     /// then returns the full company summary.
     pub fn calm_mail_summary(&mut self, company_id: CompanyId) -> Result<CalmMailSummary, StoreError> {
-        self.backfill_unclassified_inbox_messages(company_id)?;
+        self.calm_mail_summary_with_vault(company_id, None)
+    }
+
+    pub fn calm_mail_summary_with_vault(
+        &mut self,
+        company_id: CompanyId,
+        vault_root: Option<&std::path::Path>,
+    ) -> Result<CalmMailSummary, StoreError> {
+        self.backfill_unclassified_inbox_messages_with_vault(company_id, vault_root)?;
         let pre = self.read_calm_mail_summary(company_id)?;
         let has_bootstrap = pre
             .sender_rules
             .iter()
             .any(|r| r.decided_by.starts_with("history_"));
-        if pre.counts.screener > 0 && pre.counts.imbox == 0 && !has_bootstrap {
-            let _ = self.retriage_screener_from_history(company_id, "", &[]);
+        if pre.mail_rev == 0 && pre.counts.screener > 0 && pre.counts.imbox == 0 && !has_bootstrap {
+            let _ = self.retriage_screener_from_history_with_vault(company_id, "", &[], vault_root)?;
             return self.read_calm_mail_summary(company_id);
         }
         Ok(pre)
@@ -240,6 +252,35 @@ impl StateraDb {
             .optional()?;
         let mail_rev = rev_raw.map(to_u64).transpose()?.unwrap_or(0);
 
+        let mut counts = CalmMailCounts::default();
+        {
+            let mut c_stmt = self.conn_ref().prepare(
+                "SELECT bucket, workflow_flag, COUNT(*)
+                 FROM calm_mail_message_state
+                 WHERE company_id = ?1
+                 GROUP BY bucket, workflow_flag",
+            )?;
+            for row in c_stmt.query_map(params![cid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })? {
+                let (b_raw, wf_raw, n_i64) = row?;
+                let n = to_u64(n_i64)?;
+                match MailBucket::parse(&b_raw) {
+                    MailBucket::Screener => counts.screener += n,
+                    MailBucket::Imbox => counts.imbox += n,
+                    MailBucket::TheFeed => counts.the_feed += n,
+                    MailBucket::PaperTrail => counts.paper_trail += n,
+                    MailBucket::ProbableSpam => counts.probable_spam += n,
+                    MailBucket::Spam => counts.spam += n,
+                }
+                match CalmWorkflowFlag::parse(&wf_raw) {
+                    CalmWorkflowFlag::ReplyLater => counts.reply_later += n,
+                    CalmWorkflowFlag::SetAside => counts.set_aside += n,
+                    CalmWorkflowFlag::BubbleUp => counts.bubble_up += n,
+                    CalmWorkflowFlag::None => {}
+                }
+            }
+        }
         let mut stmt = self.conn_ref().prepare(
             "SELECT message_id, contact_id, sender_key, bucket, workflow_flag, bubble_up_at, gobd_preserved, updated_at
              FROM calm_mail_message_state
@@ -250,28 +291,13 @@ impl StateraDb {
         let rows = stmt.query_map(params![cid], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, String>(7)?))
         })?;
-        let mut counts = CalmMailCounts::default();
         let mut states = Vec::new();
         for item in rows {
             let (mid, ct, sender_key, b_raw, wf_raw, bubble_up_at, gobd, updated_at) = item?;
-            let (bucket, workflow_flag) = (MailBucket::parse(&b_raw), CalmWorkflowFlag::parse(&wf_raw));
-            match bucket {
-                MailBucket::Screener => counts.screener += 1,
-                MailBucket::Imbox => counts.imbox += 1,
-                MailBucket::TheFeed => counts.the_feed += 1,
-                MailBucket::PaperTrail => counts.paper_trail += 1,
-                MailBucket::ProbableSpam => counts.probable_spam += 1,
-                MailBucket::Spam => counts.spam += 1,
-            }
-            match workflow_flag {
-                CalmWorkflowFlag::ReplyLater => counts.reply_later += 1,
-                CalmWorkflowFlag::SetAside => counts.set_aside += 1,
-                CalmWorkflowFlag::BubbleUp => counts.bubble_up += 1,
-                CalmWorkflowFlag::None => {}
-            }
             states.push(CalmMailStateRow {
                 message_id: to_u64(mid)?, company_id, contact_id: to_u64(ct)?, sender_key,
-                bucket, workflow_flag, bubble_up_at, gobd_preserved: gobd != 0, updated_at,
+                bucket: MailBucket::parse(&b_raw), workflow_flag: CalmWorkflowFlag::parse(&wf_raw),
+                bubble_up_at, gobd_preserved: gobd != 0, updated_at,
             });
         }
         let mut r_stmt = self.conn_ref().prepare(
@@ -285,99 +311,63 @@ impl StateraDb {
         Ok(CalmMailSummary { mail_rev, counts, states, sender_rules })
     }
 
-    /// Screens a sender into `Imbox`, `TheFeed`, or `PaperTrail`, retroactively
-    /// moving all existing messages from that sender into `target_bucket`.
-    pub fn calm_mail_screen_sender(
-        &mut self,
-        company_id: CompanyId,
-        sender_key: &str,
-        target_bucket: MailBucket,
-        actor_email: &str,
-    ) -> Result<CalmRuleUpdateResult, StoreError> {
-        let key = sender_key.trim().to_ascii_lowercase();
-        if key.is_empty() {
-            return Err(StoreError::Forbidden("sender_key cannot be empty".into()));
-        }
-        let effective_bucket = match target_bucket {
-            MailBucket::TheFeed => MailBucket::TheFeed,
-            MailBucket::PaperTrail => MailBucket::PaperTrail,
-            _ => MailBucket::Imbox,
-        };
-        let rule = SenderRule::from_screen_bucket(effective_bucket);
-        let res = self.apply_sender_rule_transition(company_id, &key, rule, effective_bucket, actor_email, "screen")?;
-        if effective_bucket == MailBucket::PaperTrail {
-            let _ = self.archive_paper_trail_to_gobd_vault(company_id, &key);
-        }
-        Ok(res)
+    pub fn calm_mail_screen_sender(&mut self, company_id: CompanyId, sender_key: &str, target_bucket: MailBucket, actor_email: &str) -> Result<CalmRuleUpdateResult, StoreError> {
+        self.calm_mail_screen_sender_with_vault(company_id, sender_key, target_bucket, actor_email, None)
     }
 
-    /// Idempotently files `PaperTrail` messages into `doc_vault` (`GoBD` + ML-DSA-65, deduped by SHA3-256).
-    pub(crate) fn archive_paper_trail_to_gobd_vault(&mut self, company_id: CompanyId, sender_key: &str) -> Result<usize, StoreError> {
+    pub fn calm_mail_screen_sender_with_vault(&mut self, company_id: CompanyId, sender_key: &str, target_bucket: MailBucket, actor_email: &str, vault_root: Option<&std::path::Path>) -> Result<CalmRuleUpdateResult, StoreError> {
+        let key = sender_key.trim().to_ascii_lowercase();
+        if key.is_empty() { return Err(StoreError::Forbidden("sender_key cannot be empty".into())); }
+        let effective_bucket = match target_bucket { MailBucket::TheFeed => MailBucket::TheFeed, MailBucket::PaperTrail => MailBucket::PaperTrail, _ => MailBucket::Imbox };
+        let rule = SenderRule::from_screen_bucket(effective_bucket);
+        self.run_atomic_tx("calm_mail_screen_sender", |db| {
+            let res = db.apply_sender_rule_transition(company_id, &key, rule, effective_bucket, actor_email, "screen")?;
+            if effective_bucket == MailBucket::PaperTrail { db.archive_paper_trail_to_gobd_vault(company_id, &key, vault_root)?; }
+            Ok(res)
+        })
+    }
+
+    pub(crate) fn archive_single_paper_trail_msg(&mut self, company_id: CompanyId, mid: u64, sender_key: &str, body: &str, created_at: &str, vault_root: Option<&std::path::Path>) -> Result<(), StoreError> {
+        let raw = format!("Calm Mail Paper Trail #{mid}\nFrom: {sender_key}\nDate: {created_at}\n\n{body}");
+        let req = crate::slice8::DocIngestRequest { original_filename: format!("paper-trail-msg-{mid}.txt"), raw_bytes: raw.clone().into_bytes(), text_override: Some(raw), hint: None, classifier_source: "calm_mail_paper_trail".to_owned() };
+        let _ = self.ingest_and_autosort_document(company_id, vault_root, &req)?;
+        Ok(())
+    }
+
+    pub(crate) fn archive_paper_trail_to_gobd_vault(&mut self, company_id: CompanyId, sender_key: &str, vault_root: Option<&std::path::Path>) -> Result<usize, StoreError> {
         let cid = to_i64(company_id)?;
         let rows: Vec<(i64, String, String)> = {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT m.id, m.body, m.created_at FROM crm_inbox_messages m
-                 JOIN calm_mail_message_state s ON s.message_id = m.id
-                 WHERE s.company_id = ?1 AND s.sender_key = ?2 AND s.bucket = 'paper_trail'",
+                "SELECT m.id, m.body, m.created_at FROM crm_inbox_messages m JOIN calm_mail_message_state s ON s.message_id = m.id WHERE s.company_id = ?1 AND s.sender_key = ?2 AND s.bucket = 'paper_trail'",
             )?;
-            stmt.query_map(params![cid, sender_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?
+            stmt.query_map(params![cid, sender_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?
         };
         let mut filed = 0_usize;
         for (mid, body, created_at) in rows {
-            let raw = format!("Calm Mail Paper Trail #{mid}\nFrom: {sender_key}\nDate: {created_at}\n\n{body}");
-            let req = crate::slice8::DocIngestRequest {
-                original_filename: format!("paper-trail-msg-{mid}.txt"),
-                raw_bytes: raw.clone().into_bytes(),
-                text_override: Some(raw),
-                hint: None,
-                classifier_source: "calm_mail_paper_trail".to_owned(),
-            };
-            if self.ingest_and_autosort_document(company_id, None, &req).is_ok() {
-                filed += 1;
-            }
+            self.archive_single_paper_trail_msg(company_id, to_u64(mid)?, sender_key, &body, &created_at, vault_root)?;
+            filed += 1;
         }
         Ok(filed)
     }
 
-    /// Explicit human-only Block (`blocked = true`) or reversible Unblock (`blocked = false`).
-    ///
-    /// - Blocking sets `HumanBlockedSpam`, retroactively moves ALL existing
-    ///   messages from `sender_key` to searchable `Spam` (zero deletion), and
-    ///   routes ALL future incoming messages from `sender_key` into `Spam`.
-    /// - Unblocking restores the sender to `unblock_bucket` (default `Imbox`)
-    ///   and moves their existing `Spam` messages back cleanly.
-    pub fn calm_mail_set_sender_block(
-        &mut self,
-        company_id: CompanyId,
-        sender_key: &str,
-        blocked: bool,
-        unblock_bucket: MailBucket,
-        actor_email: &str,
-    ) -> Result<CalmRuleUpdateResult, StoreError> {
+    pub fn calm_mail_set_sender_block(&mut self, company_id: CompanyId, sender_key: &str, blocked: bool, unblock_bucket: MailBucket, actor_email: &str) -> Result<CalmRuleUpdateResult, StoreError> {
+        self.calm_mail_set_sender_block_with_vault(company_id, sender_key, blocked, unblock_bucket, actor_email, None)
+    }
+
+    pub fn calm_mail_set_sender_block_with_vault(&mut self, company_id: CompanyId, sender_key: &str, blocked: bool, unblock_bucket: MailBucket, actor_email: &str, vault_root: Option<&std::path::Path>) -> Result<CalmRuleUpdateResult, StoreError> {
         let key = sender_key.trim().to_ascii_lowercase();
-        if key.is_empty() {
-            return Err(StoreError::Forbidden("sender_key cannot be empty".into()));
-        }
-        if actor_email.trim().is_empty() {
-            return Err(StoreError::Forbidden(
-                "explicit authenticated human actor required to block/unblock sender".into(),
-            ));
-        }
-        if blocked {
-            self.apply_sender_rule_transition(company_id, &key, SenderRule::HumanBlockedSpam, MailBucket::Spam, actor_email, "human_block")
-        } else {
-            let dest = match unblock_bucket {
-                MailBucket::TheFeed => MailBucket::TheFeed,
-                MailBucket::PaperTrail => MailBucket::PaperTrail,
-                _ => MailBucket::Imbox,
-            };
-            let res = self.apply_sender_rule_transition(company_id, &key, SenderRule::from_screen_bucket(dest), dest, actor_email, "human_unblock")?;
-            if dest == MailBucket::PaperTrail {
-                let _ = self.archive_paper_trail_to_gobd_vault(company_id, &key);
+        if key.is_empty() { return Err(StoreError::Forbidden("sender_key cannot be empty".into())); }
+        if actor_email.trim().is_empty() { return Err(StoreError::Forbidden("explicit authenticated human actor required to block/unblock sender".into())); }
+        self.run_atomic_tx("calm_mail_set_sender_block", |db| {
+            if blocked {
+                db.apply_sender_rule_transition(company_id, &key, SenderRule::HumanBlockedSpam, MailBucket::Spam, actor_email, "human_block")
+            } else {
+                let dest = match unblock_bucket { MailBucket::TheFeed => MailBucket::TheFeed, MailBucket::PaperTrail => MailBucket::PaperTrail, _ => MailBucket::Imbox };
+                let res = db.apply_sender_rule_transition(company_id, &key, SenderRule::from_screen_bucket(dest), dest, actor_email, "human_unblock")?;
+                if dest == MailBucket::PaperTrail { db.archive_paper_trail_to_gobd_vault(company_id, &key, vault_root)?; }
+                Ok(res)
             }
-            Ok(res)
-        }
+        })
     }
 
     /// Updates a HEY workflow stack flag (`reply_later`, `set_aside`, `bubble_up`, `none`)
@@ -392,9 +382,7 @@ impl StateraDb {
     ) -> Result<u64, StoreError> {
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         let changed = tx.execute(
             "UPDATE calm_mail_message_state
              SET workflow_flag = ?3, bubble_up_at = ?4, updated_at = ?5
@@ -418,7 +406,7 @@ impl StateraDb {
             flag.as_str(),
             actor_email.trim()
         );
-        signer.append_tx(&tx, "calm_mail.workflow", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "calm_mail.workflow", audit.as_bytes())?;
         tx.commit()?;
         Ok(rev)
     }
@@ -435,9 +423,7 @@ impl StateraDb {
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
         let cid = to_i64(company_id)?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
 
         tx.execute(
             "INSERT INTO calm_mail_sender_rules (company_id, sender_key, rule, decided_by, updated_at)
@@ -461,7 +447,7 @@ impl StateraDb {
             target_bucket.as_str(),
             actor_email.trim()
         );
-        signer.append_tx(&tx, "calm_mail.rule", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "calm_mail.rule", audit.as_bytes())?;
         tx.commit()?;
 
         Ok(CalmRuleUpdateResult {

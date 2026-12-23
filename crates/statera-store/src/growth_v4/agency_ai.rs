@@ -7,7 +7,7 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
-use statera_core::ghl_parity::{AgencySnapshotOutcome, evaluate_agency_snapshot};
+use statera_core::crm_parity::{AgencySnapshotOutcome, evaluate_agency_snapshot};
 use statera_pqc::{sha3_256_hex, sign_detached, verify_detached};
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};

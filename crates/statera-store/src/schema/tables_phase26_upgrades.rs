@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS upgrade_proposals (
     commit_sha TEXT NOT NULL DEFAULT '',
     visibility TEXT NOT NULL DEFAULT 'private_collaborator',
     private_share_ready INTEGER NOT NULL DEFAULT 1,
-    reviewer_handle TEXT NOT NULL DEFAULT 'HemangKumawat',
+    reviewer_handle TEXT NOT NULL DEFAULT 'maintainer',
     artifact_url TEXT NOT NULL DEFAULT '',
     migration_ts INTEGER NOT NULL DEFAULT 0,
     project_task_id INTEGER NOT NULL DEFAULT 0,

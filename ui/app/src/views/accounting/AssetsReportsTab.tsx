@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
-import { fmtEur, parseEurToMinor, postJson } from '../../api';
+import { fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 
 interface Props {
   mode: 'assets' | 'reports' | 'ledger';
@@ -19,9 +19,10 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
   const [subPlan, setSubPlan] = useState('');
   const [subPrice, setSubPrice] = useState('950.00');
 
-  const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42'].includes(
-    (data.company?.preset ?? '').toLowerCase()
-  );
+  const presetLower = (data.company?.preset ?? '').toLowerCase();
+  const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42', 'de_uni_drittmittel'].includes(presetLower);
+  const chartLabel = presetLower.includes('skr42') || presetLower.includes('ngo') ? 'SKR42' : presetLower.includes('drittmittel') ? 'Drittmittel' : isSkr04Like ? 'SKR04' : 'SKR03';
+  const isHospitality = Boolean(data.modules?.allowed_routes?.includes('pos') || data.modules?.allowed_routes?.includes('banquet'));
   const totalRevenue = data.trial_balance
     .filter((a) => (isSkr04Like ? a.code >= 4000 && a.code < 5000 : a.code >= 8000 && a.code < 9000))
     .reduce((s, a) => s + Math.max(0, a.credit_minor - a.debit_minor), 0);
@@ -40,7 +41,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16 }}>
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">Fixed Assets &amp; AfA Depreciation (SKR03 4830/200)</h3>
+            <h3 className="card-title">Fixed Assets &amp; AfA Depreciation ({chartLabel} {isSkr04Like ? '6220/440' : '4830/200'})</h3>
           </div>
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {(data.fixed_assets ?? []).map((a) => (
@@ -54,7 +55,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                     Acq {fmtEur(a.acquisition_minor)} · Monthly {fmtEur(a.schedule_minor[a.periods_posted] ?? 0)}
                   </span>
                   {canMutate && (
-                    <button
+                    <button type="button"
                       className="btn btn-sm"
                       onClick={async () => {
                         try {
@@ -91,9 +92,9 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               }}
               style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
             >
-              <input className="input" style={{ flex: 2, minWidth: 140 }} required aria-label="New kitchen equipment" placeholder="New kitchen equipment..." value={assetName} onChange={(e) => setAssetName(e.target.value)} />
-              <input className="input num" style={{ width: 95 }} value={assetAcq} onChange={(e) => setAssetAcq(e.target.value)} />
-              <input className="input num" style={{ width: 65 }} value={assetPeriods} onChange={(e) => setAssetPeriods(e.target.value)} title="Months" />
+              <input className="input" style={{ flex: 2, minWidth: 140 }} required aria-label={isHospitality ? 'New kitchen equipment' : 'New capital asset'} placeholder={isHospitality ? 'New kitchen equipment...' : 'New equipment or asset...'} value={assetName} onChange={(e) => setAssetName(e.target.value)} />
+              <input className="input num" style={{ width: 95 }} aria-label="Acquisition cost EUR" value={assetAcq} onChange={(e) => setAssetAcq(e.target.value)} />
+              <input className="input num" style={{ width: 65 }} aria-label="Depreciation months" value={assetPeriods} onChange={(e) => setAssetPeriods(e.target.value)} title="Months" />
               <button type="submit" className="btn btn-primary btn-sm">Add Asset</button>
             </form>
             )}
@@ -102,7 +103,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
 
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">Recurring Retainers &amp; Catering Contracts</h3>
+            <h3 className="card-title">{isHospitality ? 'Recurring Retainers & Catering Contracts' : 'Recurring Retainers & Subscriptions'}</h3>
           </div>
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {(data.subscriptions ?? []).map((s) => (
@@ -116,7 +117,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                     {s.customer_name} · Billed: {s.billed_periods.join(', ') || 'none'}
                   </span>
                   {canMutate && (
-                    <button
+                    <button type="button"
                       className="btn btn-sm btn-ok"
                       onClick={async () => {
                         try {
@@ -162,7 +163,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
             >
               <input className="input" style={{ flex: 1, minWidth: 110 }} required aria-label="Client" placeholder="Client" value={subCust} onChange={(e) => setSubCust(e.target.value)} />
               <input className="input" style={{ flex: 1, minWidth: 120 }} required aria-label="Plan name" placeholder="Plan name" value={subPlan} onChange={(e) => setSubPlan(e.target.value)} />
-              <input className="input num" style={{ width: 85 }} value={subPrice} onChange={(e) => setSubPrice(e.target.value)} />
+              <input className="input num" style={{ width: 85 }} aria-label="Monthly recurring price EUR" value={subPrice} onChange={(e) => setSubPrice(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Add</button>
             </form>
             )}
@@ -178,12 +179,12 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               <div key={p.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{p.summary}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{p.agent_name} · {p.kind}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{p.agent_name} · {humanizeEnum(p.kind)}</div>
                 </div>
                 {p.status === 'approved' ? (
                   <span className="badge badge-ok">Approved</span>
                 ) : canMutate ? (
-                  <button
+                  <button type="button"
                     className="btn btn-sm btn-primary"
                     onClick={async () => {
                       try {
@@ -198,7 +199,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                     Approve
                   </button>
                 ) : (
-                  <span className="badge badge-warn">{p.status}</span>
+                  <span className="badge badge-warn">{humanizeEnum(p.status)}</span>
                 )}
               </div>
             ))}
@@ -218,9 +219,9 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div className="kpi-grid">
           {[
-            { label: 'Net Revenue (SKR03 8xxx)', val: totalRevenue },
-            { label: 'Bank & Cash (1000 / 1200)', val: totalBankCash },
-            { label: 'Accounts Receivable (1400)', val: totalAr },
+            { label: `Net Revenue (${chartLabel} ${isSkr04Like ? '4xxx' : '8xxx'})`, val: totalRevenue },
+            { label: `Bank & Cash (${isSkr04Like ? '1600 / 1800' : '1000 / 1200'})`, val: totalBankCash },
+            { label: `Accounts Receivable (${isSkr04Like ? '1200' : '1400'})`, val: totalAr },
             { label: 'VAT Output Liability (UStVA)', val: totalVatOut },
           ].map((m) => (
             <div key={m.label} className="card card-pad col-3">
@@ -232,7 +233,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
 
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">SKR03 Trial Balance (Summen- und Saldenliste)</h3>
+            <h3 className="card-title">{chartLabel} Trial Balance (Summen- und Saldenliste)</h3>
             <span className="badge badge-ok">
               Balanced: Debit {fmtEur(data.verification?.total_debit_minor ?? 0)} = Credit {fmtEur(data.verification?.total_credit_minor ?? 0)}
             </span>
@@ -243,9 +244,9 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                 <tr>
                   <th>Account</th>
                   <th>Name</th>
-                  <th style={{ textAlign: 'right' }}>Debit (Soll)</th>
-                  <th style={{ textAlign: 'right' }}>Credit (Haben)</th>
-                  <th style={{ textAlign: 'right' }}>Net Balance</th>
+                  <th style={{ textAlign: 'end' }}>Debit (Soll)</th>
+                  <th style={{ textAlign: 'end' }}>Credit (Haben)</th>
+                  <th style={{ textAlign: 'end' }}>Net Balance</th>
                 </tr>
               </thead>
               <tbody>
@@ -253,9 +254,9 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                   <tr key={r.account_id}>
                     <td className="mono" style={{ fontWeight: 700 }}>{r.code}</td>
                     <td>{r.name}</td>
-                    <td className="num" style={{ textAlign: 'right' }}>{fmtEur(r.debit_minor)}</td>
-                    <td className="num" style={{ textAlign: 'right' }}>{fmtEur(r.credit_minor)}</td>
-                    <td className="num" style={{ textAlign: 'right', fontWeight: 700 }}>
+                    <td className="num" style={{ textAlign: 'end' }}>{fmtEur(r.debit_minor)}</td>
+                    <td className="num" style={{ textAlign: 'end' }}>{fmtEur(r.credit_minor)}</td>
+                    <td className="num" style={{ textAlign: 'end', fontWeight: 700 }}>
                       {fmtEur(Math.abs(r.debit_minor - r.credit_minor))} {r.debit_minor >= r.credit_minor ? 'S' : 'H'}
                     </td>
                   </tr>
@@ -275,7 +276,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
           <div className="card-head" style={{ padding: '10px 16px' }}>
             <div>
               <strong className="mono">#{mv.id} · {mv.reference}</strong>
-              <span className="badge badge-ok" style={{ marginLeft: 8 }}>{mv.state}</span>
+              <span className={`badge ${mv.state === 'posted' ? 'badge-ok' : mv.state === 'draft' ? 'badge-warn' : mv.state === 'cancelled' || mv.state === 'reversed' ? 'badge-danger' : 'badge-neutral'}`} style={{ marginInlineStart: 8 }}>{humanizeEnum(mv.state)}</span>
             </div>
             <span className="num" style={{ fontWeight: 700 }}>
               {fmtEur(mv.total_debit_minor)} = {fmtEur(mv.total_credit_minor)}
@@ -287,10 +288,10 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
                 <tr key={idx}>
                   <td className="mono" style={{ width: 90 }}>{l.account_code}</td>
                   <td>{l.account_name}</td>
-                  <td className="num" style={{ textAlign: 'right', width: 130 }}>
+                  <td className="num" style={{ textAlign: 'end', width: 130 }}>
                     {l.debit_minor > 0 ? fmtEur(l.debit_minor) : ''}
                   </td>
-                  <td className="num" style={{ textAlign: 'right', width: 130 }}>
+                  <td className="num" style={{ textAlign: 'end', width: 130 }}>
                     {l.credit_minor > 0 ? fmtEur(l.credit_minor) : ''}
                   </td>
                 </tr>

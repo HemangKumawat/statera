@@ -1,5 +1,5 @@
 //! MCP tools for Phase 17 opt-in modules:
-//! - `statera_social_autopilot`: Postiz-style multi-channel scheduling, fingerprint approval,
+//! - `statera_social_autopilot`: Multi-channel social scheduling, fingerprint approval,
 //!   48h staleness checks, social comment → sentiment sync & 9-field guest complaint register.
 //! - `statera_edge_ops`: DSGVO-enforced local-only CCTV camera setup/events/viewing log &
 //!   multi-venue Wi-Fi monitoring / Abmahnung evidence pack generation.
@@ -32,7 +32,7 @@ pub(crate) fn phase17_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "statera_social_autopilot",
-            "description": "Manage Postiz-style social publishing, SHA3-256 fingerprint approval, 48h staleness alerts, social comment -> Sentiment Radar sync, and the 9-field guest complaint register (requires 'postiz-social-autopilot' module).",
+            "description": "Manage multi-channel social publishing, SHA3-256 fingerprint approval, 48h staleness alerts, social comment -> Sentiment Radar sync, and the 9-field complaint register.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -50,7 +50,7 @@ pub(crate) fn phase17_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_edge_ops",
-            "description": "Manage DSGVO-enforced local-only CCTV cameras (Reolink/Axis/Frigate OpenVINO; zero dining/kitchen/audio/cloud) and multi-venue Wi-Fi monitoring (MikroTik/FRITZ!Box/OpenWrt/UniFi quotas, VLAN isolation & Abmahnung evidence packs; requires 'venue-edge-ops' module).",
+            "description": "Manage DSGVO-enforced local-only CCTV cameras (Reolink/Axis/Frigate OpenVINO; zero private/staff-only zones, audio, or cloud egress) and multi-site Wi-Fi monitoring (MikroTik/FRITZ!Box/OpenWrt/UniFi quotas, VLAN isolation & legal evidence packs; requires 'venue-edge-ops' module).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -78,14 +78,14 @@ pub(crate) fn handle_phase17_tool_call(
     if name != "statera_social_autopilot" && name != "statera_edge_ops" {
         return None;
     }
-    let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let cid = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     if cap.revoked || !cap.allowed_companies.contains(&cid) {
         return Some(err_text(format!("company {cid} not authorized for agent {}", cap.agent_id)));
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
     let is_read_only = matches!(action, "overview" | "wifi_evidence_pack");
     if !is_read_only && !cap.allow_live_commit {
-        return Some(err_text("AgentGate: deny_commit_disabled"));
+        return Some(err_text("Authorization guard: deny_commit_disabled"));
     }
     let payload = args.get("payload").cloned().unwrap_or_else(|| args.clone());
 
@@ -103,8 +103,8 @@ pub(crate) fn handle_phase17_tool_call(
             Err(e) => return Some(err_text(e)),
             _ => {}
         }
-        if !db.is_module_enabled(cid, "postiz-social-autopilot").unwrap_or(false) {
-            return Some(err_text("Module 'postiz-social-autopilot' is disabled for this company"));
+        if !db.is_module_enabled(cid, "social-autopilot").unwrap_or(false) {
+            return Some(err_text("Module 'social-autopilot' is disabled for this company"));
         }
         return Some(match action {
             "overview" => {

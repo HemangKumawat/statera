@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Gift, Search, ShieldCheck } from 'lucide-react';
-import { fmtEur, postJson } from '../api';
+import { fmtEur, postPublicJson } from '../api';
 import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
 interface VoucherProduct {
@@ -47,6 +47,7 @@ export function PublicGutscheinView() {
   const qs = new URLSearchParams(window.location.search);
   const embed = qs.get('embed') === '1';
   const initCode = qs.get('code') ?? '';
+  const initialSandboxParam = qs.get('sandbox_pay') ?? '';
 
   const [tab, setTab] = useState<'buy' | 'check'>(initCode ? 'check' : 'buy');
   const [catalog, setCatalog] = useState<CatalogRes | null>(null);
@@ -60,23 +61,43 @@ export function PublicGutscheinView() {
   const [sendAtDate, setSendAtDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [pendingSandboxRef, setPendingSandboxRef] = useState(qs.get('sandbox_pay') ?? '');
+  const [pendingSandboxRef, setPendingSandboxRef] = useState('');
+  const [paidReturnRef, setPaidReturnRef] = useState(qs.get('paid') ?? '');
   const [fulfilled, setFulfilled] = useState<{ order: FulfilledOrder; pdfUrl: string } | null>(null);
 
   const [checkCode, setCheckCode] = useState(initCode);
   const [balance, setBalance] = useState<BalanceResult | null>(null);
   const [checkErr, setCheckErr] = useState('');
 
-  useEffect(() => {
-    void fetch('/api/v3/public/gutschein/catalog')
-      .then((r) => r.json())
+  const loadCatalog = (signal?: AbortSignal) => {
+    setError('');
+    void fetch('/api/v3/public/gutschein/catalog', { signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: CatalogRes & { ok?: boolean }) => {
+        if (signal?.aborted) return;
         if (d.ok) {
           setCatalog(d);
           if (d.products.length > 0) setSelectedId(d.products[0].id);
+          if (initialSandboxParam && d.fiscal_mode === 'dev_sandbox') {
+            setPendingSandboxRef(initialSandboxParam);
+          }
+        } else {
+          setError('Gutschein-Katalog ist derzeit nicht verfügbar.');
         }
       })
-      .catch(() => setError('Gutschein-Katalog konnte nicht geladen werden.'));
+      .catch(() => {
+        if (!signal?.aborted) setError('Gutschein-Katalog konnte nicht geladen werden.');
+      });
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadCatalog(controller.signal);
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const selected = catalog?.products.find((p) => p.id === selectedId) ?? catalog?.products[0] ?? null;
@@ -90,7 +111,7 @@ export function PublicGutscheinView() {
     setSubmitting(true);
     setError('');
     try {
-      const res = await postJson<{
+      const res = await postPublicJson<{
         ok: boolean;
         order: { order_ref: string };
         checkout_url: string;
@@ -107,8 +128,10 @@ export function PublicGutscheinView() {
       });
       if (res.live_psp && res.checkout_url.startsWith('https://')) {
         window.location.href = res.checkout_url;
-      } else {
+      } else if (catalog?.fiscal_mode === 'dev_sandbox') {
         setPendingSandboxRef(res.order.order_ref);
+      } else {
+        setError('Online-Zahlung (Stripe/Mollie) ist noch nicht eingerichtet. Bitte kontaktieren Sie uns direkt.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -122,7 +145,7 @@ export function PublicGutscheinView() {
     setSubmitting(true);
     setError('');
     try {
-      const res = await postJson<{ ok: boolean; order: FulfilledOrder; pdf_url: string }>(
+      const res = await postPublicJson<{ ok: boolean; order: FulfilledOrder; pdf_url: string }>(
         '/api/v3/public/gutschein/sandbox-complete',
         { order_ref: pendingSandboxRef }
       );
@@ -186,7 +209,7 @@ export function PublicGutscheinView() {
                 <input id="chk-code" className="input mono" placeholder="z.B. GUT-4F9A21C0" value={checkCode} onChange={(e) => setCheckCode(e.target.value)} required />
                 <button type="submit" className="btn btn-primary">Prüfen</button>
               </div>
-              {checkErr && <div className="badge badge-danger">{checkErr}</div>}
+              {checkErr && <div role="alert" className="badge badge-danger">{checkErr}</div>}
               {balance && (
                 <div style={{ padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -217,18 +240,40 @@ export function PublicGutscheinView() {
                 <button type="button" className="btn" onClick={() => setFulfilled(null)}>Weiteren Gutschein kaufen</button>
               </div>
             </div>
-          ) : pendingSandboxRef ? (
+          ) : paidReturnRef ? (
+            <div style={{ textAlign: 'center', padding: '20px 10px', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+              <CheckCircle2 size={44} style={{ color: 'var(--ok)' }} />
+              <h2 style={{ margin: 0 }}>Vielen Dank: Zahlung eingegangen!</h2>
+              <div className="mono" style={{ fontSize: 16, fontWeight: 700 }}>Bestellnummer: {paidReturnRef}</div>
+              <p style={{ margin: 0, color: 'var(--ink-muted)', fontSize: 13, maxWidth: 500 }}>
+                Ihr Gutschein wird nach Zahlungsbestätigung automatisch per E-Mail als druckbares PDF mit QR-Code zugestellt. Sie können Ihren Gutschein-Code jederzeit unter &bdquo;Guthaben prüfen&ldquo; abrufen.
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6 }}>
+                <button type="button" className="btn btn-primary" onClick={() => { setPaidReturnRef(''); setTab('check'); }}>
+                  <Search size={14} /> Guthaben &amp; PDF prüfen
+                </button>
+                <button type="button" className="btn" onClick={() => setPaidReturnRef('')}>Weiteren Gutschein kaufen</button>
+              </div>
+            </div>
+          ) : pendingSandboxRef && catalog?.fiscal_mode === 'dev_sandbox' ? (
             <div style={{ padding: 20, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--brand)', display: 'flex', flexDirection: 'column', gap: 10 }}>
               <strong>Vorschau-Checkout (Sandbox): Bestellung {pendingSandboxRef}</strong>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-muted)' }}>
                 Im Live-Betrieb erfolgt hier die Weiterleitung zu Stripe oder Mollie. In der Vorschau können Sie die Zahlung sofort abschließen, um PDF &amp; QR-Code zu testen.
               </p>
-              {error && <div className="badge badge-danger">{error}</div>}
+              {error && <div role="alert" className="badge badge-danger">{error}</div>}
               <div style={{ display: 'flex', gap: 8 }}>
                 <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => void completeSandbox()}>
                   <ShieldCheck size={14} /> {submitting ? 'Wird ausgestellt…' : 'Zahlung bestätigen & PDF-Gutschein erstellen'}
                 </button>
                 <button type="button" className="btn" onClick={() => setPendingSandboxRef('')}>Abbrechen</button>
+              </div>
+            </div>
+          ) : !catalog && error ? (
+            <div role="alert" className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10, borderColor: 'var(--danger)' }}>
+              <div style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</div>
+              <div>
+                <button type="button" className="btn btn-sm" onClick={() => loadCatalog()}>Erneut versuchen</button>
               </div>
             </div>
           ) : !catalog ? (
@@ -242,10 +287,11 @@ export function PublicGutscheinView() {
                     <button
                       key={p.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setSelectedId(p.id)}
                       className="card card-pad"
                       style={{
-                        textAlign: 'left',
+                        textAlign: 'start',
                         cursor: 'pointer',
                         borderColor: active ? 'var(--brand)' : 'var(--border)',
                         background: active ? 'var(--brand-soft)' : 'var(--surface)',
@@ -267,7 +313,7 @@ export function PublicGutscheinView() {
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                       <span style={{ fontSize: 12.5, fontWeight: 600 }}>Betrag wählen:</span>
                       {VALUE_PRESETS.map((m) => (
-                        <button key={m} type="button" className={`btn btn-sm ${effectiveMinor === m ? 'btn-primary' : ''}`} onClick={() => setCustomEur(String(m / 100))}>
+                        <button key={m} type="button" aria-pressed={effectiveMinor === m} className={`btn btn-sm ${effectiveMinor === m ? 'btn-primary' : ''}`} onClick={() => setCustomEur(String(m / 100))}>
                           {fmtEur(m)}
                         </button>
                       ))}
@@ -284,7 +330,7 @@ export function PublicGutscheinView() {
                     <input className="input" placeholder="Persönliche Grußnachricht (erscheint auf dem PDF)" aria-label="Grußnachricht" value={greeting} onChange={(e) => setGreeting(e.target.value)} />
                     <input className="input" type="date" aria-label="Wunsch-Versanddatum" title="Optionales Versanddatum" value={sendAtDate} onChange={(e) => setSendAtDate(e.target.value)} />
                   </div>
-                  {error && <div className="badge badge-danger">{error}</div>}
+                  {error && <div role="alert" className="badge badge-danger">{error}</div>}
                   <button type="submit" className="btn btn-primary btn-lg" disabled={submitting}>
                     <Gift size={15} /> {submitting ? 'Checkout wird vorbereitet…' : `Gutschein kaufen (${fmtEur(effectiveMinor)})`}
                   </button>
@@ -295,7 +341,7 @@ export function PublicGutscheinView() {
         </div>
       </div>
 
-      {!embed && <PublicLegalFooter />}
+      <PublicLegalFooter />
     </main>
   );
 }

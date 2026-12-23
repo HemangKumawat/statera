@@ -1,4 +1,4 @@
-//! AUTO-GENERATED from `specifications/hgb_consolidation.toml` by `scripts/lanyon_synth.py`.
+//! AUTO-GENERATED from `specifications/hgb_consolidation.toml` by `scripts/spec_synth.py`.
 //! DO NOT EDIT BY HAND — drift fails `proof/check.sh` and CI.
 // Spec summary: German HGB Sec. 290 / Sec. 311 Multi-Entity Consolidation Control Gate (excludes minority associates).
 

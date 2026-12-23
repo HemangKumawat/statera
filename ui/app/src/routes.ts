@@ -32,30 +32,30 @@ import { type LocaleCode, isLocaleCode, t } from './i18n';
 
 export const ROUTE_TITLES: Record<AppRoute, { title: string; subtitle: string }> = {
   overview: { title: 'Overview', subtitle: 'Your active workspace at a glance' },
-  inbox: { title: 'Inbox & Conversations', subtitle: 'WhatsApp, Email, SMS, GBP & guest messaging' },
-  decisions: { title: 'Decision Inbox', subtitle: 'Calm human decisions, safety floors & inspectable taste rules' },
-  meetings: { title: 'Meetings & Promises', subtitle: 'Call transcripts, two-way promises, scorecards & warm intros' },
-  support: { title: 'AI Support Desk', subtitle: 'Website widget, knowledge base & guest self-service portal' },
-  pipeline: { title: 'CRM Pipeline', subtitle: 'Enquiries, proposals & event deal stages' },
-  banquet: { title: 'Banquet & Calendar', subtitle: 'Hall schedule, BEO quotes, overlap guard & calendar sync' },
-  documents: { title: 'Documents Vault', subtitle: 'Auto-sorting GoBD archive & tax advisor export' },
+  inbox: { title: 'Inbox & Conversations', subtitle: 'Email, messaging & correspondence' },
+  decisions: { title: 'Decision Inbox', subtitle: 'Pending approvals & review rules' },
+  meetings: { title: 'Meetings & Promises', subtitle: 'Call transcripts, follow-ups & introductions' },
+  support: { title: 'Support Desk', subtitle: 'Website chat widget, knowledge base & help portal' },
+  pipeline: { title: 'CRM Pipeline', subtitle: 'Enquiries, proposals & deal stages' },
+  banquet: { title: 'Banquet & Calendar', subtitle: 'Room schedule, quotes, overlap guard & calendar sync' },
+  documents: { title: 'Documents Vault', subtitle: 'Auto-sorting archive & tax advisor export' },
   accounting: { title: 'Accounting & Banking', subtitle: 'Invoices, vendor bills, bank reconciliation & tax' },
-  pos: { title: 'POS & Floor', subtitle: 'Tables, Kitchen KDS, reservations & order management' },
-  inventory: { title: 'Inventory & Purchases', subtitle: 'Stock levels, recipes & supplier purchase orders' },
-  projects: { title: 'Projects & Tasks', subtitle: 'Checklists, event prep & team boards' },
-  contacts: { title: 'Contacts & Guests', subtitle: 'Directory, smart segments & communication history' },
-  sign: { title: 'E-Sign Contracts', subtitle: 'Digital contracts & cryptographic PDF certificates' },
+  pos: { title: 'POS & Floor', subtitle: 'Tables, kitchen display, reservations & orders' },
+  inventory: { title: 'Inventory & Purchases', subtitle: 'Stock levels, bills of materials & supplier orders' },
+  projects: { title: 'Projects & Tasks', subtitle: 'Checklists, milestones & team boards' },
+  contacts: { title: 'Contacts', subtitle: 'Directory, smart segments & history' },
+  sign: { title: 'E-Sign Contracts', subtitle: 'Digital agreements & signed PDF certificates' },
   marketing: { title: 'Marketing & Social', subtitle: 'Campaigns, social scheduler, reviews & web reach' },
   ngo: { title: 'NGO Hub', subtitle: 'SKR42 funds, grants, courses, chapters & outreach' },
-  workspace: { title: 'Workspace & Tools', subtitle: 'Best-practice baseline, 28 org & nonprofit tools, teams & drive guide' },
-  prompts: { title: 'AI Commons', subtitle: 'Share mega-prompt tasks with members who have spare AI credits' },
-  upgrades: { title: 'Upgrades & Consolidation', subtitle: 'GitHub-linked community proposals, feature polls & Omarchy release train' },
-  edge: { title: 'Edge Ops & Remote Desk', subtitle: 'Local DSGVO cameras, Wi-Fi tuning, 4K 240Hz HDR10 Remote Desk & hardware IP-KVM' },
-  science: { title: 'Science Lab', subtitle: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting' },
-  forge: { title: 'Statera Forge', subtitle: 'Maintainer control plane: roadmap, releases, module matrix & regulatory radar' },
+  workspace: { title: 'Workspace & Tools', subtitle: 'Organization tools, teams & shared resources' },
+  prompts: { title: 'AI Commons', subtitle: 'Shared tasks & community prompts' },
+  upgrades: { title: 'Upgrades', subtitle: 'Community proposals, polls & version releases' },
+  edge: { title: 'Edge Ops & Remote Desk', subtitle: 'Local cameras, Wi-Fi config & remote host access' },
+  science: { title: 'Science Lab', subtitle: 'Lab notebooks, instrument booking, chemicals & data archive' },
+  forge: { title: 'Maintainer Control Plane', subtitle: 'Roadmap, releases, modules & statutory updates' },
   team: { title: 'Team & Shifts', subtitle: 'Weekly roster, timeclock & payroll export' },
-  apps: { title: 'App Store', subtitle: 'Install apps & plugins from GitHub or custom servers' },
-  trust: { title: 'Settings', subtitle: 'Workspace setup, backups, staff passkeys, updates & security' },
+  apps: { title: 'App Store', subtitle: 'Install modules & extensions for your workspace' },
+  trust: { title: 'Settings', subtitle: 'Company setup, backups, passkeys, updates & verification' },
 };
 
 export interface NavItemSpec {
@@ -67,14 +67,18 @@ export interface NavItemSpec {
 
 export function resolveRouteMeta(
   route: AppRoute,
-  data: BootstrapPayload | null
+  data: BootstrapPayload | null,
+  locale: LocaleCode = 'en'
 ): { title: string; subtitle: string } {
+  if (locale !== 'en') {
+    return { title: t(locale, `nav.${route}`), subtitle: t(locale, `sub.${route}`) };
+  }
   const base = ROUTE_TITLES[route];
   const custom = data?.modules?.route_labels?.[route];
   return custom ? { title: custom, subtitle: base.subtitle } : base;
 }
 
-export const SEVA_VOLUNTEER_ROUTES: readonly AppRoute[] = [
+export const COMMUNITY_VOLUNTEER_ROUTES: readonly AppRoute[] = [
   'overview',
   'prompts',
   'upgrades',
@@ -85,9 +89,12 @@ export const SEVA_VOLUNTEER_ROUTES: readonly AppRoute[] = [
   'meetings',
 ];
 
-export function isSevaNgoProfile(profileSlug?: string | null): boolean {
-  if (!profileSlug) return false;
-  return profileSlug === 'seva-hub-aol-de' || profileSlug.startsWith('ngo-');
+export function isCommunityChapterProfile(profileSlug?: string | null): boolean {
+  return profileSlug === 'community-chapter-de';
+}
+
+export function isGenericNgoProfile(profileSlug?: string | null): boolean {
+  return Boolean(profileSlug && profileSlug.startsWith('ngo-'));
 }
 
 export function buildNavGroups(
@@ -99,21 +106,21 @@ export function buildNavGroups(
   const allowed = data?.modules?.allowed_routes;
   const labels = data?.modules?.route_labels ?? {};
   const lbl = (route: AppRoute, fallback: string) =>
-    labels[route] ?? (locale !== 'en' ? t(locale, `nav.${route}`) : fallback);
+    locale !== 'en' ? t(locale, `nav.${route}`) : (labels[route] ?? fallback);
   const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
 
   if (simplifiedVolunteer) {
     const volunteerItems = keep([
-      { route: 'overview', label: 'Home & My Perks', Icon: LayoutDashboard },
+      { route: 'overview', label: t(locale, 'nav.volunteerHome'), Icon: LayoutDashboard },
       { route: 'prompts', label: lbl('prompts', 'AI Commons'), Icon: Cpu },
       { route: 'upgrades', label: lbl('upgrades', 'Upgrades'), Icon: GitPullRequest },
-      { route: 'apps', label: 'Plugin Store', Icon: Store },
+      { route: 'apps', label: t(locale, 'nav.pluginStore'), Icon: Store },
       { route: 'workspace', label: lbl('workspace', 'Workspace & Tools'), Icon: Compass },
-      { route: 'projects', label: lbl('projects', 'Sankalpas & Live Ideas'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
+      { route: 'projects', label: lbl('projects', 'Commitments & Ideas'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
       { route: 'decisions', label: lbl('decisions', 'Decision Inbox'), Icon: ShieldCheck },
       { route: 'meetings', label: lbl('meetings', 'Meetings & Promises'), Icon: Mic },
     ]);
-    return [{ label: 'Seva Hub', items: volunteerItems }].filter((g) => g.items.length > 0);
+    return [{ label: t(locale, 'nav.communityHub'), items: volunteerItems }].filter((g) => g.items.length > 0);
   }
   const hasPos = !allowed || allowed.includes('pos');
   const platformItems = keep([
@@ -147,14 +154,14 @@ export function buildNavGroups(
       { route: 'inventory', label: lbl('inventory', 'Inventory'), Icon: Package },
     ]);
     return [
-      { label: 'Workspace', items: simpleItems },
-      { label: 'Installed Add-Ons', items: addonItems },
-      { label: 'System', items: platformItems },
+      { label: t(locale, 'navGroup.workspace'), items: simpleItems },
+      { label: t(locale, 'navGroup.addons'), items: addonItems },
+      { label: t(locale, 'navGroup.system'), items: platformItems },
     ].filter((g) => g.items.length > 0);
   }
   return [
     {
-      label: 'Daily Operations',
+      label: t(locale, 'navGroup.dailyOps'),
       items: keep([
         { route: 'overview', label: lbl('overview', 'Overview'), Icon: LayoutDashboard },
         { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
@@ -167,7 +174,7 @@ export function buildNavGroups(
       ]),
     },
     {
-      label: 'Money & Documents',
+      label: t(locale, 'navGroup.moneyDocs'),
       items: keep([
         { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
         { route: 'documents', label: lbl('documents', 'Documents Vault'), Icon: FileText, badge: data?.documents.length },
@@ -176,7 +183,7 @@ export function buildNavGroups(
       ]),
     },
     {
-      label: hasPos ? 'Hospitality & Growth' : 'People & Growth',
+      label: hasPos ? t(locale, 'navGroup.hospitalityGrowth') : t(locale, 'navGroup.peopleGrowth'),
       items: keep([
         { route: 'pos', label: lbl('pos', 'POS & Kitchen KDS'), Icon: UtensilsCrossed, badge: data?.kpis.open_kds_count || data?.pos_tables.filter((t) => t.items.length > 0).length },
         { route: 'contacts', label: lbl('contacts', 'Contacts & Lists'), Icon: Users, badge: data?.contacts.length },
@@ -184,13 +191,14 @@ export function buildNavGroups(
         { route: 'team', label: lbl('team', 'Team & Shifts'), Icon: Clock, badge: data?.employees.length },
       ]),
     },
-    { label: 'Installed Add-Ons', items: addonItems },
-    { label: 'System', items: platformItems },
+    { label: t(locale, 'navGroup.addons'), items: addonItems },
+    { label: t(locale, 'navGroup.system'), items: platformItems },
   ].filter((g) => g.items.length > 0);
 }
 
 export const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
-export const SevaHomeView = lazy(() => import('./views/SevaHomeView').then((m) => ({ default: m.SevaHomeView })));
+export const NgoHomeView = lazy(() => import('./views/NgoHomeView').then((m) => ({ default: m.NgoHomeView })));
+export const CommunityHomeView = lazy(() => import('./views/CommunityHomeView').then((m) => ({ default: m.CommunityHomeView })));
 export const InboxView = lazy(() => import('./views/InboxView').then((m) => ({ default: m.InboxView })));
 export const MeetingsView = lazy(() => import('./views/MeetingsView').then((m) => ({ default: m.MeetingsView })));
 export const SupportView = lazy(() => import('./views/SupportView').then((m) => ({ default: m.SupportView })));
@@ -230,9 +238,14 @@ export function initialParams(): { theme: ThemeMode; mode: UxMode; route: AppRou
   const m = qs.get('mode');
   const r = (qs.get('view') ?? qs.get('route')) as AppRoute | null;
   const l = qs.get('lang');
-  const savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
-  const savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'simple';
-  const savedLocale = localStorage.getItem('statera_locale');
+  let savedTheme: ThemeMode = 'chalk';
+  let savedMode: UxMode = 'simple';
+  let savedLocale: string | null = null;
+  try {
+    savedTheme = (localStorage.getItem('statera_theme') as ThemeMode | null) ?? 'chalk';
+    savedMode = (localStorage.getItem('statera_mode') as UxMode | null) ?? 'simple';
+    savedLocale = localStorage.getItem('statera_locale');
+  } catch { /* Third-party iframe storage blocked (Safari ITP / sandbox) */ }
   return {
     theme: th === 'obsidian' || th === 'chalk' ? th : savedTheme,
     mode: m === 'simple' || m === 'pro' ? m : savedMode,

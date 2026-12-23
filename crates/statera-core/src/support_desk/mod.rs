@@ -5,9 +5,9 @@ pub mod types;
 
 pub use types::{
     CONTEXTUAL_FOLLOWUP_MAX_CHARS, DEFAULT_MAX_OTP_ATTEMPTS, DEFAULT_OTP_TTL_SECS,
-    INTERCOM_FIN_PER_RESOLUTION_CENTS, KbEvidenceSnippet, OtpDecision, OtpGateContext,
+    EXTERNAL_DESK_TIER1_RESOLUTION_CENTS, KbEvidenceSnippet, OtpDecision, OtpGateContext,
     PortalDomainBinding, PromptLayer, PromptMessage, SUPPORT_SYSTEM_SECURITY_PREFIX,
-    SensitiveAction, SupportToolCap, VisitorRuntimeContext, ZENDESK_AI_PER_RESOLUTION_CENTS,
+    SensitiveAction, SupportToolCap, VisitorRuntimeContext, EXTERNAL_DESK_TIER2_RESOLUTION_CENTS,
 };
 
 use crate::CompanyId;
@@ -121,12 +121,46 @@ pub fn resolve_host_locked_tenant(
 
 pub fn normalize_host_header(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
-    let without_brackets = trimmed.trim_start_matches('[');
-    if let Some((host, _port)) = without_brackets.split_once(':') {
-        host.trim_end_matches(']').trim_end_matches('.').to_owned()
-    } else {
-        without_brackets.trim_end_matches(']').trim_end_matches('.').to_owned()
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let host = rest.split(']').next().unwrap_or("");
+        return host.trim_end_matches('.').to_owned();
     }
+    if let Some((host, _port)) = trimmed.split_once(':') {
+        host.trim_end_matches('.').to_owned()
+    } else {
+        trimmed.trim_end_matches('.').to_owned()
+    }
+}
+
+/// Strict RFC-1123/3696 public hostname validation for custom support domains (blocks IP literals,
+/// all-numeric TLDs, reserved internal TLDs, and `DoH` query injection).
+pub fn is_valid_custom_support_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return false;
+    }
+    if domain.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    let Some(tld) = domain.rsplit('.').next() else {
+        return false;
+    };
+    if domain.strip_suffix(".ts.net").is_some()
+        || tld.len() < 2
+        || !tld.bytes().any(|b| b.is_ascii_lowercase())
+        || matches!(
+            tld,
+            "localhost" | "local" | "internal" | "arpa" | "lan" | "localdomain" | "home" | "corp" | "intranet" | "private" | "invalid"
+        )
+    {
+        return false;
+    }
+    domain.split('.').all(|lbl| {
+        !lbl.is_empty()
+            && lbl.len() <= 63
+            && !lbl.starts_with('-')
+            && !lbl.ends_with('-')
+            && lbl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
 /// Zero-extra-LLM contextual retrieval query builder (`<= 80` char follow-up check).
@@ -248,11 +282,11 @@ pub fn deflection_rate_bps(ai_resolved: u64, total_sessions: u64) -> u64 {
     u64::try_from(num / u128::from(total_sessions)).unwrap_or(10_000)
 }
 
-/// Estimated savings in minor units (cents) vs Intercom Fin ($0.99/res) and Zendesk ($1.50/res).
+/// Estimated savings in minor units (cents) vs external per-resolution AI helpdesk pricing (€0.99–€1.50/res).
 pub const fn estimated_resolution_savings_cents(ai_resolved: u64) -> (u64, u64) {
     (
-        ai_resolved.saturating_mul(INTERCOM_FIN_PER_RESOLUTION_CENTS),
-        ai_resolved.saturating_mul(ZENDESK_AI_PER_RESOLUTION_CENTS),
+        ai_resolved.saturating_mul(EXTERNAL_DESK_TIER1_RESOLUTION_CENTS),
+        ai_resolved.saturating_mul(EXTERNAL_DESK_TIER2_RESOLUTION_CENTS),
     )
 }
 
@@ -302,7 +336,7 @@ mod tests {
     #[test]
     fn quarantined_prompt_never_puts_untrusted_data_in_system_layer() {
         let sys = compose_compact_system_prompt(
-            "Tegeler Seeterrassen",
+            "Example Bistro",
             "widget",
             &[SupportToolCap::KnowledgeSearch, SupportToolCap::BookingLookupReschedule],
         );
@@ -378,10 +412,10 @@ mod tests {
         assert!(!should_show_widget_on_path("/admin", &["/menu*".to_owned()], &[]));
 
         let bindings = vec![
-            PortalDomainBinding { company_id: 7, domain: "support.seeterrassen.de".to_owned(), dns_verified: true, active: true },
+            PortalDomainBinding { company_id: 7, domain: "support.example.org".to_owned(), dns_verified: true, active: true },
             PortalDomainBinding { company_id: 9, domain: "unverified.example.de".to_owned(), dns_verified: false, active: true },
         ];
-        assert_eq!(resolve_host_locked_tenant(&bindings, "SUPPORT.SEETERRASSEN.DE:443"), Some(7));
+        assert_eq!(resolve_host_locked_tenant(&bindings, "SUPPORT.EXAMPLE.ORG:443"), Some(7));
         assert_eq!(resolve_host_locked_tenant(&bindings, "unverified.example.de"), None);
 
         assert!(!can_ai_auto_reply(true, true, false));

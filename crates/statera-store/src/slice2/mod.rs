@@ -1,9 +1,9 @@
 //! Slice S2 store operations: `statera.thread/1` HMAC-verified webhooks, Human Approval Queue,
-//! German `UStVA` monthly VAT return, `GoBD` Z3 export, and lossless Odoo 20.0 JSON importer.
+//! German `UStVA` monthly VAT return, `GoBD` Z3 export, and lossless Legacy ERP JSON importer.
 
 mod fiscal;
 
-use chrono::{Datelike as _, Utc};
+use chrono::Utc;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use statera_core::connectors::{ProposalStatus, ThreadWebhookEvent, WebhookOutcome};
@@ -15,9 +15,9 @@ use statera_pqc::verify_hmac_sha256_hex;
 use crate::db::{PostResult, StateraDb, StoreError, to_i64, to_u64};
 
 pub fn current_period_id() -> PeriodId {
-    let now = Utc::now();
-    let y = u64::try_from(now.year().max(2000)).unwrap_or(2026);
-    let m = u64::from(now.month());
+    let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
+    let y = today.get(0..4).and_then(|s| s.parse::<u64>().ok()).unwrap_or(2026);
+    let m = today.get(5..7).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
     y * 100 + m
 }
 
@@ -52,7 +52,7 @@ pub struct WebhookIngestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Odoo20PartnerRecord {
+pub struct ErpPartnerRecord {
     pub name: String,
     #[serde(default)]
     pub vat: String,
@@ -65,15 +65,15 @@ pub struct Odoo20PartnerRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Odoo20ExportBundle {
+pub struct ErpExportBundle {
     #[serde(default)]
-    pub partners: Vec<Odoo20PartnerRecord>,
+    pub partners: Vec<ErpPartnerRecord>,
     #[serde(default)]
     pub moves: Vec<JournalMove>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OdooImportReport {
+pub struct ErpImportReport {
     pub partners_imported: u64,
     pub moves_committed: u64,
     pub moves_duplicate: u64,
@@ -201,31 +201,47 @@ impl StateraDb {
             } else {
                 crate::db::ChartAccounts::SKR03
             };
-            let mut lines = vec![JournalLine {
-                company_id,
-                account_id: ca.cogs,
-                debit: net_minor,
-                credit: 0,
-                label: format!("Vendor Bill {inv_ref} ({supplier})"),
-            }];
-            if sum.vat_19 > 0 {
-                lines.push(JournalLine {
+            let is_ku: bool = tx
+                .query_row("SELECT COALESCE(kleinunternehmer_active, 0) FROM company_legal_profiles WHERE company_id = ?1", params![to_i64(company_id)?], |r| r.get::<_, i64>(0))
+                .optional()?
+                .is_some_and(|v| v != 0);
+            let mut lines = if is_ku {
+                // § 19 Abs. 1 S. 4 UStG: Kleinunternehmer cannot claim input VAT (Vorsteuer); book gross to expense.
+                vec![JournalLine {
                     company_id,
-                    account_id: ca.input_vat19,
-                    debit: sum.vat_19,
+                    account_id: ca.cogs,
+                    debit: sum.gross_total,
                     credit: 0,
-                    label: "Vorsteuer 19%".to_owned(),
-                });
-            }
-            if sum.vat_7 > 0 {
-                lines.push(JournalLine {
+                    label: format!("Vendor Bill {inv_ref} ({supplier}) § 19 UStG"),
+                }]
+            } else {
+                let mut ls = vec![JournalLine {
                     company_id,
-                    account_id: ca.input_vat7,
-                    debit: sum.vat_7,
+                    account_id: ca.cogs,
+                    debit: net_minor,
                     credit: 0,
-                    label: "Vorsteuer 7%".to_owned(),
-                });
-            }
+                    label: format!("Vendor Bill {inv_ref} ({supplier})"),
+                }];
+                if sum.vat_19 > 0 {
+                    ls.push(JournalLine {
+                        company_id,
+                        account_id: ca.input_vat19,
+                        debit: sum.vat_19,
+                        credit: 0,
+                        label: "Vorsteuer 19%".to_owned(),
+                    });
+                }
+                if sum.vat_7 > 0 {
+                    ls.push(JournalLine {
+                        company_id,
+                        account_id: ca.input_vat7,
+                        debit: sum.vat_7,
+                        credit: 0,
+                        label: "Vorsteuer 7%".to_owned(),
+                    });
+                }
+                ls
+            };
             lines.push(JournalLine {
                 company_id,
                 account_id: ca.ap,

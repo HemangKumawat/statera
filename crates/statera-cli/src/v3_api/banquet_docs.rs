@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, PolicyDecision, eval_role_policy};
@@ -28,39 +27,28 @@ fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> 
 }
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_module_enabled, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v3_edit_banquet(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-    Json(b): Json<UpdateBookingFields>,
+    State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>, Json(b): Json<UpdateBookingFields>,
 ) -> impl IntoResponse {
     if session.role == statera_core::banking::Role::AiAgent {
         return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest bookings");
     }
-    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) {
-        return resp;
-    }
-    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) {
-        return resp;
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) { return resp; }
+    if let Err(resp) = enforce_venue_access(&session, &b.venue_name) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(orig) = list.into_iter().find(|x| x.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = enforce_venue_access(&session, &orig.venue_name) {
-            return resp;
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let orig = db.list_banquet_bookings(cid)?.into_iter().find(|x| x.id == id)
+                .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{id}")))?;
+            crate::web::auth::check_venue_store(&session, &orig.venue_name)?;
         }
-    }
-    match st.pool.write(|db| db.update_banquet_booking(cid, id, &b)) {
+        db.update_banquet_booking(cid, id, &b)
+    }) {
         Ok(booking) => {
-            st.emit_for(cid, "banquet", &format!("Updated booking #{id} ({})", booking.title));
+            st.emit_for_venue(cid, &booking.venue_name, "banquet", &format!("Updated booking #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": booking }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -76,9 +64,14 @@ pub async fn api_v3_banquet_beo_pdf(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
     let res = st.pool.read(|db| {
         let bookings = db.list_banquet_bookings(cid)?;
-        let tasks = db.list_project_tasks(cid)?;
+        let tasks = if db.is_module_enabled(cid, "projects-field")? {
+            db.list_project_tasks(cid)?
+        } else {
+            Vec::new()
+        };
         Ok((bookings, tasks))
     });
     let Ok((bookings, all_tasks)) = res else {
@@ -171,6 +164,7 @@ pub async fn api_v3_banquet_quote_pdf(
         return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff cannot attach company-wide sales orders to banquet quotes");
     }
     let cid = session.active_company_id;
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
     let res = st.pool.read(|db| {
         let bookings = db.list_banquet_bookings(cid)?;
         let comp = db.get_company(cid).ok();
@@ -227,9 +221,10 @@ pub async fn api_v3_banquet_quote_pdf(
         || ("Statera Company".to_owned(), String::new()),
         |c| (c.name.clone(), c.vat_id.clone()),
     );
+    let berlin_now = statera_store::slice9::berlin_now();
     let spec = DeInvoiceSpec {
-        invoice_number: format!("ANG-BQ-{}-{id}", Utc::now().format("%Y%m")),
-        issue_date: Utc::now().format("%Y-%m-%d").to_string(),
+        invoice_number: format!("ANG-BQ-{}-{id}", berlin_now.format("%Y%m")),
+        issue_date: berlin_now.format("%Y-%m-%d").to_string(),
         seller_name,
         seller_vat_id: seller_vat,
         buyer_name: if bk.contact_name.trim().is_empty() { bk.title.clone() } else { bk.contact_name.clone() },
@@ -237,7 +232,14 @@ pub async fn api_v3_banquet_quote_pdf(
         buyer_reference: format!("{} / {}", bk.venue_name, bk.room_name),
         lines,
     };
-    let mut ext = DeInvoiceExtended::from_base(spec);
+    let (eff_spec, is_ku) = match st.pool.read(|db| db.enforce_kleinunternehmer_invoice(cid, &spec)) {
+        Ok(v) => v,
+        Err(e) => return store_err_response(&e),
+    };
+    let mut ext = DeInvoiceExtended::from_base(eff_spec);
+    if is_ku {
+        ext.zero_vat_category = statera_store::german::ZeroVatCategory::KleinunternehmerE;
+    }
     if let Some(ref c) = comp {
         crate::v3_api::banquet_quote_helper::apply_company_letterhead(&mut ext, c);
     }
@@ -257,6 +259,9 @@ pub async fn api_v3_banquet_quote_pdf(
         "lump_sum" | "lumpsum" | "pauschal" => QuoteDisplayMode::LumpSum,
         _ => QuoteDisplayMode::Itemized,
     };
+    if let Err(msg) = statera_core::idempotency::try_summarize_de_invoice(&ext.base.lines) {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, format!("Invalid quote VAT rate: {msg}"));
+    }
     let pdf = render_din5008_zugferd_pdfa3(&ext, mode);
     (
         StatusCode::OK,
@@ -269,72 +274,41 @@ pub async fn api_v3_banquet_quote_pdf(
         .into_response()
 }
 
-pub async fn api_v3_banquet_ics_all(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_banquet_read(&session) {
-        return resp;
-    }
+pub async fn api_v3_banquet_ics_all(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = enforce_banquet_read(&session) { return resp; }
     let cid = session.active_company_id;
     let allowed_venues = session.allowed_venues;
     match st.pool.read(|db| db.render_banquet_ics_for_venues(cid, None, &allowed_venues)) {
-        Ok(ics) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
-                (header::CONTENT_DISPOSITION, "inline; filename=\"statera-banquet.ics\""),
-            ],
-            ics,
-        )
-            .into_response(),
+        Ok(ics) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/calendar; charset=utf-8"), (header::CONTENT_DISPOSITION, "inline; filename=\"statera-banquet.ics\"")], ics).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v3_banquet_ics_one(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-) -> impl IntoResponse {
-    if let Err(resp) = enforce_banquet_read(&session) {
-        return resp;
-    }
+pub async fn api_v3_banquet_ics_one(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>) -> impl IntoResponse {
+    if let Err(resp) = enforce_banquet_read(&session) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(bk) = list.into_iter().find(|x| x.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
-            return resp;
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
+    match st.pool.read(|db| {
+        if !session.allowed_venues.is_empty() {
+            let bk = db
+                .list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|x| x.id == id)
+                .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{id}")))?;
+            crate::web::auth::check_venue_store(&session, &bk.venue_name)?;
         }
-    }
-    match st.pool.read(|db| db.render_banquet_ics(cid, Some(id))) {
-        Ok(ics) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
-                (header::CONTENT_DISPOSITION, "attachment; filename=\"booking.ics\""),
-            ],
-            ics,
-        )
-            .into_response(),
+        db.render_banquet_ics(cid, Some(id))
+    }) {
+        Ok(ics) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/calendar; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"booking.ics\"")], ics).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct PublicSlotsQuery {
-    #[serde(default)]
-    pub date: String,
-    #[serde(default)]
-    pub venue: String,
-    #[serde(default)]
-    pub company_id: Option<u64>,
+    #[serde(default)] pub date: String,
+    #[serde(default)] pub venue: String,
+    #[serde(default)] pub company_id: Option<u64>,
 }
 
 pub async fn api_v3_public_slots(
@@ -343,6 +317,9 @@ pub async fn api_v3_public_slots(
 ) -> impl IntoResponse {
     let _ = q.company_id;
     let cid = 1_u64;
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "banquet-events") {
+        return r;
+    }
     let date = if q.date.trim().is_empty() {
         statera_store::slice9::berlin_today_and_hhmm().0
     } else {
@@ -350,7 +327,11 @@ pub async fn api_v3_public_slots(
     };
     let res = st.pool.read(|db| {
         let venues = db.list_venue_spaces(cid)?;
-        let bookings = db.list_all_blocking_banquet_bookings()?;
+        let bookings: Vec<_> = db
+            .list_banquet_bookings(cid)?
+            .into_iter()
+            .filter(|b| matches!(b.state.as_str(), "option" | "bestaetigt"))
+            .collect();
         Ok((venues, bookings))
     });
     let Ok((all_venues, bookings)) = res else {
@@ -412,84 +393,95 @@ pub async fn api_v3_edit_doc(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct DocToBillBody {
+    #[serde(default)]
+    pub vat_rate_bps: Option<u64>,
+}
+
 pub async fn api_v3_doc_to_vendor_bill(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
+    body: Option<Json<DocToBillBody>>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "document-to-vendor-bill conversion") { return resp; }
+    let req_vat = body.and_then(|j| j.0.vat_rate_bps);
+    if let Some(v) = req_vat && !matches!(v, 0 | 700 | 1900) {
+        return json_err(StatusCode::BAD_REQUEST, format!("unsupported German VAT rate {v} bps (allowed: 0, 700, 1900)"));
+    }
     let cid = session.active_company_id;
-    let today = Utc::now().format("%Y-%m-%d").to_string();
-    let due = (Utc::now() + chrono::Duration::days(14))
-        .format("%Y-%m-%d")
-        .to_string();
+    let today = statera_store::slice9::berlin_today_and_hhmm().0;
+    let due = statera_store::slice9::berlin_today_plus_days(14);
     let res = st.pool.write(|db| {
-        let Some((doc, _)) = db.get_doc_with_text(cid, id)? else {
+        let Some((doc, text)) = db.get_doc_with_text(cid, id)? else {
             return Err(statera_store::db::StoreError::NotFound(format!("document #{id}")));
         };
-        let ref_code = if doc.doc_ref.trim().is_empty() {
-            format!("ER-DOC-{id}")
+        if doc.amount_minor == 0 {
+            return Err(statera_store::db::StoreError::Integrity(
+                "Document amount_minor is 0 — enter or verify the invoice total before converting to a vendor bill".to_owned(),
+            ));
+        }
+        let ref_code = if doc.doc_ref.trim().is_empty() { format!("ER-DOC-{id}") } else { format!("ER-{}-{}", id, doc.doc_ref.trim()) };
+        let is_ku = db.get_company_legal_profile(cid)?.kleinunternehmer_active;
+        let inferred_vat = if let Some(v) = req_vat {
+            v
         } else {
-            format!("ER-{}-{}", id, doc.doc_ref.trim())
+            // Try strict EN 16931 XML parsing first if the document text is XML, otherwise require unambiguous single-rate match.
+            let tl = text.to_ascii_lowercase();
+            let has_0 = tl.contains("§ 19 ustg") || tl.contains("kleinunternehmer") || tl.contains("0% ust") || tl.contains("steuerfrei") || tl.contains("reverse charge") || tl.contains("§ 13b");
+            let has_word_rate = |pat: &str| {
+                tl.match_indices(pat).any(|(idx, _)| {
+                    idx == 0 || !tl.as_bytes()[idx - 1].is_ascii_digit()
+                })
+            };
+            let has_7 = ["7% ust", "7 % ust", "7,0% ust", "7.0% ust", "7,00% ust", "7.00% ust", "mwst 7%", "ust 7%", "7% mwst"].iter().any(|p| has_word_rate(p));
+            let has_19 = ["19% ust", "19 % ust", "19,0% ust", "19.0% ust", "19,00% ust", "19.00% ust", "mwst 19%", "ust 19%", "19% mwst"].iter().any(|p| has_word_rate(p));
+            match (has_0, has_7, has_19) {
+                (true, false, false) => 0,
+                (false, true, false) => 700,
+                (false, false, true) => 1900,
+                _ => {
+                    return Err(statera_store::db::StoreError::Conflict(
+                        "Cannot unambiguously infer German VAT rate from OCR text (mixed, foreign, or unlabeled) — pass explicit vat_rate_bps (0, 700, or 1900) after verifying the invoice".to_owned(),
+                    ));
+                }
+            }
         };
-        let net_minor = if doc.amount_minor > 0 {
-            doc.amount_minor.saturating_mul(100) / 119
+        let vat_bps = if is_ku { 0 } else { inferred_vat };
+        let net_minor = if vat_bps == 0 {
+            doc.amount_minor
         } else {
-            15_000
+            let div = 10_000_u128 + u128::from(vat_bps);
+            u64::try_from((u128::from(doc.amount_minor) * 10_000 + div / 2) / div).unwrap_or(doc.amount_minor).max(1)
         };
-        let bill_date = if doc.doc_date.trim().is_empty() {
-            today
-        } else {
-            doc.doc_date
-        };
-        db.create_vendor_bill(
-            cid,
-            &NewVendorBill {
-                reference: ref_code,
-                supplier_name: doc.counterparty,
-                venue_name: doc.venue,
-                bill_date,
-                due_date: due,
-                net_minor: net_minor.max(100),
-                vat_rate_bps: 1900,
-                doc_vault_id: Some(doc.id),
-            },
-        )
+        let bill_date = if doc.doc_date.trim().is_empty() { today } else { doc.doc_date };
+        db.create_vendor_bill(cid, &NewVendorBill {
+            reference: ref_code, supplier_name: doc.counterparty, venue_name: doc.venue,
+            bill_date, due_date: due, net_minor, vat_rate_bps: vat_bps, doc_vault_id: Some(doc.id),
+        })
     });
     match res {
         Ok(bill) => {
-            st.emit_for(cid, 
-                "accounting",
-                &format!("Created vendor bill {} from doc #{id}", bill.reference),
-            );
+            st.emit_for(cid, "accounting", &format!("Created vendor bill {} from doc #{id}", bill.reference));
             (StatusCode::OK, Json(json!({ "ok": true, "bill": bill }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v3_gobd_bundle(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-) -> impl IntoResponse {
-    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) {
-        return resp;
-    }
+pub async fn api_v3_gobd_bundle(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if let Err(resp) = crate::web::auth::enforce_fiscal_export(&session) { return resp; }
     let cid = session.active_company_id;
-    match st.pool.read(|db| db.build_gobd_steuerberater_bundle(cid)) {
-        Ok(bundle) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"statera-gobd-steuerberater-bundle.json\"",
-                ),
-            ],
+    let excl_sens = matches!(session.role, statera_core::banking::Role::Betriebspruefer | statera_core::banking::Role::TaxAdvisor);
+    match st.pool.read(|db| db.build_gobd_steuerberater_bundle_scoped(cid, excl_sens)) {
+        Ok(bundle) => crate::v3_api::tax_audit_api::signed_export_response(
+            &st,
+            "application/json; charset=utf-8",
+            "attachment; filename=\"statera-gobd-steuerberater-bundle.json\"",
             bundle.to_string(),
-        )
-            .into_response(),
+        ),
         Err(e) => store_err_response(&e),
     }
 }

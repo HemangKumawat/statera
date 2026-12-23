@@ -1,0 +1,13 @@
+id = "community-mentoring-commitments"
+name = "Volunteer Commitments & S1-S8 Mentoring"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Nonprofit"
+profile = "community-chapter-de"
+summary = "6-state volunteer commitment mentoring reducer (draft/active/due/meeting/completed/dropped), mentor!=owner separation, S1-S8 timers & append-only audit."
+provides_model = "x_community.commitment"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_community.commitment"]
+fields = ["owner_id", "intention", "starts_on", "due_on", "mentor_id", "team_lead_ids", "centre", "visibility", "extensions_used", "timezone", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

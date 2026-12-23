@@ -285,6 +285,23 @@ pub fn eval_mindestlohn(rp: &StatutoryRulepack, iso_date: &str, hourly_minor: u6
     }
 }
 
+/// Mirrors `Statera.StatutoryRulepackSafety.evalEinvoiceMandate` with explicit `§ 34a UStDV`
+/// Kleinunternehmer B2B E-Invoice issuance exemption.
+#[must_use]
+pub fn eval_einvoice_mandate_for_entity(
+    rp: &StatutoryRulepack,
+    iso_date: &str,
+    is_domestic_b2b: bool,
+    gross_minor: u64,
+    prior_year_turnover_minor: u64,
+    is_kleinunternehmer: bool,
+) -> EinvoiceMandateDecision {
+    if is_kleinunternehmer {
+        return EinvoiceMandateDecision::ExemptKleinbetragOrB2c;
+    }
+    eval_einvoice_mandate(rp, iso_date, is_domestic_b2b, gross_minor, prior_year_turnover_minor)
+}
+
 /// Mirrors `Statera.StatutoryRulepackSafety.evalEinvoiceMandate`.
 #[must_use]
 pub fn eval_einvoice_mandate(

@@ -43,6 +43,8 @@ pub struct OrderRow {
     pub delivered: bool,
     pub invoiced: bool,
     pub invoice_move_id: Option<u64>,
+    #[serde(default)]
+    pub kleinunternehmer_exempt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

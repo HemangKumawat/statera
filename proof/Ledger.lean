@@ -2,7 +2,7 @@
 # Statera.Ledger — Kernel-checked invariants for Double-Entry Accounting
 
 Formalizes the core conservation laws and state machine of Statera's financial
-ledger (`statera-ledger`), closing the structural gaps observed in Odoo 20.0's
+ledger (`statera-ledger`), enforcing strict SQL & algebraic invariants on
 imperative Python `account.move` / `account.move.line`:
 
 1. `balance_conservation_on_post`      — Every posted move satisfies ∑ debits = ∑ credits exactly (integer minor units, zero float drift).
@@ -247,6 +247,8 @@ theorem append_posted_preserves_ledger (ledger : List JournalMove)
 #print axioms cross_company_line_cannot_post
 #print axioms closed_period_cannot_post
 #print axioms reversal_preserves_balance
+#print axioms totalDebit_reverse
+#print axioms totalCredit_reverse
 #print axioms append_posted_preserves_ledger
 
 end Statera.Ledger

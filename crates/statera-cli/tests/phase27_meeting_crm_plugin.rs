@@ -159,11 +159,12 @@ async fn phase27_meeting_crm_plugin_end_to_end_and_privacy_boundary() {
     let (_, b_ip2, _) = send_req(&app, Method::GET, &format!("/api/v3/meetings/intro-path?from_contact_id={anna_id}&to_contact_id={sofia_id}"), &owner_h, None).await;
     assert_eq!(parse_j(&b_ip2)["path"]["hops"].as_array().map_or(0, Vec::len), 2, "private meeting leaked into Intro Graph!");
 
-    // Private meeting SSE broadcast MUST NOT leak private meeting titles!
+    // Private meeting SSE/events broadcast MUST NOT leak private meeting titles or raw summaries!
     let (st_ev, ev_raw, _) = send_req(&app, Method::GET, "/api/v2/events?since=0", &owner_h, None).await;
     assert_eq!(st_ev, StatusCode::OK, "events endpoint must return 200: {ev_raw}");
-    assert!(ev_raw.contains("Ingested private meeting locally"), "expected redacted private meeting event in /api/v2/events: {ev_raw}");
+    assert!(ev_raw.contains("\"topic\":\"meetings\""), "expected meetings topic event in /api/v2/events: {ev_raw}");
     assert!(!ev_raw.contains("Personal Therapy Check-In"), "private meeting title leaked into SSE /api/v2/events: {ev_raw}");
+    assert!(!ev_raw.contains("\"summary\""), "raw event summary must be stripped from /api/v2/events: {ev_raw}");
 
     // Private meeting refuses Recap Draft, external AI Analyze, AND server-side CRM speaker linking!
     assert_eq!(send_req(&app, Method::POST, &format!("/api/v3/meetings/{priv_id}/recap-draft"), &owner_h, Some(json!({ "recipient_email": "anna.weber@nordic-events.de" }))).await.0, StatusCode::FORBIDDEN);

@@ -1,7 +1,7 @@
 /-!
   Statera.ValuationAndMrp — Formal Verification of Slice S5 Inventory Valuation, Reservation & MRP
-  Derived from clean-room Odoo 19.0/20.0 Enterprise RE (docs/re/02-mrp-wms-valuation-quality.md):
-    Kills SVL-to-GL drift (odoo#249198), FIFO div-by-zero (odoo#29944), landed-cost loss,
+  Formal invariants for AVCO/FIFO valuation layers, landed cost, and MRP:
+    Eliminates valuation-to-GL drift, FIFO divide-by-zero, landed-cost loss,
     double-reservation, quality-hold bypass, circular BoM, and by-product value destruction.
 
   Zero `sorry` / `sorryAx`. Kernel-verified in Lean 4.
@@ -68,7 +68,7 @@ theorem sumLayerVal_append (a b : List ValuationLayer) :
   | nil => simp [sumLayerVal]
   | cons x xs ih => simp [sumLayerVal, ih, Nat.add_assoc]
 
-/-- Theorem 1 (#1, odoo#249198): Receiving a positive valuation layer preserves SUM(layers) == GL stock account. -/
+/-- Theorem 1 (#1): Receiving a positive valuation layer preserves SUM(layers) == GL stock account. -/
 theorem receipt_preserves_layer_eq_gl (s : ValuationState) (lid cid qty val : Nat)
     (hinv : ValuationInvariant s) (hpos : qty > 0) :
     ValuationInvariant (receiveLayer s lid cid qty val).1 := by
@@ -111,7 +111,7 @@ theorem fifo_issue_preserves_layer_eq_gl (l : ValuationLayer) (rest : List Valua
       mul_div_le_self l.remValMinor takeQty l.remQty hlpos hle
     omega
 
-/-- Theorem 4 (#12, odoo#249985): Cross-company FIFO valuation issue is strictly rejected. -/
+/-- Theorem 4 (#12): Cross-company FIFO valuation issue is strictly rejected. -/
 theorem valuation_is_company_local (l : ValuationLayer) (rest : List ValuationLayer)
     (gl cid takeQty : Nat) (htpos : takeQty > 0) (hne : l.companyId ≠ cid) :
     (issueFromHeadLayer { layers := l :: rest, glStockValMinor := gl } cid takeQty).2.2 =
@@ -128,7 +128,7 @@ def splitLandedCostTwo (freight w1 w2 : Nat) : Nat × Nat :=
     let s1 := (freight * w1) / (w1 + w2)
     (s1, freight - s1)
 
-/-- Theorem 5 (#4, odoo#249198): Landed cost split conserves 100% of freight in integer minor units. -/
+/-- Theorem 5 (#4): Landed cost split conserves 100% of freight in integer minor units. -/
 theorem landed_cost_exact_split (freight w1 w2 : Nat) :
     let (a, b) := splitLandedCostTwo freight w1 w2
     a + b = freight := by
@@ -233,6 +233,8 @@ theorem byproduct_shares_conserve_total (totalInputCost bps : Nat) :
 #print axioms quality_hold_blocks_reservation
 #print axioms self_cycle_bom_rejected
 #print axioms two_cycle_bom_rejected
+#print axioms sumLayerVal_append
+#print axioms mul_div_le_self
 #print axioms byproduct_shares_conserve_total
 
 end Statera.ValuationAndMrp

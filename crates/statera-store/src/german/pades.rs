@@ -1,5 +1,6 @@
-//! Pure-Rust `PAdES` eIDAS SES/AES Signed Contract PDF (`D18`) with visual signature seal,
-//! `ML-DSA-65` cryptographic digest, and optional RFC 3161 TSA timestamp metadata.
+//! Pure-Rust Signed Audit-Trail Certificate PDF (`D18`) with visual signature block,
+//! detached `ML-DSA-65` FIPS 204 seal embedded in PDF `/Info`, and optional RFC 3161 TSA metadata
+//! (note: audit-trail certificate PDF, not embedded CMS `/Sig`/`/ByteRange` `PAdES`).
 
 use std::fmt::Write as _;
 
@@ -22,8 +23,8 @@ pub struct PadesSignSpec {
     pub tsa_timestamp_utc: Option<String>,
 }
 
-/// Render a real multi-page `PAdES` eIDAS SES/AES Signed Contract PDF (`D18`) with visual
-/// signature seal, `ML-DSA-65` cryptographic digest, and optional RFC 3161 TSA timestamp metadata.
+/// Render a multi-page Signed Audit-Trail Certificate PDF with full detached `ML-DSA-65`
+/// FIPS 204 signature stored in PDF `/Info` (`/StateraMLDSA65Sig`) for offline verification.
 pub fn render_pades_signed_pdf(spec: &PadesSignSpec) -> Vec<u8> {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("VERTRAG / SIGNED AGREEMENT: {}", spec.title));
@@ -51,7 +52,7 @@ pub fn render_pades_signed_pdf(spec: &PadesSignSpec) -> Vec<u8> {
     }
     lines.push(String::new());
     lines.push("======================================================================".to_owned());
-    lines.push("ELECTRONIC SIGNATURE & POST-QUANTUM AUDIT SEAL (eIDAS SES/AES + PAdES)".to_owned());
+    lines.push("ELECTRONIC SIGNATURE & AUDIT CERTIFICATE (Detached FIPS 204 Seal)".to_owned());
     lines.push(format!("Signer: {} <{}>", spec.signer_name, spec.signer_email));
     lines.push(format!("Signed At (UTC): {}", spec.signed_at_utc));
     lines.push(format!("Signature Mark: {}", spec.signature_text));
@@ -60,9 +61,11 @@ pub fn render_pades_signed_pdf(spec: &PadesSignSpec) -> Vec<u8> {
     }
     lines.push(format!("Document SHA3-256: {}", spec.document_sha3_hex));
     let sig_prefix: String = spec.ml_dsa_65_sig_hex.chars().take(64).collect();
-    lines.push(format!("FIPS 204 ML-DSA-65 Seal: {sig_prefix}..."));
+    lines.push(format!("FIPS 204 Audit Seal: {sig_prefix}..."));
     if let Some(tsa) = &spec.tsa_timestamp_utc {
-        lines.push(format!("RFC 3161 TSA Timestamp: {tsa}"));
+        lines.push(format!("External TSA Timestamp Token: {tsa}"));
+    } else {
+        lines.push(format!("Local UTC Record Timestamp (non-TSA): {}", spec.signed_at_utc));
     }
 
     let chunks: Vec<&[String]> = lines.chunks(48).collect();
@@ -74,7 +77,7 @@ pub fn render_pades_signed_pdf(spec: &PadesSignSpec) -> Vec<u8> {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "BT /F1 8.5 Tf 48 806 Td (Statera PAdES Signed Contract | Seite {} / {}) Tj ET",
+            "BT /F1 8.5 Tf 48 806 Td (Statera Signed Audit Certificate | Seite {} / {}) Tj ET",
             pidx + 1,
             page_count
         );
@@ -111,10 +114,12 @@ pub fn render_pades_signed_pdf(spec: &PadesSignSpec) -> Vec<u8> {
     let catalog_id = pdf.add_obj(format!("<< /Type /Catalog /Pages {pages_id} 0 R >>").into_bytes());
     let info_id = pdf.add_obj(
         format!(
-            "<< /Title ({}) /Author ({}) /Subject (PAdES ML-DSA-65 {}) /Producer (Statera eIDAS PAdES Engine) >>",
+            "<< /Title ({}) /Author ({}) /Subject (Signed Audit Certificate {}) /Keywords (Detached FIPS 204 Audit Seal) /StateraSHA3 ({}) /StateraMLDSA65Sig ({}) /Producer (Statera Audit-Trail Certificate Engine) >>",
             pdf_escape(&spec.title),
             pdf_escape(&spec.signer_name),
             pdf_escape(&spec.document_sha3_hex),
+            pdf_escape(&spec.document_sha3_hex),
+            pdf_escape(&spec.ml_dsa_65_sig_hex),
         )
         .into_bytes(),
     );

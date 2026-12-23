@@ -1,8 +1,6 @@
 //! POS sessions, BSI TSE receipt booking, Z-report GL posting (company-scoped), `DSFinV-K`
 //! export, unified passkey registration, and scoped bearer tokens.
 
-use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 use chrono::Utc;
@@ -38,6 +36,15 @@ impl StateraDb {
         signer.append_tx(&tx, "pos.open", payload.as_bytes())?;
         tx.commit()?;
         self.get_pos_session(id)
+    }
+
+    pub fn pos_session_company_id(&self, session_id: u64) -> Result<CompanyId, StoreError> {
+        let cid: i64 = self.conn_ref().query_row(
+            "SELECT company_id FROM pos_sessions WHERE id = ?1",
+            params![to_i64(session_id)?],
+            |r| r.get(0),
+        ).map_err(|_| StoreError::NotFound(format!("POS session #{session_id}")))?;
+        to_u64(cid)
     }
 
     pub fn get_pos_session(&self, session_id: u64) -> Result<PosSession, StoreError> {
@@ -89,7 +96,19 @@ impl StateraDb {
         vat_rate_bps: u64,
         input: &PosReceiptInput,
     ) -> Result<(PosSession, PosOutcome), StoreError> {
-        self.record_pos_sale_flagged(session_id, idempotency_key, vat_rate_bps, false, input)
+        self.record_pos_sale_flagged(session_id, idempotency_key, vat_rate_bps, false, false, input, None)
+    }
+
+    /// Record a POS sale with an already-verified and consumed server BSI TSE token.
+    pub fn record_pos_sale_verified(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        vat_rate_bps: u64,
+        input: &PosReceiptInput,
+        verified: Option<&crate::tse::VerifiedTseStamp>,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, vat_rate_bps, false, false, input, verified)
     }
 
     /// Record an employee tip receipt (`§ 3 Nr. 51 EStG` pass-through liability -> `ca.tip_clearing`).
@@ -99,16 +118,51 @@ impl StateraDb {
         idempotency_key: &str,
         input: &PosReceiptInput,
     ) -> Result<(PosSession, PosOutcome), StoreError> {
-        self.record_pos_sale_flagged(session_id, idempotency_key, 0, true, input)
+        self.record_pos_sale_flagged(session_id, idempotency_key, 0, true, false, input, None)
     }
 
+    /// Record an employee tip receipt with an already-verified server BSI TSE token.
+    pub fn record_pos_tip_sale_verified(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        input: &PosReceiptInput,
+        verified: Option<&crate::tse::VerifiedTseStamp>,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, 0, true, false, input, verified)
+    }
+
+    /// Record a refundable Pfand deposit receipt (0% VAT -> `ca.pfand_liability`, counted in cash/card drawer).
+    pub fn record_pos_pfand_sale(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        input: &PosReceiptInput,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, 0, false, true, input, None)
+    }
+
+    /// Record a refundable Pfand deposit receipt with an already-verified server BSI TSE token.
+    pub fn record_pos_pfand_sale_verified(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        input: &PosReceiptInput,
+        verified: Option<&crate::tse::VerifiedTseStamp>,
+    ) -> Result<(PosSession, PosOutcome), StoreError> {
+        self.record_pos_sale_flagged(session_id, idempotency_key, 0, false, true, input, verified)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal POS receipt booking with optional server-verified BSI TSE proof")]
     fn record_pos_sale_flagged(
         &mut self,
         session_id: u64,
         idempotency_key: &str,
         vat_rate_bps: u64,
         is_tip: bool,
+        is_pfand: bool,
         input: &PosReceiptInput,
+        verified: Option<&crate::tse::VerifiedTseStamp>,
     ) -> Result<(PosSession, PosOutcome), StoreError> {
         crate::db::ledger::validate_de_vat_rate_bps(vat_rate_bps)?;
         let existing: Option<i64> = self
@@ -123,8 +177,15 @@ impl StateraDb {
             return Ok((self.get_pos_session(session_id)?, PosOutcome::Recorded));
         }
 
+        let latched_prod = self.is_latched_de_prod()? || crate::slice9::FiscalMode::env_explicit_de_prod();
+        let eff_input = PosReceiptInput {
+            amount_minor: input.amount_minor,
+            method: input.method,
+            is_german_fiscal: input.is_german_fiscal || latched_prod,
+            tse: input.tse.clone(),
+        };
         let current = self.get_pos_session(session_id)?;
-        let (next, outcome) = record_sale(&current, input);
+        let (next, outcome) = record_sale(&current, &eff_input);
         if outcome != PosOutcome::Recorded {
             return Ok((current, outcome));
         }
@@ -146,44 +207,130 @@ impl StateraDb {
             TseProviderKind::SwissbitLocal => "swissbit_local",
             TseProviderKind::SandboxUnverified => "sandbox_unverified",
         };
-        let signer = self.audit_signer()?;
-        let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().savepoint()?;
-        tx.execute(
-            "INSERT INTO pos_receipts
-             (session_id, idempotency_key, amount_minor, method, vat_rate_bps, is_tip, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                to_i64(session_id)?,
-                idempotency_key,
-                to_i64(input.amount_minor)?,
-                method_str,
-                to_i64(vat_rate_bps)?,
-                i64::from(is_tip),
-                prov_str,
-                stamp.tse_serial,
-                to_i64(stamp.transaction_number)?,
-                to_i64(stamp.signature_counter)?,
-                stamp.signature_value,
-                i64::from(stamp.certified_bsi),
-                now
-            ],
-        )?;
-        tx.execute(
-            "UPDATE pos_sessions SET cash_sales_minor = ?1, card_sales_minor = ?2 WHERE id = ?3",
-            params![
-                to_i64(next.cash_sales_minor)?,
-                to_i64(next.card_sales_minor)?,
-                to_i64(session_id)?
-            ],
-        )?;
-        let payload = format!(
-            "pos.sale|session={session_id}|amt={}|method={method_str}|tse_ctr={}",
-            input.amount_minor, stamp.signature_counter
+        let sess_cid = self.pos_session_company_id(session_id)?;
+        let exp_vat = (
+            if !is_tip && !is_pfand && vat_rate_bps == 1900 { input.amount_minor } else { 0 },
+            if !is_tip && !is_pfand && vat_rate_bps == 700 { input.amount_minor } else { 0 },
+            if is_tip || is_pfand || vat_rate_bps == 0 { input.amount_minor } else { 0 },
         );
-        signer.append_tx(&tx, "pos.sale", payload.as_bytes())?;
-        tx.commit()?;
-        Ok((next, PosOutcome::Recorded))
+        self.run_atomic_tx("record_pos_sale", |db| {
+            if latched_prod && verified.is_none() {
+                let _ = db.verify_and_consume_certified_tse_stamp(sess_cid, &stamp, input.amount_minor, Some(exp_vat), None)?;
+            }
+            let signer = db.audit_signer()?;
+            let now = Utc::now().to_rfc3339();
+            let tx = db.conn_mut().savepoint()?;
+            tx.execute(
+                "INSERT INTO pos_receipts
+                 (session_id, idempotency_key, amount_minor, method, vat_rate_bps, is_tip, is_pfand, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    to_i64(session_id)?,
+                    idempotency_key,
+                    to_i64(input.amount_minor)?,
+                    method_str,
+                    to_i64(vat_rate_bps)?,
+                    i64::from(is_tip),
+                    i64::from(is_pfand),
+                    prov_str,
+                    stamp.tse_serial,
+                    to_i64(stamp.transaction_number)?,
+                    to_i64(stamp.signature_counter)?,
+                    stamp.signature_value,
+                    i64::from(stamp.certified_bsi),
+                    now
+                ],
+            )?;
+            tx.execute(
+                "UPDATE pos_sessions SET cash_sales_minor = ?1, card_sales_minor = ?2 WHERE id = ?3",
+                params![
+                    to_i64(next.cash_sales_minor)?,
+                    to_i64(next.card_sales_minor)?,
+                    to_i64(session_id)?
+                ],
+            )?;
+            let payload = format!(
+                "pos.sale|session={session_id}|amt={}|method={method_str}|tse_ctr={}",
+                input.amount_minor, stamp.signature_counter
+            );
+            signer.append_tx_company(&tx, sess_cid, "pos.sale", payload.as_bytes())?;
+            tx.commit()?;
+            Ok((next, PosOutcome::Recorded))
+        })
+    }
+
+    /// Record a 100%-voucher POS receipt row in `pos_receipts` (`method = 'voucher'`) so BSI TSE
+    /// stamps and receipt printing always have a real persisted receipt ID without double-posting
+    /// voucher revenue into Cash/Card Z-report totals.
+    pub fn record_pos_voucher_receipt(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        vat_rate_bps: u64,
+        gross_minor: u64,
+        stamp: &TseStamp,
+    ) -> Result<u64, StoreError> {
+        self.record_pos_voucher_receipt_verified(session_id, idempotency_key, vat_rate_bps, gross_minor, stamp, None)
+    }
+
+    /// Record a voucher POS receipt with an optional already-verified server BSI TSE token.
+    pub fn record_pos_voucher_receipt_verified(
+        &mut self,
+        session_id: u64,
+        idempotency_key: &str,
+        vat_rate_bps: u64,
+        gross_minor: u64,
+        stamp: &TseStamp,
+        verified: Option<&crate::tse::VerifiedTseStamp>,
+    ) -> Result<u64, StoreError> {
+        crate::db::ledger::validate_de_vat_rate_bps(vat_rate_bps)?;
+        if let Some(id) = self.conn_ref().query_row(
+            "SELECT id FROM pos_receipts WHERE idempotency_key = ?1",
+            params![idempotency_key], |r| r.get::<_, i64>(0),
+        ).optional()? {
+            return to_u64(id);
+        }
+        let latched_prod = self.is_latched_de_prod()? || crate::slice9::FiscalMode::env_explicit_de_prod();
+        let tse_check = PosReceiptInput { amount_minor: gross_minor, method: PaymentMethod::Card, is_german_fiscal: true, tse: Some(stamp.clone()) };
+        if latched_prod && !statera_core::pos::has_valid_tse(&tse_check) {
+            return Err(StoreError::Forbidden(
+                "Uncertified or sandbox TSE stamp rejected on voucher receipt in latched German KassenSichV de_prod".to_owned(),
+            ));
+        }
+        let prov_str = match stamp.provider {
+            TseProviderKind::FiskalyCloudV2 => "fiskaly_cloud_v2",
+            TseProviderKind::SwissbitLocal => "swissbit_local",
+            TseProviderKind::SandboxUnverified => "sandbox_unverified",
+        };
+        let sess_cid = self.pos_session_company_id(session_id)?;
+        let exp_vat = (
+            if vat_rate_bps == 1900 { gross_minor } else { 0 },
+            if vat_rate_bps == 700 { gross_minor } else { 0 },
+            if vat_rate_bps == 0 { gross_minor } else { 0 },
+        );
+        self.run_atomic_tx("record_pos_voucher_receipt", |db| {
+            if latched_prod && verified.is_none() {
+                let _ = db.verify_and_consume_certified_tse_stamp(sess_cid, stamp, gross_minor, Some(exp_vat), None)?;
+            }
+            let signer = db.audit_signer()?;
+            let now = Utc::now().to_rfc3339();
+            let tx = db.conn_mut().savepoint()?;
+            tx.execute(
+                "INSERT INTO pos_receipts
+                 (session_id, idempotency_key, amount_minor, method, vat_rate_bps, is_tip, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at)
+                 VALUES (?1, ?2, ?3, 'voucher', ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    to_i64(session_id)?, idempotency_key, to_i64(gross_minor)?, to_i64(vat_rate_bps)?,
+                    prov_str, stamp.tse_serial, to_i64(stamp.transaction_number)?,
+                    to_i64(stamp.signature_counter)?, stamp.signature_value, i64::from(stamp.certified_bsi), now
+                ],
+            )?;
+            let rid = to_u64(tx.last_insert_rowid())?;
+            let payload = format!("pos.sale_voucher|session={session_id}|receipt={rid}|gross={gross_minor}|tse_ctr={}", stamp.signature_counter);
+            signer.append_tx_company(&tx, sess_cid, "pos.sale_voucher", payload.as_bytes())?;
+            tx.commit()?;
+            Ok(rid)
+        })
     }
 
     /// Close a POS session idempotently and post ONE balanced daily Z-report journal entry
@@ -224,14 +371,17 @@ impl StateraDb {
             let mut z_move_id = None;
             if tot > 0 {
                 let mut vat_stmt = db.conn_ref().prepare(
-                    "SELECT vat_rate_bps, is_tip, COALESCE(SUM(amount_minor), 0)
-                     FROM pos_receipts WHERE session_id = ?1 GROUP BY vat_rate_bps, is_tip",
+                    "SELECT r.vat_rate_bps, r.is_tip, COALESCE(r.is_pfand, 0), COALESCE(SUM(r.amount_minor), 0)
+                     FROM pos_receipts r
+                     WHERE r.session_id = ?1 AND r.method != 'voucher'
+                       AND NOT EXISTS (SELECT 1 FROM pos_receipt_cancellations c WHERE c.orig_receipt_id = r.id)
+                     GROUP BY r.vat_rate_bps, r.is_tip, COALESCE(r.is_pfand, 0)",
                 )?;
-                let buckets: Vec<(u64, bool, u64)> = vat_stmt
-                    .query_map(params![to_i64(session_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?
+                let buckets: Vec<(u64, bool, bool, u64)> = vat_stmt
+                    .query_map(params![to_i64(session_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?
                     .collect::<Result<Vec<_>, _>>()?
                     .into_iter()
-                    .map(|(b, t, a)| Ok((to_u64(b)?, t != 0, to_u64(a)?)))
+                    .map(|(b, t, pf, a)| Ok((to_u64(b)?, t != 0, pf != 0, to_u64(a)?)))
                     .collect::<Result<Vec<_>, StoreError>>()?;
                 drop(vat_stmt);
 
@@ -243,8 +393,8 @@ impl StateraDb {
                 if closed.card_sales_minor > 0 {
                     lines.push(JournalLine { company_id: session_company_id, account_id: ca.bank, debit: closed.card_sales_minor, credit: 0, label: format!("POS Session #{session_id} Card") });
                 }
-                let effective_buckets = if buckets.is_empty() { vec![(1900_u64, false, tot)] } else { buckets };
-                for (bps, is_tip, gross_b) in effective_buckets {
+                let effective_buckets = if buckets.is_empty() { vec![(1900_u64, false, false, tot)] } else { buckets };
+                for (bps, is_tip, is_pfand, gross_b) in effective_buckets {
                     if gross_b == 0 { continue; }
                     if is_tip {
                         db.conn_ref().execute(
@@ -252,6 +402,14 @@ impl StateraDb {
                             params![to_i64(session_company_id)?, to_i64(ca.tip_clearing)?],
                         )?;
                         lines.push(JournalLine { company_id: session_company_id, account_id: ca.tip_clearing, debit: 0, credit: gross_b, label: format!("POS Z-Report #{session_id} Trinkgeld § 3 Nr. 51 EStG") });
+                        continue;
+                    }
+                    if is_pfand {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Refundable Deposit Liability (Pfand)', 'Pfandverbindlichkeiten', 'liability')",
+                            params![to_i64(session_company_id)?, to_i64(ca.pfand_liability)?],
+                        )?;
+                        lines.push(JournalLine { company_id: session_company_id, account_id: ca.pfand_liability, debit: 0, credit: gross_b, label: format!("POS Z-Report #{session_id} Refundable Pfand liability") });
                         continue;
                     }
                     crate::db::ledger::validate_de_vat_rate_bps(bps)?;
@@ -300,64 +458,14 @@ impl StateraDb {
 
     /// Export German `DSFinV-K` 2.4 fiscal till audit package (`bonkopf.csv`, `tse_transaktionen.csv`, `index.xml`).
     pub fn export_dsfinvk_dir(&self, out_dir: &Path) -> Result<DsfinvkExportReport, StoreError> {
-        struct RawReceipt {
-            id: i64,
-            sid: i64,
-            amt: i64,
-            method: String,
-            prov: String,
-            ser: String,
-            tx: i64,
-            ctr: i64,
-            sig: String,
-            cert: i64,
-            ts: String,
-        }
-        fs::create_dir_all(out_dir)
-            .map_err(|e| StoreError::Integrity(format!("create dsfinvk dir: {e}")))?;
+        self.export_dsfinvk_dir_for_company(1, out_dir)
+    }
 
-        let sessions = self.list_pos_sessions(1)?;
-        let mut bonkopf = String::from("Z_NR;BON_ID;BON_TYP;BRUTTO;ZAHLART;DATUM\n");
-        let mut tse_csv = String::from("Z_NR;BON_ID;TSE_PROVIDER;TSE_SERIAL;TSE_TA_NR;TSE_SIG_ZAEHLER;TSE_SIG;BSI_CERTIFIED\n");
-        let mut stmt = self.conn_ref().prepare(
-            "SELECT id, session_id, amount_minor, method, tse_provider, tse_serial, tse_tx_number, tse_sig_counter, tse_sig_value, certified_bsi, created_at
-             FROM pos_receipts ORDER BY id ASC",
-        )?;
-        let mut rc = 0_u64;
-        let rows = stmt.query_map([], |r| {
-            Ok(RawReceipt {
-                id: r.get(0)?,
-                sid: r.get(1)?,
-                amt: r.get(2)?,
-                method: r.get(3)?,
-                prov: r.get(4)?,
-                ser: r.get(5)?,
-                tx: r.get(6)?,
-                ctr: r.get(7)?,
-                sig: r.get(8)?,
-                cert: r.get(9)?,
-                ts: r.get(10)?,
-            })
-        })?;
-        for r in rows {
-            let rec = r?;
-            let eur = format!("{},{:02}", rec.amt / 100, rec.amt % 100);
-            let _ = writeln!(bonkopf, "{};{};Beleg;{eur};{};{}", rec.sid, rec.id, rec.method, rec.ts);
-            let _ = writeln!(
-                tse_csv,
-                "{};{};{};{};{};{};{};{}",
-                rec.sid, rec.id, rec.prov, rec.ser, rec.tx, rec.ctr, rec.sig, rec.cert != 0
-            );
-            rc += 1;
-        }
-        let index_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DataSet><Version>DSFinV-K 2.4</Version><Media><Name>Statera POS Fiscal Export</Name><Table><URL>bonkopf.csv</URL><Name>Bonkopf</Name></Table><Table><URL>tse_transaktionen.csv</URL><Name>TSETransaktionen</Name></Table></Media></DataSet>\n";
-        fs::write(out_dir.join("index.xml"), index_xml)
-            .map_err(|e| StoreError::Integrity(format!("write dsfinvk index.xml: {e}")))?;
-        fs::write(out_dir.join("bonkopf.csv"), bonkopf)
-            .map_err(|e| StoreError::Integrity(format!("write bonkopf.csv: {e}")))?;
-        fs::write(out_dir.join("tse_transaktionen.csv"), tse_csv)
-            .map_err(|e| StoreError::Integrity(format!("write tse_transaktionen.csv: {e}")))?;
-
+    /// Tenant-scoped canonical German `DSFinV-K 2.4` fiscal till audit export (unified DFKA/BMF schema,
+    /// zero duplicate `BON_ID` / TSE counters across mixed-VAT buckets).
+    pub fn export_dsfinvk_dir_for_company(&self, company_id: CompanyId, out_dir: &Path) -> Result<DsfinvkExportReport, StoreError> {
+        let sessions = self.list_pos_sessions(company_id)?;
+        let rc = crate::tse::dsfinvk::export_dsfinvk_dir_canonical(self, company_id, out_dir)?;
         Ok(DsfinvkExportReport {
             out_dir: out_dir.display().to_string(),
             sessions_exported: u64::try_from(sessions.len()).map_err(|_| StoreError::IntConv)?,

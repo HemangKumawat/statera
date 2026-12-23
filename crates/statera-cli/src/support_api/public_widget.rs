@@ -27,7 +27,10 @@ pub(super) fn widget_vault_dir(st: &AppState) -> std::path::PathBuf {
 
 pub(super) fn load_widget_cfg(st: &AppState, public_key: &str) -> Result<SupportWidgetConfig, Response> {
     match st.pool.read(|db| db.find_support_widget_by_public_key(public_key)) {
-        Ok(Some(cfg)) => Ok(cfg),
+        Ok(Some(cfg)) => {
+            crate::web::auth::enforce_module_enabled(st, cfg.company_id, "support-desk")?;
+            Ok(cfg)
+        }
         Ok(None) => Err(json_err(StatusCode::NOT_FOUND, "unknown widget public key")),
         Err(e) => Err(store_err_response(&e)),
     }
@@ -54,9 +57,13 @@ pub async fn public_widget_iframe(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
-    let mut resp = Html(render_widget_iframe_html(&cfg)).into_response();
+    let lp = st.pool.read(|db| db.get_company_legal_profile(cfg.company_id)).ok();
+    let mut resp = Html(render_widget_iframe_html(&cfg, lp.as_ref())).into_response();
     resp.headers_mut().insert(
         header::HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
@@ -73,7 +80,10 @@ pub async fn public_widget_config(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
     let mut resp = (
         StatusCode::OK,
@@ -124,7 +134,10 @@ pub async fn public_widget_message(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
     if b.message.trim().is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "message cannot be empty");
@@ -227,7 +240,10 @@ pub async fn public_widget_stream(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
     let cid = cfg.company_id;
     let valid = st
@@ -276,7 +292,10 @@ pub async fn public_widget_escalate(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
     let cid = cfg.company_id;
     let session = match st.pool.write(|db| {
@@ -310,7 +329,10 @@ pub async fn public_widget_resolve(
 ) -> Response {
     let cfg = match load_widget_cfg(&st, &public_key) {
         Ok(c) => c,
-        Err(r) => return r,
+        Err(mut r) => {
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return r;
+        }
     };
     let cid = cfg.company_id;
     let Some(tok) = b.session_token.as_deref() else {

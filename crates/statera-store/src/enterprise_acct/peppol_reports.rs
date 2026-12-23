@@ -14,175 +14,23 @@ use statera_core::{CompanyId, MinorUnits};
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::slice2::current_period_id;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PeppolInvoiceInput {
-    pub invoice_id: String,
-    pub issue_date: String,
-    pub due_date: String,
-    pub buyer_reference: String,
-    pub seller_name: String,
-    pub seller_endpoint_id: String,
-    pub seller_vat_id: String,
-    pub seller_country: String,
-    pub buyer_name: String,
-    pub buyer_endpoint_id: String,
-    pub buyer_country: String,
-    pub line_description: String,
-    pub net_minor: MinorUnits,
-    pub vat_rate_bps: u64,
-}
+pub use super::peppol_xml::{PeppolInvoiceInput, build_peppol_bis3_ubl, validate_peppol_bis3_rules};
+use super::peppol_xml::fmt_eur;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeferralRunResult {
-    pub ref_code: String,
-    pub kind: String,
-    pub slices_minor: Vec<MinorUnits>,
-    pub move_ids: Vec<u64>,
-}
+pub struct DeferralRunResult { pub ref_code: String, pub kind: String, pub slices_minor: Vec<MinorUnits>, pub move_ids: Vec<u64> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApprovalState {
-    pub doc_type: String,
-    pub doc_ref: String,
-    pub required_steps: u64,
-    pub current_step: u64,
-    pub status: String,
-}
+pub struct ApprovalState { pub doc_type: String, pub doc_ref: String, pub required_steps: u64, pub current_step: u64, pub status: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReportLine {
-    pub section: String,
-    pub label: String,
-    pub balance_minor: i64,
-}
+pub struct ReportLine { pub section: String, pub label: String, pub balance_minor: i64 }
 
-fn xml_esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn fmt_eur(minor: MinorUnits) -> String {
-    format!("{}.{:02}", minor / 100, minor % 100)
-}
-
-/// Generate a **PEPPOL BIS Billing 3.0** (`UBL 2.1`, `EN16931`) XML invoice with exact cent arithmetic.
-pub fn build_peppol_bis3_ubl(inp: &PeppolInvoiceInput) -> Result<String, StoreError> {
-    if inp.invoice_id.trim().is_empty()
-        || inp.seller_endpoint_id.trim().is_empty()
-        || inp.buyer_endpoint_id.trim().is_empty()
-    {
-        return Err(StoreError::Conflict(
-            "PEPPOL BIS 3.0 requires invoice_id, seller_endpoint_id (BT-34), and buyer_endpoint_id (BT-49)".to_owned(),
-        ));
-    }
-    let vat_minor = u64::try_from((u128::from(inp.net_minor) * u128::from(inp.vat_rate_bps)) / 10_000)
-        .unwrap_or(0);
-    let gross_minor = inp.net_minor.saturating_add(vat_minor);
-    let pct_str = format!("{}.{:02}", inp.vat_rate_bps / 100, inp.vat_rate_bps % 100);
-    let cat_code = if inp.vat_rate_bps == 0 { "E" } else { "S" };
-    Ok(format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
-         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
-         xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
-  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
-  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
-  <cbc:ID>{inv_id}</cbc:ID>
-  <cbc:IssueDate>{issue}</cbc:IssueDate>
-  <cbc:DueDate>{due}</cbc:DueDate>
-  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
-  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
-  <cbc:BuyerReference>{bref}</cbc:BuyerReference>
-  <cac:AccountingSupplierParty>
-    <cac:Party>
-      <cbc:EndpointID schemeID="0204">{sep}</cbc:EndpointID>
-      <cac:PartyName><cbc:Name>{sname}</cbc:Name></cac:PartyName>
-      <cac:PostalAddress><cac:Country><cbc:IdentificationCode>{sc}</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
-      <cac:PartyTaxScheme><cbc:CompanyID>{svat}</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
-      <cac:PartyLegalEntity><cbc:RegistrationName>{sname}</cbc:RegistrationName></cac:PartyLegalEntity>
-    </cac:Party>
-  </cac:AccountingSupplierParty>
-  <cac:AccountingCustomerParty>
-    <cac:Party>
-      <cbc:EndpointID schemeID="0204">{bep}</cbc:EndpointID>
-      <cac:PartyName><cbc:Name>{bname}</cbc:Name></cac:PartyName>
-      <cac:PostalAddress><cac:Country><cbc:IdentificationCode>{bc}</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
-      <cac:PartyLegalEntity><cbc:RegistrationName>{bname}</cbc:RegistrationName></cac:PartyLegalEntity>
-    </cac:Party>
-  </cac:AccountingCustomerParty>
-  <cac:TaxTotal>
-    <cbc:TaxAmount currencyID="EUR">{vat}</cbc:TaxAmount>
-    <cac:TaxSubtotal>
-      <cbc:TaxableAmount currencyID="EUR">{net}</cbc:TaxableAmount>
-      <cbc:TaxAmount currencyID="EUR">{vat}</cbc:TaxAmount>
-      <cac:TaxCategory>
-        <cbc:ID>{cat}</cbc:ID>
-        <cbc:Percent>{pct}</cbc:Percent>
-        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
-      </cac:TaxCategory>
-    </cac:TaxSubtotal>
-  </cac:TaxTotal>
-  <cac:LegalMonetaryTotal>
-    <cbc:LineExtensionAmount currencyID="EUR">{net}</cbc:LineExtensionAmount>
-    <cbc:TaxExclusiveAmount currencyID="EUR">{net}</cbc:TaxExclusiveAmount>
-    <cbc:TaxInclusiveAmount currencyID="EUR">{gross}</cbc:TaxInclusiveAmount>
-    <cbc:PayableAmount currencyID="EUR">{gross}</cbc:PayableAmount>
-  </cac:LegalMonetaryTotal>
-  <cac:InvoiceLine>
-    <cbc:ID>1</cbc:ID>
-    <cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity>
-    <cbc:LineExtensionAmount currencyID="EUR">{net}</cbc:LineExtensionAmount>
-    <cac:Item>
-      <cbc:Name>{desc}</cbc:Name>
-      <cac:ClassifiedTaxCategory>
-        <cbc:ID>{cat}</cbc:ID>
-        <cbc:Percent>{pct}</cbc:Percent>
-        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
-      </cac:ClassifiedTaxCategory>
-    </cac:Item>
-    <cac:Price><cbc:PriceAmount currencyID="EUR">{net}</cbc:PriceAmount></cac:Price>
-  </cac:InvoiceLine>
-</Invoice>
-"#,
-        inv_id = xml_esc(&inp.invoice_id),
-        issue = xml_esc(&inp.issue_date),
-        due = xml_esc(&inp.due_date),
-        bref = xml_esc(&inp.buyer_reference),
-        sep = xml_esc(&inp.seller_endpoint_id),
-        sname = xml_esc(&inp.seller_name),
-        sc = xml_esc(&inp.seller_country),
-        svat = xml_esc(&inp.seller_vat_id),
-        bep = xml_esc(&inp.buyer_endpoint_id),
-        bname = xml_esc(&inp.buyer_name),
-        bc = xml_esc(&inp.buyer_country),
-        vat = fmt_eur(vat_minor),
-        net = fmt_eur(inp.net_minor),
-        gross = fmt_eur(gross_minor),
-        cat = cat_code,
-        pct = pct_str,
-        desc = xml_esc(&inp.line_description),
-    ))
-}
-
-/// Validate core EN16931 / PEPPOL BIS 3.0 business rules (`PEPPOL-EN16931-R001..R120`, `BR-CO-15`).
-pub fn validate_peppol_bis3_rules(xml: &str) -> Result<(), Vec<String>> {
-    let mut errs = Vec::new();
-    for (needle, rule) in [
-        ("urn:fdc:peppol.eu:2017:poacc:billing:3.0", "PEPPOL-EN16931-R004 missing CustomizationID"),
-        ("urn:fdc:peppol.eu:2017:poacc:billing:01:1.0", "PEPPOL-EN16931-R001 missing ProfileID"),
-        ("<cbc:BuyerReference>", "PEPPOL-EN16931-R003 missing BuyerReference"),
-        ("<cbc:EndpointID schemeID=", "PEPPOL-EN16931-R010/R020 missing EndpointID schemeID"),
-        ("<cac:TaxTotal>", "BR-CO-15 missing TaxTotal"),
-        ("<cac:LegalMonetaryTotal>", "BR-CO-16 missing LegalMonetaryTotal"),
-        ("<cac:InvoiceLine>", "BR-16 missing InvoiceLine"),
-    ] {
-        if !xml.contains(needle) {
-            errs.push(rule.to_owned());
-        }
-    }
-    if errs.is_empty() { Ok(()) } else { Err(errs) }
+fn advance_yyyymm(period_id: u64, months: usize) -> u64 {
+    let ym = if period_id >= 10_000_000 { period_id / 100 } else { period_id };
+    let y = ym / 100;
+    let m0 = (ym % 100).saturating_sub(1).saturating_add(u64::try_from(months).unwrap_or(0));
+    (y + m0 / 12) * 100 + (m0 % 12) + 1
 }
 
 /// Build a Ring-2 German Destatis Intrastat CSV dispatch report.
@@ -196,7 +44,7 @@ pub fn build_intrastat_csv(period_yyyymm: &str, rows: &[(&str, &str, u64, MinorU
 }
 
 impl StateraDb {
-    /// Post 3-level German Dunning (`Mahnung 1/2/3`) with optional balanced reminder fee (`2740`).
+    /// Post 3-level German Dunning (`Mahnung 1/2/3`) with optional chart-aware balanced reminder fee.
     pub fn post_dunning_level(
         &mut self,
         company_id: CompanyId,
@@ -208,9 +56,10 @@ impl StateraDb {
             return Err(StoreError::Conflict("dunning level must be 1, 2, or 3".to_owned()));
         }
         let move_id = if fee_minor > 0 {
+            let ca = self.chart_accounts(company_id)?;
             self.conn.execute(
-                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, 2740, 'Mahngebuehren', 'Mahngebuehren', 'revenue')",
-                params![to_i64(company_id)?],
+                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Mahngebuehren', 'Mahngebuehren', 'revenue')",
+                params![to_i64(company_id)?, to_i64(ca.dunning_income)?],
             )?;
             Some(
                 self.post_journal_move(&(format!("DUN-L{level}-{invoice_ref}")), &JournalMove {
@@ -220,8 +69,8 @@ impl StateraDb {
                     state: MoveState::Draft,
                     reference: format!("DUN-L{level}-{invoice_ref}"),
                     lines: vec![
-                        JournalLine { company_id, account_id: 1400, debit: fee_minor, credit: 0, label: format!("Mahnung {level} fee {invoice_ref}") },
-                        JournalLine { company_id, account_id: 2740, debit: 0, credit: fee_minor, label: format!("Mahngebuehr {invoice_ref}") },
+                        JournalLine { company_id, account_id: ca.ar, debit: fee_minor, credit: 0, label: format!("Mahnung {level} fee {invoice_ref}") },
+                        JournalLine { company_id, account_id: ca.dunning_income, debit: 0, credit: fee_minor, label: format!("Mahngebuehr {invoice_ref}") },
                     ],
                 })?
                 .move_id
@@ -245,7 +94,7 @@ impl StateraDb {
         Ok(move_id)
     }
 
-    /// Create and post all periods of an ARAP (`0980`) or PRAP (`0990`) deferral schedule with exact remainder on last slice.
+    /// Create and post all periods of a chart-aware ARAP/PRAP deferral schedule advancing monthly `YYYYMM`.
     pub fn post_deferral_schedule(
         &mut self,
         company_id: CompanyId,
@@ -255,66 +104,60 @@ impl StateraDb {
         periods: usize,
         target_account_id: u64,
     ) -> Result<DeferralRunResult, StoreError> {
+        let ca = self.chart_accounts(company_id)?;
         let source_acct = match kind {
-            "arap" => 980_u64,
-            "prap" => 990_u64,
+            "arap" => ca.arap,
+            "prap" => ca.prap,
             _ => return Err(StoreError::Conflict("deferral kind must be arap or prap".to_owned())),
         };
-        self.conn.execute(
-            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, ?3, ?3, ?4)",
-            params![
-                to_i64(company_id)?,
-                to_i64(source_acct)?,
-                if kind == "arap" { "Aktive Rechnungsabgrenzung (ARAP)" } else { "Passive Rechnungsabgrenzung (PRAP)" },
-                if kind == "arap" { "asset" } else { "liability" }
-            ],
-        )?;
-        let slices = straight_line_schedule(total_minor, u64::try_from(periods).unwrap_or(0));
-        let mut move_ids = Vec::with_capacity(slices.len());
-        let period_id = current_period_id();
-        for (idx, &amt) in slices.iter().enumerate() {
-            let lines = if kind == "arap" {
-                vec![
-                    JournalLine { company_id, account_id: target_account_id, debit: amt, credit: 0, label: format!("ARAP release {} #{}", ref_code, idx + 1) },
-                    JournalLine { company_id, account_id: source_acct, debit: 0, credit: amt, label: format!("ARAP credit {} #{}", ref_code, idx + 1) },
-                ]
-            } else {
-                vec![
-                    JournalLine { company_id, account_id: source_acct, debit: amt, credit: 0, label: format!("PRAP release {} #{}", ref_code, idx + 1) },
-                    JournalLine { company_id, account_id: target_account_id, debit: 0, credit: amt, label: format!("PRAP revenue {} #{}", ref_code, idx + 1) },
-                ]
-            };
-            let mv = self.post_journal_move(&format!("DEF-{}-{}-{}", kind.to_uppercase(), ref_code, idx + 1), &JournalMove {
-                id: 0,
-                company_id,
-                period_id,
-                state: MoveState::Draft,
-                reference: format!("DEF-{}-{}-{}", kind.to_uppercase(), ref_code, idx + 1),
-                lines,
-            })?;
-            move_ids.push(mv.move_id.unwrap_or(0));
+        if total_minor == 0 || periods == 0 || periods > 1200 {
+            return Err(StoreError::Integrity(format!("deferral requires total_minor > 0 and periods in 1..=1200 (got total={total_minor}, periods={periods})")));
         }
-        self.conn.execute(
-            "INSERT INTO deferral_schedules
-                (company_id, ref_code, kind, total_minor, periods, posted_periods, source_account_id, target_account_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)
-             ON CONFLICT(company_id, ref_code) DO UPDATE SET posted_periods = excluded.posted_periods",
-            params![
-                to_i64(company_id)?,
-                ref_code,
-                kind,
-                to_i64(total_minor)?,
-                to_i64(u64::try_from(periods).unwrap_or(0))?,
-                to_i64(source_acct)?,
-                to_i64(target_account_id)?,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(DeferralRunResult {
-            ref_code: ref_code.to_owned(),
-            kind: kind.to_owned(),
-            slices_minor: slices,
-            move_ids,
+        self.run_atomic_tx("post_deferral_schedule", |db| {
+            db.conn_ref().execute(
+                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, ?3, ?3, ?4)",
+                params![
+                    to_i64(company_id)?,
+                    to_i64(source_acct)?,
+                    if kind == "arap" { "Aktive Rechnungsabgrenzung (ARAP)" } else { "Passive Rechnungsabgrenzung (PRAP)" },
+                    if kind == "arap" { "asset" } else { "liability" }
+                ],
+            )?;
+            let slices = straight_line_schedule(total_minor, u64::try_from(periods).unwrap_or(0));
+            let mut move_ids = Vec::with_capacity(slices.len());
+            let start_period = current_period_id();
+            for (idx, &amt) in slices.iter().enumerate() {
+                if amt == 0 { continue; }
+                let slice_period = advance_yyyymm(start_period, idx);
+                let lines = if kind == "arap" {
+                    vec![
+                        JournalLine { company_id, account_id: target_account_id, debit: amt, credit: 0, label: format!("ARAP release {} #{}", ref_code, idx + 1) },
+                        JournalLine { company_id, account_id: source_acct, debit: 0, credit: amt, label: format!("ARAP credit {} #{}", ref_code, idx + 1) },
+                    ]
+                } else {
+                    vec![
+                        JournalLine { company_id, account_id: source_acct, debit: amt, credit: 0, label: format!("PRAP release {} #{}", ref_code, idx + 1) },
+                        JournalLine { company_id, account_id: target_account_id, debit: 0, credit: amt, label: format!("PRAP revenue {} #{}", ref_code, idx + 1) },
+                    ]
+                };
+                let mv = db.post_journal_move(&format!("DEF-{}-{}-{}", kind.to_uppercase(), ref_code, idx + 1), &JournalMove {
+                    id: 0, company_id, period_id: slice_period, state: MoveState::Draft,
+                    reference: format!("DEF-{}-{}-{}", kind.to_uppercase(), ref_code, idx + 1), lines,
+                })?;
+                move_ids.push(mv.move_id.unwrap_or(0));
+            }
+            db.conn_ref().execute(
+                "INSERT INTO deferral_schedules
+                    (company_id, ref_code, kind, total_minor, periods, posted_periods, source_account_id, target_account_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(company_id, ref_code) DO UPDATE SET posted_periods = excluded.posted_periods",
+                params![
+                    to_i64(company_id)?, ref_code, kind, to_i64(total_minor)?,
+                    to_i64(u64::try_from(periods).unwrap_or(0))?, to_i64(source_acct)?,
+                    to_i64(target_account_id)?, Utc::now().to_rfc3339(),
+                ],
+            )?;
+            Ok(DeferralRunResult { ref_code: ref_code.to_owned(), kind: kind.to_owned(), slices_minor: slices, move_ids })
         })
     }
 
@@ -401,6 +244,7 @@ impl StateraDb {
              FROM journal_lines l
              JOIN journal_moves m ON m.id = l.move_id
              WHERE m.company_id = ?1 AND m.state = 'posted'
+               AND COALESCE(m.source_model, '') != 'hgb_consolidation'
              GROUP BY l.account_id",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
@@ -419,8 +263,8 @@ impl StateraDb {
                 }
             } else {
                 match acct {
-                    1..=599 | 1000..=1599 | 1800..=1999 | 3960..=3989 | 10000..=69999 => assets = assets.saturating_add(deb - cred),
-                    600..=999 | 1600..=1799 | 70000..=99999 => liab_eq = liab_eq.saturating_add(cred - deb),
+                    1..=599 | 980 | 1000..=1599 | 1800..=1999 | 3960..=3989 | 10000..=69999 => assets = assets.saturating_add(deb - cred),
+                    600..=979 | 981..=999 | 1600..=1799 | 70000..=99999 => liab_eq = liab_eq.saturating_add(cred - deb),
                     2600..=2799 | 8000..=8999 => rev = rev.saturating_add(cred - deb),
                     _ => exp = exp.saturating_add(deb - cred),
                 }

@@ -143,6 +143,50 @@ impl StateraDb {
         })
     }
 
+    /// Atomically transition a purchase order from `'ordered'` -> `'received'` and post the
+    /// matching FIFO inventory receipt so a PO can never be double-received.
+    pub fn receive_purchase_order(
+        &mut self,
+        company_id: CompanyId,
+        po_id: u64,
+    ) -> Result<PurchaseOrderRow, StoreError> {
+        let po = self
+            .list_purchase_orders(company_id)?
+            .into_iter()
+            .find(|p| p.id == po_id)
+            .ok_or_else(|| StoreError::NotFound(format!("purchase order #{po_id}")))?;
+        if po.state == "received" {
+            return Err(StoreError::Conflict(format!(
+                "Purchase order {} was already received",
+                po.reference
+            )));
+        }
+        let prod_id: u64 = self
+            .list_stock_levels(company_id)?
+            .into_iter()
+            .find(|s| s.sku.eq_ignore_ascii_case(&po.product_sku))
+            .map(|s| s.product_id)
+            .ok_or_else(|| {
+                StoreError::NotFound(format!(
+                    "SKU '{}' not found in inventory products",
+                    po.product_sku
+                ))
+            })?;
+        let qty_i64 = to_i64(po.qty)?;
+        self.run_atomic_tx("receive_po", |db| {
+            let updated = db.conn_ref().execute(
+                "UPDATE purchase_orders SET state = 'received' WHERE id = ?1 AND company_id = ?2 AND state != 'received'",
+                params![to_i64(po_id)?, to_i64(company_id)?],
+            )?;
+            if updated == 0 {
+                return Err(StoreError::Conflict(format!("Purchase order {} was already received", po.reference)));
+            }
+            db.adjust_stock_and_fifo(company_id, prod_id, qty_i64, po.unit_cost_minor)?;
+            Ok(())
+        })?;
+        Ok(PurchaseOrderRow { state: "received".to_owned(), ..po })
+    }
+
     pub fn list_purchase_orders(&self, company_id: CompanyId) -> Result<Vec<PurchaseOrderRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
             "SELECT id, reference, supplier_name, product_sku, product_name, qty, unit_cost_minor, total_minor, state, created_at
@@ -225,12 +269,9 @@ impl StateraDb {
         display_name: &str,
         role: &str,
     ) -> Result<(), StoreError> {
-        self.conn_ref().execute(
-            "INSERT INTO app_users (email, display_name, role, passkey_enabled, active)
-             VALUES (?1, ?2, ?3, 1, 1)
-             ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name, role=excluded.role",
-            params![email.trim().to_ascii_lowercase(), display_name.trim(), role.trim()],
-        )?;
+        let parsed = statera_core::banking::Role::parse(role)
+            .ok_or_else(|| StoreError::Integrity(format!("unknown user role '{role}'")))?;
+        let _ = self.upsert_auth_user(email, display_name, parsed, None, &[1])?;
         Ok(())
     }
 
@@ -253,8 +294,8 @@ impl StateraDb {
         let mut out = Vec::new();
         for item in rows {
             let (id, e, dn, role, pk, act, comps_json) = item?;
-            let allowed_companies: Vec<CompanyId> =
-                serde_json::from_str(&comps_json).unwrap_or_default();
+            let allowed_companies: Vec<CompanyId> = serde_json::from_str(&comps_json)
+                .map_err(|err| StoreError::Integrity(format!("corrupt allowed_companies_json for user '{e}': {err}")))?;
             out.push(AppUserRow {
                 id: to_u64(id)?,
                 email: e,
@@ -280,6 +321,16 @@ impl StateraDb {
                 vat_id: c.vat_id,
                 iban: c.iban,
                 city: c.city,
+                street: c.street,
+                postal_code: c.postal_code,
+                phone: c.phone,
+                email: c.email,
+                hrb_ref: c.hrb_ref,
+                managing_director: c.managing_director,
+                registry_court: c.registry_court,
+                beraternummer: c.beraternummer,
+                mandantennummer: c.mandantennummer,
+                steuernummer: c.steuernummer,
                 consolidation_mode: c.consolidation_mode,
                 ownership_bps: c.ownership_bps,
             })
@@ -329,26 +380,48 @@ impl StateraDb {
             .collect::<Result<Vec<_>, StoreError>>()?;
         drop(stmt);
 
+        let (rp, _) = self.active_statutory_rulepack(company_id)?;
         let mut out = Vec::with_capacity(employees.len());
         for emp in employees {
             let mut completed_sessions = 0_u64;
-            let mut worked_minutes = 0_u64;
+            let mut worked_nanos = 0_u128;
             for (eid, ci, co) in &pairs {
-                if *eid != emp.id {
-                    continue;
+                if *eid != emp.id { continue; }
+                let t_in = DateTime::parse_from_rfc3339(ci)
+                    .map_err(|_| StoreError::Integrity(format!("Invalid RFC3339 attendance check_in '{ci}' for '{}'", emp.name)))?;
+                let t_out = DateTime::parse_from_rfc3339(co)
+                    .map_err(|_| StoreError::Integrity(format!("Invalid RFC3339 attendance check_out '{co}' for '{}'", emp.name)))?;
+                if t_out < t_in {
+                    return Err(StoreError::Integrity(format!("Inverted attendance timestamps (check_out < check_in) for '{}'", emp.name)));
                 }
-                if let (Ok(t_in), Ok(t_out)) = (
-                    DateTime::parse_from_rfc3339(ci),
-                    DateTime::parse_from_rfc3339(co),
-                ) {
-                    let secs = (t_out.timestamp() - t_in.timestamp()).max(0);
-                    let mins = u64::try_from(secs / 60).unwrap_or(0);
-                    completed_sessions = completed_sessions.saturating_add(1);
-                    worked_minutes = worked_minutes.saturating_add(mins);
+                // Check BOTH Europe/Berlin start & end local dates so midnight/year-boundary shifts (e.g. 2026-12-31 -> 2027-01-01) enforce the higher Mindestlohn.
+                let work_date_in = crate::slice9::pos_floor::utc_to_berlin(t_in.with_timezone(&Utc)).format("%Y-%m-%d").to_string();
+                let work_date_out = crate::slice9::pos_floor::utc_to_berlin(t_out.with_timezone(&Utc)).format("%Y-%m-%d").to_string();
+                for wd in [&work_date_in, &work_date_out] {
+                    if emp.hourly_rate_minor == 0
+                        || statera_core::statutory_rules::eval_mindestlohn(&rp, wd, emp.hourly_rate_minor)
+                            == statera_core::statutory_rules::WageCheckDecision::RejectBelowMindestlohn
+                    {
+                        let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, wd);
+                        return Err(StoreError::Integrity(format!(
+                            "Payroll blocked for '{}': hourly rate €{:.2} below statutory Mindestlohn €{:.2}/h on {wd}",
+                            emp.name,
+                            f64::from(u32::try_from(emp.hourly_rate_minor).unwrap_or(u32::MAX)) / 100.0,
+                            f64::from(u32::try_from(active.hourly_minor).unwrap_or(u32::MAX)) / 100.0
+                        )));
+                    }
                 }
+                let diff = t_out.signed_duration_since(t_in);
+                let nanos = diff
+                    .num_nanoseconds()
+                    .and_then(|n| u128::try_from(n).ok())
+                    .unwrap_or_else(|| u128::try_from(diff.num_seconds().max(0)).unwrap_or(0) * 1_000_000_000);
+                completed_sessions = completed_sessions.saturating_add(1);
+                worked_nanos = worked_nanos.saturating_add(nanos);
             }
-            let gross_u128 =
-                (u128::from(worked_minutes) * u128::from(emp.hourly_rate_minor) + 30) / 60;
+            let worked_minutes = u64::try_from(worked_nanos.div_ceil(60_000_000_000)).map_err(|_| StoreError::IntConv)?;
+            // Exact ceiling over accumulated nanoseconds so sub-second/minute fractions never underpay statutory Mindestlohn.
+            let gross_u128 = (worked_nanos * u128::from(emp.hourly_rate_minor)).div_ceil(3_600_000_000_000);
             let gross_pay_minor = u64::try_from(gross_u128).map_err(|_| StoreError::IntConv)?;
             out.push(PayrollRow {
                 employee_id: emp.id,

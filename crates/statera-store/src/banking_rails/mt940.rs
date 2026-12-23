@@ -110,13 +110,18 @@ pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
             if !yy.bytes().all(|b| b.is_ascii_digit()) || !mm.bytes().all(|b| b.is_ascii_digit()) || !dd.bytes().all(|b| b.is_ascii_digit()) {
                 return Err("malformed MT940 :61: value date (expected YYMMDD digits)".to_owned());
             }
-            let booking_date = format!("20{yy}-{mm}-{dd}");
-
-            // Skip optional 4-digit entry date (MMDD) safely on UTF-8 char boundaries
-            let pos = if rest.get(6..10).is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) {
-                10
+            // SWIFT MT940 :61: carries 6-digit Value Date (Valuta) followed by optional 4-digit Entry Date (Buchungstag, MMDD).
+            // Use Entry Date as GoBD booking_date with year-boundary rollover (Dec/Jan) when present.
+            let (booking_date, pos) = if let Some(ed) = rest.get(6..10)
+                && ed.bytes().all(|b| b.is_ascii_digit())
+            {
+                let vy: i32 = 2000 + yy.parse::<i32>().unwrap_or(26);
+                let vm: u32 = mm.parse::<u32>().unwrap_or(1);
+                let em: u32 = ed[0..2].parse::<u32>().unwrap_or(vm);
+                let ey = if vm == 1 && em == 12 { vy - 1 } else if vm == 12 && em == 1 { vy + 1 } else { vy };
+                (format!("{ey:04}-{}-{}", &ed[0..2], &ed[2..4]), 10)
             } else {
-                6
+                (format!("20{yy}-{mm}-{dd}"), 6)
             };
             let Some(tail) = rest.get(pos..) else {
                 return Err("malformed MT940 :61: truncated after date".to_owned());
@@ -172,11 +177,11 @@ pub fn parse_mt940_entries(mt940: &str) -> Result<Vec<Camt053Entry>, String> {
             in_86 = true;
             raw_86.clear();
             raw_86.push_str(rest);
-        } else if line.starts_with(':') || line.starts_with('-') {
+        } else if line.starts_with(':') || line == "-" {
             if in_86 {
                 in_86 = false;
             }
-            if line.starts_with(":62") || line.starts_with('-') {
+            if line.starts_with(":62") || line == "-" {
                 flush(&mut current, &mut raw_86, &mut entries);
             }
         } else if in_86 {

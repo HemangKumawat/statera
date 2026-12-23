@@ -17,11 +17,11 @@ jobs:
     name: Source File Size (<= 500 LOC) & UI Typecheck/Build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Enforce <= 500 LOC per source file (.rs/.ts/.tsx/.css)
+      - name: Enforce <= 500 LOC per source & gate file (.rs/.ts/.tsx/.css/.mjs)
         run: |
-          bad=$(find crates ui/app/src -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' \) -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print $1, $2 }')
+          bad=$(find crates ui/app/src ui/rune/src ui/app/scripts -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' -o -name '*.mjs' \) -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print $1, $2 }')
           if [ -n "$bad" ]; then
             echo "ERROR: files exceeding 500 LOC:"
             echo "$bad"
@@ -38,54 +38,65 @@ jobs:
             fi
           done
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/app/package-lock.json
 
-      - name: Build, Typecheck & Verify i18n on Embedded UI
+      - name: Build, Typecheck & Verify i18n + Honesty Gate on Embedded UI
         working-directory: ui/app
         run: |
           node ../../scripts/i18n_check.mjs
+          node scripts/ui_honesty_check.mjs
           npm ci --no-audit --no-fund
+          npm test
           npx tsc -b
           npm run build
 
-  rust-lean-and-trivy:
-    name: Rust Clippy, Tests, Lean 4 Proofs + Oracle & Zero-CVE Trivy
+  rust-verify-and-trivy:
+    name: Rust Clippy, Tests, Formal Proofs + Differential Oracle & Zero-CVE Trivy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Install Elan & Lean 4
+      - name: Install Proof Toolchain (SHA-256 Pinned Elan v4.5.0)
         run: |
+          set -euo pipefail
+          ELAN_VER="v4.5.0"
+          ELAN_TGZ="/tmp/elan-${ELAN_VER}-x86_64.tar.gz"
+          ELAN_SHA256="797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+          curl -sfL --retry 3 --retry-delay 5 "https://github.com/leanprover/elan/releases/download/${ELAN_VER}/elan-x86_64-unknown-linux-gnu.tar.gz" -o "${ELAN_TGZ}"
+          echo "${ELAN_SHA256}  ${ELAN_TGZ}" | sha256sum -c -
+          tar -xzf "${ELAN_TGZ}" -C /tmp elan-init
+          chmod +x /tmp/elan-init
           for attempt in 1 2 3; do
-            curl -sSf --retry 3 --retry-delay 5 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0-rc2 && break
-            echo "Elan install attempt ${attempt} failed; retrying in 10s..." >&2
+            /tmp/elan-init -y --default-toolchain leanprover/lean4:v4.36.0-rc2 && break
+            echo "Elan toolchain install attempt ${attempt} failed; retrying in 10s..." >&2
             sleep 10
           done
+          rm -f "${ELAN_TGZ}" /tmp/elan-init
           command -v "$HOME/.elan/bin/lean" >/dev/null
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Kernel-Check All 46 Proof Modules & Lanyon Spec-to-Proof+Rust Drift Gate (357 Theorems, 0 sorryAx)
+      - name: Kernel-Check All 55 Proof Modules & Spec-to-Code Drift Gate (527 Theorems)
         run: bash proof/check.sh
 
       - name: Strict Clippy (-D warnings, Core + Enterprise wasm,postgres)
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p statera-cli --all-targets --locked --features wasm,postgres -- -D warnings
+          cargo clippy --workspace --all-targets --locked --features wasm,postgres -- -D warnings
 
       - name: Workspace Tests (Core + Enterprise wasm,postgres)
         run: |
           cargo test --workspace --locked
-          cargo test -p statera-cli --locked --features wasm,postgres --test phase5_ext_wasm_postgres
+          cargo test -p statera-store -p statera-cli --locked --features wasm,postgres
 
       - name: Release Build, Binary Budgets (Core < 50 MB / Enterprise < 75 MB), Oracle & Signed Cartridges
         run: |
@@ -96,17 +107,24 @@ jobs:
           test "$sz" -lt 52428800
           tmpdb=$(mktemp -u /tmp/statera-ci-XXXXXX.db)
           ./target/release/statera --db "$tmpdb" init --name "CI GmbH"
-          ./target/release/statera --db "$tmpdb" verify --lean-oracle proof/Oracle.lean
+          ./target/release/statera --db "$tmpdb" verify --oracle proof
           ./target/release/statera --db "$tmpdb" cartridges verify --dir cartridges
+          ./target/release/statera --db "$tmpdb" rules verify --file rules/de-statutory.toml --sig rules/signature.hex
           rm -f "$tmpdb"*
           cargo build --release --locked --bin statera --features wasm,postgres
           strip target/release/statera
           ent_sz=$(stat -c%s target/release/statera)
           echo "Stripped Enterprise (wasm+postgres) binary: $ent_sz bytes"
           test "$ent_sz" -lt 78643200
+          entdb=$(mktemp -u /tmp/statera-ci-ent-XXXXXX.db)
+          ./target/release/statera --db "$entdb" init --name "CI Enterprise GmbH"
+          ./target/release/statera --db "$entdb" verify --oracle proof
+          ./target/release/statera --db "$entdb" cartridges verify --dir cartridges
+          ./target/release/statera --db "$entdb" rules verify --file rules/de-statutory.toml --sig rules/signature.hex
+          rm -f "$entdb"*
 
       - name: Trivy Zero-CVE Audit (UNKNOWN..CRITICAL)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .

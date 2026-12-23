@@ -74,7 +74,7 @@ export function SupportWidgetStudio({ config, onReload, onNotify }: Props) {
         <div style={{ padding: 12, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <span style={{ fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Code2 size={13} /> Drop this 1 line onto any website (e.g. tegeler-seeterrassen.de):
+              <Code2 size={13} /> Drop this 1 line onto your website (e.g. your-domain.de):
             </span>
             <button type="button" className="btn btn-sm" onClick={copySnippet}>
               {copied ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy</>}
@@ -94,7 +94,7 @@ export function SupportWidgetStudio({ config, onReload, onNotify }: Props) {
           </label>
           <label style={{ fontSize: 12 }}>
             Theme
-            <select className="select" value={themeMode} onChange={(e) => setThemeMode(e.target.value)}>
+            <select className="select" aria-label="Support widget theme" value={themeMode} onChange={(e) => setThemeMode(e.target.value)}>
               <option value="chalk">Chalk (Light)</option>
               <option value="obsidian">Obsidian (Dark)</option>
             </select>
@@ -117,7 +117,7 @@ export function SupportWidgetStudio({ config, onReload, onNotify }: Props) {
           </label>
           <label style={{ fontSize: 12 }}>
             Corner Position
-            <select className="select" value={position} onChange={(e) => setPosition(e.target.value)}>
+            <select className="select" aria-label="Support widget corner position" value={position} onChange={(e) => setPosition(e.target.value)}>
               <option value="bottom-right">Bottom Right</option>
               <option value="bottom-left">Bottom Left</option>
             </select>
@@ -132,7 +132,7 @@ export function SupportWidgetStudio({ config, onReload, onNotify }: Props) {
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
             <input type="checkbox" checked={aiAutoReply} onChange={(e) => setAiAutoReply(e.target.checked)} />
-            AI Grounded Auto-Reply ($0/resolution via BYO-AI / SQLite FTS5)
+            AI Grounded Auto-Reply (uses your indexed Knowledge Base)
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
             <input type="checkbox" checked={bookingActions} onChange={(e) => setBookingActions(e.target.checked)} />
@@ -154,14 +154,15 @@ export function SupportWidgetStudio({ config, onReload, onNotify }: Props) {
       <div className="card card-pad col-5" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <strong style={{ fontSize: 14 }}>Live Interactive Widget Sandbox</strong>
-          <span className="badge badge-info">Iframe Isolated · SSE</span>
+          <span className="badge badge-info">Sandboxed Preview · Live Updates</span>
         </div>
         <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-          Try asking about <em>vegane Gerichte</em>, <em>Parkplätze</em>, <em>Hochzeit</em>, or <em>Buchung umbuchen</em> (triggers Lean-proved 6-digit OTP)!
+          Try asking about <em>opening hours</em>, <em>parking</em>, <em>events</em>, or <em>reschedule a booking</em> (triggers email verification code).
         </div>
         <iframe
           key={iframeKey}
           src={`/widget/${encodeURIComponent(config.public_key)}`}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
           title="Statera Support Widget Live Preview"
           style={{ width: '100%', height: 500, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--surface)' }}
         />

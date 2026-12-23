@@ -16,13 +16,13 @@ fn err_text(msg: impl Into<String>) -> Value {
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
     if cap.revoked {
-        return Err(err_text("AgentGate: capability revoked"));
+        return Err(err_text("Authorization guard: capability revoked"));
     }
-    let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let cid = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
     } else {
-        Err(err_text("AgentGate: deny_company"))
+        Err(err_text("Authorization guard: deny_company"))
     }
 }
 
@@ -30,7 +30,7 @@ pub(crate) fn reputation_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "statera_sentiment",
-            "description": "Aspect-level sentiment radar across Google Maps, TripAdvisor, Zenchef, Lieferando, Wolt, Uber Eats, EventInc, etc. Actions: overview, ingest_reviews, set_reply_draft, aspects_catalog.",
+            "description": "Aspect-level sentiment radar across Google Maps, TripAdvisor, Booking Portals, Lieferando, Wolt, Uber Eats, EventInc, Trustpilot, etc. Actions: overview, ingest_reviews, set_reply_draft, aspects_catalog.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -38,7 +38,7 @@ pub(crate) fn reputation_tool_definitions() -> Vec<Value> {
                     "company_id": { "type": "integer", "default": 1 },
                     "action": { "type": "string", "enum": ["overview", "ingest_reviews", "set_reply_draft", "aspects_catalog"] },
                     "venue": { "type": "string" },
-                    "preset": { "type": "string", "default": "hospitality" },
+                    "preset": { "type": "string", "default": "general" },
                     "reviews": { "type": "array", "items": { "type": "object" } },
                     "review_id": { "type": "integer" },
                     "reply_draft": { "type": "string" },
@@ -77,13 +77,13 @@ pub(crate) fn handle_reputation_tool(
     }
 }
 
-fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value {
+fn call_sentiment(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -> Value {
     if cap.revoked {
-        return err_text("AgentGate: capability revoked");
+        return err_text("Authorization guard: capability revoked");
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
     if action == "aspects_catalog" {
-        let preset = args.get("preset").and_then(Value::as_str).unwrap_or("hospitality");
+        let preset = args.get("preset").and_then(Value::as_str).unwrap_or("general");
         return ok_text(&json!({ "preset": preset, "aspects": aspects_for_preset(preset) }));
     }
     let cid = match check_company(cap, args) {
@@ -110,7 +110,7 @@ fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value 
         }
         "ingest_reviews" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot ingest reviews");
+                return err_text("Authorization guard: read-only session cannot ingest reviews");
             }
             let Some(arr) = args.get("reviews").and_then(Value::as_array) else {
                 return err_text("reviews array required");
@@ -129,7 +129,7 @@ fn call_sentiment(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value 
         }
         "set_reply_draft" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot write reply drafts");
+                return err_text("Authorization guard: read-only session cannot write reply drafts");
             }
             let Some(rid) = args.get("review_id").and_then(Value::as_u64) else {
                 return err_text("review_id required");
@@ -173,7 +173,7 @@ fn call_web_presence(db: &mut StateraDb, cap: &AgentCapability, args: &Value) ->
         }
         "upsert_listings" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot upsert web presence listings");
+                return err_text("Authorization guard: read-only session cannot upsert web presence listings");
             }
             let Some(arr) = args.get("listings").and_then(Value::as_array) else {
                 return err_text("listings array required");
@@ -192,11 +192,11 @@ fn call_web_presence(db: &mut StateraDb, cap: &AgentCapability, args: &Value) ->
         }
         "request_scrape" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot queue scrape jobs");
+                return err_text("Authorization guard: read-only session cannot queue scrape jobs");
             }
-            let venue = args.get("venue").and_then(Value::as_str).unwrap_or("All Venues");
+            let venue = args.get("venue").and_then(Value::as_str).unwrap_or("All Locations");
             let title = format!("Scrape external web presence & reviews ({venue})");
-            let body = "Scrape Google Maps, EventInc, Hochzeitsportal24, TripAdvisor, social & delivery storefronts and push back via MCP.".to_owned();
+            let body = "Scrape configured public directory listings, Google Maps, review platforms, and social channels and push back via MCP.".to_owned();
             match db.create_agent_note(cid, "scrape_task", "reputation-scrape", &title, &body, "normal", &cap.agent_id) {
                 Ok(n) => ok_text(&json!({ "ok": true, "agent_note_id": n.id })),
                 Err(e) => err_text(e.to_string()),

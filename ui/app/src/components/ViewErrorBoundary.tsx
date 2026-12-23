@@ -29,7 +29,7 @@ export class ViewErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     if (this.state.error) {
       return (
-        <div className="card card-pad" style={{ borderColor: 'var(--danger)' }}>
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)' }}>
           <h3 className="card-title" style={{ color: 'var(--danger)', marginBottom: 6 }}>
             View encountered a rendering error
           </h3>

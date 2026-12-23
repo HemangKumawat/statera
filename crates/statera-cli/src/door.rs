@@ -51,9 +51,9 @@ pub(crate) fn render_bbs_door(db_path: &Path) -> Result<String, Box<dyn std::err
 {bar}  STATERA ERP · OMARCHY SERVER DOOR    theme={theme:<20} {bar}\n\
 {bar}  Company: {company:<55} {bar}\n\
 {bar}  Self-Proof: {status:<52} {bar}\n\
-{bar}  Posted Moves: {:<6}  ML-DSA-65 Audit Links: {:<19} {bar}\n\
+{bar}  Posted Moves: {:<6}  Signed Audit Links: {:<22} {bar}\n\
 {bar}  Trial Balance: {}.{:02} EUR == {}.{:02} EUR{:>27} {bar}\n\
-{bar}  PQC Posture: X25519MLKEM768 + ML-DSA-65 + age1pq1                {bar}\n\
+{bar}  Security: TLS 1.3 + Signed Audit Chain + Encrypted Backups      {bar}\n\
 {bar}  [V] statera verify  [M] statera mcp  [B] statera backup  [Q] Out {bar}\n\
 {bot}",
         rep.posted_moves_checked,

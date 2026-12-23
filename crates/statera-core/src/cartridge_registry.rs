@@ -3,9 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Canonical public GitHub raw registry URL (git-auditable, PR-submittable, zero hosted server).
-pub const DEFAULT_REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/registry.toml";
+/// Canonical public cartridge registry URL derived from `Cargo.toml` (`override via STATERA_REGISTRY_URL`).
+pub fn default_registry_url() -> String {
+    format!(
+        "https://raw.githubusercontent.com/{}/main/cartridges/registry.toml",
+        crate::ota_update::default_github_repo_slug()
+    )
+}
 
 /// Offline-bundled copy of Statera's official `cartridges/registry.toml`.
 pub const BUNDLED_REGISTRY_TOML: &str = include_str!("../../../cartridges/registry.toml");
@@ -73,82 +77,86 @@ fn validate_fields(fields: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn unquote(raw: &str) -> String {
-    raw.trim().trim_matches('"').trim_matches('\'').to_owned()
+/// Secondary `custom_objects` declared by official bundled cartridges (`ngo-verein-de`,
+/// `university-lab-de`, `science-lab-eln`, etc.) protected from community shadowing.
+pub const OFFICIAL_SECONDARY_MODELS: &[&str] = &[
+    "x_community.commitment", "x_community.consent_record", "x_community.live_idea",
+    "x_community.meeting_request", "x_community.outreach_venue", "x_community.reimbursement",
+    "x_ngo.ad_grant", "x_ngo.aeo_article", "x_ngo.chapter", "x_ngo.course", "x_ngo.donation",
+    "x_ngo.field_device", "x_ngo.grant", "x_ngo.legal_review", "x_ngo.media_approval",
+    "x_ngo.member", "x_ngo.outreach_org", "x_ngo.partner_checkin", "x_ngo.promo_drop",
+    "x_ngo.social_channel", "x_ngo.stipend", "x_ngo.target_group", "x_ngo.verified_quote",
+    "x_ngo.watch_item", "x_ngo.zpp_packet",
+    "x_sci.archive_bag", "x_sci.booking_usage", "x_sci.chemical_lot", "x_sci.dataset_run",
+    "x_sci.experiment", "x_sci.hpc_run", "x_sci.sample_aliquot",
+    "x_uni.grant", "x_uni.hiwi_contract", "x_uni.instrument",
+];
+
+/// Case-insensitive anti-shadowing check covering built-in cartridges, `registry.toml`,
+/// and every official secondary `custom_objects` model.
+#[must_use]
+pub fn is_official_reserved_model(model: &str, reg_entries: &[RegistryEntry]) -> bool {
+    let m = model.trim();
+    crate::modules::BUILTIN_CARTRIDGES.iter().any(|b| b.provides_model.eq_ignore_ascii_case(m))
+        || reg_entries.iter().any(|r| r.provides_model.eq_ignore_ascii_case(m))
+        || OFFICIAL_SECONDARY_MODELS.iter().any(|o| o.eq_ignore_ascii_case(m))
 }
 
-fn parse_string_list(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
-    trimmed
-        .split(',')
-        .map(unquote)
-        .filter(|s| !s.is_empty())
-        .collect()
+fn toml_str(tbl: &toml::Table, key: &str) -> Option<String> {
+    tbl.get(key).and_then(toml::Value::as_str).map(ToOwned::to_owned)
 }
 
-/// Parse line-oriented `[[cartridge]]` entries from a Statera `registry.toml`.
+fn toml_str_list(tbl: &toml::Table, key: &str) -> Result<Vec<String>, String> {
+    let Some(val) = tbl.get(key) else { return Ok(Vec::new()); };
+    let Some(arr) = val.as_array() else { return Err(format!("TOML field '{key}' must be an array of strings")); };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else { return Err(format!("TOML array '{key}' must contain only strings")); };
+        let t = s.trim();
+        if !t.is_empty() { out.push(t.to_owned()); }
+    }
+    Ok(out)
+}
+
+fn validate_cartridge_capability(cap: &str) -> Result<(), String> {
+    let c = cap.trim().to_ascii_lowercase();
+    if matches!(
+        c.as_str(),
+        "read_model_scoped" | "write_custom_field" | "emit_signed_webhook" | "read_company_profile" | "ui_panel_render"
+    ) {
+        Ok(())
+    } else {
+        Err(format!("Extension cartridge capability '{cap}' is not in the safe extension allowlist"))
+    }
+}
+
+/// Parse `[[cartridge]]` entries from a Statera `registry.toml` using a strict RFC-compliant TOML parser.
 #[must_use]
 pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
-    let mut out = Vec::new();
-    let mut cur: Option<RegistryEntry> = None;
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        if t == "[[cartridge]]" {
-            if let Some(item) = cur.take()
-                && !item.slug.is_empty()
-            {
-                out.push(item);
-            }
-            cur = Some(RegistryEntry {
-                slug: String::new(),
-                name: String::new(),
-                source_suite: "Statera Vertical".to_owned(),
-                category: "Community".to_owned(),
-                profile: String::new(),
-                provides_model: String::new(),
-                required_module: "core-ledger".to_owned(),
-                chart: "SKR03".to_owned(),
-                license: "MIT OR Apache-2.0".to_owned(),
-                verified_official: false,
-                manifest_url: String::new(),
-                summary: String::new(),
-                fields: Vec::new(),
-            });
-            continue;
-        }
-        if let Some(ref mut item) = cur
-            && let Some((k, v)) = t.split_once('=')
-        {
-            match k.trim() {
-                "slug" | "id" => item.slug = unquote(v),
-                "name" => item.name = unquote(v),
-                "source_suite" => item.source_suite = unquote(v),
-                "category" => item.category = unquote(v),
-                "profile" => item.profile = unquote(v),
-                "provides_model" => item.provides_model = unquote(v),
-                "required_module" => item.required_module = unquote(v),
-                "chart" => item.chart = unquote(v),
-                "license" => item.license = unquote(v),
-                "verified_official" => item.verified_official = v.trim() == "true",
-                "manifest_url" => item.manifest_url = unquote(v),
-                "summary" => item.summary = unquote(v),
-                "fields" => item.fields = parse_string_list(v),
-                _ => {}
-            }
-        }
-    }
-    if let Some(item) = cur
-        && !item.slug.is_empty()
-    {
-        out.push(item);
-    }
-    for item in &mut out {
-        if item.fields.is_empty() {
-            item.fields = default_cartridge_fields();
-        }
+    let Ok(doc) = toml::from_str::<toml::Table>(raw) else { return Vec::new(); };
+    let Some(arr) = doc.get("cartridge").and_then(toml::Value::as_array) else { return Vec::new(); };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(t) = entry.as_table() else { continue; };
+        let slug = toml_str(t, "slug").or_else(|| toml_str(t, "id")).unwrap_or_default();
+        if slug.trim().is_empty() { continue; }
+        let mut fields = toml_str_list(t, "fields").unwrap_or_default();
+        if fields.is_empty() { fields = default_cartridge_fields(); }
+        out.push(RegistryEntry {
+            slug: slug.trim().to_owned(),
+            name: toml_str(t, "name").unwrap_or_default(),
+            source_suite: toml_str(t, "source_suite").unwrap_or_else(|| "Statera Vertical".to_owned()),
+            category: toml_str(t, "category").unwrap_or_else(|| "Community".to_owned()),
+            profile: toml_str(t, "profile").unwrap_or_default(),
+            provides_model: toml_str(t, "provides_model").unwrap_or_default(),
+            required_module: toml_str(t, "required_module").unwrap_or_else(|| "core-ledger".to_owned()),
+            chart: toml_str(t, "chart").unwrap_or_else(|| "SKR03".to_owned()),
+            license: toml_str(t, "license").unwrap_or_else(|| "MIT OR Apache-2.0".to_owned()),
+            verified_official: t.get("verified_official").and_then(toml::Value::as_bool).unwrap_or(false),
+            manifest_url: toml_str(t, "manifest_url").unwrap_or_default(),
+            summary: toml_str(t, "summary").unwrap_or_default(),
+            fields,
+        });
     }
     out
 }
@@ -157,7 +165,7 @@ pub fn parse_registry_toml(raw: &str) -> Vec<RegistryEntry> {
 #[must_use]
 pub fn find_registry_entry(entries: &[RegistryEntry], slug: &str) -> Option<RegistryEntry> {
     let want = slug.trim().to_ascii_lowercase();
-    entries.iter().find(|e| e.slug == want).cloned()
+    entries.iter().find(|e| e.slug.eq_ignore_ascii_case(&want)).cloned()
 }
 
 /// Filter registry entries by case-insensitive keyword across slug, name, suite, category, model, chart & summary.
@@ -202,8 +210,9 @@ pub fn render_cartridge_manifest_toml(
         .map(|f| format!("\"{}\"", f.replace('"', "")))
         .collect::<Vec<_>>()
         .join(", ");
+    let ver = crate::ota_update::compiled_release_version();
     format!(
-        "id = \"{}\"\nname = \"{}\"\nversion = \"0.4.0\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nsource_suite = \"{}\"\nsummary = \"{}\"\nprovides_model = \"{}\"\ncustom_objects = [\"{}\"]\nfields = [{}]\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n",
+        "id = \"{}\"\nname = \"{}\"\nversion = \"{ver}\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nsource_suite = \"{}\"\nsummary = \"{}\"\nprovides_model = \"{}\"\ncustom_objects = [\"{}\"]\nfields = [{}]\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n",
         slug.replace('"', ""),
         name.replace('"', ""),
         source_suite.replace('"', ""),
@@ -215,69 +224,48 @@ pub fn render_cartridge_manifest_toml(
 }
 
 /// Parse and enforce strict Ring-2 confinement on a declarative cartridge `manifest.toml`.
-/// Rejects `ring != 2`, invalid slugs, invalid fields, or any non-namespaced model (`!starts_with("x_")`).
+/// Uses strict RFC-compliant TOML parsing (no nested-table flattening, quote-safe arrays/comments)
+/// and rejects `ring != 2`, invalid slugs/fields, unknown capabilities, or non-`x_*` models.
 pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridgeManifest, String> {
-    let mut slug = String::new();
-    let mut name = String::new();
-    let mut version = env!("CARGO_PKG_VERSION").to_owned();
-    let mut ring: u8 = 2;
-    let mut source_suite = "Community".to_owned();
-    let mut summary = String::new();
-    let mut profile: Option<String> = None;
-    let mut provides_model = String::new();
-    let mut chart_of_accounts = Vec::new();
-    let mut custom_objects = Vec::new();
-    let mut raw_fields = Vec::new();
-
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') || t.starts_with('[') {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            match k.trim() {
-                "id" | "slug" => slug = unquote(v).to_ascii_lowercase(),
-                "name" => name = unquote(v),
-                "version" => version = unquote(v),
-                "source_suite" => source_suite = unquote(v),
-                "summary" => summary = unquote(v),
-                "ring" => {
-                    ring = v
-                        .trim()
-                        .parse::<u8>()
-                        .map_err(|_| "manifest 'ring' must be an integer (2)".to_owned())?;
-                }
-                "profile" => {
-                    let p = unquote(v);
-                    if !p.is_empty() {
-                        profile = Some(p);
-                    }
-                }
-                "provides_model" => provides_model = unquote(v),
-                "chart_of_accounts" => chart_of_accounts = parse_string_list(v),
-                "custom_objects" => custom_objects = parse_string_list(v),
-                "fields" => raw_fields = parse_string_list(v),
-                _ => {}
-            }
-        }
+    let doc = toml::from_str::<toml::Table>(raw).map_err(|e| format!("Invalid cartridge manifest TOML: {e}"))?;
+    let slug = toml_str(&doc, "id").or_else(|| toml_str(&doc, "slug")).unwrap_or_default().trim().to_ascii_lowercase();
+    let mut name = toml_str(&doc, "name").unwrap_or_default().trim().to_owned();
+    let version = toml_str(&doc, "version").unwrap_or_else(|| crate::ota_update::compiled_release_version().to_owned());
+    let source_suite = toml_str(&doc, "source_suite").unwrap_or_else(|| "Community".to_owned());
+    let summary = toml_str(&doc, "summary").unwrap_or_default();
+    let profile = toml_str(&doc, "profile").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let provides_model = toml_str(&doc, "provides_model").unwrap_or_default();
+    let chart_of_accounts = toml_str_list(&doc, "chart_of_accounts")?;
+    let custom_objects = toml_str_list(&doc, "custom_objects")?;
+    let raw_fields = toml_str_list(&doc, "fields")?;
+    for cap in toml_str_list(&doc, "capabilities")? {
+        validate_cartridge_capability(&cap)?;
     }
-
-    if ring != 2 {
-        return Err(format!("Cartridge manifest must declare ring = 2 (got ring = {ring}); Ring 0/1 mutation forbidden"));
-    }
+    let ring = match doc.get("ring") {
+        Some(toml::Value::Integer(2)) => 2_u8,
+        Some(toml::Value::Integer(other)) => {
+            return Err(format!("Cartridge manifest must declare ring = 2 (got ring = {other}); core layer mutation forbidden"));
+        }
+        Some(_) => return Err("manifest 'ring' must be an integer (2)".to_owned()),
+        None => return Err("Cartridge manifest must explicitly declare 'ring = 2'".to_owned()),
+    };
     if slug.is_empty() || slug.len() > 64 || !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
         return Err("Cartridge manifest 'id'/'slug' must be 1..=64 ASCII [a-z0-9-] chars".to_owned());
+    }
+    if crate::modules::find_module(&slug).is_some() {
+        return Err(format!("Extension cartridge slug '{slug}' collides with a built-in workspace module ID"));
     }
     if name.is_empty() {
         name.clone_from(&slug);
     }
     let valid_x_model = |m: &str| {
-        m.starts_with("x_") && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        m.strip_prefix("x_").is_some_and(|rest| !rest.is_empty() && rest.chars().any(|c| c.is_ascii_alphanumeric()))
+            && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
     };
     let custom_objects: Vec<String> = custom_objects.into_iter().map(|s| s.trim().to_owned()).collect();
     for obj in &custom_objects {
         if !valid_x_model(obj) {
-            return Err(format!("Ring-2 custom object '{obj}' must be namespaced under 'x_*' with [A-Za-z0-9_.]"));
+            return Err(format!("Extension custom object '{obj}' must be namespaced under 'x_*' with [A-Za-z0-9_.]"));
         }
     }
     let mut provides_model = provides_model.trim().to_owned();
@@ -288,7 +276,7 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
             .unwrap_or_else(|| format!("x_{}.record", slug.replace('-', "_")));
     }
     if !valid_x_model(&provides_model) {
-        return Err(format!("Ring-2 provides_model '{provides_model}' must start with 'x_' with [A-Za-z0-9_.]"));
+        return Err(format!("Extension provides_model '{provides_model}' must start with 'x_' with [A-Za-z0-9_.]"));
     }
     let fields = validate_fields(&raw_fields)?;
     Ok(ParsedCartridgeManifest {
@@ -316,15 +304,15 @@ mod tests {
         assert!(all.len() >= 28, "expected 8 verticals + 20 extra packs, got {}", all.len());
         assert!(search_registry(&all, "ngo").iter().any(|e| e.slug == "ngo-verein-de"));
         assert!(search_registry(&all, "university").iter().any(|e| e.slug == "university-lab-de"));
-        assert!(search_registry(&all, "odoo").iter().any(|e| e.slug == "extra-odoo-plm"));
-        assert!(search_registry(&all, "starlight").iter().any(|e| e.slug == "extra-starlight-hotel-pms"));
-        assert!(search_registry(&all, "gohighlevel").iter().any(|e| e.slug == "extra-ghl-courses-portal"));
-        assert!(search_registry(&all, "zenchef").iter().any(|e| e.slug == "extra-zenchef-vouchers-loyalty"));
-        let pms = find_registry_entry(&all, "extra-starlight-hotel-pms").expect("pms");
+        assert!(search_registry(&all, "plm").iter().any(|e| e.slug == "addon-plm"));
+        assert!(search_registry(&all, "hotel").iter().any(|e| e.slug == "addon-hotel-pms"));
+        assert!(search_registry(&all, "courses").iter().any(|e| e.slug == "addon-courses-portal"));
+        assert!(search_registry(&all, "vouchers").iter().any(|e| e.slug == "addon-vouchers-loyalty"));
+        let pms = find_registry_entry(&all, "addon-hotel-pms").expect("pms");
         assert!(pms.fields.iter().any(|f| f == "room_no"));
         let toml = render_cartridge_manifest_toml(&pms.slug, &pms.name, &pms.source_suite, &pms.summary, &pms.provides_model, &pms.fields);
         let parsed = parse_and_validate_cartridge_manifest(&toml).expect("round-trip manifest");
-        assert_eq!(parsed.slug, "extra-starlight-hotel-pms");
+        assert_eq!(parsed.slug, "addon-hotel-pms");
         assert_eq!(parsed.fields, pms.fields);
     }
 

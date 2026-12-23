@@ -43,7 +43,7 @@ pub async fn try_ollama_embedding(
     };
     let url = format!("{base}/api/embeddings");
     let model = "nomic-embed-text";
-    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::ConnectorOrLocal, EMBED_TIMEOUT)
+    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::LoopbackOnly, EMBED_TIMEOUT)
         .await
         .ok()?;
     let resp = client
@@ -55,7 +55,7 @@ pub async fn try_ollama_embedding(
     if !resp.status().is_success() {
         return None;
     }
-    let val: Value = resp.json().await.ok()?;
+    let val: Value = crate::egress::read_response_json_capped(resp, 2 * 1024 * 1024, "Ollama embedding").await.ok()?;
     let arr = val.get("embedding")?.as_array()?;
     let mut vec = Vec::with_capacity(arr.len());
     for v in arr {
@@ -169,7 +169,12 @@ pub async fn run_human_agent_assist(
 ) -> AgentAssistOutcome {
     let hits = st
         .pool
-        .read(|db| db.search_support_kb_contextual(company_id, latest_message, None, None, 3))
+        .read(|db| {
+            if !db.is_module_enabled(company_id, "support-desk")? {
+                return Ok(Vec::new());
+            }
+            db.search_support_kb_contextual(company_id, latest_message, None, None, 3)
+        })
         .unwrap_or_default();
     let active_svc = st
         .pool
@@ -189,9 +194,16 @@ pub async fn run_human_agent_assist(
         )
     });
 
+    let prof = st.pool.read(|db| db.list_company_modules(company_id).map(|m| m.active_profile)).ok().flatten();
+    let is_hosp = prof.as_deref().is_some_and(|p| p.contains("hospitality") || p.contains("dining") || p.contains("kitchen"));
+    let (slot_noun, contact_lbl, action_lbl) = if is_hosp {
+        ("einen Tisch oder Termin", "Gast", "Tisch/Angebot")
+    } else {
+        ("einen Termin", "Kontakt", "Anfrage/Aufgabe")
+    };
     let suggestions = vec![
         format!(
-            "Hallo {contact_name}, vielen Dank für Ihre Nachricht!{} Geben Sie uns gern Bescheid, falls wir direkt einen Tisch oder Termin für Sie blocken sollen.",
+            "Hallo {contact_name}, vielen Dank für Ihre Nachricht!{} Geben Sie uns gern Bescheid, falls wir direkt {slot_noun} für Sie reservieren sollen.",
             if kb_hint.is_empty() {
                 String::new()
             } else {
@@ -199,7 +211,7 @@ pub async fn run_human_agent_assist(
             }
         ),
         format!(
-            "Guten Tag {contact_name}, sehr gern kümmern wir uns persönlich darum. Wann passt Ihnen ein kurzes Telefonat oder ein Besichtigungstermin?"
+            "Guten Tag {contact_name}, sehr gern kümmern wir uns persönlich darum. Wann passt Ihnen ein kurzes Telefonat oder ein gemeinsamer Termin?"
         ),
         format!(
             "Vielen Dank, {contact_name}! Wir haben Ihr Anliegen notiert und melden uns heute noch mit allen Details zurück."
@@ -208,7 +220,7 @@ pub async fn run_human_agent_assist(
 
     let default_draft = match mode {
         "internal_note" => format!(
-            "[AI Handoff Note · {}] Gast: {contact_name}\nKernanliegen: \"{}\"\nPassende KB-Quelle: {}\nEmpfohlener nächster Schritt: Persönlich bestätigen und ggf. Tisch/Angebot im System aktualisieren.",
+            "[AI Handoff Note · {}] {contact_lbl}: {contact_name}\nKernanliegen: \"{}\"\nPassende KB-Quelle: {}\nEmpfohlener nächster Schritt: Persönlich bestätigen und ggf. {action_lbl} im System aktualisieren.",
             channel.to_uppercase(),
             latest_message.trim(),
             hits.first()
@@ -221,12 +233,13 @@ pub async fn run_human_agent_assist(
         && let Ok(pulse) = st.pool.read(|db| db.compute_ops_live_pulse(company_id))
     {
         let prompt = format!(
-            "Mode: {mode}. Channel: {channel}. Guest: {contact_name}. Message: {latest_message}. Be concise and warm."
+            "Mode: {mode}. Channel: {channel}. Contact: {contact_name}. Message: {latest_message}. Be concise and warm."
         );
         let outcome = run_byo_ai_draft(
             vault_dir,
             company_id,
             Some(svc),
+            prof.as_deref(),
             "inbox_reply",
             &prompt,
             &pulse,

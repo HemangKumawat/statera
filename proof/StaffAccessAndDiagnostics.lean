@@ -23,6 +23,15 @@ inductive DiagnosticScope where
   | diagLabInstruments
   | diagExternalBridges
   | diagBlackboxLogs
+  | diagRemoteDesk
+  | diagIpKvmPower
+  deriving DecidableEq, Repr
+
+inductive DiagPayloadField where
+  | healthTelemetry
+  | rawVideoFrames
+  | vaultSecrets
+  | financialPii
   deriving DecidableEq, Repr
 
 inductive DiagDecision where
@@ -53,14 +62,30 @@ def evalDiagnosticGrant (hasGrant revoked : Bool)
   else if grantedScope != requestedScope then .denyScopeMismatch
   else .allow
 
+/-- Structured field-projection redaction policy per diagnostic scope: health telemetry is allowed,
+    while sensitive fields (raw video frames, secrets, financial PII) are structurally redacted. -/
+def diagPermitsField (s : DiagnosticScope) (f : DiagPayloadField) : Bool :=
+  match s, f with
+  | .diagNetworkWifi, .healthTelemetry => true
+  | .diagCctvHealth, .healthTelemetry => true
+  | .diagPosTsePrinters, .healthTelemetry => true
+  | .diagLabInstruments, .healthTelemetry => true
+  | .diagExternalBridges, .healthTelemetry => true
+  | .diagBlackboxLogs, .healthTelemetry => true
+  | .diagRemoteDesk, .healthTelemetry => true
+  | .diagIpKvmPower, .healthTelemetry => true
+  | _, .rawVideoFrames => false
+  | _, .vaultSecrets => false
+  | _, .financialPii => false
+
 /-- DSGVO DSK-OH § 5.3 separation: NO diagnostic scope ever exposes raw CCTV video frames. -/
-def diagAllowsVideoFrames (_s : DiagnosticScope) : Bool := false
+def diagAllowsVideoFrames (s : DiagnosticScope) : Bool := diagPermitsField s .rawVideoFrames
 
 /-- Secret isolation: NO diagnostic scope ever exposes router passwords, vault keys, or API tokens. -/
-def diagAllowsSecrets (_s : DiagnosticScope) : Bool := false
+def diagAllowsSecrets (s : DiagnosticScope) : Bool := diagPermitsField s .vaultSecrets
 
 /-- Privacy separation: NO diagnostic scope ever exposes customer PII, payroll, or revenue totals. -/
-def diagAllowsFinancialPii (_s : DiagnosticScope) : Bool := false
+def diagAllowsFinancialPii (s : DiagnosticScope) : Bool := diagPermitsField s .financialPii
 
 -- ============================================================================
 -- 12 Kernel-Checked Theorems (Zero sorryAx)
@@ -114,15 +139,15 @@ theorem diag_scope_must_match (now u : Nat) (g r : DiagnosticScope)
 
 theorem diag_never_allows_video_frames (s : DiagnosticScope) :
     diagAllowsVideoFrames s = false := by
-  rfl
+  cases s <;> rfl
 
 theorem diag_never_allows_secrets (s : DiagnosticScope) :
     diagAllowsSecrets s = false := by
-  rfl
+  cases s <;> rfl
 
 theorem diag_never_allows_financial_pii (s : DiagnosticScope) :
     diagAllowsFinancialPii s = false := by
-  rfl
+  cases s <;> rfl
 
 #print axioms temp_worker_requires_explicit_lease
 #print axioms revoked_lease_always_denied

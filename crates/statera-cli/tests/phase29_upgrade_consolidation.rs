@@ -58,7 +58,7 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
             Some(json!({
                 "title": "Unlinked repo",
                 "summary": "Should require linked handle first",
-                "repo_url": "https://github.com/sevak-dev/city-flyer-bot",
+                "repo_url": "https://github.com/member-dev/city-flyer-bot",
                 "visibility": "private_collaborator",
                 "private_share_ready": true
             })),
@@ -75,15 +75,15 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
         "/api/v3/upgrades/github-link",
         &mgr_h,
         Some(json!({
-            "github_handle": "@sevak-dev",
-            "default_repo_url": "https://github.com/sevak-dev/city-flyer-bot",
+            "github_handle": "@member-dev",
+            "default_repo_url": "https://github.com/member-dev/city-flyer-bot",
             "default_visibility": "private_collaborator",
             "agent_lane": "Claude Code"
         })),
     )
     .await;
     assert_eq!(link_st, StatusCode::OK, "{link_raw}");
-    assert_eq!(parse_j(&link_raw)["link"]["github_handle"].as_str(), Some("sevak-dev"));
+    assert_eq!(parse_j(&link_raw)["link"]["github_handle"].as_str(), Some("member-dev"));
 
     // Configure org reviewer policy cleanly per instance (zero hardcoded maintainer handle in core)
     let (org_policy_status, org_policy_body, _) = send_req(
@@ -109,7 +109,7 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
             "title": "City Flyer Generator Cartridge",
             "summary": "Generates bilingual DE/EN course flyers as a Ring-2 plugin.",
             "upgrade_kind": "cartridge_plugin",
-            "repo_url": "https://github.com/sevak-dev/city-flyer-bot",
+            "repo_url": "https://github.com/member-dev/city-flyer-bot",
             "branch_or_pr": "feat/flyer-v1",
             "visibility": "private_collaborator",
             "private_share_ready": true,
@@ -124,7 +124,7 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
     assert!(
         prop_j["proposal"]["share_grant_cmd"]
             .as_str()
-            .is_some_and(|s| s.contains("repos/sevak-dev/city-flyer-bot/collaborators/org-maintainer") && s.contains("permission=pull")),
+            .is_some_and(|s| s.contains("repos/member-dev/city-flyer-bot/collaborators/org-maintainer") && s.contains("permission=pull")),
         "missing zero-secret collaborator grant cmd: {prop_raw}"
     );
 
@@ -269,7 +269,7 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
         "/api/v3/upgrades/polls",
         &owner_h,
         Some(json!({
-            "title": "Next Consolidated Seva Feature?",
+            "title": "Next Consolidated Community Feature?",
             "description": "Pick what gets reviewed and shipped next",
             "options": ["City Flyer Cartridge", "WhatsApp Summary Bridge", "Teacher Scheduler"]
         })),
@@ -289,8 +289,8 @@ async fn phase29_upgrade_consolidation_github_private_share_and_release_train() 
     assert_eq!(vt_st, StatusCode::OK, "{vt_raw}");
     assert_eq!(parse_j(&vt_raw)["option_label"].as_str(), Some("WhatsApp Summary Bridge"));
 
-    // 8. Public `/agent-build-guide.md` serves Rust-only, Lean 4, Ring-2 & private GitHub contract!
+    // 8. Public `/agent-build-guide.md` serves Rust-only, machine-checked proofs & private GitHub contract!
     let (gd_st, gd_raw, _) = send_req(&app, Method::GET, "/agent-build-guide.md", &[], None).await;
     assert_eq!(gd_st, StatusCode::OK);
-    assert!(gd_raw.contains("Pure Rust ONLY") && gd_raw.contains("Lean 4") && gd_raw.contains("private GitHub repo"));
+    assert!(gd_raw.contains("Pure Rust ONLY") && gd_raw.contains("Machine-Checked Proofs") && gd_raw.contains("private GitHub repo"));
 }

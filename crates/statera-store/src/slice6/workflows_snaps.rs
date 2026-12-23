@@ -29,7 +29,7 @@ impl StateraDb {
     ) -> Result<CrmWorkflowRow, StoreError> {
         if !admit_workflow_edge(is_goto, max_visits) || max_visits == 0 {
             return Err(StoreError::Integrity(
-                "GrowthAndWorkflows.lean: goto workflow requires positive max_visits budget"
+                "Workflow goto step requires a positive max_visits budget"
                     .to_owned(),
             ));
         }
@@ -230,18 +230,26 @@ impl StateraDb {
             Channel::Sms | Channel::Call => contact.sms_dnd,
             Channel::Whatsapp | Channel::Webchat => contact.whatsapp_dnd,
         };
+        let has_consent = self.has_explicit_consent(contact_id, channel)?;
         let dec = evaluate_send_intent(SendPolicyInput {
             global_dnd: contact.global_dnd,
             channel_dnd: ch_dnd,
             purpose: SendPurpose::Review,
-            has_explicit_consent: true,
+            has_explicit_consent: has_consent,
             in_quiet_window: false,
             has_known_carrier_price: true,
         });
         if dec != SendDecision::AllowSend {
+            let reason = if contact.global_dnd || ch_dnd != statera_core::growth::DndStatus::Inactive {
+                "blocked_by_dnd"
+            } else if !has_consent {
+                "missing_explicit_consent"
+            } else {
+                "blocked_by_policy"
+            };
             return Ok(ReviewRequestResult {
                 created: false,
-                reason: "blocked_by_dnd".to_owned(),
+                reason: reason.to_owned(),
             });
         }
         let ch_str = format!("{channel:?}").to_ascii_lowercase();
@@ -263,9 +271,49 @@ impl StateraDb {
                 reason: "duplicate_source_blocked".to_owned(),
             });
         }
+        let dest = match channel {
+            Channel::Email => contact.email_lower.trim(),
+            Channel::Whatsapp | Channel::Sms | Channel::Call => contact.phone_e164.trim(),
+            Channel::Webchat => "",
+        };
+        if dest.is_empty() {
+            return Ok(ReviewRequestResult {
+                created: true,
+                reason: "recorded_no_destination".to_owned(),
+            });
+        }
+        let outbox_ch = if matches!(channel, Channel::Email) { "email" } else { ch_str.as_str() };
+        let live_ok = match channel {
+            Channel::Email => self.is_channel_live_send_enabled(contact.company_id, "email", "smtp", "STATERA_LIVE_SMTP")?,
+            Channel::Whatsapp => self.is_channel_live_send_enabled(contact.company_id, "whatsapp", "openwa", "STATERA_LIVE_OPENWA")?,
+            _ => false,
+        };
+        let status = if live_ok { "pending" } else { "safe_draft" };
+        let payload = serde_json::json!({
+            "kind": "review_request",
+            "source_doc": source_doc,
+            "contact_id": contact_id,
+            "body": format!("Vielen Dank für Ihren Besuch, {}! Wir freuen uns über Ihre kurze Bewertung.", contact.name.trim()),
+        })
+        .to_string();
+        let _ = self.enqueue_outbox_job_with_status(
+            &crate::transports::NewOutboxJob {
+                company_id: contact.company_id,
+                idempotency_key: &format!("review:{contact_id}:{ch_str}:{}", source_doc.trim()),
+                channel: outbox_ch,
+                contact_id: Some(contact_id),
+                thread_key: &format!("review:{contact_id}:{ch_str}"),
+                destination: dest,
+                subject: "Ihre Bewertung",
+                payload_json: &payload,
+                max_attempts: 3,
+            },
+            status,
+            if live_ok { "" } else { "safe_draft (transport not live)" },
+        )?;
         Ok(ReviewRequestResult {
             created: true,
-            reason: "queued".to_owned(),
+            reason: if live_ok { "queued".to_owned() } else { "queued_safe_draft".to_owned() },
         })
     }
 
@@ -326,7 +374,7 @@ impl StateraDb {
             ],
         )?;
         let audit_msg = format!("crm.snapshot.apply|slug={}|ver={}", spec.slug, spec.version);
-        signer.append_tx(&tx, "crm.snapshot.apply", audit_msg.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.snapshot.apply", audit_msg.as_bytes())?;
         tx.commit()?;
 
         let wf_exists: Option<i64> = self

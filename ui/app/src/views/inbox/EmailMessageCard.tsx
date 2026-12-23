@@ -1,18 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Code2, Forward, Image as ImageIcon, Maximize2, Minimize2, Reply, ReplyAll, ShieldCheck, StickyNote } from 'lucide-react';
+import { fetchAuthed, fmtDateTime, getJson, humanizeEnum } from '../../api';
 import type { InboxMessage, MailBucket } from '../../types';
-import { fmtDateTime } from '../../api';
-
-interface RenderHtmlResponse {
-  ok: boolean;
-  has_html: boolean;
-  html: string;
-  has_remote_images: boolean;
-  remote_image_count: number;
-  stripped_trackers: number;
-  remote_loaded: boolean;
-  sender_allowed: boolean;
-}
+import {
+  getCachedHydratedEmail, setCachedHydratedEmail, stripSubjectPrefixText,
+  type CachedRenderedEmail,
+} from './inboxDrafts';
 
 interface Props {
   message: InboxMessage;
@@ -26,7 +19,8 @@ interface Props {
 }
 
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
-const AUTH_IMG_SRC_RE = /src=(["'])(\/api\/v3\/inbox\/(?:messages\/\d+\/cid\/[^"'\s>]+|image-proxy\?[^"'\s>]+))\1/gi;
+// Match ONLY <img ... src="/api/v3/inbox/..."> attributes (never literal body prose inside <p>/<code>).
+const AUTH_IMG_TAG_RE = /(<img\b[^>]*?\bsrc=)(["'])(\/api\/v3\/inbox\/(?:messages\/\d+\/cid\/[^"'\s>]+|image-proxy\?[^"'\s>]+))\2/gi;
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -42,10 +36,10 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 async function hydrateAuthenticatedImages(html: string, signal: AbortSignal): Promise<string> {
   const urls = new Set<string>();
-  AUTH_IMG_SRC_RE.lastIndex = 0;
+  AUTH_IMG_TAG_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = AUTH_IMG_SRC_RE.exec(html)) !== null) {
-    if (match[2]) urls.add(match[2].replace(/&amp;/g, '&'));
+  while ((match = AUTH_IMG_TAG_RE.exec(html)) !== null) {
+    if (match[3]) urls.add(match[3].replace(/&amp;/g, '&'));
   }
   if (urls.size === 0) return html;
 
@@ -53,26 +47,30 @@ async function hydrateAuthenticatedImages(html: string, signal: AbortSignal): Pr
   await Promise.all(
     Array.from(urls).map(async (rawUrl) => {
       try {
-        const res = await fetch(rawUrl, { credentials: 'same-origin', signal });
+        const res = await fetchAuthed(rawUrl, { signal });
         if (!res.ok) return;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        if (!ct.startsWith('image/')) return;
+        if (!ct.startsWith('image/') || ct.includes('svg')) return;
         const blob = await res.blob();
         if (blob.size === 0 || blob.size > MAX_INLINE_IMAGE_BYTES) return;
         const dataUrl = await blobToDataUrl(blob);
         resolved.set(rawUrl, dataUrl);
       } catch {
-        // Keep graceful fallback when an individual remote image fails or is aborted.
+        // Keep graceful fallback when an individual image fails or is aborted.
       }
     }),
   );
 
-  if (resolved.size === 0) return html;
-  AUTH_IMG_SRC_RE.lastIndex = 0;
-  return html.replace(AUTH_IMG_SRC_RE, (full, quote: string, rawPath: string) => {
-    const unescaped = rawPath.replace(/&amp;/g, '&');
+  // Replace resolved <img src> with data: URIs and swap failed/SVG-rejected relative URLs
+  // with an explicit fallback badge so opaque-origin srcDoc never renders broken relative images.
+  return html.replace(/<img\b[^>]*?>/gi, (tag) => {
+    AUTH_IMG_TAG_RE.lastIndex = 0;
+    const m = AUTH_IMG_TAG_RE.exec(tag);
+    if (!m || !m[3]) return tag;
+    const unescaped = m[3].replace(/&amp;/g, '&');
     const dataUrl = resolved.get(unescaped);
-    return dataUrl ? `src=${quote}${dataUrl}${quote}` : full;
+    if (!dataUrl) return '<span class="statera-blocked-img">[Image unavailable]</span>';
+    return tag.replace(AUTH_IMG_TAG_RE, (_f, prefix: string, quote: string) => `${prefix}${quote}${dataUrl}${quote}`);
   });
 }
 
@@ -82,7 +80,7 @@ body{margin:0;padding:10px 12px;font-family:system-ui,-apple-system,Segoe UI,san
 img{max-width:100%;height:auto;border-radius:6px;}
 a{color:#2b6452;}
 table{max-width:100%;border-collapse:collapse;}
-blockquote{margin:8px 0;padding-left:10px;border-left:2px solid #d4d0c8;color:#5a5d5a;}
+blockquote{margin:8px 0;padding-inline-start:10px;border-inline-start:2px solid #d4d0c8;color:#5a5d5a;}
 .statera-blocked-img{display:inline-block;padding:2px 6px;border-radius:4px;background:#f3f1eb;color:#575955;font-size:11.5px;}
 </style></head><body>${innerHtml}</body></html>`;
 }
@@ -91,15 +89,6 @@ function extractSubject(m: InboxMessage): string {
   if (m.subject && m.subject.trim()) return m.subject.trim();
   const match = m.body.match(/^\[([^\]]{1,200})\]\s*/);
   return match ? match[1].trim() : '';
-}
-
-function stripSubjectPrefix(m: InboxMessage): string {
-  const subj = extractSubject(m);
-  if (subj) {
-    const prefix = `[${subj}] `;
-    if (m.body.startsWith(prefix)) return m.body.slice(prefix.length);
-  }
-  return m.body;
 }
 
 function estimateIframeHeight(html: string): number {
@@ -124,44 +113,79 @@ export function EmailMessageCard({
   const outbound = m.direction === 'outbound';
   const msgType = (m.message_type || '').toLowerCase();
   const isInternalNote = msgType === 'internal_note';
-  const isSavedDraft = outbound && (msgType === 'safe_draft' || msgType === 'draft');
-  const hasHtml = Boolean(m.body_html && m.body_html.trim().length > 0);
+  const isSavedDraft = outbound && (msgType.startsWith('safe_draft') || msgType === 'draft');
+  const hasHtml = Boolean(m.has_html || (m.body_html && m.body_html.trim().length > 0));
   const [showPlain, setShowPlain] = useState(false);
   const [loadRemote, setLoadRemote] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [rendered, setRendered] = useState<RenderHtmlResponse | null>(null);
-  const [hydratedHtml, setHydratedHtml] = useState<string>('');
+  const wantRemote = loadRemote || senderImagesAllowed;
+  const initialCache = hasHtml ? (getCachedHydratedEmail(`${m.id}:${wantRemote ? 1 : 0}`) ?? (!wantRemote ? getCachedHydratedEmail(`${m.id}:1`) : undefined) ?? null) : null;
+  const [hydrated, setHydrated] = useState<CachedRenderedEmail | null>(initialCache);
+  const [hydrating, setHydrating] = useState<boolean>(hasHtml && !initialCache);
+  const hydratedMsgIdRef = useRef<number | null>(initialCache ? m.id : null);
 
   useEffect(() => {
     setShowPlain(false);
     setLoadRemote(false);
     setExpanded(false);
-    setRendered(null);
-    setHydratedHtml('');
-  }, [m.id]);
+    const cached = hasHtml ? (getCachedHydratedEmail(`${m.id}:${senderImagesAllowed ? 1 : 0}`) ?? getCachedHydratedEmail(`${m.id}:1`) ?? null) : null;
+    setHydrated(cached);
+    hydratedMsgIdRef.current = cached ? m.id : null;
+    setHydrating(hasHtml && !cached);
+  }, [m.id, hasHtml]);
 
   useEffect(() => {
     if (!hasHtml || showPlain) return;
+    // Skip redundant network fetch when already satisfied by cached hydrated render or zero-remote card.
+    const cacheKey = `${m.id}:${wantRemote ? 1 : 0}`;
+    const cached = getCachedHydratedEmail(cacheKey) ?? (wantRemote ? undefined : getCachedHydratedEmail(`${m.id}:1`));
+    if (cached) {
+      hydratedMsgIdRef.current = m.id;
+      setHydrated(cached);
+      setHydrating(false);
+      return;
+    }
+    if (hydrated && hydratedMsgIdRef.current === m.id && (!wantRemote || hydrated.remote_loaded || !hydrated.has_remote_images)) {
+      return;
+    }
     const ctrl = new AbortController();
-    const url = `/api/v3/inbox/messages/${m.id}/render?load_remote=${loadRemote ? 1 : 0}`;
-    void fetch(url, { credentials: 'same-origin', signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(async (body: RenderHtmlResponse | null) => {
+    setHydrating(true);
+    const url = `/api/v3/inbox/messages/${m.id}/render?load_remote=${wantRemote ? 1 : 0}`;
+    void getJson<CachedRenderedEmail & { ok?: boolean }>(url, { signal: ctrl.signal })
+      .then(async (body) => {
         if (ctrl.signal.aborted || !body?.ok) return;
-        setRendered(body);
         const safeHtml = await hydrateAuthenticatedImages(body.html, ctrl.signal);
-        if (!ctrl.signal.aborted) setHydratedHtml(safeHtml);
+        if (ctrl.signal.aborted) return;
+        const entry: CachedRenderedEmail = {
+          has_html: body.has_html,
+          html: safeHtml,
+          has_remote_images: body.has_remote_images,
+          remote_image_count: body.remote_image_count,
+          stripped_trackers: body.stripped_trackers,
+          remote_loaded: body.remote_loaded,
+          sender_allowed: body.sender_allowed,
+        };
+        setCachedHydratedEmail(cacheKey, entry);
+        // Zero-remote-image cards satisfy both :0 and :1 without re-fetching on "Always for sender".
+        if (entry.remote_loaded || !entry.has_remote_images) {
+          setCachedHydratedEmail(`${m.id}:1`, entry);
+        }
+        hydratedMsgIdRef.current = m.id;
+        setHydrated(entry);
       })
       .catch(() => {
         // Fallback smoothly to plain text
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setHydrating(false);
       });
     return () => {
       ctrl.abort();
     };
-  }, [m.id, hasHtml, showPlain, loadRemote, senderImagesAllowed]);
+  }, [m.id, hasHtml, showPlain, wantRemote]);
 
   const subject = extractSubject(m);
-  const plainBody = stripSubjectPrefix(m);
+  const plainBody = stripSubjectPrefixText(m.body, subject);
   const safeToTrustSender = bucket === 'imbox' || bucket === 'the_feed' || bucket === 'paper_trail';
 
   if (isInternalNote) {
@@ -181,7 +205,7 @@ export function EmailMessageCard({
           <StickyNote size={13} style={{ color: 'var(--draft)' }} />
           <strong style={{ color: 'var(--ink)' }}>Team Note (Private)</strong>
           <span className="badge badge-neutral" style={{ fontSize: 10 }}>internal only</span>
-          <span style={{ marginLeft: 'auto' }}>{fmtDateTime(m.created_at)}</span>
+          <span style={{ marginInlineStart: 'auto' }}>{fmtDateTime(m.created_at)}</span>
         </div>
         <div style={{ fontSize: 13.5, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>{plainBody}</div>
       </article>
@@ -205,15 +229,15 @@ export function EmailMessageCard({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, opacity: 0.86, marginBottom: 4 }}>
           <span>{m.channel.toUpperCase()}</span>
           <span>·</span>
-          <span>{isSavedDraft ? 'Saved Draft (not sent)' : m.message_type}</span>
-          <span style={{ marginLeft: 'auto' }}>{fmtDateTime(m.created_at)}</span>
+          <span>{isSavedDraft ? 'Saved Draft (not sent)' : humanizeEnum(m.message_type)}</span>
+          <span style={{ marginInlineStart: 'auto' }}>{fmtDateTime(m.created_at)}</span>
         </div>
         <div style={{ fontSize: 13.5, whiteSpace: 'pre-wrap' }}>{m.body}</div>
       </div>
     );
   }
 
-  const baseHeight = rendered?.html ? estimateIframeHeight(rendered.html) : 220;
+  const baseHeight = hydrated?.html ? estimateIframeHeight(hydrated.html) : 220;
   const iframeHeight = expanded ? 760 : baseHeight;
   const canExpand = hasHtml && !showPlain && baseHeight >= 360;
   const authorLabel = isSavedDraft ? 'You (Saved Draft, not sent)' : outbound ? 'You (Sent)' : senderName;
@@ -235,7 +259,7 @@ export function EmailMessageCard({
       <div
         style={{
           padding: '10px 14px',
-          background: isSavedDraft ? 'rgba(75, 95, 174, 0.08)' : outbound ? 'var(--brand-soft)' : 'var(--surface-2)',
+          background: isSavedDraft ? 'var(--draft-soft, rgba(75, 95, 174, 0.08))' : outbound ? 'var(--brand-soft)' : 'var(--surface-2)',
           borderBottom: '1px solid var(--border)',
           display: 'flex',
           alignItems: 'flex-start',
@@ -253,7 +277,7 @@ export function EmailMessageCard({
             <span className="badge badge-neutral" style={{ fontSize: 10 }}>
               {badgeLabel}
             </span>
-            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginLeft: 'auto' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginInlineStart: 'auto' }}>
               {fmtDateTime(m.created_at)}
             </span>
           </div>
@@ -270,49 +294,24 @@ export function EmailMessageCard({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-testid={`email-reply-btn-${m.id}`}
-            onClick={() => onReply(m, 'reply')}
-          >
+          <button type="button" className="btn btn-sm" data-testid={`email-reply-btn-${m.id}`} onClick={() => onReply(m, 'reply')}>
             <Reply size={13} /> Reply
           </button>
           {Boolean(m.cc_addresses) && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-testid={`email-reply-all-btn-${m.id}`}
-              onClick={() => onReply(m, 'reply_all')}
-            >
+            <button type="button" className="btn btn-sm" data-testid={`email-reply-all-btn-${m.id}`} onClick={() => onReply(m, 'reply_all')}>
               <ReplyAll size={13} /> Reply All
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-testid={`email-forward-btn-${m.id}`}
-            onClick={() => onReply(m, 'forward')}
-          >
+          <button type="button" className="btn btn-sm" data-testid={`email-forward-btn-${m.id}`} onClick={() => onReply(m, 'forward')}>
             <Forward size={13} /> Forward
           </button>
           {hasHtml && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setShowPlain((v) => !v)}
-              title="Switch between rich HTML and plain text"
-            >
+            <button type="button" className="btn btn-sm" onClick={() => setShowPlain((v) => !v)} title="Switch between rich HTML and plain text">
               <Code2 size={13} /> {showPlain ? 'HTML' : 'Text'}
             </button>
           )}
           {canExpand && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setExpanded((v) => !v)}
-              title={expanded ? 'Compact email view' : 'Expand full email view'}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => setExpanded((v) => !v)} title={expanded ? 'Compact email view' : 'Expand full email view'}>
               {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               {expanded ? 'Compact' : 'Expand'}
             </button>
@@ -320,7 +319,7 @@ export function EmailMessageCard({
         </div>
       </div>
 
-      {hasHtml && !showPlain && rendered?.has_remote_images && !rendered.remote_loaded && (
+      {hasHtml && !showPlain && hydrated?.has_remote_images && !hydrated.remote_loaded && (
         <div
           data-testid={`email-image-gate-${m.id}`}
           style={{
@@ -336,45 +335,37 @@ export function EmailMessageCard({
         >
           <ImageIcon size={14} style={{ color: 'var(--brand)', flexShrink: 0 }} />
           <span>
-            {rendered.remote_image_count} remote image{rendered.remote_image_count === 1 ? '' : 's'} paused for privacy
-            {rendered.stripped_trackers > 0 ? ` (${rendered.stripped_trackers} tracker stripped)` : ''}.
+            {hydrated.remote_image_count} remote image{hydrated.remote_image_count === 1 ? '' : 's'} paused for privacy
+            {hydrated.stripped_trackers > 0 ? ` (${hydrated.stripped_trackers} tracker stripped)` : ''}.
           </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-testid={`email-load-images-btn-${m.id}`}
-            onClick={() => setLoadRemote(true)}
-          >
+          <button type="button" className="btn btn-sm" data-testid={`email-load-images-btn-${m.id}`} onClick={() => setLoadRemote(true)}>
             Load via privacy proxy
           </button>
           {safeToTrustSender && senderKey && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setLoadRemote(true);
-                onAllowSenderImages(senderKey);
-              }}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => onAllowSenderImages(senderKey)}>
               <ShieldCheck size={12} /> Always for sender
             </button>
           )}
         </div>
       )}
 
-      {hasHtml && !showPlain && (hydratedHtml || rendered?.html) ? (
-        <iframe
-          sandbox="allow-popups allow-popups-to-escape-sandbox"
-          title={subject || `Email ${m.id}`}
-          srcDoc={buildSandboxedEmailDoc(hydratedHtml || rendered?.html || '')}
-          style={{
-            width: '100%',
-            height: iframeHeight,
-            border: 0,
-            display: 'block',
-            background: '#ffffff',
-          }}
-        />
+      {hasHtml && !showPlain ? (
+        hydrated?.html ? (
+          <iframe
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            title={subject || `Email ${m.id}`}
+            srcDoc={buildSandboxedEmailDoc(hydrated.html)}
+            style={{ width: '100%', height: iframeHeight, border: 0, display: 'block', background: '#ffffff' }}
+          />
+        ) : hydrating ? (
+          <div style={{ padding: 14 }}>
+            <div className="skeleton" style={{ height: 110, borderRadius: 'var(--radius-sm)' }} />
+          </div>
+        ) : (
+          <div style={{ padding: '12px 14px', fontSize: 13.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+            {plainBody}
+          </div>
+        )
       ) : (
         <div style={{ padding: '12px 14px', fontSize: 13.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
           {plainBody}

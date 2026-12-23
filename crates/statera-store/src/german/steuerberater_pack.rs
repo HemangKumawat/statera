@@ -4,7 +4,7 @@
 
 use std::io::{Cursor, Write as _};
 
-use chrono::{Datelike as _, Utc};
+use chrono::Utc;
 use serde_json::json;
 use statera_core::CompanyId;
 use statera_pqc::sha3_256_hex;
@@ -13,7 +13,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::db::{StateraDb, StoreError};
 use crate::german::datev_gobd_elster::{
-    build_gobd_z3_zip, lint_datev_extf_csv, render_elster_ustva_xml,
+    build_gobd_z3_zip_scoped, lint_datev_extf_csv, render_elster_ustva_xml_checked_opt,
 };
 use crate::german::tax_suite::render_susa_csv;
 use crate::slice10::render_simple_pdf;
@@ -27,20 +27,62 @@ pub fn build_steuerberater_signoff_zip(
     fiscal_year: Option<u32>,
     test_mode: bool,
 ) -> Result<Vec<u8>, StoreError> {
+    build_steuerberater_signoff_zip_with_hersteller(db, company_id, hebesatz, dauerfrist, fiscal_year, test_mode, None)
+}
+
+/// Build the complete German Steuerberater parallel-shadow sign-off ZIP with optional explicit ELSTER `HerstellerID`.
+pub fn build_steuerberater_signoff_zip_with_hersteller(
+    db: &StateraDb,
+    company_id: CompanyId,
+    hebesatz: u64,
+    dauerfrist: bool,
+    fiscal_year: Option<u32>,
+    test_mode: bool,
+    hersteller_override: Option<&str>,
+) -> Result<Vec<u8>, StoreError> {
+    build_steuerberater_signoff_zip_scoped(db, company_id, hebesatz, dauerfrist, fiscal_year, test_mode, hersteller_override, false)
+}
+
+/// Role-scoped German Steuerberater sign-off ZIP: excludes sensitive HR/contract documents from embedded `GoBD` Z3 when `exclude_sensitive_docs` is true.
+#[expect(clippy::too_many_arguments, reason = "explicit fiscal export scope parameters")]
+pub fn build_steuerberater_signoff_zip_scoped(
+    db: &StateraDb,
+    company_id: CompanyId,
+    hebesatz: u64,
+    dauerfrist: bool,
+    fiscal_year: Option<u32>,
+    test_mode: bool,
+    hersteller_override: Option<&str>,
+    exclude_sensitive_docs: bool,
+) -> Result<Vec<u8>, StoreError> {
     let comp = db.get_company(company_id)?;
-    let verify = db.verify_company(company_id)?;
-    let cockpit = db.compute_tax_cockpit_for_year(company_id, hebesatz, dauerfrist, fiscal_year)?;
-    let datev_csv = db.export_datev_extf_csv(company_id)?;
-    let datev_check = lint_datev_extf_csv(&datev_csv);
-    let datev_rows = datev_check.as_ref().copied().unwrap_or(0);
+    let verify = db.verify_company_standalone(company_id)?;
+    let (cur_year_i, cur_month, _) = crate::slice9::berlin_today_ymd();
+    let cur_year = u32::try_from(cur_year_i).unwrap_or(2026);
+    let year = fiscal_year.unwrap_or_else(|| {
+        db.latest_posted_fiscal_year(company_id).ok().flatten().unwrap_or(cur_year)
+    });
+    let cockpit = db.compute_tax_cockpit_for_year(company_id, hebesatz, dauerfrist, Some(year))?;
+    let datev_csv = db.export_datev_extf_csv_for_year(company_id, Some(year))?;
+    let datev_rows = lint_datev_extf_csv(&datev_csv).map_err(|errs| {
+        StoreError::Integrity(format!("DATEV EXTF v700 preflight failed: {}", errs.join("; ")))
+    })?;
     let susa_csv = render_susa_csv(&cockpit.susa_rows);
-    let year = fiscal_year.unwrap_or_else(|| u32::try_from(Utc::now().year()).unwrap_or(2026));
-    let month = Utc::now().month();
+    let month = match year.cmp(&cur_year) { std::cmp::Ordering::Less => 12, std::cmp::Ordering::Greater => 1, std::cmp::Ordering::Equal => cur_month };
     let period_id = u64::from(year) * 100 + u64::from(month);
     let ustva = db.compute_ustva(company_id, period_id)?;
-    let stnr_ref = if comp.vat_id.trim().is_empty() { "PENDING" } else { comp.vat_id.trim() };
-    let ustva_xml = render_elster_ustva_xml(stnr_ref, &comp.name, &ustva, test_mode);
-    let gobd_z3_zip = build_gobd_z3_zip(db, company_id)?;
+    let stnr_ref = if comp.steuernummer.trim().is_empty() {
+        if !test_mode {
+            return Err(StoreError::Integrity(
+                "Finanzamt Steuernummer is required for production Steuerberater sign-off pack (configure under Settings -> Letterhead & Tax IDs)".to_owned(),
+            ));
+        }
+        "SANDBOX_STEUERNUMMER_UNSET"
+    } else {
+        comp.steuernummer.trim()
+    };
+    let ustva_xml = render_elster_ustva_xml_checked_opt(stnr_ref, &comp.name, &ustva, test_mode, hersteller_override)?;
+    let gobd_z3_zip = build_gobd_z3_zip_scoped(db, company_id, exclude_sensitive_docs)?;
 
     let chart_label = match comp.preset.trim().to_ascii_lowercase().as_str() {
         "de_skr04" | "skr04" => "DATEV SKR04 (Abschlussgliederungsprinzip)",
@@ -56,19 +98,20 @@ pub fn build_steuerberater_signoff_zip(
         "------------------------------------------------------------------------".to_owned(),
         "Formale & Kryptografische Pruefung:".to_owned(),
         format!(
-            "Buchhaltung balanciert (Soll == Haben): {} ({} Buchungen, Soll {} EUR / Haben {} EUR)",
+            "Buchhaltung balanciert (Soll == Haben): {} ({} Buchungen, Soll {}.{:02} EUR / Haben {}.{:02} EUR)",
             if verify.ok { "JA (100% VERIFIZIERT)" } else { "PRUEFEN" },
             verify.posted_moves_checked,
             verify.total_debit_minor / 100,
-            verify.total_credit_minor / 100
+            verify.total_debit_minor % 100,
+            verify.total_credit_minor / 100,
+            verify.total_credit_minor % 100
         ),
         format!(
-            "ML-DSA-65 Audit-Kette (GoBD Unveraenderbarkeit): {} Glieder geprueft",
+            "Kryptografische Audit-Kette (GoBD Unveraenderbarkeit): {} Glieder geprueft",
             verify.audit_entries_verified
         ),
         format!(
-            "DATEV EXTF v700 Vorpruefung: {} ({datev_rows} Buchungszeilen)",
-            if datev_check.is_ok() { "BESTANDEN" } else { "HINWEIS PRUEFEN" }
+            "DATEV EXTF v700 Vorpruefung: BESTANDEN ({datev_rows} Buchungszeilen)"
         ),
         "------------------------------------------------------------------------".to_owned(),
         "Steuerberater-Freigabe-Checkliste (vor Produktiv-Umstellung):".to_owned(),
@@ -98,7 +141,7 @@ pub fn build_steuerberater_signoff_zip(
         "ledger_verified": verify.ok,
         "posted_moves_checked": verify.posted_moves_checked,
         "audit_entries_verified": verify.audit_entries_verified,
-        "datev_extf_valid": datev_check.is_ok(),
+        "datev_extf_valid": true,
         "datev_extf_rows": datev_rows,
         "files_sha3_256": {
             "01_STEUERBERATER_PRUEFPROTOKOLL.pdf": sha3_256_hex(&cover_pdf),

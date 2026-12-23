@@ -1,5 +1,5 @@
 //! Phase 17 canonical schema:
-//! - `postiz-social-autopilot`: multi-channel scheduler, SHA3-256 fingerprint approval lock,
+//! - `social-autopilot`: multi-channel scheduler, SHA3-256 fingerprint approval lock,
 //!   48h staleness watchdog, strict no-invented-numbers provenance, 9-field guest complaint register.
 //! - `venue-edge-ops`: DSGVO-enforced local-only CCTV governance (Reolink/Axis/Frigate `OpenVINO`,
 //!   zero dining/kitchen/audio/cloud, 48–72h retention, viewing audit log) & multi-venue Wi-Fi
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS edge_cameras (
     has_hardware_mic INTEGER NOT NULL DEFAULT 1,
     mic_disabled_verified INTEGER NOT NULL DEFAULT 0,
     audio_enabled INTEGER NOT NULL DEFAULT 0,
-    p2p_uid_disabled INTEGER NOT NULL DEFAULT 1,
+    p2p_uid_disabled INTEGER NOT NULL DEFAULT 0,
     firmware_privacy_masks_verified INTEGER NOT NULL DEFAULT 0,
     local_only_enforced INTEGER NOT NULL DEFAULT 1,
     retention_hours INTEGER NOT NULL DEFAULT 48,

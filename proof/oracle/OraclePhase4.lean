@@ -40,13 +40,13 @@ private def floorStr : DecisionInboxSafety.Floor → String
   | .financial => "financial"
   | .destructive => "destructive"
   | .privilege => "privilege"
-  | .gurudevT1 => "gurudev_t1"
+  | .tier1Strict => "tier1_strict"
   | .art9 => "art9"
   | .unknown => "unknown"
 
 def checkDecisionAdmit (pack src : String) (t1 a9 dst prv : Bool) : String :=
   let p : DecisionInboxSafety.Pack := match pack with
-    | "aol" => .aol | "hospitality" => .hospitality | "lab" => .lab | _ => .personal
+    | "community" => .community | "hospitality" => .hospitality | "lab" => .lab | _ => .personal
   let s : DecisionInboxSafety.Source := match src with
     | "sepa" => .sepa | "steward" => .stewardEnroll | "draft" => .messageDraft
     | "calendar" => .calendarConflict | "agent" => .agentTool | _ => .unknownSource
@@ -80,8 +80,8 @@ def checkConsolidationPromote (curStr tgtStr actorStr : String) (ci lean vis soa
 def checkConsolidationMigrate (ts last : Nat) (snap idem : Bool) : String :=
   if Statera.ConsolidationReleaseSafety.canApplyMigration ⟨ts, last, snap, idem⟩ then "allow" else "deny"
 
-def checkSevaRoute (isAdmin isSeva : Bool) (r : String) : String :=
-  let sr : Statera.GoogleWorkspaceSso.SevaRoute := match r with
+def checkCommunityRoute (isAdmin isCommunity : Bool) (r : String) : String :=
+  let sr : Statera.GoogleWorkspaceSso.CommunityRoute := match r with
     | "overview" => .overview
     | "prompts" => .prompts
     | "upgrades" => .upgrades
@@ -92,17 +92,17 @@ def checkSevaRoute (isAdmin isSeva : Bool) (r : String) : String :=
     | "meetings" => .meetings
     | "admin_finance" => .adminFinance
     | _ => .adminSystem
-  if Statera.GoogleWorkspaceSso.allowSevaRoute isAdmin isSeva sr then "allow" else "deny"
+  if Statera.GoogleWorkspaceSso.allowCommunityRoute isAdmin isCommunity sr then "allow" else "deny"
 
 def checkPromptAutoAssign
     (donorId reqId resetAt win used maxC nowSec : Nat)
     (optIn autoOn allowInt credStored leaseAct comp : Bool) (sensStr : String) : String :=
   let sens : Statera.PromptCommonsSafety.Sensitivity := match sensStr with
-    | "public_seva" => .publicSeva
+    | "public_community" => .publicCommunity
     | "internal_team" => .internalTeam
     | "personal_pii" => .personalPii
     | "art9" => .art9HealthBelief
-    | _ => .gurudevT1
+    | _ => .tier1Strict
   let d : Statera.PromptCommonsSafety.DonorPolicy :=
     ⟨donorId, optIn, autoOn, resetAt, win, used, maxC, allowInt, credStored⟩
   let t : Statera.PromptCommonsSafety.PromptTask :=

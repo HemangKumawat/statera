@@ -1,5 +1,5 @@
 //! Wave 3.2 Multi-Warehouse/Bin WMS, AVCO + FIFO + Standard + Landed Costs,
-//! Lots/Serials/FEFO + GS1-128 Intake, 3-Way Match, and `statera migrate odoo --scope valuation`.
+//! Lots/Serials/FEFO + GS1-128 Intake, 3-Way Match, and legacy ERP valuation migration.
 
 pub mod recipes_quality;
 
@@ -46,7 +46,7 @@ pub struct ThreeWayMatchRow {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct OdooValuationLayerImport {
+pub struct ErpValuationLayerImport {
     pub source_id: u64,
     pub product_id: ProductId,
     pub costing_method: String,
@@ -55,7 +55,7 @@ pub struct OdooValuationLayerImport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OdooValuationMigrationReport {
+pub struct ErpValuationMigrationReport {
     pub imported_layers: u64,
     pub skipped_duplicates: u64,
     pub total_valuation_minor: MinorUnits,
@@ -416,13 +416,13 @@ impl StateraDb {
         ).map_err(StoreError::from)
     }
 
-    /// Scoped lossless Odoo Valuation migration (`statera migrate odoo --scope valuation`):
+    /// Scoped lossless legacy ERP valuation migration:
     /// idempotent by `(stock.valuation.layer, source_id)` with exact `€0.00` Stock-vs-GL diff.
-    pub fn migrate_odoo_valuation_layers(
+    pub fn migrate_erp_valuation_layers(
         &mut self,
         company_id: CompanyId,
-        layers: &[OdooValuationLayerImport],
-    ) -> Result<OdooValuationMigrationReport, StoreError> {
+        layers: &[ErpValuationLayerImport],
+    ) -> Result<ErpValuationMigrationReport, StoreError> {
         self.ensure_wms_accounts(company_id)?;
         let (mut imported, mut skipped) = (0_u64, 0_u64);
         for l in layers {
@@ -449,7 +449,7 @@ impl StateraDb {
             |r| r.get(0),
         )?;
         let gl_stock = self.gl_stock_balance_3980(company_id)?;
-        Ok(OdooValuationMigrationReport {
+        Ok(ErpValuationMigrationReport {
             imported_layers: imported,
             skipped_duplicates: skipped,
             total_valuation_minor: to_u64(total_val)?,

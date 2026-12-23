@@ -10,7 +10,7 @@ export function PowerCliMcpTab({ onNotify }: Props) {
   const mcpJson = JSON.stringify(
     {
       mcpServers: {
-        'seva-ai-hub': {
+        statera: {
           url: `${origin}/api/v3/mcp`,
           headers: {
             Authorization: 'Bearer ${STATERA_TOKEN}',
@@ -42,14 +42,14 @@ export function PowerCliMcpTab({ onNotify }: Props) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Terminal size={16} />
-            <h3 style={{ margin: 0, fontSize: 16, color: 'var(--ink)' }}>Remote HTTP MCP (67 Live Tools)</h3>
+            <h3 style={{ margin: 0, fontSize: 16, color: 'var(--ink)' }}>Remote HTTP MCP (82 Live Tools)</h3>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => copy(mcpJson, 'MCP config')}>
             <Copy size={13} /> Copy MCP JSON
           </button>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
-          Connect Claude Code, Antigravity, Cursor, or Grok directly to this Seva Hub. Includes five AI Commons tools:
+          Connect Claude Code, Antigravity, Cursor, or Grok directly to this workspace. Includes five AI Commons tools:
           <code> statera_prompts_list</code>, <code>statera_prompts_submit</code>, <code>statera_prompts_donor_config</code>,
           <code> statera_prompts_distribute</code>, and <code>statera_prompts_complete</code>.
         </p>
@@ -77,8 +77,8 @@ export function PowerCliMcpTab({ onNotify }: Props) {
           </button>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
-          Single-binary CLI built for scripting, cron checks, and piping verbatim mega-prompts directly into local AI tools
-          over post-quantum TLS 1.3. Works against this live server or any local SQLite database.
+          Single-binary CLI built for scripting, scheduled checks, and piping verbatim prompts directly into local AI tools
+          over encrypted TLS 1.3. Works against this live server or any local Statera workspace database.
         </p>
         <pre
           style={{

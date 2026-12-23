@@ -8,12 +8,15 @@
 //! - `PAdES` eIDAS SES/AES signed PDF (`ML-DSA-65` seal + optional RFC 3161 TSA)
 
 pub mod datev_gobd_elster;
+mod einvoice_cii;
 pub mod einvoice_parse;
 pub mod pades;
+pub mod pdf_a3_assets;
 pub mod pdf_gutschein;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
 pub mod sepa_vop;
+pub mod sepa_xml_guard;
 pub mod steuerberater_pack;
 pub mod tax_audit_store;
 pub mod tax_exports;
@@ -32,9 +35,11 @@ use statera_core::{CompanyId, MinorUnits, PeriodId};
 use crate::db::{StateraDb, StoreError, to_i64};
 
 pub use datev_gobd_elster::{
-    ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, build_gobd_z3_zip,
+    ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, build_gobd_z3_zip, build_gobd_z3_zip_scoped,
     lint_datev_extf_csv, render_datev_extf_csv, render_datev_extf_csv_for_skr,
-    render_elster_kasse_146a_xml, render_elster_oss_xml, render_elster_ustva_xml,
+    render_datev_extf_csv_with_meta, render_datev_extf_csv_with_meta_year,
+    render_elster_kasse_146a_xml, render_elster_kasse_146a_xml_checked, render_elster_oss_xml,
+    render_elster_ustva_xml, render_elster_ustva_xml_checked, render_elster_ustva_xml_checked_opt,
     render_elster_zm_xml, render_gobd_index_xml,
 };
 pub use einvoice_parse::{
@@ -43,16 +48,21 @@ pub use einvoice_parse::{
 };
 pub use pades::{PadesSignSpec, render_pades_signed_pdf};
 pub use pdf_gutschein::{BrandedGutscheinPdfSpec, render_branded_gutschein_pdf};
+pub use tax_exports::{resolve_elster_hersteller_id, resolve_elster_hersteller_id_opt};
 pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};
 pub use sepa_camt::{
     Camt053Entry, SepaCreditTransfer, SepaDirectDebitItem, SepaMandateRow, StandingOrderRow,
-    parse_camt053_entries, render_sepa_pain001_batch_xml, render_sepa_pain001_xml,
+    parse_camt053_entries, parse_decimal_minor, render_sepa_pain001_batch_xml, render_sepa_pain001_xml,
     render_sepa_pain008_batch_xml,
 };
 pub use sepa_vop::{
     SepaPostalAddress, SepaStructuredTransfer, VopStatus,
-    render_sepa_pain001_v09_structured_xml,
+    render_sepa_pain001_batch_xml_checked, render_sepa_pain001_v09_structured_xml,
+    render_sepa_pain001_v09_structured_xml_checked, render_sepa_pain008_batch_xml_checked,
+    validate_creditor_scheme_id, validate_sepa_iban, validate_sepa_pain001_dispatch_xml,
+    validate_sepa_postal_address, validate_sepa_text, validate_vop_status,
 };
+pub use sepa_xml_guard::validate_sepa_pain001_dispatch_xml_bound;
 pub use xrechnung::{
     DeInvoiceExtended, ZeroVatCategory, render_facturx_cii_xml, render_xrechnung_ubl_extended,
     render_xrechnung_ubl_xml, validate_xrechnung_br_de,
@@ -91,8 +101,11 @@ pub fn clean_room_de_skr03_accounts() -> Vec<SkrAccount> {
         acc(1460, Some(1400), "Disputed / Chargeback Receivables", "Zweifelhafte Forderungen", "asset_receivable"),
         acc(1571, Some(1570), "Input VAT 7%", "Abziehbare Vorsteuer 7%", "asset_current"),
         acc(1576, Some(1570), "Input VAT 19%", "Abziehbare Vorsteuer 19%", "asset_current"),
+        acc(1577, Some(1570), "Input VAT 19% (§ 13b UStG)", "Abziehbare Vorsteuer § 13b UStG 19%", "asset_current"),
         acc(1590, None, "Transit Items", "Durchlaufende Posten", "asset_current"),
         acc(1600, None, "Accounts Payable", "Verbindlichkeiten aus Lieferungen und Leistungen", "liability_payable"),
+        acc(1719, Some(1700), "Refundable Pfand Deposits", "Erhaltene Pfandgelder", "liability_current"),
+        acc(1787, Some(1770), "Output VAT 19% (§ 13b UStG)", "Umsatzsteuer § 13b UStG 19%", "liability_current"),
         acc(1718, Some(1710), "Gift Vouchers & Customer Deposits", "Erhaltene Anzahlungen und Gutscheine", "liability_current"),
         acc(1740, None, "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
         acc(1741, Some(1740), "Wage Tax Payable", "Verbindlichkeiten aus Lohn- und Kirchensteuer", "liability_current"),
@@ -138,9 +151,12 @@ pub fn clean_room_de_skr04_accounts() -> Vec<SkrAccount> {
         acc(1800, None, "Bank Main Account", "Bank", "asset_cash"),
         acc(3272, None, "Gift Vouchers & Deposits", "Erhaltene Anzahlungen und Gutscheine", "liability_current"),
         acc(3300, None, "Accounts Payable", "Verbindlichkeiten aus Lieferungen und Leistungen", "liability_payable"),
+        acc(3273, Some(3200), "Refundable Pfand Deposits", "Erhaltene Pfandgelder", "liability_current"),
         acc(3720, None, "Payroll Payable", "Verbindlichkeiten aus Lohn und Gehalt", "liability_current"),
         acc(3801, Some(3800), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
         acc(3806, Some(3800), "Output VAT 19%", "Umsatzsteuer 19%", "liability_current"),
+        acc(3837, Some(3800), "Output VAT 19% (§ 13b UStG)", "Umsatzsteuer § 13b UStG 19%", "liability_current"),
+        acc(1407, Some(1400), "Input VAT 19% (§ 13b UStG)", "Abziehbare Vorsteuer § 13b UStG 19%", "asset_current"),
         acc(4100, Some(4000), "Tax-Exempt Revenue 0%", "Steuerfreie Umsaetze", "income"),
         acc(4125, Some(4000), "EU Intra-Community B2B 0%", "Steuerfreie innergemeinschaftliche Lieferungen", "income"),
         acc(4300, Some(4000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
@@ -156,16 +172,29 @@ pub fn clean_room_de_skr04_accounts() -> Vec<SkrAccount> {
 }
 
 /// Clean-room German DATEV `SKR42` 4-sphere chart of accounts for NGOs (`e.V.` / `gGmbH` / Foundations).
+/// Includes core `SKR04` revenue, VAT, clearing, voucher, and fee accounts so invoices & YTD thresholds join cleanly.
 pub fn clean_room_de_skr42_ngo_accounts() -> Vec<SkrAccount> {
     vec![
         acc(1200, None, "Accounts Receivable", "Forderungen", "asset_receivable"),
+        acc(1401, Some(1400), "Input VAT 7%", "Abziehbare Vorsteuer 7%", "asset_current"),
+        acc(1406, Some(1400), "Input VAT 19%", "Abziehbare Vorsteuer 19%", "asset_current"),
+        acc(1407, Some(1400), "Input VAT 19% (§ 13b UStG)", "Abziehbare Vorsteuer § 13b UStG 19%", "asset_current"),
+        acc(1460, Some(1400), "Payment Transit & Clearing", "Geldtransit / Verrechnung", "asset_current"),
         acc(1600, None, "Cash Box", "Kasse", "asset_cash"),
         acc(1800, None, "NGO Bank Account", "Bank", "asset_cash"),
+        acc(3272, Some(3200), "Gift Vouchers & Prepayments", "Erhaltene Anzahlungen / Gutscheine", "liability_current"),
+        acc(3273, Some(3200), "Refundable Pfand Deposits", "Erhaltene Pfandgelder", "liability_current"),
         acc(3300, None, "Accounts Payable", "Verbindlichkeiten", "liability_payable"),
+        acc(3801, Some(3800), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
+        acc(3806, Some(3800), "Output VAT 19%", "Umsatzsteuer 19%", "liability_current"),
+        acc(3837, Some(3800), "Output VAT 19% (§ 13b UStG)", "Umsatzsteuer § 13b UStG 19%", "liability_current"),
+        acc(4100, Some(4000), "Tax-Exempt Revenue 0%", "Steuerfreie Umsaetze", "income"),
         acc(4110, Some(4000), "Membership Dues (Ideeller Bereich)", "Mitgliedsbeitraege (Ideell)", "income"),
         acc(4120, Some(4000), "Tax-Deductible Donations (§ 10b EStG)", "Spenden (Ideeller Bereich)", "income"),
         acc(4130, Some(4000), "Public & Foundation Grants", "Oeffentliche Zuschuesse & Foerdermittel", "income"),
         acc(4210, Some(4000), "Asset Management Income", "Ertraege Vermoegensverwaltung", "income"),
+        acc(4300, Some(4000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
+        acc(4400, Some(4000), "Revenue 19% VAT", "Erloese 19% USt", "income"),
         acc(4410, Some(4000), "Courses, Retreats & Events (Zweckbetrieb)", "Zweckbetrieb Kurs- & Seminargebuehren", "income"),
         acc(4610, Some(4000), "Commercial Activity 19% VAT", "Wirtschaftlicher Geschaeftsbetrieb 19%", "income"),
         acc(5110, Some(5000), "Direct Mission Disbursements", "Satzungsmaessige Projektmittel", "expense"),
@@ -173,26 +202,61 @@ pub fn clean_room_de_skr42_ngo_accounts() -> Vec<SkrAccount> {
         acc(6040, Some(6000), "Volunteer Allowance (§ 3 Nr. 26a EStG)", "Ehrenamtspauschale", "expense"),
         acc(6045, Some(6000), "Instructor Allowance (§ 3 Nr. 26 EStG)", "Uebungsleiterpauschale", "expense"),
         acc(6310, None, "Venue & Center Rent", "Raum- & Zentrumskosten", "expense"),
+        acc(6855, None, "Bank & PSP Fees", "Nebenkosten des Geldverkehrs", "expense"),
     ]
 }
 
 /// Clean-room German University Chair / Research Institute `Drittmittel` cost-center chart.
+/// Includes core `SKR04` revenue, VAT, clearing, voucher, and fee accounts so invoices & YTD thresholds join cleanly.
 pub fn clean_room_de_uni_drittmittel_accounts() -> Vec<SkrAccount> {
     vec![
         acc(1200, None, "Grant Receivables", "Drittmittelforderungen", "asset_receivable"),
+        acc(1401, Some(1400), "Input VAT 7%", "Abziehbare Vorsteuer 7%", "asset_current"),
+        acc(1406, Some(1400), "Input VAT 19%", "Abziehbare Vorsteuer 19%", "asset_current"),
+        acc(1407, Some(1400), "Input VAT 19% (§ 13b UStG)", "Abziehbare Vorsteuer § 13b UStG 19%", "asset_current"),
+        acc(1460, Some(1400), "Payment Transit & Clearing", "Geldtransit / Verrechnung", "asset_current"),
+        acc(1600, None, "Petty Cash", "Kasse", "asset_cash"),
         acc(1800, None, "Chair / Institute Account", "Lehrstuhl- & Drittmittelkonto", "asset_cash"),
+        acc(3272, Some(3200), "Deferred Prepayments", "Erhaltene Anzahlungen", "liability_current"),
+        acc(3273, Some(3200), "Refundable Pfand Deposits", "Erhaltene Pfandgelder", "liability_current"),
         acc(3300, None, "Supplier Payables", "Verbindlichkeiten Lieferanten", "liability_payable"),
+        acc(3801, Some(3800), "Output VAT 7%", "Umsatzsteuer 7%", "liability_current"),
+        acc(3806, Some(3800), "Output VAT 19%", "Umsatzsteuer 19%", "liability_current"),
+        acc(3837, Some(3800), "Output VAT 19% (§ 13b UStG)", "Umsatzsteuer § 13b UStG 19%", "liability_current"),
         acc(4100, Some(4000), "DFG Research Grants", "DFG Drittmittel", "income"),
         acc(4110, Some(4000), "BMBF / Federal Grants", "BMBF Projektmittel", "income"),
         acc(4120, Some(4000), "EU Horizon Grants", "EU Horizon Foerdermittel", "income"),
         acc(4130, Some(4000), "Industry Contract Research 19% VAT", "Industrie-Auftragsforschung 19%", "income"),
+        acc(4300, Some(4000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
+        acc(4400, Some(4000), "Revenue 19% VAT", "Erloese 19% USt", "income"),
         acc(5200, Some(5000), "Lab Consumables & Chemicals", "Laborverbrauchsmaterial & Chemikalien", "expense"),
         acc(5300, Some(5000), "Scientific Instruments & Maintenance", "Grossgeraete & Mikroskopie-Wartung", "expense"),
         acc(6010, Some(6000), "WiMi / PhD Research Staff", "Wissenschaftliche Mitarbeiter (TV-L)", "expense"),
         acc(6020, Some(6000), "SHK / WHK (HiWi) Assistants", "Studentische Hilfskraefte (HiWi)", "expense"),
         acc(6300, None, "Conference & Field Travel", "Dienstreisen & Konferenzen", "expense"),
         acc(6400, None, "Open-Access Publication Fees (APC)", "Publikationskosten (Open Access)", "expense"),
+        acc(6855, None, "Bank & PSP Fees", "Nebenkosten des Geldverkehrs", "expense"),
     ]
+}
+
+/// Canonical chart-of-accounts preset identifier for collision-free comparison.
+pub fn canonical_chart_preset(preset: &str) -> &'static str {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "de_skr04" | "skr04" => "de_skr04",
+        "de_skr42" | "skr42" | "ngo_skr42" | "ngo" | "verein" => "de_skr42",
+        "de_uni_drittmittel" | "uni_drittmittel" | "drittmittel" => "de_uni_drittmittel",
+        _ => "de_skr03",
+    }
+}
+
+/// Resolve the clean-room German chart of accounts matching a company preset.
+pub fn clean_room_accounts_for_preset(preset: &str) -> Vec<SkrAccount> {
+    match canonical_chart_preset(preset) {
+        "de_skr04" => clean_room_de_skr04_accounts(),
+        "de_skr42" => clean_room_de_skr42_ngo_accounts(),
+        "de_uni_drittmittel" => clean_room_de_uni_drittmittel_accounts(),
+        _ => clean_room_de_skr03_accounts(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,41 +346,59 @@ pub(crate) fn xml_escape(s: &str) -> String {
 /// German monthly VAT return (`UStVA` / ELSTER Kennzahlen) mirroring `proof/ApprovalAndUstva.lean`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UstvaReturn {
-    pub period_id: u64,
-    pub kz81_net19_minor: i128,
-    pub kz86_net7_minor: i128,
-    pub output_vat_minor: i128,
-    pub kz66_input_vat_minor: i128,
-    pub zahllast_minor: i128,
+    pub period_id: u64, pub kz81_net19_minor: i128, pub kz86_net7_minor: i128,
+    pub output_vat_minor: i128, pub kz66_input_vat_minor: i128,
+    pub kz46_rc_base_minor: i128, pub kz47_rc_vat_minor: i128,
+    #[serde(default)] pub kz84_rc_noneu_base_minor: i128,
+    #[serde(default)] pub kz85_rc_noneu_vat_minor: i128,
+    pub kz67_rc_input_vat_minor: i128, pub zahllast_minor: i128,
 }
 
 impl StateraDb {
     /// Load `de_skr03`, `de_skr04`, `de_skr42` (NGO), or `de_uni_drittmittel` (University) chart of accounts.
+    /// Fails closed on cross-chart switches once journal entries have been posted (`GoBD` immutability),
+    /// and cleanly prunes stale chart accounts on empty books so colliding SKR codes never mix.
     pub fn seed_chart_preset(&mut self, company_id: CompanyId, preset: &str) -> Result<usize, StoreError> {
-        let accounts = match preset.trim().to_ascii_lowercase().as_str() {
-            "de_skr04" | "skr04" => clean_room_de_skr04_accounts(),
-            "de_skr42" | "skr42" | "ngo_skr42" => clean_room_de_skr42_ngo_accounts(),
-            "de_uni_drittmittel" | "uni_drittmittel" | "drittmittel" => {
-                clean_room_de_uni_drittmittel_accounts()
-            }
-            _ => clean_room_de_skr03_accounts(),
-        };
+        let target_canon = canonical_chart_preset(preset);
+        let accounts = clean_room_accounts_for_preset(target_canon);
         let cid = to_i64(company_id)?;
-        let mut count = 0usize;
-        for a in &accounts {
-            let parent_i = a.parent_code.map(to_i64).transpose()?;
-            self.conn_ref().execute(
-                "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![cid, to_i64(a.code)?, parent_i, a.name_en, a.name_de, a.kind],
+        let preset_owned = preset.to_owned();
+        self.run_atomic_tx("seed_chart_preset", |db| {
+            let cur_preset: String = db.conn_ref().query_row(
+                "SELECT preset FROM companies WHERE id = ?1",
+                params![cid],
+                |r| r.get(0),
+            ).unwrap_or_else(|_| "de_skr03".to_owned());
+            let cur_canon = canonical_chart_preset(&cur_preset);
+            let posted_moves: i64 = db.conn_ref().query_row(
+                "SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND state = 'posted'",
+                params![cid],
+                |r| r.get(0),
             )?;
-            count += 1;
-        }
-        self.conn_ref().execute(
-            "UPDATE companies SET preset = ?1 WHERE id = ?2",
-            params![preset, cid],
-        )?;
-        Ok(count)
+            if cur_canon != target_canon && posted_moves > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "Cannot switch chart preset from '{cur_canon}' to '{target_canon}' after {posted_moves} posted journal move(s)"
+                )));
+            }
+            if cur_canon != target_canon && posted_moves == 0 {
+                db.conn_ref().execute("DELETE FROM accounts WHERE company_id = ?1", params![cid])?;
+            }
+            let mut count = 0usize;
+            for a in &accounts {
+                let parent_i = a.parent_code.map(to_i64).transpose()?;
+                db.conn_ref().execute(
+                    "INSERT INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(company_id, code) WHERE code IS NOT NULL DO UPDATE SET
+                       parent_code = excluded.parent_code, name_en = excluded.name_en,
+                       name_de = excluded.name_de, kind = excluded.kind",
+                    params![cid, to_i64(a.code)?, parent_i, a.name_en, a.name_de, a.kind],
+                )?;
+                count += 1;
+            }
+            db.conn_ref().execute("UPDATE companies SET preset = ?1 WHERE id = ?2", params![preset_owned, cid])?;
+            Ok(count)
+        })
     }
 
     /// Allocate the next sequential German `Personenkonto` (`10000–69999` debtor or `70000–99999` creditor).
@@ -346,10 +428,7 @@ impl StateraDb {
             Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
             Err(e) => return Err(e),
         };
-        let is_skr04 = preset_lc.contains("skr04")
-            || preset_lc.contains("skr42")
-            || preset_lc.contains("drittmittel")
-            || preset_lc.contains("ngo");
+        let is_skr04 = Self::is_skr04_preset(&preset_lc);
         let parent_code: i64 = match (is_skr04, is_creditor) {
             (true, true) => 3300,
             (true, false) => 1200,
@@ -402,20 +481,17 @@ impl StateraDb {
             }
         }
         let mut agg = UstvaReturn {
-            period_id,
-            kz81_net19_minor: 0,
-            kz86_net7_minor: 0,
-            output_vat_minor: 0,
-            kz66_input_vat_minor: 0,
-            zahllast_minor: 0,
+            period_id, kz81_net19_minor: 0, kz86_net7_minor: 0, output_vat_minor: 0, kz66_input_vat_minor: 0,
+            kz46_rc_base_minor: 0, kz47_rc_vat_minor: 0, kz84_rc_noneu_base_minor: 0, kz85_rc_noneu_vat_minor: 0,
+            kz67_rc_input_vat_minor: 0, zahllast_minor: 0,
         };
         for cid in &ids {
             let r = self.compute_ustva(*cid, period_id)?;
-            agg.kz81_net19_minor += r.kz81_net19_minor;
-            agg.kz86_net7_minor += r.kz86_net7_minor;
-            agg.output_vat_minor += r.output_vat_minor;
-            agg.kz66_input_vat_minor += r.kz66_input_vat_minor;
-            agg.zahllast_minor += r.zahllast_minor;
+            agg.kz81_net19_minor += r.kz81_net19_minor; agg.kz86_net7_minor += r.kz86_net7_minor;
+            agg.output_vat_minor += r.output_vat_minor; agg.kz66_input_vat_minor += r.kz66_input_vat_minor;
+            agg.kz46_rc_base_minor += r.kz46_rc_base_minor; agg.kz47_rc_vat_minor += r.kz47_rc_vat_minor;
+            agg.kz84_rc_noneu_base_minor += r.kz84_rc_noneu_base_minor; agg.kz85_rc_noneu_vat_minor += r.kz85_rc_noneu_vat_minor;
+            agg.kz67_rc_input_vat_minor += r.kz67_rc_input_vat_minor; agg.zahllast_minor += r.zahllast_minor;
         }
         Ok((ids, agg))
     }

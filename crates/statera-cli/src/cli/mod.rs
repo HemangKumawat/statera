@@ -4,6 +4,8 @@ pub mod agent_cli;
 pub mod args;
 pub mod commerce_ops;
 pub mod container_cli;
+pub mod dr_bundle;
+pub mod dr_stage;
 pub mod growth_ops;
 pub mod intake_cli;
 pub mod ledger_ops;
@@ -24,10 +26,10 @@ use statera_core::banking::{Action as PolicyAction, Role as PolicyRole, eval_rol
 use statera_core::connectors::default_dhh_connector_suite;
 use statera_core::pons_inspect::{PonsInspectError, inspect_addon_dir, render_inspect_markdown};
 use statera_pqc::{
-    compute_hmac_sha256_hex, decrypt_backup_pq, encrypt_backup_pq, generate_age_pq_key,
+    compute_hmac_sha256_hex, encrypt_backup_pq, generate_age_pq_key,
 };
 use statera_store::db::StateraDb;
-use statera_store::pons::{compile_odoo_l10n_dir, verify_signed_pack};
+use statera_store::pons::{compile_erp_l10n_dir, verify_signed_pack};
 use statera_store::slice9::FiscalMode;
 
 use crate::cli::args::{Cli, Commands, PolicyCliAction, PonsAction};
@@ -41,7 +43,7 @@ fn normalized_parent(path: &Path) -> PathBuf {
     fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
 }
 
-/// Run the full `age1pq1` encrypted online backup with key-separation guard and optional `--verify-restore` (`D8`).
+/// Run the full encrypted online backup with key-separation guard and optional `--verify-restore`.
 pub fn execute_backup(
     db_path: &Path,
     out: &Path,
@@ -51,6 +53,17 @@ pub fn execute_backup(
     identity: Option<&Path>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let db = StateraDb::open(db_path)?;
+    let pre = db.verify_all()?;
+    if !pre.ok {
+        return Err(format!("refusing backup of unverified database: {:?}", pre.issues).into());
+    }
+    db.verify_active_audit_key_matches_db()?;
+    let vault_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .join("vault");
+    statera_store::vault_pq::verify_connector_vault_readable(&vault_dir)?;
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -59,14 +72,14 @@ pub fn execute_backup(
         Some(r) if !r.trim().is_empty() => (r.trim().to_owned(), None),
         _ => {
             let kp = key_out.ok_or(
-                "STATERA_BACKUP_RECIPIENT (--recipient age1pq1...) or separate --key-out path is required",
+                "STATERA_BACKUP_RECIPIENT (--recipient <public-key>) or separate --key-out path is required",
             )?;
             if let Some(kp_parent) = kp.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(kp_parent)?;
             }
             if normalized_parent(kp) == normalized_parent(out) {
                 return Err(
-                    "Refusing to write private .agekey into the same directory as encrypted backup; pass --recipient age1pq1... or place --key-out in a separate secure directory"
+                    "Refusing to write private .agekey into the same directory as encrypted backup; pass --recipient <public-key> or place --key-out in a separate secure directory"
                         .into(),
                 );
             }
@@ -75,41 +88,56 @@ pub fn execute_backup(
         }
     };
 
-    let tmp_snap = out.with_extension("sqlite.tmp");
-    db.snapshot_consistent(&tmp_snap)?;
-    let enc_res = encrypt_backup_pq(&pq_recip, &tmp_snap, out);
-    let _ = fs::remove_file(&tmp_snap);
-    enc_res?;
+    let stage_dir = dr_bundle::make_private_staging_dir_for_db(db_path, ".statera-backup-stage")
+        .map_err(std::io::Error::other)?;
+    let tmp_snap = stage_dir.join("snap.sqlite");
+    let tmp_zip = stage_dir.join("bundle.dr.zip");
+    let rand_suf = statera_pqc::random_token_hex(8).unwrap_or_else(|_| std::process::id().to_string());
+    let tmp_out = out.with_file_name(format!(
+        ".{}.tmp.{rand_suf}",
+        out.file_name().map_or_else(|| "backup".to_owned(), |n| n.to_string_lossy().into_owned()),
+    ));
+    let pack_and_encrypt = (|| -> Result<usize, Box<dyn std::error::Error>> {
+        db.snapshot_consistent(&tmp_snap)?;
+        let (zip_bytes, files_packed) = dr_bundle::build_dr_zip_bytes(db_path, &tmp_snap, &vault_dir, true)
+            .map_err(std::io::Error::other)?;
+        statera_pqc::write_0600_atomic(&tmp_zip, &zip_bytes)?;
+        encrypt_backup_pq(&pq_recip, &tmp_zip, &tmp_out)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&tmp_out, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp_out, out)?;
+        Ok(files_packed)
+    })();
+    if pack_and_encrypt.is_err() {
+        let _ = fs::remove_file(&tmp_out);
+    }
+    let _ = fs::remove_dir_all(&stage_dir);
+    let files_packed = pack_and_encrypt?;
 
     let mut restore_verified = false;
     if verify_restore {
         let id_path = identity.or(generated_key.as_deref()).ok_or(
             "--verify-restore requires --identity <path> when encrypting with --recipient",
         )?;
-        let verify_tmp = std::env::temp_dir().join(format!(
-            "statera-verify-restore-{}-{}.db",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let dec_res = decrypt_backup_pq(id_path, out, &verify_tmp);
-        let check_res = dec_res.and_then(|()| {
-            let restored = StateraDb::open(&verify_tmp)
-                .map_err(|e| statera_pqc::PqcError::BackupFailed(e.to_string()))?;
-            let rep = restored
-                .verify_all()
-                .map_err(|e| statera_pqc::PqcError::BackupFailed(e.to_string()))?;
-            if !rep.ok {
-                return Err(statera_pqc::PqcError::BackupFailed(format!(
-                    "restored backup failed verify_all: {:?}",
-                    rep.issues
-                )));
-            }
-            Ok(())
-        });
-        let _ = fs::remove_file(&verify_tmp);
-        let _ = fs::remove_file(verify_tmp.with_extension("db-wal"));
-        let _ = fs::remove_file(verify_tmp.with_extension("db-shm"));
-        check_res?;
+        let verify_dir = dr_bundle::make_private_staging_dir_for_db(db_path, ".statera-verify-restore")
+            .map_err(std::io::Error::other)?;
+        let verify_db = verify_dir.join("statera.db");
+        let check_res = dr_bundle::unseal_backup_bytes(out, id_path)
+            .and_then(|(raw, kind)| {
+                let stpq_id = (kind == dr_bundle::BackupEnvelopeKind::Stpq1).then_some(id_path);
+                dr_bundle::restore_dr_bytes(&raw, &verify_db, stpq_id, false)
+            })
+            .and_then(|restored| {
+                if restored != files_packed {
+                    return Err(format!("restored file count mismatch: {restored} != {files_packed}"));
+                }
+                dr_bundle::verify_restored_dr_integrity(&verify_db, false).map(|_| ())
+            });
+        let _ = fs::remove_dir_all(&verify_dir);
+        check_res.map_err(std::io::Error::other)?;
         restore_verified = true;
     }
 
@@ -117,7 +145,8 @@ pub fn execute_backup(
         "ok": true,
         "backup": out,
         "recipient": pq_recip,
-        "cipher": "age1pq1 (ML-KEM-768+X25519)",
+        "files_packed": files_packed,
+        "cipher": "hybrid-age-v1",
         "verify_restore_passed": restore_verified,
     }))
 }
@@ -179,6 +208,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             lean_oracle,
         } => {
             let db = StateraDb::open(&cli.db)?;
+            db.verify_audit_key_if_initialized()?;
             let rep = db.verify_all()?;
             let oracle_cases = match lean_oracle {
                 Some(p) => Some(oracle::run_lean_differential_oracle(&p)?),
@@ -189,12 +219,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "{}",
                     serde_json::to_string_pretty(&json!({
                         "report": rep,
-                        "lean_oracle_cases_matched": oracle_cases
+                        "oracle_cases_matched": oracle_cases
                     }))?
                 );
             } else {
                 println!(
-                    "STATERA VERIFY: {} (moves={}, debit={} credit={}, ml_dsa_65_links={}, pqc_admitted={}, ext_key={}, lean_oracle={:?})",
+                    "STATERA VERIFY: {} (moves={}, debit={} credit={}, signed_audit_links={}, security_profile_ok={}, ext_key={}, oracle_cases={:?})",
                     if rep.ok { "PASS" } else { "FAIL" },
                     rep.posted_moves_checked,
                     rep.total_debit_minor,
@@ -231,7 +261,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             identity,
             out_db,
         } => {
-            decrypt_backup_pq(&identity, &input, &out_db)?;
+            let (raw, kind) = dr_bundle::unseal_backup_bytes(&input, &identity)
+                .map_err(std::io::Error::other)?;
+            let stpq_id = (kind == dr_bundle::BackupEnvelopeKind::Stpq1).then_some(identity.as_path());
+            let files_restored = dr_bundle::restore_dr_bytes(&raw, &out_db, stpq_id, true)
+                .map_err(std::io::Error::other)?;
+            let (_, vault_secrets_verified) = dr_bundle::verify_restored_dr_integrity(&out_db, true)
+                .map_err(std::io::Error::other)?;
             let db = StateraDb::open(&out_db)?;
             let rep = db.verify_all()?;
             println!(
@@ -239,6 +275,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_string_pretty(&json!({
                     "ok": rep.ok,
                     "restored_db": out_db,
+                    "files_restored": files_restored,
+                    "vault_secrets_verified": vault_secrets_verified,
                     "report": rep
                 }))?
             );
@@ -251,7 +289,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let rep = db.verify_all()?;
             let out = json!({
                 "product": "Statera",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": statera_core::ota_update::compiled_release_version(),
                 "company": db.company_name(1)?,
                 "lean_theorems": statera_core::LEAN_THEOREMS,
                 "lean_modules": statera_core::LEAN_PROOF_MODULES,
@@ -267,7 +305,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 println!(
                     "Statera {} — company={} verified={}",
-                    env!("CARGO_PKG_VERSION"),
+                    statera_core::ota_update::compiled_release_version(),
                     db.company_name(1)?,
                     rep.ok
                 );
@@ -280,8 +318,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 for c in list {
                     println!(
-                        "{:?} ({}) [{}] -> replaces {}",
-                        c.kind, c.upstream_repo, c.license, c.replaces_odoo
+                        "{:?} ({}) [{}] -> {}",
+                        c.kind, c.upstream_repo, c.license, c.replaces_category
                     );
                 }
             }
@@ -290,7 +328,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             PonsAction::Pack { source_dir, out } => {
                 let db = StateraDb::open(&cli.db)?;
                 let kp = db.active_audit_keypair()?;
-                let signed = compile_odoo_l10n_dir(&source_dir, &kp)?;
+                let signed = compile_erp_l10n_dir(&source_dir, &kp)?;
                 if !verify_signed_pack(&signed)? {
                     return Err("signed pack failed immediate self-verify".into());
                 }
@@ -373,37 +411,24 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::SeedDemo => {
             let mut db = StateraDb::open(&cli.db)?;
-            let vault_dir = cli
-                .db
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-                .join("vault");
-            let summary = db.seed_hospitality_demo(&vault_dir)?;
-            println!("{summary}");
+            db.enforce_and_record_fiscal_mode(false)?;
+            let vault_dir = cli.db.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("vault");
+            println!("{}", db.seed_hospitality_demo(&vault_dir)?);
         }
         Commands::Demo { host, port } => {
             let mut db = StateraDb::open(&cli.db)?;
-            let vault_dir = cli
-                .db
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-                .join("vault");
+            db.enforce_and_record_fiscal_mode(false)?;
+            let vault_dir = cli.db.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("vault");
             if db.list_companies().map_or(true, |c| c.is_empty()) {
-                let summary = db.seed_hospitality_demo(&vault_dir)?;
-                println!("{summary}");
+                println!("{}", db.seed_hospitality_demo(&vault_dir)?);
             }
-            let master_pks = db.count_master_passkeys(1).unwrap_or(0);
+            let master_pks = db.count_any_master_passkeys().unwrap_or(0);
             drop(db);
             println!(
-                "Statera Hospitality Demo -> http://{host}:{port}  [seal_mode: {}]",
-                if master_pks > 0 {
-                    "sealed (passkey-only active)"
-                } else {
-                    "open_kitchen (auto-seals on first Master/Chef passkey registration)"
-                }
+                "Statera Interactive Demo -> http://{host}:{port}  [seal_mode: {}]",
+                if master_pks > 0 { "sealed (passkey-only active)" } else { "open_demo (auto-seals on first Owner passkey registration)" }
             );
-            let demo_webhook_secret =
-                statera_pqc::random_token_hex(16).unwrap_or_default();
+            let demo_webhook_secret = statera_pqc::random_token_hex(16).unwrap_or_default();
             web::run_server(
                 cli.db,
                 &host,
@@ -416,10 +441,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         }
         Commands::Migrate { action } => workflow_cli::run_migrate_cli(&cli.db, action)?,
-        Commands::DiffOdoo {
+        Commands::DiffLedger {
             all_entities: _,
             expected,
-        } => workflow_cli::run_diff_odoo_cli(&cli.db, &expected)?,
+        } => workflow_cli::run_diff_erp_cli(&cli.db, &expected)?,
         Commands::Cartridges { action } => workflow_cli::run_cartridges_cli(action).await?,
         Commands::Module { action } => workflow_cli::run_module_cli(&cli.db, action).await?,
         Commands::Workflow { action } => workflow_cli::run_workflow_cli(&cli.db, action).await?,
@@ -441,7 +466,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let out = upgrades_cli::run_upgrades_cli(&cli.db, action).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
-        Commands::Ota { action } => ota_cli::run_ota_cli(action)?,
+        Commands::Ota { action } => ota_cli::run_ota_cli_with_mode(Some(&cli.db), statera_store::slice9::FiscalMode::from_env(), action)?,
         Commands::Policy { action } => match action {
             PolicyCliAction::Check {
                 role,

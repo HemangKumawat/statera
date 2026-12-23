@@ -205,9 +205,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let credit_tot = snap.verification.as_ref().map_or(0, |v| v.total_credit_minor);
 
     let badge_text = if ver_ok && pqc_ok {
-        format!("VERIFIED · {} LEAN 4 THEOREMS · ML-DSA-65 · X25519MLKEM768", snap.lean_theorems)
+        format!("VERIFIED · {} FORMAL INVARIANTS · CRYPTOGRAPHICALLY SIGNED", snap.lean_theorems)
     } else {
-        "SELF-PROOF DEGRADED — RUN statera verify".to_owned()
+        "SELF-VERIFICATION DEGRADED — RUN statera verify".to_owned()
     };
     let badge_color = if ver_ok && pqc_ok { p.ok } else { p.warn };
     let theme_note = if p.omarchy_loaded {
@@ -240,7 +240,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(
                     text(format!(
-                        "Formally Verified, Post-Quantum Rust ERP · Native Rune GPU Cockpit · {theme_note}"
+                        "Verified Local-First Operations OS · Native Desktop Cockpit · {theme_note}"
                     ))
                     .font(BODY)
                     .color(p.muted)
@@ -270,7 +270,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             if debit_tot == credit_tot { p.ok } else { p.warn },
             p,
         ))
-        .child(kpi_card("kpi-audit", "ML-DSA-65 AUDIT LINKS", audit_n.to_string(), p.accent, p))
+        .child(kpi_card("kpi-audit", "SIGNED AUDIT LINKS", audit_n.to_string(), p.accent, p))
         .child(kpi_card(
             "kpi-approvals",
             "APPROVAL QUEUE",
@@ -381,10 +381,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root
         .child(header)
         .child(kpis)
-        .child(panel("panel-tb", "Trial Balance (SKR03 · Exact Integer Minor Units)", p, tb_list))
-        .child(panel("panel-orders", "Sales Orders (Commerce.lean · Order-to-Cash)", p, ord_list))
-        .child(panel("panel-pos", "POS Sessions (PosTse.lean · German KassenSichV / BSI TSE)", p, pos_list))
-        .child(panel("panel-approvals", "Human Co-Sign Approval Queue (ApprovalAndUstva.lean)", p, appr_list));
+        .child(panel("panel-tb", "Trial Balance (Exact Integer Minor Units)", p, tb_list))
+        .child(panel("panel-orders", "Sales Orders (Order-to-Cash)", p, ord_list))
+        .child(panel("panel-pos", "POS Sessions (German KassenSichV / BSI TSE)", p, pos_list))
+        .child(panel("panel-approvals", "Human Co-Sign Approval Queue", p, appr_list));
 
     col()
         .key("statera-cockpit")

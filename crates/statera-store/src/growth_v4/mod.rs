@@ -2,7 +2,7 @@
 //! - Live `Domain` AST Smart Lists, Lead Scoring, Bulk Dedup, Recruitment 6-mo DSGVO Purge
 //!   & BEG IV-safe PII Crypto-Shredding
 //! - Full Typed Workflow Engine exercising all `58` Triggers + `77` Actions (`#5`)
-//! - Adversarial GHL CSV/JSON Importer (`10.5` float -> exact integer minor EUR, `0151...` -> E.164,
+//! - Adversarial CRM CSV/JSON Importer (`10.5` float -> exact integer minor EUR, `0151...` -> E.164,
 //!   mixed-case `Email`/`whatsApp` DND without wiping consents, `msclikid` preserved, un-keyed POST dedup).
 
 pub mod agency_ai;
@@ -10,11 +10,14 @@ pub mod comms_cal;
 
 use chrono::{Duration, Utc};
 use rusqlite::{OptionalExtension, params};
+
+mod dsgvo_erasure;
+mod dsgvo_links;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use statera_core::ghl_parity::{
+use statera_core::crm_parity::{
     DomainAst, WorkflowActionVerdict, eval_domain_ast, evaluate_typed_workflow_action,
-    is_valid_typed_trigger, normalize_ghl_dnd_channel, normalize_phone_e164,
+    is_valid_typed_trigger, normalize_crm_dnd_channel, normalize_phone_e164,
     parse_money_minor_strict,
 };
 use statera_core::growth::{DndStatus, merge_dnd};
@@ -24,7 +27,7 @@ use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::slice6::NewOpportunity;
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct AdversarialGhlContact {
+pub struct AdversarialCrmContact {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -46,7 +49,7 @@ pub struct AdversarialGhlContact {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AdversarialGhlImportReport {
+pub struct AdversarialCrmImportReport {
     pub contacts_upserted: u64,
     pub unique_contacts_after: u64,
     pub opportunities_minor: Vec<(MinorUnits, String)>,
@@ -176,17 +179,17 @@ impl StateraDb {
         })
     }
 
-    /// Adversarial GHL Importer (`Phase 4 Exit Gate 1`):
+    /// Adversarial CRM Importer (`Phase 4 Exit Gate 1`):
     /// - Normalizes German `0151...` / spaced phones to E.164 (`+49151...`),
     /// - Converts currency-less floats (`10.5`) to exact integer minor units (`1050 EUR`) with 0 floats,
     /// - Merges mixed-case `Email` / `whatsApp` DND monotonically without wiping existing consents,
     /// - Preserves misspelled `msclikid` click IDs,
     /// - Deduplicates repeated un-keyed contact POSTs cleanly to 1 contact row.
-    pub fn import_adversarial_ghl_batch(
+    pub fn import_adversarial_crm_batch(
         &mut self,
         company_id: CompanyId,
-        contacts: &[AdversarialGhlContact],
-    ) -> Result<AdversarialGhlImportReport, StoreError> {
+        contacts: &[AdversarialCrmContact],
+    ) -> Result<AdversarialCrmImportReport, StoreError> {
         let mut opp_vals = Vec::new();
         let mut phones = Vec::new();
         let mut msclik_saved = 0_u64;
@@ -196,7 +199,7 @@ impl StateraDb {
             if !e164.is_empty() {
                 phones.push(e164.clone());
             }
-            let row = self.upsert_crm_contact(company_id, &c.name, &c.email, &e164, "ghl-adv", None)?;
+            let row = self.upsert_crm_contact(company_id, &c.name, &c.email, &e164, "crm-adv", None)?;
             // Merge mixed-case DND channels monotonically without touching crm_consent
             let mut ed = row.email_dnd;
             let mut sd = row.sms_dnd;
@@ -207,7 +210,7 @@ impl StateraDb {
                     "active" | "true" => DndStatus::Active,
                     _ => DndStatus::Inactive,
                 };
-                match normalize_ghl_dnd_channel(k) {
+                match normalize_crm_dnd_channel(k) {
                     Some("email") => ed = merge_dnd(ed, st),
                     Some("sms") => sd = merge_dnd(sd, st),
                     Some("whatsapp") => wd = merge_dnd(wd, st),
@@ -222,7 +225,7 @@ impl StateraDb {
             }
             if !c.msclikid.trim().is_empty() || !c.gclid.trim().is_empty() || !c.fbclid.trim().is_empty() {
                 self.conn.execute(
-                    "INSERT INTO ghl_contact_click_ids (company_id, contact_id, msclikid, gclid, fbclid, updated_at)
+                    "INSERT INTO crm_contact_click_ids (company_id, contact_id, msclikid, gclid, fbclid, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(company_id, contact_id) DO UPDATE SET
                         msclikid = CASE WHEN excluded.msclikid != '' THEN excluded.msclikid ELSE msclikid END,
@@ -250,7 +253,7 @@ impl StateraDb {
                     let _ = self.create_crm_opportunity(&NewOpportunity {
                         company_id,
                         contact_id: row.id,
-                        pipeline_name: "GHL Import",
+                        pipeline_name: "CRM Import",
                         stage_name: "Qualified",
                         title: &opp_title,
                         monetary_value_minor: minor,
@@ -272,7 +275,7 @@ impl StateraDb {
             params![to_i64(company_id)?],
             |r| r.get(0),
         )?;
-        Ok(AdversarialGhlImportReport {
+        Ok(AdversarialCrmImportReport {
             contacts_upserted: u64::try_from(contacts.len()).unwrap_or(0),
             unique_contacts_after: to_u64(unique_cnt)?,
             opportunities_minor: opp_vals,
@@ -310,31 +313,5 @@ impl StateraDb {
             purge_after_date: purge_s,
             shredded: false,
         })
-    }
-
-    /// Purge/crypto-shred all rejected/stale applicants past their 6-month DSGVO retention date.
-    pub fn purge_expired_applicants(&self, company_id: CompanyId, today_yyyy_mm_dd: &str) -> Result<u64, StoreError> {
-        let changed = self.conn.execute(
-            "UPDATE recruitment_applicants
-             SET full_name = '[DSGVO-SHREDDED]', email_lower = '', shredded = 1
-             WHERE company_id = ?1 AND shredded = 0 AND purge_after_date <= ?2",
-            params![to_i64(company_id)?, today_yyyy_mm_dd],
-        )?;
-        Ok(u64::try_from(changed).unwrap_or(0))
-    }
-
-    /// BEG IV-safe DSGVO Art. 17 Contact PII Crypto-Shredding (erases contact PII while leaving `journal_lines` 100% intact).
-    pub fn crypto_shred_contact_pii(&self, company_id: CompanyId, contact_id: u64) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE crm_contacts
-             SET name = '[DSGVO-ART17-SHREDDED]', email_lower = '', phone_e164 = '', global_dnd = 1
-             WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, to_i64(contact_id)?],
-        )?;
-        self.conn.execute(
-            "DELETE FROM ghl_contact_click_ids WHERE company_id = ?1 AND contact_id = ?2",
-            params![to_i64(company_id)?, to_i64(contact_id)?],
-        )?;
-        Ok(())
     }
 }

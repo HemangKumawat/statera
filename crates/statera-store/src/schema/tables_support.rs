@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS support_widget_configs (
     company_id INTEGER PRIMARY KEY,
     public_key TEXT NOT NULL UNIQUE,
     brand_title TEXT NOT NULL DEFAULT 'Support & Concierge',
-    welcome_message TEXT NOT NULL DEFAULT 'Hallo! Wie können wir Ihnen heute helfen? Fragen zu Speisekarte, Öffnungszeiten, Events oder Ihrer Reservierung beantworten wir sofort.',
+    welcome_message TEXT NOT NULL DEFAULT 'Hello! How can we help you today? Ask us about our services, hours, or your account.',
     accent_color TEXT NOT NULL DEFAULT '#0f766e',
     theme_mode TEXT NOT NULL DEFAULT 'chalk',
     position TEXT NOT NULL DEFAULT 'bottom-right',
@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS support_widget_configs (
     portal_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_support_widget_custom_domain_verified
+    ON support_widget_configs(LOWER(TRIM(custom_domain)))
+    WHERE TRIM(custom_domain) != '' AND dns_verified = 1;
 
 CREATE TABLE IF NOT EXISTS support_kb_meta (
     doc_id INTEGER PRIMARY KEY,

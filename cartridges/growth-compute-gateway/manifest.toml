@@ -1,0 +1,13 @@
+id = "growth-compute-gateway"
+name = "Community & Media Zero-SSH GPU/LLM Compute Capability Gateway"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Media / Agency Ops"
+profile = "agency-crm"
+summary = "Zero-SSH partner compute keys with verified commercial vs CC BY-NC/AGPL license wall, local-nvidia-smi measured VRAM + 4 GiB owner floor & one-way instant revoke."
+provides_model = "x_compute.capability_key"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_compute.capability_key"]
+fields = ["project_slug", "public_key_id", "use_class", "allowed_models", "license_wall_ok", "max_vram_mib", "vram_measured_smi", "max_gpu_sec_day", "revoked_oneway", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

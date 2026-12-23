@@ -80,7 +80,7 @@ export function MeetingAskGraphTab({ contacts, onOpenMeeting, onNotify }: Props)
           <div>
             <h2 style={{ margin: 0, fontSize: 15 }}>Ask Your Meetings</h2>
             <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Grounded SQLite FTS5 search with optional local BYO-AI synthesis. Private meetings are strictly excluded.
+              Grounded full-text search with optional local AI synthesis. Private meetings are strictly excluded.
             </p>
           </div>
           <span className="badge badge-ok">
@@ -146,7 +146,7 @@ export function MeetingAskGraphTab({ contacts, onOpenMeeting, onNotify }: Props)
                     style={{
                       flexDirection: 'column',
                       alignItems: 'flex-start',
-                      textAlign: 'left',
+                      textAlign: 'start',
                       height: 'auto',
                       padding: '8px 10px',
                       gap: 4,

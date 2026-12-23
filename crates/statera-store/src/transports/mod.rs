@@ -4,6 +4,7 @@
 
 pub mod mail_sync;
 pub mod payments;
+mod payments_reconcile;
 
 use chrono::{Duration, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -219,31 +220,35 @@ impl StateraDb {
 
     /// Idempotently enqueue a durable outbound job (`INSERT OR IGNORE` scoped per `(company_id, idempotency_key)`).
     pub fn enqueue_outbox_job(&mut self, job: &NewOutboxJob<'_>) -> Result<OutboxJobRow, StoreError> {
+        self.enqueue_outbox_job_with_status(job, "pending", "")
+    }
+
+    /// Atomically enqueue a durable outbound job directly into `initial_status` (`"pending"` or `"safe_draft"`).
+    pub fn enqueue_outbox_job_with_status(
+        &mut self,
+        job: &NewOutboxJob<'_>,
+        initial_status: &str,
+        initial_note: &str,
+    ) -> Result<OutboxJobRow, StoreError> {
         let now = Utc::now().to_rfc3339();
+        let scheduled_at = serde_json::from_str::<serde_json::Value>(job.payload_json)
+            .ok()
+            .and_then(|v| v.get("send_at_date").and_then(serde_json::Value::as_str).map(str::trim).map(ToOwned::to_owned))
+            .filter(|d| d.len() == 10 && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok_and(|nd| nd > crate::slice9::berlin_now().date_naive()))
+            .map_or_else(|| now.clone(), |d| format!("{d}T08:00:00+00:00"));
         let max_att = i64::from(job.max_attempts.max(1));
         let cid_opt = job.contact_id.map(to_i64).transpose()?;
         let raw_idem = job.idempotency_key.trim();
-        let scoped_idem = if raw_idem.starts_with(&format!("c{}:", job.company_id)) {
-            raw_idem.to_owned()
-        } else {
-            format!("c{}:{raw_idem}", job.company_id)
-        };
+        let scoped_idem = if raw_idem.starts_with(&format!("c{}:", job.company_id)) { raw_idem.to_owned() } else { format!("c{}:{raw_idem}", job.company_id) };
         self.conn_ref().execute(
             "INSERT OR IGNORE INTO outbox_jobs
              (company_id, channel, contact_id, thread_key, destination, subject, payload_json,
               idempotency_key, status, attempts, max_attempts, next_attempt_at, last_error, external_id, sent_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', 0, ?9, ?10, '', '', NULL, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, '', NULL, ?13)",
             params![
-                to_i64(job.company_id)?,
-                job.channel.trim().to_ascii_lowercase(),
-                cid_opt,
-                job.thread_key.trim(),
-                job.destination.trim(),
-                job.subject.trim(),
-                job.payload_json,
-                scoped_idem,
-                max_att,
-                now
+                to_i64(job.company_id)?, job.channel.trim().to_ascii_lowercase(), cid_opt,
+                job.thread_key.trim(), job.destination.trim(), job.subject.trim(), job.payload_json,
+                scoped_idem, initial_status, max_att, scheduled_at, initial_note, now
             ],
         )?;
         self.conn_ref()
@@ -357,6 +362,7 @@ impl StateraDb {
                 let promo_revoked = if job.thread_key.starts_with("wf:")
                     || job.thread_key.starts_with("camp:")
                     || job.thread_key.starts_with("campaign:")
+                    || job.thread_key.starts_with("review:")
                 {
                     match job.channel.as_str() {
                         "email" | "smtp" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Email)?,
@@ -453,25 +459,13 @@ impl StateraDb {
         base_backoff_secs: u64,
     ) -> Result<String, StoreError> {
         let next_attempts = job.attempts.saturating_add(1);
-        let status = if next_attempts >= job.max_attempts {
-            "dead_letter"
-        } else {
-            "retrying"
-        };
+        let status = if next_attempts >= job.max_attempts { "dead_letter" } else { "retrying" };
         let delay_secs = compute_backoff_secs(base_backoff_secs.max(1), next_attempts, 3600);
-        let next_at = (Utc::now() + Duration::seconds(i64::try_from(delay_secs).unwrap_or(60)))
-            .to_rfc3339();
+        let next_at = (Utc::now() + Duration::seconds(i64::try_from(delay_secs).unwrap_or(60))).to_rfc3339();
         self.conn_ref().execute(
-            "UPDATE outbox_jobs
-             SET status = ?1, attempts = ?2, next_attempt_at = ?3, last_error = ?4
+            "UPDATE outbox_jobs SET status = ?1, attempts = ?2, next_attempt_at = ?3, last_error = ?4
              WHERE id = ?5 AND status IN ('pending', 'retrying', 'sending')",
-            params![
-                status,
-                i64::from(next_attempts),
-                next_at,
-                err_msg,
-                to_i64(job.id)?
-            ],
+            params![status, i64::from(next_attempts), next_at, err_msg, to_i64(job.id)?],
         )?;
         Ok(status.to_owned())
     }

@@ -108,7 +108,7 @@ fn phase28_statutory_rulepack_and_einvoice_sepa_core_gates() {
     let mut ext = DeInvoiceExtended::from_base(DeInvoiceSpec {
         invoice_number: "GS-2027-001".to_owned(),
         issue_date: "2027-01-10".to_owned(),
-        seller_name: "Seeblick Gastronomie GmbH".to_owned(),
+        seller_name: "Lindenhof Gastronomie GmbH".to_owned(),
         seller_vat_id: "DE123456789".to_owned(),
         buyer_name: "Nordic Events GmbH".to_owned(),
         buyer_vat_id: "DE987654321".to_owned(),
@@ -123,7 +123,9 @@ fn phase28_statutory_rulepack_and_einvoice_sepa_core_gates() {
     ext.billing_reference_id = "RE-2027-001".to_owned();
     ext.zero_vat_category = ZeroVatCategory::ReverseChargeAe;
     let ubl = render_xrechnung_ubl_extended(&ext);
-    assert!(ubl.contains("<cbc:InvoiceTypeCode>381</cbc:InvoiceTypeCode>"));
+    assert!(ubl.contains("<CreditNote xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2\" "));
+    assert!(ubl.contains("<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>"));
+    assert!(ubl.contains("<cac:CreditNoteLine>"));
     assert!(ubl.contains("VATEX-EU-AE"));
     assert!(ubl.contains("<cbc:ID>RE-2027-001</cbc:ID>"));
     let parsed_ubl = parse_inbound_einvoice_bytes(ubl.as_bytes()).expect("parse UBL");
@@ -170,7 +172,7 @@ fn phase28_statutory_rulepack_and_einvoice_sepa_core_gates() {
     let sepa_xml = render_sepa_pain001_v09_structured_xml(
         "MSG-2027-01",
         "2027-01-12",
-        "Seeblick Gastronomie GmbH",
+        "Lindenhof Gastronomie GmbH",
         "DE89370400440532013000",
         &debtor_addr,
         &[tx],
@@ -191,7 +193,7 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
         let menu_id = menu
             .iter()
             .find(|m| {
-                (m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case("Seeblick Pavillon"))
+                (m.venue_name.is_empty() || m.venue_name.eq_ignore_ascii_case("Lindenhof Gartenhaus"))
                     && !m.category.to_ascii_lowercase().contains("getr")
             })
             .map_or(menu[0].id, |m| m.id);
@@ -213,7 +215,7 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
             .issue_gift_voucher(1, 202_701, "GV-MIXED-2027", "Guest", 15_000)
             .expect("issue voucher");
         let res = db
-            .redeem_gift_voucher_split(1, 202_701, &v.code, 10_000, 5_000, "Seeblick Pavillon")
+            .redeem_gift_voucher_split(1, 202_701, &v.code, 10_000, 5_000, "Lindenhof Gartenhaus")
             .expect("redeem split");
         assert_eq!(res.remaining_minor, 0);
         assert!(res.move_id.is_some());
@@ -268,10 +270,10 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
         "/api/v3/compliance/legal-profile",
         &owner_h,
         Some(json!({
-            "impressum_url": "https://seeblick.example.de/impressum",
-            "datenschutz_url": "https://seeblick.example.de/datenschutz",
-            "bfsg_statement_url": "https://seeblick.example.de/barrierefreiheit",
-            "legal_entity_line": "Seeblick Gastronomie GmbH · Berlin",
+            "impressum_url": "https://lindenhof.example.de/impressum",
+            "datenschutz_url": "https://lindenhof.example.de/datenschutz",
+            "bfsg_statement_url": "https://lindenhof.example.de/barrierefreiheit",
+            "legal_entity_line": "Lindenhof Gastronomie GmbH · Berlin",
             "prior_year_turnover_minor": 90_000_000,
             "kleinunternehmer_active": false
         })),
@@ -282,8 +284,8 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
     let (st_pub_l, body_pub_l, _) = send_req(&app, Method::GET, "/api/v3/public/legal", &[], None).await;
     assert_eq!(st_pub_l, StatusCode::OK);
     let pub_l = parse_j(&body_pub_l);
-    assert_eq!(pub_l["impressum_url"], "https://seeblick.example.de/impressum");
-    assert_eq!(pub_l["withdrawal_url"], "/widerruf");
+    assert_eq!(pub_l["impressum_url"], "https://lindenhof.example.de/impressum");
+    assert_eq!(pub_l["withdrawal_url"], "/widerruf?company_id=1");
 
     // 3. Mandatory 2-step electronic Widerrufsbutton rejects confirmed=false, accepts confirmed=true + queues receipt
     let (st_w_bad, _, _) = send_req(
@@ -319,18 +321,29 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
     assert_eq!(st_w_ok, StatusCode::OK, "{body_w_ok}");
     assert_eq!(parse_j(&body_w_ok)["durable_receipt_queued"], true);
 
-    // 4. § 146a Abs. 4 AO Kassenmeldung JSON + ELSTER XML + mark-reported
+    // 4. § 146a Abs. 4 AO Kassenmeldung JSON + ELSTER XML + tenant-checked mark-reported
     let (st_km_xml, body_km_xml, _) = send_req(&app, Method::GET, "/api/v3/pos/kassenmeldung?format=xml", &owner_h, None).await;
     assert_eq!(st_km_xml, StatusCode::OK);
-    assert!(body_km_xml.contains("<Kassenmeldung146a methode=\"Bruttomethode\">"));
+    assert!(body_km_xml.contains("<Kassenmeldung146a methode=\"Bruttomethode\"") && body_km_xml.contains("<NutzdatenHeader"));
+    let (st_reg, body_reg, _) = send_req(
+        &app, Method::POST, "/api/v3/pos/registers", &owner_h,
+        Some(json!({ "register_code": "KASSE-2027-01", "venue_name": "Lindenhof Gartenhaus", "adapter_kind": "dev_sandbox", "client_id": "client-2027-01" })),
+    ).await;
+    assert_eq!(st_reg, StatusCode::OK, "{body_reg}");
+    let reg_id = parse_j(&body_reg)["register"]["id"].as_u64().expect("reg_id");
+    assert_eq!(
+        send_req(&app, Method::POST, "/api/v3/pos/kassenmeldung/mark-reported", &owner_h, Some(json!({ "register_id": 9999, "venue_name": "Lindenhof Gartenhaus", "elster_transfer_ticket": "ELSTER-BAD" }))).await.0,
+        StatusCode::NOT_FOUND,
+        "mark-reported must reject unknown/foreign fiscal register_id"
+    );
     let (st_km_mark, body_km_mark, _) = send_req(
         &app,
         Method::POST,
         "/api/v3/pos/kassenmeldung/mark-reported",
         &owner_h,
         Some(json!({
-            "register_id": 1,
-            "venue_name": "Seeblick Pavillon",
+            "register_id": reg_id,
+            "venue_name": "Lindenhof Gartenhaus",
             "elster_transfer_ticket": "ELSTER-2027-XYZ"
         })),
     )
@@ -344,7 +357,7 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
             issue_date: "2027-01-14".to_owned(),
             seller_name: "Frischemarkt Berlin GmbH".to_owned(),
             seller_vat_id: "DE111222333".to_owned(),
-            buyer_name: "Seeblick GmbH".to_owned(),
+            buyer_name: "Lindenhof GmbH".to_owned(),
             buyer_vat_id: "DE123456789".to_owned(),
             buyer_reference: "KITCHEN-01".to_owned(),
             lines: vec![InvoiceLine { description: "Gemüse".to_owned(), net_minor: 10_000, rate_bps: 700 }],
@@ -420,7 +433,7 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
     assert_eq!(st_meet_ok, StatusCode::OK, "{body_meet_ok}");
     assert_eq!(parse_j(&body_meet_ok)["outcome"]["detail"]["recording_consent_confirmed"], true);
 
-    // 8. EU AI Act Art. 50 transparency notice in public support widget HTML
+    // 8. EU AI Act Art. 50 transparency notice in public support widget HTML (gated by support-desk module!)
     let widget_pk = {
         let db = StateraDb::open(&ws.db_path).expect("db");
         db.get_support_widget_config(1)
@@ -428,6 +441,12 @@ async fn phase28_http_and_store_2027_compliance_end_to_end() {
             .expect("seeded widget")
             .public_key
     };
+    assert_eq!(
+        send_req(&app, Method::GET, &format!("/widget/{widget_pk}"), &[], None).await.0,
+        StatusCode::FORBIDDEN,
+        "public support widget must fail closed (403) when support-desk module is disabled"
+    );
+    let _ = send_req(&app, Method::POST, "/api/v3/modules/support-desk/toggle", &owner_h, Some(json!({ "enabled": true }))).await;
     let (st_w, body_w, _) = send_req(&app, Method::GET, &format!("/widget/{widget_pk}"), &[], None).await;
     assert_eq!(st_w, StatusCode::OK);
     assert!(body_w.contains("EU AI Act Art. 50"), "widget must carry EU AI Act Art. 50 disclosure");

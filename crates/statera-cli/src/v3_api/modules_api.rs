@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, Role};
 use statera_core::cartridge_registry::{
-    BUNDLED_REGISTRY_TOML, DEFAULT_REGISTRY_URL, parse_registry_toml, search_registry,
+    BUNDLED_REGISTRY_TOML, default_registry_url, parse_registry_toml, search_registry,
 };
 use statera_core::modules::VERTICAL_PROFILES;
 
@@ -27,7 +27,13 @@ pub async fn api_v3_list_modules(
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
-    if let Err(resp) = deny_external_fiscal(&session, "Ring-1 module configuration") {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot inspect full workspace module inventory");
+    }
+    if let Err(resp) = deny_external_fiscal(&session, "workspace module configuration") {
+        return resp;
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "workspace module configuration") {
         return resp;
     }
     let cid = session.active_company_id;
@@ -59,7 +65,7 @@ pub async fn api_v3_toggle_module(
     Json(b): Json<ModuleToggleBody>,
 ) -> impl IntoResponse {
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may toggle Ring-1 modules");
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may toggle workspace modules");
     }
     let cid = session.active_company_id;
     match st
@@ -117,7 +123,7 @@ pub async fn api_v3_install_cartridge(
     Json(b): Json<InstallCartridgeBody>,
 ) -> impl IntoResponse {
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install Ring-2 cartridges");
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install extension packs");
     }
     // Catalog install never accepts arbitrary inline manifest/model overrides (use signed /upload for custom packs).
     let _ = (&b.name, &b.model_name, &b.manifest_text);
@@ -128,7 +134,7 @@ pub async fn api_v3_install_cartridge(
         Ok((cart, overview))
     }) {
         Ok((cartridge, overview)) => {
-            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}'", cartridge.slug));
+            st.emit_for(cid, "security", &format!("Installed extension pack '{}'", cartridge.slug));
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "cartridge": cartridge, "overview": overview })),
@@ -145,7 +151,7 @@ pub async fn api_v3_remove_cartridge(
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may remove Ring-2 cartridges");
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may remove extension packs");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
@@ -153,7 +159,7 @@ pub async fn api_v3_remove_cartridge(
         db.list_company_modules(cid)
     }) {
         Ok(overview) => {
-            st.emit_for(cid, "security", &format!("Removed Ring-2 cartridge '{slug}'"));
+            st.emit_for(cid, "security", &format!("Removed extension pack '{slug}'"));
             (StatusCode::OK, Json(json!({ "ok": true, "overview": overview }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -179,15 +185,22 @@ pub async fn api_v3_cartridge_registry(
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) {
         return resp;
     }
-    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge registry") {
+    if let Err(resp) = deny_external_fiscal(&session, "extension pack registry") {
+        return resp;
+    }
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot browse workspace extension pack registry");
+    }
+    if let Err(resp) = deny_venue_scoped(&session, "extension pack registry") {
         return resp;
     }
     let custom_source = q.source.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let default_url = default_registry_url();
     let (source_url, live, mut entries) = if custom_source.is_some() || q.live {
         if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
             return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may fetch remote plugin registries");
         }
-        let target = custom_source.unwrap_or(DEFAULT_REGISTRY_URL);
+        let target = custom_source.unwrap_or(default_url.as_str());
         let (resolved, raw) = match crate::cli::plugin_store_url::fetch_plugin_text_from_url(target, "registry.toml", "plugin registry").await {
             Ok(v) => v,
             Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
@@ -198,9 +211,9 @@ pub async fn api_v3_cartridge_registry(
     } else {
         let all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
         let list = search_registry(&all, &q.q);
-        (DEFAULT_REGISTRY_URL.to_owned(), false, list)
+        (default_url.clone(), false, list)
     };
-    let is_official_source = custom_source.is_none() && source_url == DEFAULT_REGISTRY_URL;
+    let is_official_source = custom_source.is_none() && source_url == default_url;
     entries.retain_mut(|e| {
         if !is_official_source {
             e.verified_official = false;
@@ -245,7 +258,7 @@ pub async fn api_v3_install_cartridge_url(
     Json(b): Json<InstallCartridgeUrlBody>,
 ) -> impl IntoResponse {
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install remote Ring-2 cartridges");
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may install remote extension packs");
     }
     let (resolved, raw, parsed, sig_ok) =
         match crate::cli::plugin_store_url::fetch_store_cartridge_manifest(&b.url, b.allow_community_unsigned).await {
@@ -257,16 +270,20 @@ pub async fn api_v3_install_cartridge_url(
         };
     if !sig_ok {
         if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
-            return json_err(StatusCode::FORBIDDEN, "Unsigned community packs are blocked in de_prod (pinned ML-DSA-65 release signature required)");
+            return json_err(StatusCode::FORBIDDEN, "Unsigned community packs are blocked in production (valid pinned release signature required)");
         }
         if !b.allow_community_unsigned {
-            return json_err(StatusCode::FORBIDDEN, "Remote Ring-2 cartridge manifests require a valid pinned ML-DSA-65 signature");
+            return json_err(StatusCode::FORBIDDEN, "Remote extension pack manifests require a valid pinned release signature");
         }
         let clean_slug = parsed.slug.trim().to_ascii_lowercase();
-        let shadows_official = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
-            || statera_core::cartridge_registry::find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &clean_slug).is_some();
-        if shadows_official {
-            return json_err(StatusCode::FORBIDDEN, format!("Unsigned community pack cannot shadow official cartridge slug '{clean_slug}'"));
+        let reg_all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+        let shadows_slug = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
+            || statera_core::cartridge_registry::find_registry_entry(&reg_all, &clean_slug).is_some();
+        let shadows_model = std::iter::once(parsed.provides_model.as_str())
+            .chain(parsed.custom_objects.iter().map(String::as_str))
+            .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
+        if shadows_slug || shadows_model {
+            return json_err(StatusCode::FORBIDDEN, format!("Unsigned community pack cannot shadow official cartridge slug or model ('{clean_slug}')"));
         }
     }
     let cid = session.active_company_id;
@@ -289,7 +306,7 @@ pub async fn api_v3_install_cartridge_url(
         Ok((cart, overview))
     }) {
         Ok((cartridge, overview)) => {
-            st.emit_for(cid, "security", &format!("Installed Ring-2 cartridge '{}' from {} (sig={sig_ok})", cartridge.slug, resolved));
+            st.emit_for(cid, "security", &format!("Installed extension pack '{}' from {} (sig={sig_ok})", cartridge.slug, resolved));
             (StatusCode::OK, Json(json!({
                 "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok,
                 "community_unsigned": !sig_ok, "cartridge": cartridge, "overview": overview,
@@ -316,30 +333,31 @@ pub async fn api_v3_menu_availability(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let items = match st.pool.read(|db| db.list_menu_items(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(m) = items.into_iter().find(|x| x.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if m.venue_name.trim().is_empty() || m.venue_name.trim().eq_ignore_ascii_case("ALL") {
-            return crate::web::auth::json_err(
-                StatusCode::FORBIDDEN,
-                "venue-scoped staff cannot globally Auto-86 company-wide menu items",
-            );
-        }
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &m.venue_name) {
-            return resp;
-        }
+    if let Err(resp) = crate::web::auth::enforce_module_enabled(&st, cid, "hospitality-pos") {
+        return resp;
     }
-    match st
-        .pool
-        .write(|db| db.set_menu_item_86(cid, id, b.sold_out, b.portions_left))
-    {
-        Ok(()) => {
-            st.emit_for(cid, 
+    match st.pool.write(|db| {
+        let m = db
+            .list_menu_items(cid)?
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("menu item #{id}")))?;
+        if !session.allowed_venues.is_empty() {
+            if m.venue_name.trim().is_empty() || m.venue_name.trim().eq_ignore_ascii_case("ALL") {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "venue-scoped staff cannot globally Auto-86 company-wide menu items".to_owned(),
+                ));
+            }
+            crate::web::auth::check_venue_store(&session, &m.venue_name)?;
+        }
+        db.set_menu_item_86(cid, id, b.sold_out, b.portions_left)?;
+        Ok(m.venue_name)
+    }) {
+        Ok(vname) => {
+            let v_str = if vname.trim().eq_ignore_ascii_case("ALL") { "" } else { vname.trim() };
+            st.emit_for_venue(
+                cid,
+                v_str,
                 "pos",
                 &format!(
                     "Menu item #{id} availability updated (sold_out={})",
@@ -370,37 +388,22 @@ pub async fn api_v3_void_table_item(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(t) = tbls.into_iter().find(|x| x.id == table_id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &t.venue_name) {
-            return resp;
-        }
+    if let Err(resp) = crate::web::auth::enforce_module_enabled(&st, cid, "hospitality-pos") {
+        return resp;
     }
-    let actor = session.user_email;
+    let actor = session.user_email.clone();
     match st.pool.write(|db| {
-        db.void_pos_table_item(
-            cid,
-            table_id,
-            b.item_index,
-            &b.reason_code,
-            &b.reason_text,
-            &actor,
-        )
+        let t = db.list_pos_tables(cid)?.into_iter().find(|x| x.id == table_id);
+        if !session.allowed_venues.is_empty() {
+            let tbl = t.as_ref().ok_or_else(|| statera_store::db::StoreError::NotFound(format!("POS table #{table_id}")))?;
+            crate::web::auth::check_venue_store(&session, &tbl.venue_name)?;
+        }
+        let venue = t.map(|x| x.venue_name).unwrap_or_default();
+        let audit = db.void_pos_table_item(cid, table_id, b.item_index, &b.reason_code, &b.reason_text, &actor)?;
+        Ok((audit, venue))
     }) {
-        Ok(audit) => {
-            st.emit_for(cid, 
-                "pos",
-                &format!(
-                    "GoBD Storno on {}: {} ({})",
-                    audit.table_label, audit.item_name, audit.reason_code
-                ),
-            );
+        Ok((audit, venue)) => {
+            st.emit_for_venue(cid, &venue, "pos", &format!("GoBD Storno on {}: {} ({})", audit.table_label, audit.item_name, audit.reason_code));
             (StatusCode::OK, Json(json!({ "ok": true, "void_audit": audit }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -423,7 +426,11 @@ pub async fn api_v3_ops_live_pulse(
     let cid = session.active_company_id;
     match st.pool.read(|db| {
         let pulse = db.compute_ops_live_pulse(cid)?;
-        let voids = db.list_pos_void_audit(cid)?;
+        let voids = if db.is_module_enabled(cid, "hospitality-pos")? {
+            db.list_pos_void_audit(cid)?
+        } else {
+            Vec::new()
+        };
         Ok((pulse, voids))
     }) {
         Ok((pulse, voids)) => (

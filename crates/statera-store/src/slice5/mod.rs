@@ -125,12 +125,27 @@ impl StateraDb {
         }
     }
 
-    /// Update lock dates while strictly enforcing `hard_lock_monotonic` (`ReconcileAndLocks.lean`).
+    /// Update lock dates while strictly enforcing `hard_lock_monotonic` (`ReconcileAndLocks.lean`)
+    /// and 8-digit `YYYYMMDD` date validity (rejecting 6-digit `YYYYMM` fail-open inputs).
     pub fn set_lock_dates(
         &mut self,
         company_id: CompanyId,
         requested: LockDates,
     ) -> Result<LockDates, StoreError> {
+        for (lbl, v) in [
+            ("fiscalyear_lock", requested.fiscalyear_lock),
+            ("tax_lock", requested.tax_lock),
+            ("sale_lock", requested.sale_lock),
+            ("purchase_lock", requested.purchase_lock),
+            ("hard_lock", requested.hard_lock),
+        ] {
+            if v != 0 {
+                let (y, m, d) = (i32::try_from(v / 10_000).unwrap_or(0), u32::try_from((v / 100) % 100).unwrap_or(0), u32::try_from(v % 100).unwrap_or(0));
+                if !(19_700_101..=29_991_231).contains(&v) || chrono::NaiveDate::from_ymd_opt(y, m, d).is_none() {
+                    return Err(StoreError::Integrity(format!("invalid {lbl} '{v}': expected 0 or valid 8-digit YYYYMMDD date")));
+                }
+            }
+        }
         let current = self.get_lock_dates(company_id)?;
         let effective_hard = advance_hard_lock(current, requested.hard_lock).hard_lock;
         let saved = LockDates {

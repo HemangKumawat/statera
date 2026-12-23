@@ -175,7 +175,7 @@ pub async fn api_delivery_upsert_channel(
     }
     match st.pool.write(|db| db.upsert_delivery_channel(cid, &req)) {
         Ok(ch) => {
-            st.emit_for(cid, "delivery", &format!("Updated delivery channel {}", ch.display_name));
+            st.emit_for_venue(cid, &ch.venue_name, "delivery", &format!("Updated delivery channel {}", ch.display_name));
             (StatusCode::OK, Json(json!({ "ok": true, "channel": ch }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -205,27 +205,23 @@ pub async fn api_delivery_pause_channels(
     if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty() {
-        let Some(ch_id) = b.channel_id else {
-            return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff may only pause a specific channel in their venue");
-        };
-        let venue = match st.pool.read(|db| db.get_delivery_channel_venue(cid, ch_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
-            return resp;
-        }
+    if !session.allowed_venues.is_empty() && b.channel_id.is_none() {
+        return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff may only pause a specific channel in their venue");
     }
     let reason = if b.reason.trim().is_empty() {
         "Kitchen peak rush"
     } else {
         b.reason.trim()
     };
-    match st
-        .pool
-        .write(|db| db.pause_delivery_channels(cid, b.channel_id, b.pause_mins, reason))
-    {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty()
+            && let Some(ch_id) = b.channel_id
+        {
+            let venue = db.get_delivery_channel_venue(cid, ch_id)?;
+            crate::web::auth::check_venue_store(&session, &venue)?;
+        }
+        db.pause_delivery_channels(cid, b.channel_id, b.pause_mins, reason)
+    }) {
         Ok(mut channels) => {
             if !session.allowed_venues.is_empty() {
                 channels.retain(|c| {
@@ -240,7 +236,8 @@ pub async fn api_delivery_pause_channels(
             } else {
                 format!("Paused delivery intake for {} min ({reason})", b.pause_mins)
             };
-            st.emit_for(cid, "delivery", &msg);
+            let venues: std::collections::BTreeSet<&str> = channels.iter().map(|c| c.venue_name.trim()).filter(|v| !v.is_empty()).collect();
+            if venues.is_empty() { st.emit_for(cid, "delivery", &msg); } else { for v in venues { st.emit_for_venue(cid, v, "delivery", &msg); } }
             (StatusCode::OK, Json(json!({ "ok": true, "channels": channels }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -259,26 +256,17 @@ pub async fn api_delivery_sync_menu(
     if let Err(resp) = require_delivery_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_delivery_channel_venue(cid, channel_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
-            return resp;
+    match st.pool.write(|db| {
+        let venue = db.get_delivery_channel_venue(cid, channel_id)?;
+        if !session.allowed_venues.is_empty() {
+            crate::web::auth::check_venue_store(&session, &venue)?;
         }
-    }
-    match st
-        .pool
-        .write(|db| db.sync_master_menu_to_channel(cid, channel_id))
-    {
-        Ok((outbox_id, item_count)) => {
-            st.emit_for(cid, "delivery", &format!("Queued Master Menu Push ({item_count} dishes) for channel #{channel_id}"));
-            (
-                StatusCode::OK,
-                Json(json!({ "ok": true, "outbox_id": outbox_id, "item_count": item_count })),
-            )
-                .into_response()
+        let (outbox_id, item_count) = db.sync_master_menu_to_channel(cid, channel_id)?;
+        Ok((outbox_id, item_count, venue))
+    }) {
+        Ok((outbox_id, item_count, venue)) => {
+            st.emit_for_venue(cid, &venue, "delivery", &format!("Queued Master Menu Push ({item_count} dishes) for channel #{channel_id}"));
+            (StatusCode::OK, Json(json!({ "ok": true, "outbox_id": outbox_id, "item_count": item_count }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -308,28 +296,27 @@ pub async fn api_delivery_accept_order(
         return json_err(StatusCode::FORBIDDEN, "Accepting delivery orders requires POS / Order Taker access");
     }
     let cid = session.active_company_id;
-    if let Err(resp) = require_delivery_module(&st, cid) {
-        return resp;
-    }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_delivery_order_venue(cid, order_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
-            return resp;
-        }
-    }
+    if let Err(resp) = require_delivery_module(&st, cid) { return resp; }
     let fiscal = st.fiscal_mode;
-    match st
-        .pool
-        .write(|db| db.accept_delivery_order(cid, order_id, b.prep_mins, fiscal, b.certified_tse))
-    {
+    let had_tse = b.certified_tse.is_some();
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_delivery_order_venue(cid, order_id)?;
+            crate::web::auth::check_venue_store(&session, &venue)?;
+        }
+        db.accept_delivery_order(cid, order_id, b.prep_mins, fiscal, b.certified_tse)
+    }) {
         Ok(order) => {
-            st.emit_for(
+            let tse_note = if fiscal == statera_store::slice9::FiscalMode::DeProd && had_tse && order.tse_receipt_id.is_some() {
+                " & signed TSE"
+            } else {
+                ""
+            };
+            st.emit_for_venue(
                 cid,
+                &order.venue_name,
                 "kds",
-                &format!("Accepted {} {} -> fired KDS #{:?} & signed TSE", order.platform.to_uppercase(), order.display_code, order.kds_ticket_id),
+                &format!("Accepted {} {} -> fired KDS #{:?}{tse_note}", order.platform.to_uppercase(), order.display_code, order.kds_ticket_id),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "order": order }))).into_response()
         }
@@ -356,24 +343,61 @@ pub async fn api_delivery_advance_status(
         return json_err(StatusCode::FORBIDDEN, "Updating delivery status requires KDS or POS access");
     }
     let cid = session.active_company_id;
-    if let Err(resp) = require_delivery_module(&st, cid) {
-        return resp;
-    }
+    if let Err(resp) = require_delivery_module(&st, cid) { return resp; }
     if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_delivery_order_venue(cid, order_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
+        let venue = match st.pool.read(|db| db.get_delivery_order_venue(cid, order_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
+        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) { return resp; }
+    }
+    let next_s = b.status.trim();
+    let Some(next_status) = statera_core::delivery::DeliveryStatus::parse_str(next_s) else {
+        return json_err(StatusCode::BAD_REQUEST, format!("Unknown delivery status '{next_s}'"));
+    };
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd && next_status == statera_core::delivery::DeliveryStatus::Cancelled {
+        let cancel_info = match st.pool.read(|db| {
+            let ord = db.get_delivery_order(cid, order_id)?;
+            if !statera_core::delivery::DeliveryStatus::parse_str(&ord.status).is_some_and(|cur| statera_core::delivery::can_transition_delivery(cur, statera_core::delivery::DeliveryStatus::Cancelled)) {
+                return Err(statera_store::db::StoreError::Conflict(format!("cannot transition delivery order from '{}' to 'cancelled'", ord.status)));
+            }
+            if matches!(ord.status.as_str(), "incoming" | "cancelled" | "rejected") { return Ok(None); }
+            let (gross, v19, v7, v0) = db.delivery_order_cancel_vat_buckets(cid, order_id)?;
+            if gross == 0 { return Ok(None); }
+            let pay_type = if ord.payment_status == "cash_on_delivery" { "CASH" } else { "NON_CASH" };
+            Ok(Some((ord.venue_name, gross, v19, v7, v0, pay_type.to_owned())))
+        }) {
+            Ok(v) => v, Err(e) => return store_err_response(&e),
         };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) {
-            return resp;
+        if let Some((venue, gross, v19, v7, v0, pay_type)) = cancel_info {
+            let req = crate::tse_live::TseSignRequest {
+                process_type: "AVBelegstorno".to_owned(), process_data: String::new(),
+                gross_minor: gross, vat19_minor: v19, vat7_minor: v7, vat0_minor: v0, payment_type: pay_type, payment_legs: Vec::new(),
+            };
+            let (stamp, reg) = match crate::v3_api::pos_sign::sign_venue_tse_or_err(&st, cid, &venue, &req, "German KassenSichV de_prod requires an active certified BSI TSE register to cancel an accepted delivery order").await {
+                Ok(v) => v, Err(resp) => return resp,
+            };
+            return match st.pool.write(|db| {
+                if !session.allowed_venues.is_empty() {
+                    let cur_v = db.get_delivery_order_venue(cid, order_id)?;
+                    crate::web::auth::check_venue_store(&session, &cur_v)?;
+                }
+                db.advance_delivery_order_status_with_tse(cid, order_id, next_status.as_str(), b.reason.trim(), st.fiscal_mode, Some(&stamp))
+            }) {
+                Ok(order) => {
+                    st.emit_for_venue(cid, &order.venue_name, "delivery", &format!("Cancelled delivery {} with BSI TSE Storno", order.display_code));
+                    (StatusCode::OK, Json(json!({ "ok": true, "order": order }))).into_response()
+                }
+                Err(e) => { crate::v2_api::pos_sign::send_tse_abort_live(&st, cid, &format!("delivery cancel #{order_id}"), &stamp, &reg).await; store_err_response(&e) }
+            };
         }
     }
-    match st
-        .pool
-        .write(|db| db.advance_delivery_order_status(cid, order_id, b.status.trim(), b.reason.trim()))
-    {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let cur_v = db.get_delivery_order_venue(cid, order_id)?;
+            crate::web::auth::check_venue_store(&session, &cur_v)?;
+        }
+        db.advance_delivery_order_status_with_tse(cid, order_id, next_status.as_str(), b.reason.trim(), st.fiscal_mode, None)
+    }) {
         Ok(order) => {
-            st.emit_for(cid, "delivery", &format!("Delivery {} -> {}", order.display_code, order.status));
+            st.emit_for_venue(cid, &order.venue_name, "delivery", &format!("Delivery {} -> {}", order.display_code, order.status));
             (StatusCode::OK, Json(json!({ "ok": true, "order": order }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -415,7 +439,7 @@ pub async fn api_delivery_simulate_webhook(
         Ok(order)
     }) {
         Ok(order) => {
-            st.emit_for(cid, "delivery", &format!("Simulated {} webhook {}", order.platform.to_uppercase(), order.display_code));
+            st.emit_for_venue(cid, &order.venue_name, "delivery", &format!("Simulated {} webhook {}", order.platform.to_uppercase(), order.display_code));
             (StatusCode::OK, Json(json!({ "ok": true, "order": order }))).into_response()
         }
         Err(e) => store_err_response(&e),

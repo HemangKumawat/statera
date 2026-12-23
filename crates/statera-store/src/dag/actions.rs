@@ -250,6 +250,10 @@ impl StateraDb {
                 Ok(NodeStepOutcome::Advance(node.next.clone()))
             }
             "task" => {
+                if !self.is_module_enabled(enr.company_id, "projects-field")? {
+                    trace.push(format!("[{}] skipped task: module 'projects-field' disabled", node.id));
+                    return Ok(NodeStepOutcome::Advance(node.next.clone()));
+                }
                 let title = if node.label.is_empty() {
                     format!("Workflow follow-up for {}", contact.name)
                 } else {

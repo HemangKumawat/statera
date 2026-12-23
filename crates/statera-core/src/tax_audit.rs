@@ -352,7 +352,7 @@ const SAMMELBEGRIFF_PATTERNS: &[&str] = &[
 
 /// Detect GoBD-prohibited generic POS item names (`Einzelaufzeichnungspflicht § 146 Abs. 1 AO`).
 pub fn is_sammelbegriff_label(label: &str) -> bool {
-    let lower = label.trim().to_ascii_lowercase();
+    let lower = label.trim().to_lowercase();
     SAMMELBEGRIFF_PATTERNS.iter().any(|p| lower.contains(p))
 }
 

@@ -4,39 +4,36 @@
 use chrono::Utc;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use statera_core::idempotency::ApplyOutcome;
-use statera_core::ledger::{
-    JournalLine, JournalMove, MoveState, build_reversal_draft, post_move,
-};
+use statera_core::ledger::{JournalLine, JournalMove, MoveState, build_reversal_draft, post_move};
 use statera_core::{CompanyId, PeriodId};
-
-use crate::german::{
-    Camt053Entry, DeInvoiceSpec, build_de_invoice_move_for_preset, render_xrechnung_ubl_xml,
-};
-
+use crate::german::{Camt053Entry, DeInvoiceSpec, build_de_invoice_move_for_preset};
 use super::{PostResult, StateraDb, StoreError, TrialBalanceRow, to_i64, to_u64};
 
 /// Preset-aware German chart of accounts (`SKR03` vs `SKR04`/`SKR42`/`Drittmittel`).
 #[derive(Debug, Clone, Copy)]
 pub struct ChartAccounts {
     pub cash: u64, pub bank: u64, pub bank_clearing: u64, pub transit: u64, pub ar: u64, pub ap: u64,
-    pub chargeback: u64, pub fees: u64, pub input_vat19: u64, pub input_vat7: u64,
-    pub output_vat19: u64, pub output_vat7: u64, pub deferred_vat19: u64, pub deferred_vat7: u64,
+    pub chargeback: u64, pub fees: u64, pub input_vat19: u64, pub input_vat7: u64, pub input_vat_13b: u64,
+    pub output_vat19: u64, pub output_vat7: u64, pub output_vat_13b: u64, pub deferred_vat19: u64, pub deferred_vat7: u64,
     pub rev19: u64, pub rev7: u64, pub rev0: u64, pub cogs: u64, pub cogs_fifo: u64, pub stock: u64,
     pub depreciation: u64, pub fixed_asset: u64, pub fx_gain: u64, pub fx_loss: u64,
-    pub travel_expense: u64, pub tip_clearing: u64, pub voucher_liability: u64, pub ic_rev_elim: u64, pub ic_exp_elim: u64,
+    pub dunning_income: u64, pub arap: u64, pub prap: u64, pub cash_diff: u64,
+    pub travel_expense: u64, pub tip_clearing: u64, pub voucher_liability: u64, pub customer_advance_liability: u64, pub pfand_liability: u64, pub ic_rev_elim: u64, pub ic_exp_elim: u64,
 }
 impl ChartAccounts {
     pub const SKR03: Self = Self {
         cash: 1000, bank: 1200, bank_clearing: 1360, transit: 1590, ar: 1400, ap: 1600, chargeback: 1460, fees: 4970,
-        input_vat19: 1576, input_vat7: 1571, output_vat19: 1776, output_vat7: 1771, deferred_vat19: 1766, deferred_vat7: 1761,
+        input_vat19: 1576, input_vat7: 1571, input_vat_13b: 1577, output_vat19: 1776, output_vat7: 1771, output_vat_13b: 1787, deferred_vat19: 1766, deferred_vat7: 1761,
         rev19: 8400, rev7: 8300, rev0: 8100, cogs: 3400, cogs_fifo: 3000, stock: 3980, depreciation: 4830, fixed_asset: 200,
-        fx_gain: 2660, fx_loss: 2150, travel_expense: 4660, tip_clearing: 1748, voucher_liability: 1718, ic_rev_elim: 8990, ic_exp_elim: 4990,
+        fx_gain: 2660, fx_loss: 2150, dunning_income: 2740, arap: 980, prap: 990, cash_diff: 2300,
+        travel_expense: 4660, tip_clearing: 1748, voucher_liability: 1718, customer_advance_liability: 1710, pfand_liability: 1719, ic_rev_elim: 8990, ic_exp_elim: 4990,
     };
     pub const SKR04: Self = Self {
         cash: 1600, bank: 1800, bank_clearing: 1460, transit: 1370, ar: 1200, ap: 3300, chargeback: 1240, fees: 6855,
-        input_vat19: 1406, input_vat7: 1401, output_vat19: 3806, output_vat7: 3801, deferred_vat19: 3816, deferred_vat7: 3811,
+        input_vat19: 1406, input_vat7: 1401, input_vat_13b: 1407, output_vat19: 3806, output_vat7: 3801, output_vat_13b: 3837, deferred_vat19: 3816, deferred_vat7: 3811,
         rev19: 4400, rev7: 4300, rev0: 4100, cogs: 5400, cogs_fifo: 5000, stock: 1140, depreciation: 6220, fixed_asset: 440,
-        fx_gain: 4840, fx_loss: 6880, travel_expense: 6650, tip_clearing: 3790, voucher_liability: 3272, ic_rev_elim: 4990, ic_exp_elim: 6990,
+        fx_gain: 4840, fx_loss: 6880, dunning_income: 4830, arap: 1900, prap: 3900, cash_diff: 6895,
+        travel_expense: 6650, tip_clearing: 3790, voucher_liability: 3272, customer_advance_liability: 3250, pfand_liability: 3273, ic_rev_elim: 4990, ic_exp_elim: 6990,
     };
 }
 pub(crate) fn validate_de_vat_rate_bps(bps: u64) -> Result<(), StoreError> {
@@ -66,30 +63,19 @@ impl StateraDb {
     }
 
     fn period_hits_lock_thresholds(period_id: PeriodId, fy_lock: i64, hard_lock: i64) -> bool {
-        let Ok((_, post_date)) = Self::normalize_period_yyyymm_and_date(period_id) else {
-            return true;
-        };
-        let hl = to_u64(hard_lock).unwrap_or(0);
-        let fl = to_u64(fy_lock).unwrap_or(0);
+        let Ok((_, post_date)) = Self::normalize_period_yyyymm_and_date(period_id) else { return true; };
+        let (hl, fl) = (to_u64(hard_lock).unwrap_or(0), to_u64(fy_lock).unwrap_or(0));
         (hl > 0 && post_date <= hl) || (fl > 0 && post_date <= fl)
     }
 
     pub(crate) fn locked_periods_in_tx(
-        tx: &rusqlite::Connection,
-        company_id: CompanyId,
-        target_period: Option<PeriodId>,
+        tx: &rusqlite::Connection, company_id: CompanyId, target_period: Option<PeriodId>,
     ) -> Result<Vec<PeriodId>, StoreError> {
-        let row: Option<(i64, i64, String)> = tx
-            .query_row(
-                "SELECT fiscalyear_lock, hard_lock, closed_periods_json
-                 FROM company_lock_dates WHERE company_id = ?1",
-                params![to_i64(company_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((fy_lock, hard_lock, json_str)) = row else {
-            return Ok(Vec::new());
-        };
+        let row: Option<(i64, i64, String)> = tx.query_row(
+            "SELECT fiscalyear_lock, hard_lock, closed_periods_json FROM company_lock_dates WHERE company_id = ?1",
+            params![to_i64(company_id)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let Some((fy_lock, hard_lock, json_str)) = row else { return Ok(Vec::new()); };
         let mut list: Vec<u64> = if json_str.trim().is_empty() {
             Vec::new()
         } else {
@@ -107,9 +93,14 @@ impl StateraDb {
         Ok(list)
     }
 
+    pub(crate) fn is_skr42_preset(preset: &str) -> bool {
+        let p = preset.to_ascii_lowercase();
+        p.contains("skr42") || p.contains("ngo") || p.contains("verein")
+    }
+
     pub(crate) fn is_skr04_preset(preset: &str) -> bool {
         let p = preset.to_ascii_lowercase();
-        p.contains("skr04") || p.contains("skr42") || p.contains("drittmittel") || p.contains("ngo")
+        Self::is_skr42_preset(&p) || p.contains("skr04") || p.contains("drittmittel")
     }
 
     pub fn company_is_skr04(&self, company_id: CompanyId) -> Result<bool, StoreError> {
@@ -161,12 +152,29 @@ impl StateraDb {
     }
 
     /// Post a double-entry journal move atomically with idempotency and PQ audit signing.
-    pub fn post_journal_move(
+    pub fn post_journal_move(&mut self, idempotency_key: &str, draft: &JournalMove) -> Result<PostResult, StoreError> {
+        self.post_journal_move_with_source(idempotency_key, draft, None, None)
+    }
+
+    pub fn post_journal_move_with_source(
         &mut self,
         idempotency_key: &str,
         draft: &JournalMove,
+        source_model: Option<&str>,
+        source_id: Option<&str>,
     ) -> Result<PostResult, StoreError> {
         let (_, post_date) = Self::normalize_period_yyyymm_and_date(draft.period_id)?;
+        let nz_lines: Vec<&JournalLine> = draft.lines.iter().filter(|l| l.debit > 0 || l.credit > 0).collect();
+        if nz_lines.is_empty() {
+            return Err(StoreError::Integrity("Journal move must have positive debit/credit amounts (zero-value moves are rejected)".to_owned()));
+        }
+        let mut net_by_acct: std::collections::BTreeMap<u64, i128> = std::collections::BTreeMap::new();
+        for l in &nz_lines {
+            *net_by_acct.entry(l.account_id).or_insert(0) += i128::from(l.debit) - i128::from(l.credit);
+        }
+        if net_by_acct.values().all(|&net| net == 0) {
+            return Err(StoreError::Integrity("Illegal wash/self-posting journal move: every account nets to zero".to_owned()));
+        }
         let signer = self.audit_signer()?;
         let tx = self.conn.savepoint()?;
         let cid_i = to_i64(draft.company_id)?;
@@ -206,17 +214,20 @@ impl StateraDb {
             };
             let nz = |l: &JournalLine| l.debit > 0 || l.credit > 0;
             let has_tax = draft.lines.iter().filter(|l| nz(l)).any(|l| if is_skr04 {
-                matches!(l.account_id, 1400..=1499 | 3800..=3899)
+                (matches!(l.account_id, 1400..=1499) && l.account_id != ChartAccounts::SKR04.bank_clearing)
+                    || matches!(l.account_id, 3800..=3899)
             } else {
-                matches!(l.account_id, 1570..=1579 | 1770..=1799)
+                matches!(l.account_id, 1570..=1579 | 1761 | 1766 | 1770..=1799)
             });
             let touches_sale = draft.lines.iter().filter(|l| nz(l)).any(|l| if is_skr04 {
                 l.account_id == 1200 || (4000..5000).contains(&l.account_id) || (3800..3900).contains(&l.account_id)
             } else {
-                l.account_id == 1400 || (8000..9000).contains(&l.account_id)
+                l.account_id == 1400 || (8000..9000).contains(&l.account_id) || (1770..1800).contains(&l.account_id)
             });
             let touches_purchase = draft.lines.iter().filter(|l| nz(l)).any(|l| if is_skr04 {
-                l.account_id == 3300 || (5000..7000).contains(&l.account_id) || (1400..1500).contains(&l.account_id)
+                l.account_id == 3300
+                    || (5000..7000).contains(&l.account_id)
+                    || ((1400..1500).contains(&l.account_id) && l.account_id != ChartAccounts::SKR04.bank_clearing)
             } else {
                 l.account_id == 1600 || (3000..5000).contains(&l.account_id)
             });
@@ -233,10 +244,17 @@ impl StateraDb {
         }
         let posted = post_move(&locked, draft)?;
         let now = Utc::now().to_rfc3339();
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
+        let booking_date = if (19_900_101..=21_001_231).contains(&posted.period_id) {
+            format!("{:04}-{:02}-{:02}", posted.period_id / 10_000, (posted.period_id / 100) % 100, posted.period_id % 100)
+        } else if (199_001..=210_012).contains(&posted.period_id) {
+            let ym = format!("{:04}-{:02}", posted.period_id / 100, posted.period_id % 100);
+            if today.starts_with(&ym) { today } else { format!("{ym}-01") }
+        } else { today };
         tx.execute(
-            "INSERT INTO journal_moves (company_id, period_id, state, reference, created_at)
-             VALUES (?1, ?2, 'posted', ?3, ?4)",
-            params![to_i64(posted.company_id)?, to_i64(posted.period_id)?, posted.reference, now],
+            "INSERT INTO journal_moves (company_id, period_id, state, reference, booking_date, source_model, source_id, created_at)
+             VALUES (?1, ?2, 'posted', ?3, ?4, ?5, ?6, ?7)",
+            params![to_i64(posted.company_id)?, to_i64(posted.period_id)?, posted.reference, booking_date, source_model, source_id, now],
         )?;
         let move_id = to_u64(tx.last_insert_rowid())?;
         for line in &posted.lines {
@@ -268,22 +286,83 @@ impl StateraDb {
         if spec.lines.iter().any(|l| !matches!(l.rate_bps, 0 | 700 | 1900)) {
             return Err(StoreError::Integrity("German EN 16931 invoice lines only support VAT rates 0, 700 (7%), or 1900 (19%) bps".to_owned()));
         }
+        let (eff_spec, is_ku) = self.enforce_kleinunternehmer_invoice_for_period(company_id, period_id, spec)?;
+        let comp = self.get_company(company_id)?;
+        let seller_vat = eff_spec.seller_vat_id.trim();
+        let seller_stnr = comp.steuernummer.trim();
+        if seller_vat.is_empty() && seller_stnr.is_empty() {
+            return Err(StoreError::Integrity("German § 14 Abs. 4 Nr. 2 UStG requires seller USt-IdNr. (BT-31) or Steuernummer (BT-32) before posting an invoice".to_owned()));
+        }
+        let is_intra_eu_b2b = statera_core::hospitality::is_eu_non_de_vat_id(&eff_spec.buyer_vat_id);
+        if is_intra_eu_b2b && seller_vat.is_empty() {
+            return Err(StoreError::Integrity("Intra-EU B2B invoice requires seller EU USt-IdNr. (BT-31) under § 14a UStG".to_owned()));
+        }
         let is_skr04 = self.company_is_skr04(company_id)?;
-        let (draft, _) = build_de_invoice_move_for_preset(0, company_id, period_id, spec, is_skr04);
-        let xml = render_xrechnung_ubl_xml(spec);
+        let (draft, _) = build_de_invoice_move_for_preset(0, company_id, period_id, &eff_spec, is_skr04);
+        let mut ext = crate::german::DeInvoiceExtended::from_base(eff_spec);
+        if is_ku { ext.zero_vat_category = crate::german::ZeroVatCategory::KleinunternehmerE; }
+        else if is_intra_eu_b2b && ext.base.lines.iter().all(|l| l.rate_bps == 0) { ext.zero_vat_category = crate::german::ZeroVatCategory::IntraEuK; }
+        if !seller_stnr.is_empty() { seller_stnr.clone_into(&mut ext.seller_tax_number); }
+        if !comp.hrb_ref.trim().is_empty() { comp.hrb_ref.trim().clone_into(&mut ext.seller_legal_id); } else if ext.base.seller_vat_id.trim().is_empty() { ext.seller_id = format!("STATERA-CO-{}", comp.id); }
+        if !comp.street.trim().is_empty() { comp.street.trim().clone_into(&mut ext.seller_street); }
+        if !comp.postal_code.trim().is_empty() { comp.postal_code.trim().clone_into(&mut ext.seller_postal_code); }
+        if !comp.city.trim().is_empty() { comp.city.trim().clone_into(&mut ext.seller_city); }
+        if !comp.country.trim().is_empty() { comp.country.trim().clone_into(&mut ext.seller_country); }
+        if !comp.iban.trim().is_empty() { ext.seller_iban = comp.iban.trim().replace(' ', ""); }
+        if !comp.phone.trim().is_empty() { comp.phone.trim().clone_into(&mut ext.seller_contact_phone); }
+        if !comp.email.trim().is_empty() { comp.email.trim().clone_into(&mut ext.seller_contact_email); }
+        if let Ok(contacts) = self.list_crm_contacts(company_id) && let Some(c) = contacts.into_iter().find(|c| c.name.eq_ignore_ascii_case(&ext.base.buyer_name)) {
+            if !c.email_lower.trim().is_empty() { ext.buyer_email = c.email_lower; }
+            if let Ok(metas) = self.list_contact_metas() && let Some(meta) = metas.into_iter().find(|m| m.contact_id == c.id) && let Ok(cf) = serde_json::from_str::<serde_json::Value>(&meta.custom_fields_json) {
+                if let Some(s) = cf.get("street").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_street); }
+                if let Some(s) = cf.get("city").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_city); }
+                if let Some(s) = cf.get("postal_code").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_postal_code); }
+            }
+        }
+        let xml = match crate::german::validate_xrechnung_br_de(&ext) {
+            Ok(()) => crate::german::render_xrechnung_ubl_extended(&ext),
+            Err(msg) if self.is_latched_de_prod()? => return Err(StoreError::Integrity(msg)),
+            Err(_) => String::new(),
+        };
         let res = self.post_journal_move(idempotency_key, &draft)?;
         Ok((res, xml))
     }
 
-    /// Create and post a balanced reversal for an existing posted move (`GoBD`-compliant correction).
-    pub fn reverse_journal_move(
-        &mut self,
-        idempotency_key: &str,
-        original_move_id: u64,
-    ) -> Result<PostResult, StoreError> {
+    pub fn reverse_journal_move(&mut self, idempotency_key: &str, original_move_id: u64) -> Result<PostResult, StoreError> {
         let orig = self.get_journal_move(original_move_id)?;
-        let rev_draft = build_reversal_draft(0, &orig)?;
-        self.post_journal_move(idempotency_key, &rev_draft)
+        self.reverse_journal_move_in_period(idempotency_key, original_move_id, orig.period_id)
+    }
+
+    pub fn reverse_journal_move_in_period(&mut self, idempotency_key: &str, original_move_id: u64, target_period_id: PeriodId) -> Result<PostResult, StoreError> {
+        let orig = self.get_journal_move(original_move_id)?;
+        let seen: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM seen_commands WHERE company_id = ?1 AND kind = 'ledger.post' AND idempotency_key = ?2",
+            params![to_i64(orig.company_id)?, idempotency_key],
+            |r| r.get(0),
+        )?;
+        if seen == 0 {
+            let already: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND (reference LIKE ?2 OR reference = ?3)",
+                params![to_i64(orig.company_id)?, format!("REVERSAL OF #{original_move_id} %"), format!("STORNO-{}", orig.reference)],
+                |r| r.get(0),
+            )?;
+            let credited_ord: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM sales_orders WHERE company_id = ?1 AND invoice_move_id = ?2 AND state = 'credited'",
+                params![to_i64(orig.company_id)?, to_i64(original_move_id)?],
+                |r| r.get(0),
+            )?;
+            if already > 0 || credited_ord > 0 {
+                return Err(StoreError::Conflict(format!("journal move #{original_move_id} has already been reversed")));
+            }
+        }
+        let orig_source_model: Option<String> = self.conn
+            .query_row("SELECT source_model FROM journal_moves WHERE id = ?1", params![to_i64(original_move_id)?], |r| r.get(0))
+            .optional()?.flatten();
+        let mut rev_draft = build_reversal_draft(0, &orig)?;
+        rev_draft.period_id = target_period_id;
+        // Preserve `source_model` (so `hgb_consolidation` reversals stay excluded from standalone books)
+        // while keeping `source_id = None` so reversing externally migrated moves never hits `idx_journal_moves_ext` UNIQUE.
+        self.post_journal_move_with_source(idempotency_key, &rev_draft, orig_source_model.as_deref(), None)
     }
 
     /// Import CAMT.053 bank entries idempotently using `bank_tx_id` as the external command key
@@ -299,10 +378,7 @@ impl StateraDb {
             Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
             Err(e) => return Err(e),
         };
-        let is_skr04 = preset_lc.contains("skr04")
-            || preset_lc.contains("skr42")
-            || preset_lc.contains("drittmittel")
-            || preset_lc.contains("ngo");
+        let is_skr04 = Self::is_skr04_preset(&preset_lc);
         let (bank_code, receivable_code, payable_code) = if is_skr04 {
             (1800, 1200, 3300)
         } else {
@@ -331,32 +407,16 @@ impl StateraDb {
                 ]
             } else {
                 vec![
-                    JournalLine {
-                        company_id,
-                        account_id: payable_code,
-                        debit: e.amount_minor,
-                        credit: 0,
-                        label: format!("Clear AP {}", e.remittance_info),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: bank_code,
-                        debit: 0,
-                        credit: e.amount_minor,
-                        label: format!("Bank DBIT {}", e.remittance_info),
-                    },
+                    JournalLine { company_id, account_id: payable_code, debit: e.amount_minor, credit: 0, label: format!("Clear AP {}", e.remittance_info) },
+                    JournalLine { company_id, account_id: bank_code, debit: 0, credit: e.amount_minor, label: format!("Bank DBIT {}", e.remittance_info) },
                 ]
             };
-            let draft = JournalMove {
-                id: 0,
-                company_id,
-                period_id,
-                state: MoveState::Draft,
-                reference: e.bank_tx_id.clone(),
-                lines,
-            };
-            let res = self.post_journal_move(&key, &draft)?;
-            match res.outcome {
+            let entry_period_id = e.booking_date.trim().get(..10)
+                .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
+                .and_then(|d| d.replace('-', "").parse::<u64>().ok())
+                .filter(|&p| (19_900_101..=21_001_231).contains(&p)).unwrap_or(period_id);
+            let draft = JournalMove { id: 0, company_id, period_id: entry_period_id, state: MoveState::Draft, reference: e.bank_tx_id.clone(), lines };
+            match self.post_journal_move(&key, &draft)?.outcome {
                 ApplyOutcome::Committed => committed += 1,
                 ApplyOutcome::DuplicateNoop => duplicates += 1,
                 ApplyOutcome::RejectedUnbalanced => {}
@@ -366,122 +426,69 @@ impl StateraDb {
     }
 
     pub fn get_journal_move(&self, move_id: u64) -> Result<JournalMove, StoreError> {
-        let header: Option<(i64, i64, String, String)> = self
-            .conn
-            .query_row(
-                "SELECT company_id, period_id, state, reference FROM journal_moves WHERE id = ?1",
-                params![to_i64(move_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        let (company_id, period_id, state_str, reference) =
-            header.ok_or_else(|| StoreError::NotFound(format!("journal move #{move_id}")))?;
+        let header: Option<(i64, i64, String, String)> = self.conn.query_row(
+            "SELECT company_id, period_id, state, reference FROM journal_moves WHERE id = ?1",
+            params![to_i64(move_id)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional()?;
+        let (company_id, period_id, state_str, reference) = header.ok_or_else(|| StoreError::NotFound(format!("journal move #{move_id}")))?;
         let state = match state_str.as_str() {
-            "draft" => MoveState::Draft,
-            "posted" => MoveState::Posted,
-            "cancelled" => MoveState::Cancelled,
+            "draft" => MoveState::Draft, "posted" => MoveState::Posted, "cancelled" => MoveState::Cancelled,
             other => return Err(StoreError::Integrity(format!("corrupt journal_moves.state '{other}'"))),
         };
-        let mut stmt = self.conn.prepare(
-            "SELECT company_id, account_id, debit_minor, credit_minor, label
-             FROM journal_lines WHERE move_id = ?1 ORDER BY id ASC",
-        )?;
-        let rows = stmt.query_map(params![to_i64(move_id)?], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })?;
+        let mut stmt = self.conn.prepare("SELECT company_id, account_id, debit_minor, credit_minor, label FROM journal_lines WHERE move_id = ?1 ORDER BY id ASC")?;
         let mut lines = Vec::new();
-        for r in rows {
+        for r in stmt.query_map(params![to_i64(move_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))? {
             let (cid, aid, deb, cred, label) = r?;
-            lines.push(JournalLine {
-                company_id: to_u64(cid)?,
-                account_id: to_u64(aid)?,
-                debit: to_u64(deb)?,
-                credit: to_u64(cred)?,
-                label,
-            });
+            lines.push(JournalLine { company_id: to_u64(cid)?, account_id: to_u64(aid)?, debit: to_u64(deb)?, credit: to_u64(cred)?, label });
         }
-        Ok(JournalMove {
-            id: move_id,
-            company_id: to_u64(company_id)?,
-            period_id: to_u64(period_id)?,
-            state,
-            reference,
-            lines,
-        })
+        Ok(JournalMove { id: move_id, company_id: to_u64(company_id)?, period_id: to_u64(period_id)?, state, reference, lines })
     }
 
     pub fn list_journal_moves(&self, company_id: CompanyId) -> Result<Vec<JournalMove>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM journal_moves WHERE company_id = ?1 ORDER BY id ASC")?;
-        let ids: Vec<u64> = stmt
-            .query_map(params![to_i64(company_id)?], |r| r.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(to_u64)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut stmt = self.conn.prepare("SELECT id FROM journal_moves WHERE company_id = ?1 ORDER BY id ASC")?;
+        let ids: Vec<u64> = stmt.query_map(params![to_i64(company_id)?], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().map(to_u64).collect::<Result<Vec<_>, _>>()?;
         ids.into_iter().map(|id| self.get_journal_move(id)).collect()
     }
-
-    pub fn trial_balance(&self, company_id: CompanyId) -> Result<Vec<TrialBalanceRow>, StoreError> {
-        self.trial_balance_for_year(company_id, None)
+    pub fn list_standalone_journal_moves(&self, company_id: CompanyId) -> Result<Vec<JournalMove>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT id FROM journal_moves WHERE company_id = ?1 AND COALESCE(source_model, '') != 'hgb_consolidation' ORDER BY id ASC")?;
+        let ids: Vec<u64> = stmt.query_map(params![to_i64(company_id)?], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().map(to_u64).collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(|id| self.get_journal_move(id)).collect()
     }
-
-    pub fn trial_balance_for_year(
-        &self,
-        company_id: CompanyId,
-        fiscal_year: Option<u32>,
-    ) -> Result<Vec<TrialBalanceRow>, StoreError> {
-        let (month_min, month_max, day_min, day_max) = if let Some(y) = fiscal_year {
-            let y64 = i64::from(y);
-            (y64 * 100 + 1, y64 * 100 + 12, y64 * 10_000 + 101, y64 * 10_000 + 1231)
-        } else {
-            (0, i64::MAX, 0, i64::MAX)
-        };
-        let mut stmt = self.conn.prepare(
-            "SELECT l.account_id, COALESCE(a.name_en, 'Account ' || l.account_id),
-                    SUM(l.debit_minor), SUM(l.credit_minor)
-             FROM journal_lines l
-             JOIN journal_moves m ON m.id = l.move_id
-             LEFT JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
-             WHERE m.company_id = ?1 AND m.state = 'posted'
-               AND ((m.period_id BETWEEN ?2 AND ?3) OR (m.period_id BETWEEN ?4 AND ?5))
-             GROUP BY l.account_id ORDER BY l.account_id ASC",
-        )?;
-        let rows = stmt.query_map(params![to_i64(company_id)?, month_min, month_max, day_min, day_max], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            let (aid, name, deb, cred) = r?;
-            let code = to_u64(aid)?;
-            out.push(TrialBalanceRow { account_id: code, code, name, debit_minor: to_u64(deb)?, credit_minor: to_u64(cred)? });
+    pub fn journal_move_booking_dates(&self, company_id: CompanyId) -> Result<std::collections::HashMap<u64, String>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT id, booking_date, created_at FROM journal_moves WHERE company_id = ?1")?;
+        let mut out = std::collections::HashMap::new();
+        for row in stmt.query_map(params![to_i64(company_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (id, bd, ca) = row?;
+            let dt = if bd.trim().is_empty() { crate::slice9::rfc3339_to_berlin_date(&ca) } else { bd };
+            if let Ok(u) = to_u64(id) { out.insert(u, dt); }
         }
         Ok(out)
     }
-
-    /// HGB § 290 controlled-only consolidated trial balance.
-    ///
-    /// Strictly includes ONLY entities with `consolidation_mode = 'controlled_full'` and
-    /// `ownership_bps > 5000` (and within `allowed_companies`). Minority/associate entities
-    /// (e.g. 29% per § 311 HGB) and standalone personal portfolios contribute ZERO rows.
+    pub fn trial_balance(&self, company_id: CompanyId) -> Result<Vec<TrialBalanceRow>, StoreError> { self.trial_balance_for_year(company_id, None) }
+    pub fn trial_balance_for_year(&self, company_id: CompanyId, fiscal_year: Option<u32>) -> Result<Vec<TrialBalanceRow>, StoreError> { self.trial_balance_for_year_mode(company_id, fiscal_year, false) }
+    fn trial_balance_for_year_mode(&self, company_id: CompanyId, fiscal_year: Option<u32>, include_consol: bool) -> Result<Vec<TrialBalanceRow>, StoreError> {
+        let (month_min, month_max, day_min, day_max) = if let Some(y) = fiscal_year { let y64 = i64::from(y); (y64 * 100 + 1, y64 * 100 + 12, y64 * 10_000 + 101, y64 * 10_000 + 1231) } else { (0, i64::MAX, 0, i64::MAX) };
+        let mut stmt = self.conn.prepare(
+            "SELECT l.account_id, COALESCE(a.name_en, 'Account ' || l.account_id), SUM(l.debit_minor), SUM(l.credit_minor)
+             FROM journal_lines l JOIN journal_moves m ON m.id = l.move_id
+             LEFT JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
+             WHERE m.company_id = ?1 AND m.state = 'posted' AND (?6 = 1 OR COALESCE(m.source_model, '') != 'hgb_consolidation')
+               AND ((m.period_id BETWEEN ?2 AND ?3) OR (m.period_id BETWEEN ?4 AND ?5))
+             GROUP BY l.account_id ORDER BY l.account_id ASC",
+        )?;
+        let rows = stmt.query_map(params![to_i64(company_id)?, month_min, month_max, day_min, day_max, i64::from(include_consol)], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
+        let mut out = Vec::new();
+        for r in rows { let (aid, name, deb, cred) = r?; let code = to_u64(aid)?; out.push(TrialBalanceRow { account_id: code, code, name, debit_minor: to_u64(deb)?, credit_minor: to_u64(cred)? }); }
+        Ok(out)
+    }
     pub fn consolidated_trial_balance(&self, allowed_companies: &[CompanyId]) -> Result<Vec<TrialBalanceRow>, StoreError> {
         let mut controlled: Vec<CompanyId> = self.controlled_company_ids()?.into_iter().filter(|id| allowed_companies.contains(id)).collect();
         controlled.sort_unstable();
         if controlled.is_empty() { return Ok(Vec::new()); }
         let mut by_code: std::collections::BTreeMap<u64, TrialBalanceRow> = std::collections::BTreeMap::new();
         for cid in controlled {
-            for row in self.trial_balance(cid)? {
-                by_code.entry(row.code).and_modify(|acc| {
-                    acc.debit_minor = acc.debit_minor.saturating_add(row.debit_minor);
-                    acc.credit_minor = acc.credit_minor.saturating_add(row.credit_minor);
-                }).or_insert(row);
+            for row in self.trial_balance_for_year_mode(cid, None, true)? {
+                by_code.entry(row.code).and_modify(|acc| { acc.debit_minor = acc.debit_minor.saturating_add(row.debit_minor); acc.credit_minor = acc.credit_minor.saturating_add(row.credit_minor); }).or_insert(row);
             }
         }
         Ok(by_code.into_values().collect())

@@ -16,7 +16,7 @@ use statera_core::omarchy_workflows::{
     builtin_omarchy_workflow_templates, can_access_module_endpoint, render_omarchy_workflow_toml,
 };
 
-use crate::cli::workflow_cli::fetch_omarchy_workflow_from_url;
+use crate::cli::workflow_cli::fetch_omarchy_workflow_from_url_checked;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, json_err, store_err_response};
 
@@ -64,9 +64,9 @@ pub async fn api_omarchy_workflows_list(
                 }
             }
             for bundled in [
-                include_str!("../../../../cartridges/workflows/krishi-whatsapp-vip-nudge.toml"),
-                include_str!("../../../../cartridges/workflows/krishi-seo-event-press-sync.toml"),
-                include_str!("../../../../cartridges/workflows/sodi-jan-feb-winter-blitz.toml"),
+                include_str!("../../../../cartridges/workflows/whatsapp-vip-nudge.toml"),
+                include_str!("../../../../cartridges/workflows/event-press-seo-sync.toml"),
+                include_str!("../../../../cartridges/workflows/seasonal-winter-blitz.toml"),
                 include_str!("../../../../cartridges/workflows/social-48h-staleness-alert.toml"),
                 include_str!("../../../../cartridges/workflows/ngo-donation-receipt.toml"),
                 include_str!("../../../../cartridges/workflows/ngo-zpp-reimbursement.toml"),
@@ -75,9 +75,8 @@ pub async fn api_omarchy_workflows_list(
                 include_str!("../../../../cartridges/workflows/ngo-chapter-staleness-nudge.toml"),
                 include_str!("../../../../cartridges/workflows/ngo-field-device-watchdog.toml"),
                 include_str!("../../../../cartridges/workflows/ngo-media-watch-digest.toml"),
-                include_str!("../../../../cartridges/workflows/seva-sankalpa-due-ping.toml"),
+                include_str!("../../../../cartridges/workflows/volunteer-commitment-due-ping.toml"),
                 include_str!("../../../../cartridges/workflows/uni-hiwi-expiry-alert.toml"),
-                include_str!("../../../../cartridges/workflows/trades-esign-auto-project.toml"),
             ] {
                 if let Ok(spec) = statera_core::omarchy_workflows::parse_omarchy_workflow_toml(bundled)
                     && seen_slugs.insert(spec.slug.clone())
@@ -106,15 +105,25 @@ pub async fn api_omarchy_workflows_list(
                         "menu.item.86d",
                         "reservation.created",
                         "pos.checkout.completed",
+                        "banquet.enquiry.received",
                         "esign.completed",
                         "deal.stage.won",
+                        "invoice.posted",
                         "bank.tx.imported",
+                        "review.received",
+                        "task.stage_changed",
                         "ngo.donation.recorded",
-                        "ngo.zpp.completed",
+                        "ngo.zpp.packet_issued",
+                        "ngo.social.drop_fanout",
                         "ngo.promo.created",
+                        "ngo.watch.item_recorded",
+                        "ngo.field_device.outage",
+                        "ngo.chapter.stale_detected",
+                        "ngo.ad_grants.pacing_checked",
                         "social.post.published",
                         "science.dataset.sorted",
-                        "edge.camera.alert"
+                        "edge.camera.alert",
+                        "schedule.daily"
                     ],
                 })),
             )
@@ -235,16 +244,12 @@ pub async fn api_omarchy_workflow_test(
     }
     let ev = if b.event.is_null() {
         json!({
-            "platform": "wolt",
-            "display_code": "WLT-TEST",
-            "customer_name": "Test Gast",
-            "gross_total_minor": 4800,
-            "party_size": 10,
-            "guest_name": "Familie Test",
-            "res_date": "2027-07-10",
-            "start_time": "19:00",
-            "sold_out": true,
-            "item_name": "Zanderfilet"
+            "event_id": "wf-dry-run-1",
+            "title": "Sample Workflow Event",
+            "contact_name": "Alex Meyer",
+            "stage": "won",
+            "amount_minor": 4800,
+            "date": "2027-07-10"
         })
     } else {
         b.event
@@ -301,8 +306,14 @@ pub async fn api_omarchy_workflow_install_url(
     AuthCtx(session): AuthCtx,
     Json(b): Json<InstallUrlBody>,
 ) -> impl IntoResponse {
-    if !matches!(session.role, Role::Owner | Role::Manager) {
-        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager can install remote workflows");
+    let strict_prod = st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd;
+    let role_ok = if strict_prod {
+        session.role == Role::Owner
+    } else {
+        matches!(session.role, Role::Owner | Role::Manager)
+    };
+    if !role_ok {
+        return json_err(StatusCode::FORBIDDEN, "Remote workflow URL install requires Owner role in production");
     }
     if let Err(resp) = deny_venue_scoped(&session, "Omarchy workflows") {
         return resp;
@@ -311,7 +322,7 @@ pub async fn api_omarchy_workflow_install_url(
     if let Err(resp) = require_omarchy_module(&st, cid) {
         return resp;
     }
-    let (resolved, raw_toml) = match fetch_omarchy_workflow_from_url(&b.url).await {
+    let (resolved, raw_toml) = match fetch_omarchy_workflow_from_url_checked(&b.url, strict_prod).await {
         Ok(pair) => pair,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };

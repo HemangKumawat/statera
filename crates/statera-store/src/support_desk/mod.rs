@@ -158,6 +158,22 @@ impl StateraDb {
         }
     }
 
+    /// True if `host_header` matches a DNS-verified custom domain (even when portal is disabled),
+    /// preventing verified tenant custom domains from falling back to Company 1 while preventing
+    /// unverified squatters from DoS-ing another tenant's domain.
+    pub fn has_custom_support_domain(&self, host_header: &str) -> Result<bool, StoreError> {
+        let norm = normalize_host_header(host_header);
+        if norm.is_empty() {
+            return Ok(false);
+        }
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM support_widget_configs WHERE LOWER(TRIM(custom_domain)) = ?1 AND dns_verified = 1",
+            params![norm],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     pub fn update_support_widget_config(
         &self,
         company_id: CompanyId,
@@ -165,6 +181,38 @@ impl StateraDb {
     ) -> Result<SupportWidgetConfig, StoreError> {
         let existing = self.ensure_support_widget_config(company_id)?;
         let domain_norm = normalize_host_header(&inp.custom_domain);
+        if !domain_norm.is_empty() {
+            if !statera_core::support_desk::is_valid_custom_support_domain(&domain_norm) {
+                return Err(StoreError::Integrity(format!(
+                    "invalid custom_domain '{domain_norm}' (must be a valid public DNS hostname)"
+                )));
+            }
+            if let Ok(pub_url) = std::env::var("STATERA_PUBLIC_URL") {
+                let pub_host = pub_url
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .split('/')
+                    .next()
+                    .map(normalize_host_header)
+                    .unwrap_or_default();
+                if !pub_host.is_empty() && domain_norm.eq_ignore_ascii_case(&pub_host) {
+                    return Err(StoreError::Conflict(
+                        "custom_domain cannot collide with the primary instance hostname".to_owned(),
+                    ));
+                }
+            }
+            let taken_by_other: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM support_widget_configs WHERE company_id != ?1 AND LOWER(TRIM(custom_domain)) = ?2 AND dns_verified = 1",
+                params![to_i64(company_id)?, domain_norm],
+                |r| r.get(0),
+            )?;
+            if taken_by_other > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "custom_domain '{domain_norm}' is already verified by another tenant"
+                )));
+            }
+        }
         let domain_changed = !domain_norm.eq_ignore_ascii_case(&existing.custom_domain);
         let next_verified = if domain_changed || domain_norm.is_empty() {
             0_i64
@@ -223,19 +271,53 @@ impl StateraDb {
     }
 
     pub fn set_support_domain_verified(
-        &self,
+        &mut self,
         company_id: CompanyId,
+        expected_domain: &str,
+        expected_token: &str,
         verified: bool,
     ) -> Result<SupportWidgetConfig, StoreError> {
-        let _ = self.ensure_support_widget_config(company_id)?;
-        self.conn.execute(
-            "UPDATE support_widget_configs SET dns_verified = ?1, updated_at = ?2 WHERE company_id = ?3",
-            params![i64::from(verified), Utc::now().to_rfc3339(), to_i64(company_id)?],
-        )?;
-        self.ensure_support_widget_config(company_id)
+        let exp_dom = normalize_host_header(expected_domain);
+        let exp_tok = expected_token.trim().to_owned();
+        self.run_atomic_tx("set_support_domain_verified", |db| {
+            let cfg = db.ensure_support_widget_config(company_id)?;
+            if normalize_host_header(&cfg.custom_domain) != exp_dom || cfg.dns_challenge_token.trim() != exp_tok {
+                return Err(StoreError::Conflict(
+                    "custom_domain or dns_challenge_token changed during verification; re-run DNS verification".to_owned(),
+                ));
+            }
+            if verified && !exp_dom.is_empty() {
+                let taken: i64 = db.conn.query_row(
+                    "SELECT COUNT(*) FROM support_widget_configs WHERE company_id != ?1 AND LOWER(TRIM(custom_domain)) = ?2 AND dns_verified = 1",
+                    params![to_i64(company_id)?, exp_dom],
+                    |r| r.get(0),
+                )?;
+                if taken > 0 {
+                    return Err(StoreError::Conflict(format!(
+                        "custom_domain '{exp_dom}' is already verified by another tenant"
+                    )));
+                }
+                // Clear any other tenant's unverified claim on this domain once DNS TXT ownership is proven.
+                db.conn.execute(
+                    "UPDATE support_widget_configs SET custom_domain = '' WHERE company_id != ?1 AND LOWER(TRIM(custom_domain)) = ?2 AND dns_verified = 0",
+                    params![to_i64(company_id)?, exp_dom],
+                )?;
+            }
+            let changed = db.conn.execute(
+                "UPDATE support_widget_configs SET dns_verified = ?1, updated_at = ?2
+                 WHERE company_id = ?3 AND LOWER(TRIM(custom_domain)) = ?4 AND dns_challenge_token = ?5",
+                params![i64::from(verified), Utc::now().to_rfc3339(), to_i64(company_id)?, exp_dom, exp_tok],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::Conflict(
+                    "custom_domain or dns_challenge_token changed concurrently during verification".to_owned(),
+                ));
+            }
+            db.ensure_support_widget_config(company_id)
+        })
     }
 
-    /// Compute live deflection rate (`bps`) and `$0/resolution` savings vs Intercom Fin & Zendesk.
+    /// Compute live deflection rate (`bps`) and `€0/resolution` self-hosted savings.
     pub fn support_deflection_metrics(
         &self,
         company_id: CompanyId,
@@ -264,7 +346,7 @@ impl StateraDb {
             "SELECT COUNT(*) FROM support_unanswered WHERE company_id = ?1 AND status = 'open'",
         )?;
         let kb_docs_count = count_q("SELECT COUNT(*) FROM ai_kb_docs WHERE company_id = ?1")?;
-        let (intercom_saved_cents, zendesk_saved_cents) =
+        let (per_resolution_saved_cents, per_seat_saved_cents) =
             estimated_resolution_savings_cents(ai_resolved_sessions);
         Ok(SupportDeflectionMetrics {
             total_sessions,
@@ -276,8 +358,8 @@ impl StateraDb {
             resolved_tickets,
             open_unanswered_questions,
             kb_docs_count,
-            intercom_saved_cents,
-            zendesk_saved_cents,
+            per_resolution_saved_cents,
+            per_seat_saved_cents,
         })
     }
 
@@ -287,8 +369,8 @@ impl StateraDb {
         let _ = self.update_support_widget_config(
             company_id,
             &UpdateWidgetConfigInput {
-                brand_title: "Seeblick Concierge & Support".to_owned(),
-                welcome_message: "Willkommen! Fragen zu Seeterrassen-Tischen, Allergenen, Hochzeitsmenüs oder Ihrer Buchung? Ich helfe sofort — oder verbinde Sie direkt mit unserem Team.".to_owned(),
+                brand_title: "Lindenhof Concierge & Support".to_owned(),
+                welcome_message: "Willkommen! Fragen zu Tischen, Allergenen, Hochzeitsmenüs oder Ihrer Buchung? Ich helfe sofort — oder verbinde Sie direkt mit unserem Team.".to_owned(),
                 accent_color: "#0f766e".to_owned(),
                 theme_mode: "chalk".to_owned(),
                 position: "bottom-right".to_owned(),
@@ -297,7 +379,7 @@ impl StateraDb {
                 exclude_paths: vec!["/admin*".to_owned(), "/checkout*".to_owned()],
                 ai_auto_reply: true,
                 booking_actions_enabled: true,
-                custom_domain: "support.seeblick.example.de".to_owned(),
+                custom_domain: "support.example.org".to_owned(),
                 portal_enabled: true,
             },
         )?;
@@ -305,20 +387,20 @@ impl StateraDb {
             (
                 "faq://opening-hours-parking",
                 "Öffnungszeiten & Anfahrt",
-                "Öffnungszeiten, Seeterrasse & Parkplätze",
-                "Unsere Seeterrasse und das Restaurant sind Dienstag bis Sonntag von 11:30 bis 23:00 Uhr geöffnet (Küche bis 22:00 Uhr). 45 kostenfreie Gäste-Parkplätze sowie 4 E-Ladestationen befinden sich direkt am Haupteingang Seestraße 1. Hunde sind auf der gesamten Terrasse herzlich willkommen.",
+                "Öffnungszeiten, Terrasse & Parkplätze",
+                "Unsere Terrasse und das Restaurant sind Dienstag bis Sonntag von 11:30 bis 23:00 Uhr geöffnet (Küche bis 22:00 Uhr). 45 kostenfreie Gäste-Parkplätze sowie 4 E-Ladestationen befinden sich direkt am Haupteingang Lindenstraße 1. Hunde sind auf der gesamten Terrasse herzlich willkommen.",
             ),
             (
                 "faq://allergens-vegan-halal",
                 "Speisekarte & Allergene",
                 "Vegane, glutenfreie & Halal-Optionen",
-                "Alle unsere Gerichte tragen vollständige Allergen-Kennzeichnungen (EU-LMIV). Wir bieten täglich frische vegane Vorspeisen und Hauptgänge (z. B. Trüffel-Risotto vegan, gegrilltes Seegemüse) sowie Halal-zertifiziertes Geflügel und Lamm auf Vorbestellung (24h vorab).",
+                "Alle unsere Gerichte tragen vollständige Allergen-Kennzeichnungen (EU-LMIV). Wir bieten täglich frische vegane Vorspeisen und Hauptgänge (z. B. Trüffel-Risotto vegan, gegrilltes Gemüse) sowie Halal-zertifiziertes Geflügel und Lamm auf Vorbestellung (24h vorab).",
             ),
             (
                 "faq://weddings-banquets",
                 "Hochzeiten & Events",
-                "Hochzeiten, Firmenfeiern & Seeblick Pavillon",
-                "Der Seeblick Pavillon fasst bis zu 140 Gäste sitzend (220 stehend) mit direktem Seeblick und eigener Bar. Hochzeits-Pauschalen starten ab 120 € pro Person inkl. 3-Gang-Menü oder Deluxe-Buffet und 6h Getränkepauschale. Besichtigungen sind jederzeit buchbar.",
+                "Hochzeiten, Firmenfeiern & Lindenhof Gartensaal",
+                "Der Lindenhof Gartensaal fasst bis zu 140 Gäste sitzend (220 stehend) mit direktem Gartenblick und eigener Bar. Hochzeits-Pauschalen starten ab 120 € pro Person inkl. 3-Gang-Menü oder Deluxe-Buffet und 6h Getränkepauschale. Besichtigungen sind jederzeit buchbar.",
             ),
             (
                 "faq://booking-changes-cancellation",
@@ -332,7 +414,7 @@ impl StateraDb {
         let _ = self.sync_live_business_data_to_kb(company_id);
         let _ = self.record_unanswered_question(
             company_id,
-            "Gibt es eine Bootsanlegestelle direkt vor dem Pavillon für Gäste mit eigenem Boot?",
+            "Gibt es eine Bootsanlegestelle direkt vor dem Gartenhaus für Gäste mit eigenem Boot?",
             None,
         );
         let _ = self.create_support_ticket(
@@ -353,8 +435,8 @@ impl StateraDb {
             None,
             "Public FAQ Thread",
             "info@example.de",
-            "Barrierefreier Zugang zur Seeterrasse & Rollstuhl-WC",
-            "Ja, der gesamte Pavillon, die Seeterrasse sowie das barrierefreie WC im Erdgeschoss sind stufenlos erreichbar.",
+            "Barrierefreier Zugang zur Sonnenterrasse & Rollstuhl-WC",
+            "Ja, der gesamte Gartenbereich, die Sonnenterrasse sowie das barrierefreie WC im Erdgeschoss sind stufenlos erreichbar.",
             "public",
             "normal",
             true,

@@ -1,0 +1,20 @@
+# Statera Automation Workflow Recipe (Volunteer Commitment Review)
+slug = "volunteer-commitment-due-ping"
+name = "Volunteer Commitment Stage Change -> Mentor Check-In"
+version = "1.0.0"
+author = "Statera Community"
+category = "ngo"
+trigger = "task.stage_changed"
+required_module = "projects-field"
+enabled = false
+description = "Notifies the volunteer coordinator whenever a commitment task moves into review."
+
+[[conditions]]
+field = "stage"
+op = "eq"
+value = "review"
+
+[[actions]]
+kind = "notify_staff"
+target = "mentor"
+template = "Commitment task #{{task_id}} moved to {{stage}}: schedule mentor check-in and confirm next milestone."

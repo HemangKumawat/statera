@@ -11,12 +11,14 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
+import { type LocaleCode, localeDir, t } from '../i18n';
 import { postJson } from '../api';
 import { LiveSyncControls } from './LiveSyncModal';
 import { MailboxSetupModal } from './MailboxSetupModal';
 
 interface Props {
   data: BootstrapPayload | null;
+  locale?: LocaleCode;
   syncConnected: boolean;
   syncOpen: boolean;
   onSyncOpen: () => void;
@@ -28,6 +30,7 @@ interface Props {
 
 export function AmbientLifeline({
   data,
+  locale = 'en',
   syncConnected,
   syncOpen,
   onSyncOpen,
@@ -37,34 +40,55 @@ export function AmbientLifeline({
   onNotify,
 }: Props) {
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [sheetPos, setSheetPos] = useState<{ top: number; right: number }>({ top: 96, right: 24 });
+  const [sheetPos, setSheetPos] = useState<{ top: number; insetInlineEnd: number }>({ top: 96, insetInlineEnd: 24 });
   const [mailModalOpen, setMailModalOpen] = useState(false);
   const [syncingMail, setSyncingMail] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
 
+  const tr = data?.transports;
+  const allowedRoutes = data?.modules?.allowed_routes;
+  const canDocs = !allowedRoutes || allowedRoutes.includes('documents');
+  const canAccounting = !allowedRoutes || allowedRoutes.includes('accounting');
+  const hasInboxCrm = Boolean(data?.modules?.enabled_ids?.includes('inbox-crm')) && tr?.module_enabled !== false;
+  const intake = data?.intake_summary;
+  const staged = intake?.staged ?? 0;
+  const mailConnected = hasInboxCrm && Boolean(tr?.imap_configured);
+  const mailLiveSend = hasInboxCrm && tr?.send_mode === 'live_send';
+  const mailError = hasInboxCrm && tr?.last_sync_status === 'error' && Boolean(tr?.last_sync_error);
+  const isOwner = data?.session?.role === 'owner' && (data?.session?.allowed_venues?.length ?? 0) === 0;
+  const unmatchedBank = data?.kpis?.unmatched_bank_count ?? 0;
+  const outboxPending = tr?.outbox_pending ?? 0;
+
   useEffect(() => {
+    if (!hasInboxCrm) {
+      setMailModalOpen(false);
+      return;
+    }
     const onOpenMail = () => {
       setSheetOpen(false);
       setMailModalOpen(true);
     };
     window.addEventListener('statera:open-mail-setup', onOpenMail);
     return () => window.removeEventListener('statera:open-mail-setup', onOpenMail);
-  }, []);
+  }, [hasInboxCrm]);
 
   useEffect(() => {
     if (!sheetOpen) return;
+    const isRtl = localeDir(locale) === 'rtl';
     const syncPos = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect) return;
       const sheetW = Math.min(376, window.innerWidth - 24);
-      const maxRight = Math.max(12, window.innerWidth - sheetW - 12);
+      const maxEdge = Math.max(12, window.innerWidth - sheetW - 12);
+      const endOffset = isRtl ? Math.round(rect.left) : Math.round(window.innerWidth - rect.right);
       setSheetPos({
         top: Math.round(rect.bottom + 8),
-        right: Math.min(maxRight, Math.max(12, Math.round(window.innerWidth - rect.right))),
+        insetInlineEnd: Math.min(maxEdge, Math.max(12, endOffset)),
       });
     };
     syncPos();
+    const rafId = window.requestAnimationFrame(syncPos);
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (!wrapRef.current?.contains(target) && !sheetRef.current?.contains(target)) {
@@ -79,41 +103,32 @@ export function AmbientLifeline({
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', syncPos);
       window.removeEventListener('scroll', syncPos, true);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [sheetOpen]);
-
-  const tr = data?.transports;
-  const intake = data?.intake_summary;
-  const staged = intake?.staged ?? 0;
-  const mailConnected = Boolean(tr?.imap_configured);
-  const mailLiveSend = tr?.send_mode === 'live_send';
-  const mailError = tr?.last_sync_status === 'error' && Boolean(tr?.last_sync_error);
-  const isOwner = data?.session?.role === 'owner' && (data?.session?.allowed_venues?.length ?? 0) === 0;
-  const unmatchedBank = data?.kpis?.unmatched_bank_count ?? 0;
-  const outboxPending = tr?.outbox_pending ?? 0;
+  }, [sheetOpen, locale]);
 
   let tone: 'ok' | 'warn' | 'danger' | 'syncing' = 'ok';
-  let pillLabel = 'All synced';
+  let pillLabel = t(locale, 'lifeline.allSynced');
   if (!syncConnected) {
     tone = 'danger';
-    pillLabel = 'Reconnecting…';
+    pillLabel = t(locale, 'lifeline.reconnecting');
   } else if (syncingMail) {
     tone = 'syncing';
-    pillLabel = 'Syncing mail…';
+    pillLabel = t(locale, 'lifeline.syncingMail');
   } else if (mailError) {
     tone = 'danger';
-    pillLabel = 'Mail needs a look';
+    pillLabel = t(locale, 'lifeline.mailNeedsLook');
   } else if (staged > 0) {
     tone = 'warn';
-    pillLabel = `${staged} item${staged === 1 ? '' : 's'} to review`;
+    pillLabel = t(locale, 'lifeline.itemsToReview', { count: staged });
   } else if (mailConnected) {
-    pillLabel = mailLiveSend ? 'Synced · Mail live' : 'Synced · Safe Draft';
+    pillLabel = mailLiveSend ? t(locale, 'lifeline.syncedLive') : t(locale, 'lifeline.syncedSafe');
   } else {
-    pillLabel = 'All synced';
+    pillLabel = t(locale, 'lifeline.allSynced');
   }
 
   const handleQuickMailSync = async () => {
@@ -123,7 +138,7 @@ export function AmbientLifeline({
         '/api/v3/transports/imap/sync',
         {}
       );
-      onNotify(`Mail synced — ${res.imported ?? 0} new emails, ${res.attachments_archived ?? 0} attachments filed`);
+      onNotify(t(locale, 'lifeline.mailSynced', { imported: res.imported ?? 0, attachments: res.attachments_archived ?? 0 }));
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -141,7 +156,7 @@ export function AmbientLifeline({
           data-testid="ambient-lifeline-pill"
           aria-expanded={sheetOpen}
           onClick={() => setSheetOpen((v) => !v)}
-          title="Background sync, mailbox, smart intake & connected devices"
+          title={t(locale, 'lifeline.pillTitle')}
         >
           <span className={`lifeline-dot ${tone}`} aria-hidden="true" />
           <span>{pillLabel}</span>
@@ -151,44 +166,46 @@ export function AmbientLifeline({
           <div
             ref={sheetRef}
             className="lifeline-sheet organic-popover"
-            style={{ top: sheetPos.top, right: sheetPos.right }}
+            style={{ top: sheetPos.top, insetInlineEnd: sheetPos.insetInlineEnd }}
             data-testid="ambient-lifeline-sheet"
             role="dialog"
-            aria-label="Live background activity"
+            aria-modal="false"
+            aria-label={t(locale, 'lifeline.title')}
           >
             <div className="lifeline-sheet-head">
               <div>
-                <div style={{ fontWeight: 700, fontSize: 13.5 }}>Background Activity</div>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>{t(locale, 'lifeline.title')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                  Everything running quietly behind your workspace
+                  {t(locale, 'lifeline.subtitle')}
                 </div>
               </div>
               <span className={`badge ${syncConnected ? 'badge-ok' : 'badge-danger'}`}>
-                {syncConnected ? 'Live' : 'Offline'}
+                {syncConnected ? t(locale, 'lifeline.live') : t(locale, 'lifeline.offline')}
               </span>
             </div>
 
-            {/* 1. Mailbox & Auto-Sync */}
+            {/* 1. Mailbox & Auto-Sync (only when inbox-crm is active) */}
+            {hasInboxCrm && (
             <div className="lifeline-row">
               <div style={{ minWidth: 0 }}>
                 <div className="lifeline-row-title">
                   <Mail size={14} style={{ color: mailError ? 'var(--danger)' : mailConnected ? 'var(--ok)' : 'var(--warn)' }} />
-                  <span>Mailbox &amp; Attachments</span>
+                  <span>{t(locale, 'lifeline.mailboxTitle')}</span>
                 </div>
                 <div className="lifeline-row-sub">
                   {mailConnected ? (
                     <>
-                      <strong>{tr?.email_address || 'Connected'}</strong> · {mailLiveSend ? 'Live Send active' : 'Safe Read & Draft mode'}
+                      <strong>{tr?.email_address || t(locale, 'lifeline.connected')}</strong> · {mailLiveSend ? t(locale, 'lifeline.liveSendActive') : t(locale, 'lifeline.safeReadDraft')}
                       {mailError && <div style={{ color: 'var(--danger)', marginTop: 2 }}>{tr?.last_sync_error}</div>}
                     </>
                   ) : (
-                    'Not connected yet — link IMAP/SMTP to sync emails & auto-file PDF invoices.'
+                    t(locale, 'lifeline.mailNotConnected')
                   )}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
                 {mailConnected && (
-                  <button type="button" className="btn btn-sm" disabled={syncingMail} onClick={() => void handleQuickMailSync()} title="Sync mailbox now" aria-label="Sync mailbox now">
+                  <button type="button" className="btn btn-sm" disabled={syncingMail} onClick={() => void handleQuickMailSync()} title={t(locale, 'lifeline.syncNow')} aria-label={t(locale, 'lifeline.syncNow')}>
                     <RefreshCw size={12} />
                   </button>
                 )}
@@ -199,23 +216,25 @@ export function AmbientLifeline({
                     data-testid="lifeline-connect-mail-btn"
                     onClick={() => { setSheetOpen(false); setMailModalOpen(true); }}
                   >
-                    {mailConnected ? 'Settings' : 'Connect'}
+                    {mailConnected ? t(locale, 'lifeline.settings') : t(locale, 'lifeline.connect')}
                   </button>
                 )}
               </div>
             </div>
+            )}
 
             {/* 2. Smart Data Sorter / Intake Queue */}
+            {canDocs && (
             <div className="lifeline-row">
               <div style={{ minWidth: 0 }}>
                 <div className="lifeline-row-title">
                   <FileStack size={14} style={{ color: staged > 0 ? 'var(--warn)' : 'var(--ok)' }} />
-                  <span>Smart Data Sorter</span>
+                  <span>{t(locale, 'lifeline.sorterTitle')}</span>
                 </div>
                 <div className="lifeline-row-sub">
                   {staged > 0
-                    ? `${staged} item${staged === 1 ? '' : 's'} paused for your glance (${intake?.high_confidence ?? 0} ready for 1-click filing).`
-                    : 'All caught up — imported files and email attachments sort automatically.'}
+                    ? t(locale, 'lifeline.sorterStaged', { count: staged, ready: intake?.high_confidence ?? 0 })
+                    : t(locale, 'lifeline.sorterCaughtUp')}
                 </div>
               </div>
               <button
@@ -224,21 +243,23 @@ export function AmbientLifeline({
                 data-testid="lifeline-open-intake-btn"
                 onClick={() => { setSheetOpen(false); onNavigate('documents'); }}
               >
-                {staged > 0 ? 'Review' : 'Docs'} <ArrowRight size={11} />
+                {staged > 0 ? t(locale, 'lifeline.review') : t(locale, 'lifeline.docs')} <ArrowRight size={11} className="rtl-flip" />
               </button>
             </div>
+            )}
 
             {/* 3. Bank & Ledger */}
+            {canAccounting && (
             <div className="lifeline-row">
               <div style={{ minWidth: 0 }}>
                 <div className="lifeline-row-title">
                   <CreditCard size={14} style={{ color: unmatchedBank > 0 ? 'var(--warn)' : 'var(--ok)' }} />
-                  <span>Bank &amp; Ledger</span>
+                  <span>{t(locale, 'lifeline.bankTitle')}</span>
                 </div>
                 <div className="lifeline-row-sub">
                   {unmatchedBank > 0
-                    ? `${unmatchedBank} bank movement${unmatchedBank === 1 ? '' : 's'} waiting to reconcile · Ledger balanced.`
-                    : 'All bank lines reconciled · Ledger balanced.'}
+                    ? t(locale, 'lifeline.bankUnmatched', { count: unmatchedBank })
+                    : t(locale, 'lifeline.bankAllMatched')}
                 </div>
               </div>
               <button
@@ -246,36 +267,39 @@ export function AmbientLifeline({
                 className="btn btn-sm"
                 onClick={() => { setSheetOpen(false); onNavigate('accounting'); }}
               >
-                Open
+                {t(locale, 'lifeline.open')}
               </button>
             </div>
+            )}
 
-            {/* 4. Outbound Safety Gate */}
+            {/* 4. Outbound Safety Gate (only when inbox-crm is active) */}
+            {hasInboxCrm && (
             <div className="lifeline-row">
               <div style={{ minWidth: 0 }}>
                 <div className="lifeline-row-title">
                   {mailLiveSend ? <Send size={14} style={{ color: 'var(--brand)' }} /> : <ShieldCheck size={14} style={{ color: 'var(--draft)' }} />}
-                  <span>Outbound Safety Gate</span>
+                  <span>{t(locale, 'lifeline.safetyTitle')}</span>
                 </div>
                 <div className="lifeline-row-sub">
                   {mailLiveSend
-                    ? `Live email delivery active${outboxPending > 0 ? ` · ${outboxPending} queued` : ''}.`
-                    : `Safe Draft mode — replies stay inside Statera${outboxPending > 0 ? ` · ${outboxPending} draft${outboxPending === 1 ? '' : 's'} logged` : ''}.`}
+                    ? (outboxPending > 0 ? t(locale, 'lifeline.safetyLiveQueued', { count: outboxPending }) : t(locale, 'lifeline.safetyLive'))
+                    : (outboxPending > 0 ? t(locale, 'lifeline.safetyDraftQueued', { count: outboxPending }) : t(locale, 'lifeline.safetyDraft'))}
                 </div>
               </div>
             </div>
+            )}
 
             {/* 5. Connected Computers */}
             <div className="lifeline-row">
               <div style={{ minWidth: 0 }}>
                 <div className="lifeline-row-title">
                   <Laptop size={14} style={{ color: 'var(--brand)' }} />
-                  <span>Connected Devices</span>
+                  <span>{t(locale, 'lifeline.devicesTitle')}</span>
                 </div>
                 <div className="lifeline-row-sub">
                   {syncConnected
-                    ? 'Changes sync live to your other computers & phones on LAN / Tailscale.'
-                    : 'Waiting for connection to your Statera server…'}
+                    ? t(locale, 'lifeline.devicesLive')
+                    : t(locale, 'lifeline.devicesOffline')}
                 </div>
               </div>
               <button
@@ -283,7 +307,7 @@ export function AmbientLifeline({
                 className="btn btn-sm"
                 onClick={() => { setSheetOpen(false); onSyncOpen(); }}
               >
-                Devices
+                {t(locale, 'lifeline.devicesBtn')}
               </button>
             </div>
           </div>,
@@ -300,12 +324,14 @@ export function AmbientLifeline({
         onNotify={onNotify}
       />
 
-      <MailboxSetupModal
-        open={mailModalOpen}
-        onClose={() => setMailModalOpen(false)}
-        onRefresh={onRefresh}
-        onNotify={onNotify}
-      />
+      {hasInboxCrm && (
+        <MailboxSetupModal
+          open={mailModalOpen}
+          onClose={() => setMailModalOpen(false)}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+        />
+      )}
     </>
   );
 }

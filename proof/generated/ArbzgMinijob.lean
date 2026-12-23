@@ -1,4 +1,4 @@
-/- AUTO-GENERATED from `specifications/arbzg_minijob.toml` by `scripts/lanyon_synth.py`.
+/- AUTO-GENERATED from `specifications/arbzg_minijob.toml` by `scripts/spec_synth.py`.
    DO NOT EDIT BY HAND — verified byte-for-byte in `proof/check.sh` and CI.
    German Sec. 3/4/5 ArbZG Break/Max-Shift, Sec. 17 MiLoG & Sec. 8 SGB IV Cross-Entity Minijob Kernel. -/
 

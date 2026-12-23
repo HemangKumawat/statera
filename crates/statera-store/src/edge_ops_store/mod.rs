@@ -52,11 +52,11 @@ pub struct UpsertCameraInput {
     pub mic_disabled_verified: bool,
     #[serde(default)]
     pub audio_enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub p2p_uid_disabled: bool,
     #[serde(default)]
     pub firmware_privacy_masks_verified: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub local_only_enforced: bool,
     #[serde(default = "default_retention_48")]
     pub retention_hours: i64,
@@ -84,6 +84,7 @@ pub struct IngestCameraEventInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LogCameraViewingInput {
     pub camera_id: i64,
+    #[serde(default)]
     pub viewer_email: String,
     pub purpose: String,
     #[serde(default)]
@@ -108,15 +109,15 @@ pub struct UpsertWifiNodeInput {
     pub guest_ssid: String,
     #[serde(default = "default_pos_vlan")]
     pub pos_vlan_id: i64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub pos_vlan_isolated: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub camera_vlan_isolated: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub ap_client_isolation: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub guest_ipv6_disabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub dns_piracy_shield: bool,
     #[serde(default = "default_portal")]
     pub captive_portal_kind: String,
@@ -126,7 +127,7 @@ pub struct UpsertWifiNodeInput {
     pub daily_quota_mb: i64,
     #[serde(default = "default_fup")]
     pub fup_throttle_kbps: i64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub midnight_hmac_anon_rollup: bool,
     #[serde(default = "default_online")]
     pub status: String,
@@ -201,6 +202,7 @@ impl StateraDb {
         let dsgvo_ready = inp.dsgvo_signage_l1_ok
             && inp.dsgvo_vvt_ok
             && inp.p2p_uid_disabled
+            && inp.firmware_privacy_masks_verified
             && (!inp.has_hardware_mic || inp.mic_disabled_verified);
         let status = if !dsgvo_ready {
             "blocked_dsgvo"
@@ -287,7 +289,17 @@ impl StateraDb {
             "UPDATE edge_cameras SET last_heartbeat_at = ?1 WHERE id = ?2 AND company_id = ?3",
             params![now, inp.camera_id, cid],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let event_id = self.conn.last_insert_rowid();
+        let _ = self.fire_omarchy_workflows_for_event(
+            company_id,
+            "edge.camera.alert",
+            &serde_json::json!({
+                "event_id": event_id, "camera_id": inp.camera_id,
+                "event_type": inp.event_type.trim(), "summary": inp.summary.trim(),
+                "confidence_pct": inp.confidence_pct.clamp(0, 100),
+            }),
+        );
+        Ok(event_id)
     }
 
     pub fn log_edge_camera_viewing(

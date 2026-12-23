@@ -5,12 +5,12 @@ import {
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, CompanyModuleState, RoleKey } from '../types';
 import { getJson, postJson } from '../api';
-import type { RegistryEntry } from '../components/CartridgeStudioDrawer';
 import { AppStoreRemoteBar } from '../components/AppStoreRemoteBar';
 import { AgentPluginBuilderBanner } from '../components/AgentPluginBuilderBanner';
 import {
   CATEGORY_PILLS,
   type CategoryId,
+  type RegistryEntry,
   CatalogPluginGrid,
   InstalledPluginGrid,
   categoryForModule,
@@ -238,22 +238,22 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
           </p>
         </div>
 
-        <div className="tabs" style={{ marginBottom: 0 }}>
-          <button type="button" className={`tab-btn ${tab === 'browse' ? 'active' : ''}`} onClick={() => setTab('browse')} data-testid="store-tab-browse">
+        <div className="tabs" role="tablist" aria-label="App Store sections" style={{ marginBottom: 0 }}>
+          <button type="button" role="tab" aria-selected={tab === 'browse'} className={`tab-btn ${tab === 'browse' ? 'active' : ''}`} onClick={() => setTab('browse')} data-testid="store-tab-browse">
             <LayoutGrid size={14} /> Browse Store
           </button>
-          <button type="button" className={`tab-btn ${tab === 'installed' ? 'active' : ''}`} onClick={() => setTab('installed')} data-testid="store-tab-installed">
+          <button type="button" role="tab" aria-selected={tab === 'installed'} className={`tab-btn ${tab === 'installed' ? 'active' : ''}`} onClick={() => setTab('installed')} data-testid="store-tab-installed">
             <CheckCircle2 size={14} /> Installed ({installedTotal})
           </button>
-          <button type="button" className={`tab-btn ${tab === 'templates' ? 'active' : ''}`} onClick={() => setTab('templates')} data-testid="store-tab-templates">
+          <button type="button" role="tab" aria-selected={tab === 'templates'} className={`tab-btn ${tab === 'templates' ? 'active' : ''}`} onClick={() => setTab('templates')} data-testid="store-tab-templates">
             <SlidersHorizontal size={14} /> Starter Templates
           </button>
         </div>
       </div>
 
       {/* GitHub & Custom Plugin Hosting Server Bar (kept mounted across tab switches) */}
-      <AgentPluginBuilderBanner isOwner={isOwner} onNavigate={onNavigate} onNotify={onNotify} />
-      <div style={{ display: tab === 'templates' ? 'none' : undefined }}>
+      <div data-statera-chrome="true"><AgentPluginBuilderBanner isOwner={isOwner} onNavigate={onNavigate} onNotify={onNotify} /></div>
+      <div data-statera-chrome="true" style={{ display: tab === 'templates' ? 'none' : undefined }}>
         <AppStoreRemoteBar
           isOwner={isOwner}
           activeSourceUrl={activeSourceUrl}
@@ -275,7 +275,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
         />
       </div>
 
-      {/* Live Open Workspace Drawer for any installed GitHub / Ring-2 Plugin */}
+      {/* Live Open Workspace Drawer for any installed Plugin */}
       <CartridgeRecordDrawer
         slug={openPackSlug}
         busyId={busyId}
@@ -285,7 +285,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
       />
 
       {registryErr && (
-        <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', fontSize: 13 }}>
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', fontSize: 13 }}>
           {registryErr}
         </div>
       )}
@@ -295,10 +295,10 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: 420 }}>
-              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }} />
+              <Search size={14} style={{ position: 'absolute', insetInlineStart: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }} />
               <input
                 className="input"
-                style={{ paddingLeft: 32, width: '100%' }}
+                style={{ paddingInlineStart: 32, width: '100%' }}
                 placeholder="Search apps, CCTV, Science Lab, Delivery, GitHub plugins…"
                 aria-label="Search App Store"
                 value={query}
@@ -312,6 +312,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
                   <button
                     key={pill.id}
                     type="button"
+                    aria-pressed={category === pill.id}
                     className={`btn btn-sm ${category === pill.id ? 'btn-primary' : ''}`}
                     onClick={() => setCategory(pill.id)}
                     data-testid={`store-cat-${pill.id}`}
@@ -420,7 +421,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
                   onUninstall={(slug, name) => void uninstallPlugin(slug, name)}
                   onCopyAgentPrompt={(entry) => {
                     const origin = window.location.origin;
-                    const txt = `Customize or extend the Statera Ring-2 plugin "${entry.name}" (${entry.slug}) for Seva AI Hub.\n1. Read the Rust-only / Lean-4 / Ring-2 build guide first: ${origin}/agent-build-guide.md\n2. Inspect the plugin manifest: ${entry.manifest_url}\n3. Connect Remote MCP (67 tools): ${origin}/api/v3/mcp\n4. Keep changes in a private GitHub repo, grant read-only collaborator access, and submit for Admin approval via \`statera upgrades propose --server ${origin} --visibility private_collaborator\`.`;
+                    const txt = `Customize or extend the Statera plugin "${entry.name}" for ${data.company.name}.\n1. Read the developer build guide first: ${origin}/agent-build-guide.md\n2. Inspect the plugin schema via Statera MCP: statera_modules(action: "registry", query: "${entry.name}")\n3. Connect Remote MCP: ${origin}/api/v3/mcp\n4. Keep changes in a private GitHub repo, grant read-only collaborator access, and submit for Admin review via \`statera upgrades propose --server ${origin} --visibility private_collaborator\`.`;
                     void navigator.clipboard.writeText(txt).then(() => onNotify(`Copied AI agent prompt for "${entry.name}".`));
                   }}
                 />

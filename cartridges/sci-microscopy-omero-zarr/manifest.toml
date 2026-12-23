@@ -1,6 +1,6 @@
 id = "sci-microscopy-omero-zarr"
 name = "Science OS Microscopy Auto-Sorter & OME-Zarr NGFF 0.5 Index"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"

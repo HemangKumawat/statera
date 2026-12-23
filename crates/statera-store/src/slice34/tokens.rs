@@ -20,6 +20,7 @@ impl StateraDb {
         role: &str,
         public_key_hex: &str,
     ) -> Result<PasskeyRecord, StoreError> {
+        let email_norm = user_email.trim().to_ascii_lowercase();
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
         let tx = self
@@ -32,14 +33,14 @@ impl StateraDb {
                user_email = excluded.user_email,
                role = excluded.role,
                public_key_hex = excluded.public_key_hex",
-            params![credential_id, user_email, role, public_key_hex, now],
+            params![credential_id, email_norm, role, public_key_hex, now],
         )?;
-        let payload = format!("auth.passkey.register|cred={credential_id}|email={user_email}|role={role}");
+        let payload = format!("auth.passkey.register|cred={credential_id}|email={email_norm}|role={role}");
         signer.append_tx(&tx, "auth.passkey.register", payload.as_bytes())?;
         tx.commit()?;
         Ok(PasskeyRecord {
             credential_id: credential_id.to_owned(),
-            user_email: user_email.to_owned(),
+            user_email: email_norm,
             role: role.to_owned(),
             public_key_hex: public_key_hex.to_owned(),
             sign_count: 0,
@@ -107,10 +108,16 @@ impl StateraDb {
             }
         }
         // Always enforce temp lease checks against the live user's underlying role (even for readonly tokens).
-        let live_role_str = u_role.as_deref().unwrap_or(&tok_role);
-        let live_parsed = statera_core::banking::Role::parse(live_role_str);
+        // Fail-closed if a persisted app_users.role row is corrupt/unparseable.
+        let live_parsed = match u_role.as_deref() {
+            Some(db_role_s) => match statera_core::banking::Role::parse(db_role_s) {
+                Some(r) => Some(r),
+                None => return Ok(None),
+            },
+            None => statera_core::banking::Role::parse(&tok_role),
+        };
         if let Some(parsed) = live_parsed
-            && self.check_staff_lease_active(&email, parsed)?
+            && self.check_staff_lease_active(company_id, &email, parsed)?
                 != statera_core::staff_diagnostics::LeaseDecision::Allow
         {
             return Ok(None);
@@ -120,6 +127,7 @@ impl StateraDb {
             match live_parsed {
                 Some(statera_core::banking::Role::Betriebspruefer) => "betriebspruefer".to_owned(),
                 Some(statera_core::banking::Role::TaxAdvisor) => "tax_advisor".to_owned(),
+                Some(statera_core::banking::Role::AiAgent) => "ai_agent".to_owned(),
                 Some(lr)
                     if statera_core::banking::eval_role_policy(
                         lr,
@@ -142,16 +150,15 @@ impl StateraDb {
                 Action::ManageMenu86, Action::BookTable, Action::FacilityTask,
                 Action::ManageMaintenance, Action::OperateLabSafety, Action::RunDiagnostics,
             ];
-            let subset_of = |sub: Role, sup: Role| -> bool {
+            let can_downscope = |sub: Role, sup: Role| -> bool {
+                if sub == sup { return true; }
                 // External fiscal auditors NEVER exit their Z1 / read-only auditor role,
-                // and non-fiscal roles (e.g., AiAgent) NEVER escalate into fiscal auditor/tax advisor roles.
-                if matches!(sup, Role::Betriebspruefer | Role::TaxAdvisor) && sub != sup {
-                    return false;
-                }
-                if matches!(sub, Role::Betriebspruefer | Role::TaxAdvisor)
-                    && !matches!(sup, Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer)
-                {
-                    return false;
+                // and non-management roles NEVER cross-scope across handler-enforced role walls
+                // (prevents AiAgent <-> HostDesk, LabTechnician <-> Technician, WaiterPos <-> HostDesk/KitchenKds).
+                match sup {
+                    Role::Owner => {}
+                    Role::Manager if !matches!(sub, Role::Owner | Role::Betriebspruefer | Role::TaxAdvisor) => {}
+                    _ => return false,
                 }
                 ALL_ACTIONS.iter().all(|&a| {
                     let child_ok = eval_role_policy(sub, a, true) == PolicyDecision::Allow;
@@ -164,9 +171,9 @@ impl StateraDb {
             };
             match live_parsed {
                 Some(lr) if tr == lr => lr.as_str().to_owned(),
-                Some(lr) if subset_of(tr, lr) => tr.as_str().to_owned(),
-                Some(lr) if subset_of(lr, tr) => lr.as_str().to_owned(),
-                Some(_) => return Ok(None), // Incomparable roles rejected fail-closed.
+                Some(lr) if can_downscope(tr, lr) => tr.as_str().to_owned(),
+                Some(lr) if can_downscope(lr, tr) => lr.as_str().to_owned(),
+                Some(_) => return Ok(None), // Incomparable or cross-domain roles rejected fail-closed.
                 None => tr.as_str().to_owned(),
             }
         };
@@ -180,6 +187,20 @@ impl StateraDb {
             None => Vec::new(),
         };
         Ok(Some((email, eff_role, company_id, venues)))
+    }
+
+    /// Return `true` when `raw_token` is an active bearer token explicitly minted with `role = 'readonly'`.
+    pub fn is_readonly_bearer_token(&self, raw_token: &str) -> Result<bool, StoreError> {
+        let hash = sha3_256_hex(raw_token.as_bytes());
+        let role: Option<String> = self
+            .conn_ref()
+            .query_row(
+                "SELECT role FROM auth_tokens WHERE token_sha3_hex = ?1 AND revoked = 0",
+                params![hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(role.is_some_and(|r| r.eq_ignore_ascii_case("readonly")))
     }
 }
 
@@ -210,6 +231,10 @@ mod tests {
             .expect("product");
         db.seed_stock_quant(1, prod.id, 1, 20).expect("seed");
 
+        db.update_company_profile(1, "Pilot Gastro GmbH", "GmbH", "DE123456789", "DE89370400440532013000", "Berlin").expect("profile");
+        db.update_company_letterhead(1, "Seestr. 1", "13507", "+49301111", "billing@pilot.de", "HRB 1", "Max Mustermann", "AG Charlottenburg").expect("letterhead");
+        let buyer_c = db.upsert_crm_contact(1, "Guest GmbH", "ap@guest.de", "+49302222", "direct", None).expect("buyer");
+        db.upsert_contact_meta(&crate::slice9::ContactMetaRow { contact_id: buyer_c.id, lead_score: 0, segment: String::new(), company_name: String::new(), preferred_venue: String::new(), notes: String::new(), custom_fields_json: r#"{"street":"Uferstr. 2","city":"Berlin","postal_code":"10115"}"#.to_owned() }).expect("buyer meta");
         let order = db
             .create_sales_order(&NewSalesOrder {
                 company_id: 1,

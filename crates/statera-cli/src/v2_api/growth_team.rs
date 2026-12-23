@@ -129,10 +129,10 @@ pub async fn api_v2_request_review(
         }
         db.request_review_for_source(b.contact_id, ch, &b.source_doc)
     }) {
-        Ok(res) => (
-            StatusCode::OK,
-            Json(json!({ "ok": res.created, "error": if res.created { "" } else { res.reason.as_str() }, "result": res })),
-        ).into_response(),
+        Ok(res) => {
+            let err_msg = if res.created { String::new() } else if res.reason == "blocked_by_dnd" { "Cannot queue review invite: contact has Do-Not-Contact (DND) active".to_owned() } else if res.reason == "missing_explicit_consent" { "Cannot queue review invite: contact has no explicit § 7 UWG / DSGVO opt-in consent for this channel".to_owned() } else if res.reason == "duplicate_source_blocked" { "A review invite was already queued for this record".to_owned() } else { res.reason.replace('_', " ") };
+            (StatusCode::OK, Json(json!({ "ok": res.created, "error": err_msg, "result": res }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -179,7 +179,8 @@ pub async fn api_v2_record_ad_spend(
     if let Err(resp) = deny_venue_scoped(&session, "company ad spend") { return resp; }
     let cid = session.active_company_id;
     let ym = if b.period_ym.trim().is_empty() {
-        chrono::Utc::now().format("%Y-%m").to_string()
+        let (y, m, _) = statera_store::slice9::berlin_today_ymd();
+        format!("{y:04}-{m:02}")
     } else {
         b.period_ym
     };
@@ -272,6 +273,9 @@ pub async fn api_v2_public_enquiry(
     State(st): State<AppState>,
     Json(b): Json<PublicEnquiryBody>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["inbox-crm", "banquet-events", "growth-automation"]) {
+        return r;
+    }
     if b.guests == 0 || b.guests > 50_000 {
         return crate::web::auth::json_err(StatusCode::BAD_REQUEST, "guests must be between 1 and 50,000");
     }
@@ -283,22 +287,35 @@ pub async fn api_v2_public_enquiry(
         b.utm_source.trim()
     };
     let res = st.pool.write(|db| {
-        let (contact, is_new) = db.find_or_create_public_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), utm)?;
-        if is_new {
-            db.upsert_contact_meta(&ContactMetaRow {
-                contact_id: contact.id,
-                lead_score: 78,
-                segment: b.event_type.clone(),
-                company_name: String::new(),
-                preferred_venue: b.venue_name.clone(),
-                notes: b.message.clone(),
-                custom_fields_json: json!({ "guests": b.guests, "requested_date": b.event_date }).to_string(),
-            })?;
+        let has_inbox = db.is_module_enabled(cid, "inbox-crm")?;
+        let has_banquet = db.is_module_enabled(cid, "banquet-events")?;
+        let has_growth = db.is_module_enabled(cid, "growth-automation")?;
+        if !has_banquet && !has_inbox && !has_growth {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Banquet and CRM enquiry modules are disabled for this workspace.".to_owned(),
+            ));
         }
+        let contact_opt = if has_inbox || has_growth {
+            let (contact, is_new) = db.find_or_create_public_crm_contact(cid, b.name.trim(), b.email.trim(), b.phone.trim(), utm)?;
+            if is_new {
+                db.upsert_contact_meta(&ContactMetaRow {
+                    contact_id: contact.id,
+                    lead_score: 78,
+                    segment: b.event_type.clone(),
+                    company_name: String::new(),
+                    preferred_venue: b.venue_name.clone(),
+                    notes: b.message.clone(),
+                    custom_fields_json: json!({ "guests": b.guests, "requested_date": b.event_date }).to_string(),
+                })?;
+            }
+            Some(contact)
+        } else {
+            None
+        };
         let est_minor = b.guests.max(20).saturating_mul(8500);
         let title = format!("{} {} ({}p)", b.event_type, b.name.trim(), b.guests);
-        let opp = db
-            .create_crm_opportunity(&NewOpportunity {
+        let opp = if has_inbox && let Some(ref contact) = contact_opt {
+            db.create_crm_opportunity(&NewOpportunity {
                 company_id: cid,
                 contact_id: contact.id,
                 pipeline_name: "Events & Banquets",
@@ -307,43 +324,67 @@ pub async fn api_v2_public_enquiry(
                 monetary_value_minor: est_minor,
                 vendor_id: None,
             })
-            .ok();
+            .ok()
+        } else {
+            None
+        };
         let s_t = if b.slot_start.trim().is_empty() { "14:00" } else { b.slot_start.trim() };
         let e_t = if b.slot_end.trim().is_empty() { "22:00" } else { b.slot_end.trim() };
-        let booking = db
-            .create_banquet_booking(
+        let booking = if has_banquet {
+            db.create_banquet_booking(
                 cid,
                 &NewBanquetBooking {
                     venue_name: b.venue_name.clone(), room_name: b.room_name.clone(), title: title.clone(),
-                    contact_id: Some(contact.id), opportunity_id: opp.as_ref().map(|o| o.id),
-                    contact_name: contact.name.clone(), event_type: b.event_type.clone(), guests: b.guests,
+                    contact_id: contact_opt.as_ref().map(|c| c.id), opportunity_id: opp.as_ref().map(|o| o.id),
+                    contact_name: contact_opt.as_ref().map_or_else(|| b.name.trim().to_owned(), |c| c.name.clone()),
+                    event_type: b.event_type.clone(), guests: b.guests,
                     occ_from: format!("{}T{s_t}", b.event_date.trim()), occ_until: format!("{}T{e_t}", b.event_date.trim()),
                     event_start: format!("{}T{s_t}", b.event_date.trim()), event_end: format!("{}T{e_t}", b.event_date.trim()),
                     state: "anfrage".to_owned(), option_expires_at: String::new(), notes: b.message.clone(),
                 },
             )
-            .ok();
-        db.ingest_inbox_message(
-            cid,
-            contact.id,
-            SixChannel::Email,
-            "inbound",
-            &format!(
-                "Neue Bankettanfrage ({}, {} · {} Gäste am {}): {}",
-                b.venue_name, b.room_name, b.guests, b.event_date, b.message
-            ),
-            "public-banquet-form",
-        )?;
-        if b.dsgvo_consent && !db.has_explicit_consent(contact.id, Channel::Email)? {
-            // UWG § 7 Double-Opt-In: enqueue AFTER inbound message ingest so DOI is never retired.
-            db.initiate_double_opt_in(contact.id, Channel::Email, "banquet-form-opt-in")?;
+            .ok()
+        } else {
+            None
+        };
+        if has_inbox && let Some(ref contact) = contact_opt {
+            db.ingest_inbox_message(
+                cid,
+                contact.id,
+                SixChannel::Email,
+                "inbound",
+                &format!(
+                    "Neue Bankettanfrage ({}, {} · {} Gäste am {}): {}",
+                    b.venue_name, b.room_name, b.guests, b.event_date, b.message
+                ),
+                "public-banquet-form",
+            )?;
+            if b.dsgvo_consent && !db.has_explicit_consent(contact.id, Channel::Email)? {
+                // UWG § 7 Double-Opt-In: enqueue AFTER inbound message ingest so DOI is never retired.
+                db.initiate_double_opt_in(contact.id, Channel::Email, "banquet-form-opt-in")?;
+            }
         }
-        let auto_runs = db.fire_event_workflows(cid, "banquet_enquiry", Some(contact.id));
-        Ok((booking.is_some(), auto_runs.len()))
+        let auto_runs = if has_growth {
+            db.fire_event_workflows(cid, "banquet_enquiry", contact_opt.as_ref().map(|c| c.id))
+        } else {
+            Vec::new()
+        };
+        if has_banquet {
+            let _ = db.fire_omarchy_workflows_for_event(
+                cid,
+                "banquet.enquiry.received",
+                &json!({ "contact_id": contact_opt.as_ref().map(|c| c.id), "venue": b.venue_name, "room": b.room_name, "guests": b.guests, "event_date": b.event_date }),
+            );
+        }
+        Ok((booking.is_some(), auto_runs.len(), has_banquet, has_inbox))
     });
     match res {
-        Ok((booking_received, runs_count)) => {
-            st.emit_for(cid, "banquet", &format!("New public banquet enquiry received ({runs_count} workflow runs)"));
+        Ok((booking_received, runs_count, has_banquet, has_inbox)) => {
+            if has_banquet {
+                st.emit_for_venue(cid, &b.venue_name, "banquet", &format!("New public banquet enquiry received ({runs_count} workflow runs)"));
+            } else if has_inbox {
+                st.emit_for_venue(cid, &b.venue_name, "inbox", &format!("New public enquiry received ({runs_count} workflow runs)"));
+            }
             // Zero CRM PII returned to unauthenticated callers.
             (StatusCode::OK, Json(json!({ "ok": true, "submitted": true, "booking_received": booking_received }))).into_response()
         }
@@ -366,15 +407,16 @@ fn default_rate() -> u64 { 1850 }
 pub async fn api_v2_add_employee(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<EmployeeBody>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
     if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) { return resp; }
-    let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty()
-        && let Ok(existing) = st.pool.read(|db| db.list_staff_employees(cid))
-        && let Some(emp) = existing.into_iter().find(|e| e.name.eq_ignore_ascii_case(b.name.trim()))
-        && let Err(resp) = crate::web::auth::enforce_venue_access(&session, &emp.venue_name)
-    {
-        return resp;
-    }
-    match st.pool.write(|db| db.upsert_staff_employee(cid, b.name.trim(), b.role.trim(), b.venue_name.trim(), b.email.trim(), b.hourly_rate_minor)) {
+    let (cid, allowed_venues) = (session.active_company_id, session.allowed_venues);
+    match st.pool.write(|db| {
+        if !allowed_venues.is_empty()
+            && let Some(emp) = db.list_staff_employees(cid)?.into_iter().find(|e| e.name.eq_ignore_ascii_case(b.name.trim()))
+            && !allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(emp.venue_name.trim()))
+        {
+            return Err(statera_store::db::StoreError::Forbidden(format!("Staff account is not permitted to modify employee in venue '{}'", emp.venue_name)));
+        }
+        db.upsert_staff_employee(cid, b.name.trim(), b.role.trim(), b.venue_name.trim(), b.email.trim(), b.hourly_rate_minor)
+    }) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -383,11 +425,13 @@ pub async fn api_v2_add_employee(State(st): State<AppState>, AuthCtx(session): A
 pub async fn api_v2_clock_employee(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) { return resp; }
-    }
-    match st.pool.write(|db| db.clock_staff_attendance(cid, id)) {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_staff_employee_venue(cid, id)?;
+            crate::web::auth::check_venue_store(&session, &venue)?;
+        }
+        db.clock_staff_attendance(cid, id)
+    }) {
         Ok(checked_in) => (StatusCode::OK, Json(json!({ "ok": true, "checked_in": checked_in }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -395,15 +439,10 @@ pub async fn api_v2_clock_employee(State(st): State<AppState>, AuthCtx(session):
 
 #[derive(Debug, Deserialize)]
 pub struct ShiftBody {
-    #[serde(default)]
-    pub employee_id: Option<u64>,
-    pub venue_name: String,
-    pub role: String,
-    pub shift_date: String,
-    pub start_time: String,
-    pub end_time: String,
-    #[serde(default)]
-    pub notes: String,
+    #[serde(default)] pub employee_id: Option<u64>,
+    pub venue_name: String, pub role: String, pub shift_date: String,
+    pub start_time: String, pub end_time: String,
+    #[serde(default)] pub notes: String,
 }
 
 pub async fn api_v2_create_shift(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<ShiftBody>) -> impl IntoResponse {
@@ -412,11 +451,13 @@ pub async fn api_v2_create_shift(State(st): State<AppState>, AuthCtx(session): A
     }
     if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &b.venue_name) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() && let Some(eid) = b.employee_id {
-        let venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, eid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &venue) { return resp; }
-    }
-    match st.pool.write(|db| db.create_staff_shift(cid, b.employee_id, b.venue_name.trim(), b.role.trim(), b.shift_date.trim(), b.start_time.trim(), b.end_time.trim(), b.notes.trim())) {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() && let Some(eid) = b.employee_id {
+            let venue = db.get_staff_employee_venue(cid, eid)?;
+            crate::web::auth::check_venue_store(&session, &venue)?;
+        }
+        db.create_staff_shift(cid, b.employee_id, b.venue_name.trim(), b.role.trim(), b.shift_date.trim(), b.start_time.trim(), b.end_time.trim(), b.notes.trim())
+    }) {
         Ok(id) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
         Err(e) => store_err_response(&e),
     }

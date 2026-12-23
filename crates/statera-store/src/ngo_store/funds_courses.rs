@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use chrono::Utc;
 use rusqlite::{OptionalExtension as _, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
@@ -161,18 +160,71 @@ impl StateraDb {
         };
         let now = now_rfc3339();
         let paid_at = if input.paid_at.trim().is_empty() { now.clone() } else { input.paid_at.trim().to_owned() };
-        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO ngo_donations (company_id, donor_name, donor_email, sphere, amount_cents, receipt_kind, receipt_number, purpose, paid_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, ?8, ?9)",
-            params![to_i64(cid)?, donor_name, input.donor_email.trim(), sphere.as_str(), to_i64(input.amount_cents)?, receipt_kind, input.purpose.trim(), paid_at, now],
-        )?;
-        let row_id = tx.last_insert_rowid();
-        let id = to_u64(row_id)?;
-        let prefix = if receipt_kind == "formal_10b_receipt" { "ZB10B" } else { "VN300" };
-        let receipt_number = format!("{prefix}-{}-{id:06}", Utc::now().format("%Y"));
-        tx.execute("UPDATE ngo_donations SET receipt_number = ?1 WHERE id = ?2", params![receipt_number, row_id])?;
-        tx.commit()?;
+        let paid_bday = crate::slice9::rfc3339_to_berlin_date(&paid_at);
+        let parsed_period = paid_bday.get(..7).and_then(|s| s.replace('-', "").parse::<u64>().ok()).filter(|&p| (199_001..=210_012).contains(&p));
+        let (by, bm, _) = crate::slice9::berlin_today_ymd();
+        let yyyymm: u64 = parsed_period.unwrap_or_else(|| u64::try_from(by.max(2026)).unwrap_or(2026) * 100 + u64::from(bm));
+        let (id, receipt_number) = self.run_atomic_tx("ngo_record_donation", |db| {
+            let comp = db.get_company(cid)?;
+            db.conn_mut().execute(
+                "INSERT INTO ngo_donations (company_id, donor_name, donor_email, sphere, amount_cents, receipt_kind, receipt_number, purpose, paid_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, ?8, ?9)",
+                params![to_i64(cid)?, donor_name, input.donor_email.trim(), sphere.as_str(), to_i64(input.amount_cents)?, receipt_kind, input.purpose.trim(), paid_at, now],
+            )?;
+            let row_id = db.conn_ref().last_insert_rowid();
+            let id = to_u64(row_id)?;
+            let prefix = if receipt_kind == "formal_10b_receipt" { "ZB10B" } else { "VN300" };
+            let year_str = paid_bday.get(..4).filter(|s| s.chars().all(|c| c.is_ascii_digit())).map_or_else(|| format!("{by:04}"), ToOwned::to_owned);
+            let receipt_number = format!("{prefix}-{year_str}-{id:06}");
+            db.conn_mut().execute("UPDATE ngo_donations SET receipt_number = ?1 WHERE id = ?2", params![receipt_number, row_id])?;
+            let preset_lc = comp.preset.to_ascii_lowercase();
+            let is_skr42 = Self::is_skr42_preset(&preset_lc);
+            let is_skr04 = !is_skr42 && Self::is_skr04_preset(&preset_lc);
+            let is_skr03 = !is_skr42 && !is_skr04;
+            let bank_acc = if is_skr03 { 1200_u64 } else { 1800_u64 };
+            let (rev_acc, parent_acc, rev_label_de) = if is_skr03 {
+                match sphere {
+                    NgoSphere::Wirtschaftlich => (8400_u64, 8000_i64, "Wirtschaftlicher Geschaeftsbetrieb 19%"),
+                    _ => (8100_u64, 8000_i64, "Spenden / Steuerfreie Ertraege"),
+                }
+            } else if is_skr04 {
+                match sphere {
+                    NgoSphere::Wirtschaftlich => (4400_u64, 4000_i64, "Wirtschaftlicher Geschaeftsbetrieb 19%"),
+                    _ => (4100_u64, 4000_i64, "Spenden / Steuerfreie Ertraege"),
+                }
+            } else {
+                match sphere {
+                    NgoSphere::Ideell => (4120_u64, 4000_i64, "Spenden (Ideeller Bereich)"),
+                    NgoSphere::Vermoegensverwaltung => (4210_u64, 4000_i64, "Ertraege Vermoegensverwaltung"),
+                    NgoSphere::Zweckbetrieb => (4410_u64, 4000_i64, "Zweckbetrieb Kurs- & Seminargebuehren"),
+                    NgoSphere::Wirtschaftlich => (4610_u64, 4000_i64, "Wirtschaftlicher Geschaeftsbetrieb 19%"),
+                }
+            };
+            db.conn_mut().execute(
+                "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind) VALUES (?1, ?2, NULL, 'Bank', 'Bank', 'asset_cash')",
+                params![to_i64(cid)?, to_i64(bank_acc)?],
+            )?;
+            db.conn_mut().execute(
+                "INSERT INTO accounts (company_id, code, parent_code, name_en, name_de, kind) VALUES (?1, ?2, ?3, 'NGO Donation Revenue', ?4, 'income')
+                 ON CONFLICT(company_id, code) WHERE code IS NOT NULL DO UPDATE SET parent_code = excluded.parent_code, name_de = excluded.name_de, kind = 'income'",
+                params![to_i64(cid)?, to_i64(rev_acc)?, parent_acc, rev_label_de],
+            )?;
+            let draft = statera_core::ledger::JournalMove {
+                id: 0, company_id: cid, period_id: yyyymm, state: statera_core::ledger::MoveState::Draft,
+                reference: format!("NGO-{receipt_number}"),
+                lines: vec![
+                    statera_core::ledger::JournalLine { company_id: cid, account_id: bank_acc, debit: input.amount_cents, credit: 0, label: format!("Spende {donor_name}") },
+                    statera_core::ledger::JournalLine { company_id: cid, account_id: rev_acc, debit: 0, credit: input.amount_cents, label: format!("{receipt_number} {}", input.purpose.trim()) },
+                ],
+            };
+            db.post_journal_move(&format!("ngo-donation:{cid}:{id}"), &draft)?;
+            Ok((id, receipt_number))
+        })?;
+        let _ = self.fire_omarchy_workflows_for_event(
+            cid,
+            "ngo.donation.recorded",
+            &serde_json::json!({ "donation_id": id, "donor": donor_name, "amount_cents": input.amount_cents, "sphere": sphere.as_str(), "receipt_number": receipt_number }),
+        );
         Ok(NgoDonationRow {
             id, company_id: cid, donor_name: donor_name.to_owned(), donor_email: input.donor_email.trim().to_owned(),
             sphere: sphere.as_str().to_owned(), amount_cents: input.amount_cents,
@@ -352,11 +404,11 @@ impl StateraDb {
     /// Issue a fail-closed `§ 20 SGB V` `ZPP` reimbursement packet (`attended * 5 >= total * 4`).
     pub fn ngo_issue_zpp_packet(&mut self, cid: CompanyId, input: &IssueZppPacketInput) -> Result<NgoZppPacketRow, StoreError> {
         let (company_i64, course_i64) = (to_i64(cid)?, to_i64(input.course_id)?);
-        let meta: Option<(String, bool)> = self.conn_ref().query_row(
-            "SELECT zpp_course_id, zpp_certified FROM ngo_courses WHERE id = ?1 AND company_id = ?2",
-            params![course_i64, company_i64], |r| Ok((r.get(0)?, col_bool(r, 1)?)),
+        let meta: Option<(String, String, bool)> = self.conn_ref().query_row(
+            "SELECT title, zpp_course_id, zpp_certified FROM ngo_courses WHERE id = ?1 AND company_id = ?2",
+            params![course_i64, company_i64], |r| Ok((r.get(0)?, r.get(1)?, col_bool(r, 2)?)),
         ).optional()?;
-        let Some((zpp_course_id, course_certified)) = meta else {
+        let Some((course_title, zpp_course_id, course_certified)) = meta else {
             return Err(StoreError::NotFound(format!("NGO course #{}", input.course_id)));
         };
         let all_fields = !zpp_course_id.trim().is_empty() && !input.participant_name.trim().is_empty()
@@ -371,7 +423,7 @@ impl StateraDb {
         match eval_zpp_packet(course_certified, all_fields, input.paid_fee_cents, input.attended_units, input.total_units) {
             ZppPacketOutcome::Issue => {}
             ZppPacketOutcome::DenyNotCertified => return Err(StoreError::Integrity("§ 20 SGB V ZPP block: course is not ZPP-certified".to_owned())),
-            ZppPacketOutcome::DenyMissingFields => return Err(StoreError::Integrity("§ 20 SGB V ZPP fail-closed block: missing required participant, insurer, receipt, or ZPP course ID".to_owned())),
+            ZppPacketOutcome::DenyMissingFields => return Err(StoreError::Integrity("§ 20 SGB V ZPP block: missing required participant, insurer, receipt, or ZPP course ID".to_owned())),
             ZppPacketOutcome::DenyZeroFee => return Err(StoreError::Integrity("§ 20 SGB V ZPP block: paid_fee_cents must be > 0".to_owned())),
             ZppPacketOutcome::DenyInvalidUnits => return Err(StoreError::Integrity("§ 20 SGB V ZPP block: total_units must be > 0".to_owned())),
             ZppPacketOutcome::DenyUnder80PctAttendance => return Err(StoreError::Integrity(format!("§ 20 SGB V ZPP block: attendance {}/{} below statutory 80%", input.attended_units, input.total_units))),
@@ -384,9 +436,14 @@ impl StateraDb {
         )?;
         let row_id = tx.last_insert_rowid();
         let id = to_u64(row_id)?;
-        let packet_number = format!("ZPP-{}-{id:06}", Utc::now().format("%Y"));
+        let packet_number = format!("ZPP-{:04}-{id:06}", crate::slice9::berlin_today_ymd().0);
         tx.execute("UPDATE ngo_zpp_packets SET packet_number = ?1 WHERE id = ?2", params![packet_number, row_id])?;
         tx.commit()?;
+        let _ = self.fire_omarchy_workflows_for_event(
+            cid,
+            "ngo.zpp.packet_issued",
+            &serde_json::json!({ "packet_id": id, "course_id": input.course_id, "course_title": course_title, "zpp_course_id": zpp_course_id, "participant": input.participant_name.trim(), "participant_name": input.participant_name.trim(), "attended_units": input.attended_units, "total_units": input.total_units, "attendance_ok": "true", "packet_number": packet_number }),
+        );
         Ok(NgoZppPacketRow {
             id, company_id: cid, course_id: input.course_id, zpp_course_id,
             participant_name: input.participant_name.trim().to_owned(), insurer_name: input.insurer_name.trim().to_owned(),

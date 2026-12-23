@@ -37,7 +37,7 @@ pub struct MissingReceiptAlert {
     pub amount_minor: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpsLivePulse {
     pub guests_inside_now: u64,
     pub total_pos_seats: u64,
@@ -273,14 +273,16 @@ impl StateraDb {
     /// Real-time Ops Pulse: Labor Cost % (`Personalkostenquote`), Missing-Receipt `GoBD` Watchdog,
     /// live headcount, Auto-86 count, Held KDS courses, and `GoBD` Storno count.
     pub fn compute_ops_live_pulse(&self, company_id: CompanyId) -> Result<OpsLivePulse, StoreError> {
-        let tables = self.list_pos_tables(company_id)?;
+        let has_pos = self.is_module_enabled(company_id, "hospitality-pos").unwrap_or(false);
+        let has_hr = self.is_module_enabled(company_id, "team-hr-de").unwrap_or(false);
+        let tables = if has_pos { self.list_pos_tables(company_id)? } else { Vec::new() };
         let guests_inside_now: u64 = tables
             .iter()
             .filter(|t| t.status == "occupied")
             .fold(0_u64, |acc, t| acc.saturating_add(t.guest_count));
         let total_pos_seats: u64 = tables.iter().fold(0_u64, |acc, t| acc.saturating_add(t.seats));
 
-        let employees = self.list_staff_employees(company_id).unwrap_or_default();
+        let employees = if has_hr { self.list_staff_employees(company_id).unwrap_or_default() } else { Vec::new() };
         let clocked_in: Vec<_> = employees.iter().filter(|e| e.checked_in).collect();
         let clocked_in_staff = u64::try_from(clocked_in.len()).unwrap_or(0);
         let est_daily_labor_minor: u64 = if clocked_in.is_empty() {
@@ -289,7 +291,7 @@ impl StateraDb {
             clocked_in.iter().fold(0_u64, |a, e| a.saturating_add(e.hourly_rate_minor.saturating_mul(6)))
         };
 
-        let sessions = self.list_pos_sessions(company_id).unwrap_or_default();
+        let sessions = if has_pos { self.list_pos_sessions(company_id).unwrap_or_default() } else { Vec::new() };
         let pos_sales: u64 = sessions
             .iter()
             .fold(0_u64, |a, s| a.saturating_add(s.cash_sales_minor).saturating_add(s.card_sales_minor));
@@ -315,11 +317,15 @@ impl StateraDb {
         }
         .to_owned();
 
-        let menu = self.list_menu_items(company_id).unwrap_or_default();
+        let menu = if has_pos { self.list_menu_items(company_id).unwrap_or_default() } else { Vec::new() };
         let sold_out_items_count = u64::try_from(menu.iter().filter(|m| m.sold_out).count()).unwrap_or(0);
-        let tickets = self.list_kitchen_tickets(company_id).unwrap_or_default();
+        let tickets = if has_pos { self.list_kitchen_tickets(company_id).unwrap_or_default() } else { Vec::new() };
         let held_kds_courses_count = u64::try_from(tickets.iter().filter(|t| t.status == "held").count()).unwrap_or(0);
-        let storno_voids_count = u64::try_from(self.list_pos_void_audit(company_id).unwrap_or_default().len()).unwrap_or(0);
+        let storno_voids_count = if has_pos {
+            u64::try_from(self.list_pos_void_audit(company_id).unwrap_or_default().len()).unwrap_or(0)
+        } else {
+            0
+        };
 
         let bank_txs = self.list_bank_transactions(company_id).unwrap_or_default();
         let missing_receipts: Vec<MissingReceiptAlert> = bank_txs

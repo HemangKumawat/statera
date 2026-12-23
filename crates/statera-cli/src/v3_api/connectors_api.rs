@@ -1,6 +1,6 @@
 //! Swappable Service & BYO-AI Connector Store (`GitHub`-syncable), Draft-Only BYO-AI Runner
 //! (runs on user's own `claude`/`gemini`/`codex` CLI login, local `Ollama`, or BYO API key),
-//! plus **`statera doctor`** & **Agent Mini-Notes** HTTP endpoints.
+//! plus **`statera doctor`** & **Agent Reference Notes** HTTP endpoints.
 
 use std::time::Duration;
 
@@ -16,14 +16,14 @@ use statera_core::service_connectors::{
 };
 use statera_pqc::{SecretString, verify_pinned_release};
 use statera_store::connectors_store::save_connector_secret_0600;
-
-use crate::egress::build_pqc_http_client;
 use crate::v2_api::vault_dir_for_db;
 use crate::v3_api::ai_runner::{probe_service_connector, run_byo_ai_draft};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
-const DEFAULT_GITHUB_REPO: &str = "HemangKumawat/statera";
+fn default_github_repo() -> String {
+    statera_core::ota_update::default_github_repo_slug()
+}
 
 fn valid_repo(repo: &str) -> bool {
     let parts: Vec<&str> = repo.split('/').collect();
@@ -59,17 +59,13 @@ async fn fetch_service_from_github(
     let url = format!(
         "https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"
     );
-    let client = build_pqc_http_client(Duration::from_secs(6), true)?;
-    let resp = client
-        .get(&url)
-        .header("User-Agent", "Statera-Service-Registry/0.4")
-        .send()
-        .await
-        .map_err(|e| format!("github fetch failed: {e}"))?;
+    let (client, parsed) = crate::egress::pqc_client_for_url(&url, crate::egress::EgressPolicy::PublicHttps, Duration::from_secs(6)).await?;
+    let ua = format!("Statera-Service-Registry/{}", statera_core::ota_update::compiled_release_version());
+    let resp = client.get(parsed).header("User-Agent", &ua).send().await.map_err(|e| format!("github fetch failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("GitHub returned HTTP {} for {url}", resp.status()));
     }
-    let raw = resp.bytes().await.map_err(|e| format!("body: {e}"))?.to_vec();
+    let raw = crate::egress::read_response_capped(resp, 256 * 1024, "service.toml").await?;
     let text = String::from_utf8(raw.clone()).map_err(|e| format!("utf8: {e}"))?;
     let manifest: ServiceConnectorManifest =
         toml::from_str(&text).map_err(|e| format!("invalid service.toml: {e}"))?;
@@ -85,12 +81,16 @@ async fn fetch_service_from_github(
     let sig_url = format!("{url}.sig");
     if let Ok(sr) = client.get(&sig_url).send().await
         && sr.status().is_success()
-        && let Ok(sig_hex) = sr.text().await
     {
+        let sig_bytes = crate::egress::read_response_capped(sr, 32 * 1024, "service.toml.sig")
+            .await
+            .map_err(|e| format!("Release signature check failed: {e}"))?;
+        let sig_hex = String::from_utf8(sig_bytes)
+            .map_err(|_| "Release signature check failed: unreadable signature file".to_owned())?;
         if verify_pinned_release(&raw, sig_hex.trim()).unwrap_or(false) {
             sig_verified = true;
         } else {
-            return Err("ML-DSA-65 pinned signature check FAILED on downloaded service.toml".to_owned());
+            return Err("Pinned release signature check failed on downloaded service connector".to_owned());
         }
     }
     Ok((manifest, url, sig_verified))
@@ -106,7 +106,7 @@ pub async fn api_v3_list_services(
     match st.pool.read(|db| db.list_service_connectors_status(cid)) {
         Ok(services) => (
             StatusCode::OK,
-            Json(json!({ "ok": true, "default_github_repo": DEFAULT_GITHUB_REPO, "services": services })),
+            Json(json!({ "ok": true, "default_github_repo": default_github_repo(), "services": services })),
         )
             .into_response(),
         Err(e) => store_err_response(&e),
@@ -141,123 +141,135 @@ pub async fn api_v3_install_service(
     }
     let cid = session.active_company_id;
     let slug = b.slug.trim().to_ascii_lowercase();
-    let repo = b
-        .github_repo
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_GITHUB_REPO);
+    let def_repo = default_github_repo();
+    let repo = b.github_repo.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&def_repo);
+    let safe_repo = if valid_repo(repo) { repo } else { &def_repo };
 
     let mut github_note: Option<String> = None;
-    let (manifest, source_kind, source_url, sig_ok) = if b.prefer_github {
+    let (mut manifest, source_kind, source_url, sig_ok) = if b.prefer_github {
         match fetch_service_from_github(repo, &slug).await {
             Ok((m, url, sv)) => {
-                if !sv {
+                if !sv && (st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd || !b.allow_unsigned) {
                     return json_err(
                         StatusCode::FORBIDDEN,
-                        "Refused unsigned remote GitHub service manifest (pinned ML-DSA-65 .sig required)",
+                        "Refused unsigned remote GitHub service manifest (pinned signature .sig required; or pass allow_unsigned=true in dev_sandbox)",
                     );
                 }
-                (m, "github".to_owned(), url, sv)
+                (m, if sv { "github".to_owned() } else { "github_community_unsigned".to_owned() }, url, sv)
             }
             Err(err) => {
-                if err.contains("signature check FAILED") {
+                if err.to_ascii_lowercase().contains("signature") {
                     return json_err(StatusCode::FORBIDDEN, err);
                 }
+                let is_404 = err.to_ascii_lowercase().contains("not found") || err.contains("HTTP 404");
                 github_note = Some(err);
                 let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) else {
-                    return json_err(StatusCode::BAD_REQUEST, github_note.unwrap_or_default());
+                    return json_err(if is_404 { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, github_note.unwrap_or_default());
                 };
-                (
-                    local,
-                    "bundled_fallback".to_owned(),
-                    format!("https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"),
-                    true,
-                )
+                (local, "bundled_fallback".to_owned(), format!("https://raw.githubusercontent.com/{safe_repo}/main/cartridges/services/{slug}/service.toml"), true)
             }
         }
     } else if let Some(local) = builtin_service_connectors().into_iter().find(|s| s.slug == slug) {
-        (
-            local,
-            "bundled".to_owned(),
-            format!("https://raw.githubusercontent.com/{repo}/main/cartridges/services/{slug}/service.toml"),
-            true,
-        )
+        (local, "bundled".to_owned(), format!("https://raw.githubusercontent.com/{safe_repo}/main/cartridges/services/{slug}/service.toml"), true)
     } else {
         return json_err(StatusCode::NOT_FOUND, format!("unknown service connector '{slug}'"));
     };
 
+    let url_policy = if manifest.category == "ai_local" {
+        crate::egress::EgressPolicy::LoopbackOnly
+    } else if manifest.slug == "openwa-whatsapp" {
+        crate::egress::EgressPolicy::ConnectorOrLocal
+    } else { crate::egress::EgressPolicy::PublicHttps };
+    if !manifest.endpoint_url.trim().is_empty() && let Err(msg) = crate::egress::validate_egress_url(manifest.endpoint_url.trim(), url_policy) {
+        return json_err(StatusCode::BAD_REQUEST, format!("Invalid service endpoint_url: {msg}"));
+    }
+    let allow_local_host = matches!(url_policy, crate::egress::EgressPolicy::ConnectorOrLocal);
+    if !b.config_public_json.trim().is_empty() {
+        let cfg_v = match serde_json::from_str::<serde_json::Value>(&b.config_public_json) {
+            Ok(v) => v,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("Invalid service config_public_json: {e}")),
+        };
+        if statera_store::vault_pq::config_json_has_nonempty_secret_key(&cfg_v) {
+            return json_err(StatusCode::BAD_REQUEST, "Store connector secrets in secret_value (encrypted vault), not inside config_public_json");
+        }
+        let canonical_cloud_ai = matches!(manifest.slug.as_str(), "ai-anthropic-api" | "ai-gemini-api");
+        let custom_ai_ep = matches!(manifest.slug.as_str(), "ai-openai-compat" | "ai-ollama-local" | "openwa-whatsapp");
+        let is_ai_conn = manifest.category.starts_with("ai_");
+        let mut custom_ep_override: Option<String> = None;
+        for k in ["endpoint_url", "base_url", "url", "target", "caldav_url"] {
+            if let Some(u) = cfg_v.get(k).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let is_model_id = k == "target" && is_ai_conn && !u.contains("://") && !u.starts_with("//");
+                if is_model_id { continue; }
+                if canonical_cloud_ai && !u.eq_ignore_ascii_case(manifest.endpoint_url.trim()) {
+                    return json_err(StatusCode::BAD_REQUEST, format!("Overriding '{k}' is forbidden for canonical cloud AI provider '{}'", manifest.slug));
+                }
+                if let Err(msg) = crate::egress::validate_egress_url(u, url_policy) {
+                    return json_err(StatusCode::BAD_REQUEST, format!("Invalid service config '{k}': {msg}"));
+                }
+                let u_lc = u.to_ascii_lowercase();
+                if custom_ai_ep && matches!(k, "endpoint_url" | "base_url" | "url" | "target") && (u_lc.starts_with("https://") || u_lc.starts_with("http://")) && custom_ep_override.is_none() {
+                    custom_ep_override = Some(u.to_owned());
+                }
+            }
+        }
+        if let Some(ep) = custom_ep_override {
+            manifest.endpoint_url = ep;
+        }
+        for k in ["smtp_host", "imap_host", "host"] {
+            if let Some(h) = cfg_v.get(k).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                && let Err(msg) = crate::egress::validate_mail_host(h, allow_local_host)
+            { return json_err(StatusCode::BAD_REQUEST, format!("Invalid service config '{k}': {msg}")); }
+        }
+    }
+
+    if let Err(e) = statera_core::service_connectors::validate_service_manifest(&manifest) {
+        return json_err(StatusCode::BAD_REQUEST, e);
+    }
     let vault_dir = vault_dir_for_db(&st.db_path);
-    let secret_opt = b.secret_value.as_ref().filter(|s| !s.is_empty());
+    let secret_opt = b.secret_value.as_ref().filter(|s| !s.expose().trim().is_empty());
+    if secret_opt.is_some_and(|sec| statera_store::vault_pq::is_redacted_sentinel(sec.expose())) {
+        return json_err(StatusCode::BAD_REQUEST, "Refusing to store a redaction placeholder as secret_value; omit it to preserve the vaulted secret or provide a real value");
+    }
+    let is_ai_conn = manifest.category.starts_with("ai_");
     match st.pool.write(|db| {
         let prev = db.list_service_connectors_status(cid)?.into_iter().find(|s| s.installed && s.manifest.slug == manifest.slug);
         let extract_dests = |raw: &str| -> Vec<String> {
             let v = serde_json::from_str::<serde_json::Value>(raw).ok();
-            ["target", "endpoint_url", "smtp_host", "imap_host", "base_url", "url", "host"]
-                .iter()
-                .map(|k| v.as_ref().and_then(|o| o.get(*k)).and_then(serde_json::Value::as_str).map_or_else(String::new, |s| s.trim().to_owned()))
-                .collect()
+            ["target", "endpoint_url", "smtp_host", "imap_host", "base_url", "url", "caldav_url", "host"].iter().map(|k| {
+                let s = v.as_ref().and_then(|o| o.get(*k)).and_then(serde_json::Value::as_str).map_or("", str::trim);
+                if *k == "target" && is_ai_conn && !s.contains("://") && !s.starts_with("//") { String::new() } else { s.to_owned() }
+            }).collect()
         };
         let new_dests = extract_dests(&b.config_public_json);
-        let endpoint_or_cat_changed = prev.as_ref().is_some_and(|p| {
-            p.manifest.endpoint_url.trim() != manifest.endpoint_url.trim()
-                || p.manifest.category != manifest.category
-                || extract_dests(&p.config_public_json) != new_dests
-        });
+        let endpoint_or_cat_changed = prev.as_ref().is_some_and(|p| !p.manifest.endpoint_url.trim().eq_ignore_ascii_case(manifest.endpoint_url.trim()) || p.manifest.category != manifest.category || extract_dests(&p.config_public_json) != new_dests);
+        let vault_has_prior = statera_store::connectors_store::try_read_connector_secret_0600(&vault_dir, cid, &manifest.slug)?.is_some_and(|s| !s.trim().is_empty());
         let (has_secret, wipe_prev_secret) = if let Some(sec) = secret_opt {
-            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec.expose())?;
-            (true, false)
-        } else if endpoint_or_cat_changed {
-            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, "")?;
-            (false, true)
+            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, sec.expose())?; (true, false)
+        } else if endpoint_or_cat_changed || (prev.is_none() && vault_has_prior) {
+            save_connector_secret_0600(&vault_dir, cid, &manifest.slug, "")?; (false, true)
         } else {
-            (false, false)
+            let kept = prev.as_ref().is_some_and(|p| p.has_secret) && vault_has_prior;
+            (kept, !kept)
         };
-        let row = db.upsert_service_connector(
-            cid,
-            &manifest,
-            &source_kind,
-            &source_url,
-            &b.config_public_json,
-            has_secret,
-            b.set_as_ai_default,
-            sig_ok,
-        )?;
-        if wipe_prev_secret {
-            db.clear_service_connector_secret_flag(cid, &manifest.slug)?;
-        }
+        let mut row = db.upsert_service_connector(cid, &manifest, &source_kind, &source_url, &b.config_public_json, has_secret, b.set_as_ai_default, sig_ok)?;
+        if wipe_prev_secret { db.clear_service_connector_secret_flag(cid, &manifest.slug)?; row.has_secret = false; }
         Ok(row)
     }) {
         Ok(row) => {
             st.emit_for(cid, "security", &format!("Configured service connector '{}'", row.manifest.slug));
-            (
-                StatusCode::OK,
-                Json(json!({ "ok": true, "service": row, "github_note": github_note })),
-            )
-                .into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "service": row, "github_note": github_note }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v3_remove_service(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(slug): AxumPath<String>,
-) -> impl IntoResponse {
+pub async fn api_v3_remove_service(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(slug): AxumPath<String>) -> impl IntoResponse {
     if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
         return json_err(StatusCode::FORBIDDEN, "Removing service connectors requires unscoped Owner role");
     }
-    let cid = session.active_company_id;
-    let vault_dir = vault_dir_for_db(&st.db_path);
-    match st.pool.write(|db| {
-        db.remove_service_connector(cid, &slug)?;
-        save_connector_secret_0600(&vault_dir, cid, &slug, "")?;
-        Ok(())
-    }) {
-        Ok(()) => {
-            st.emit_for(cid, "security", &format!("Removed service connector '{slug}'"));
-            (StatusCode::OK, Json(json!({ "ok": true, "removed": slug }))).into_response()
-        }
+    let (cid, clean_slug, vault_dir) = (session.active_company_id, slug.trim().to_ascii_lowercase(), vault_dir_for_db(&st.db_path));
+    match st.pool.write(|db| { db.remove_service_connector(cid, &clean_slug)?; save_connector_secret_0600(&vault_dir, cid, &clean_slug, "") }) {
+        Ok(()) => { st.emit_for(cid, "security", &format!("Removed service connector '{clean_slug}'")); (StatusCode::OK, Json(json!({ "ok": true, "removed": clean_slug }))).into_response() }
         Err(e) => store_err_response(&e),
     }
 }
@@ -273,9 +285,10 @@ pub async fn api_v3_test_service(
         return json_err(StatusCode::FORBIDDEN, "Service connector probes require unscoped Owner or Manager role");
     }
     let cid = session.active_company_id;
+    let clean_slug = slug.trim().to_ascii_lowercase();
     let found = st.pool.read(|db| {
         let svcs = db.list_service_connectors_status(cid)?;
-        Ok(svcs.into_iter().find(|s| s.manifest.slug == slug))
+        Ok(svcs.into_iter().find(|s| s.manifest.slug.eq_ignore_ascii_case(&clean_slug)))
     });
     let Ok(Some(svc)) = found else {
         return json_err(StatusCode::NOT_FOUND, format!("unknown service connector '{slug}'"));
@@ -308,20 +321,30 @@ pub async fn api_v3_ai_assist(
     let cid = session.active_company_id;
     let ctx_data = st.pool.read(|db| {
         let svcs = db.list_service_connectors_status(cid)?;
-        let pulse = db.compute_ops_live_pulse(cid)?;
-        let kb = db.search_ai_kb(cid, &b.prompt, 3).unwrap_or_default();
+        let ops_on = db.is_module_enabled(cid, "hospitality-pos")? || db.is_module_enabled(cid, "team-hr-de")?;
+        let pulse = if ops_on { db.compute_ops_live_pulse(cid)? } else { statera_store::ops_pulse::OpsLivePulse::default() };
+        let kb = if db.is_module_enabled(cid, "growth-automation")? { db.search_ai_kb(cid, &b.prompt, 3)? } else { Vec::new() };
         let rules = db.match_active_learned_rules(cid, &b.prompt).unwrap_or_default();
-        Ok((svcs, pulse, kb, rules))
+        let profile = db.list_company_modules(cid).ok().and_then(|m| m.active_profile);
+        Ok((svcs, pulse, kb, rules, profile))
     });
-    let Ok((svcs, pulse, kb, rules)) = ctx_data else {
+    let Ok((svcs, pulse, kb, rules, active_profile)) = ctx_data else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
     };
-    let active = b
-        .provider_slug
-        .as_deref()
-        .and_then(|s| svcs.iter().find(|r| r.manifest.slug == s && r.manifest.category.starts_with("ai_")))
-        .or_else(|| svcs.iter().find(|r| r.installed && r.is_active_default && r.manifest.category.starts_with("ai_")))
-        .or_else(|| svcs.iter().find(|r| r.installed && r.manifest.category.starts_with("ai_")));
+    let active = if let Some(s) = b.provider_slug.as_deref() {
+        let want_s = s.trim().to_ascii_lowercase();
+        let Some(found) = svcs
+            .iter()
+            .find(|r| r.installed && r.manifest.slug.eq_ignore_ascii_case(&want_s) && r.manifest.category.starts_with("ai_"))
+        else {
+            return json_err(StatusCode::FORBIDDEN, format!("AI provider '{s}' is not installed for this workspace"));
+        };
+        Some(found)
+    } else {
+        svcs.iter()
+            .find(|r| r.installed && r.is_active_default && r.manifest.category.starts_with("ai_"))
+            .or_else(|| svcs.iter().find(|r| r.installed && r.manifest.category.starts_with("ai_")))
+    };
 
     let mut kb_pairs: Vec<(String, String)> = rules
         .into_iter()
@@ -329,7 +352,7 @@ pub async fn api_v3_ai_assist(
         .collect();
     kb_pairs.extend(kb.into_iter().map(|h| (h.title, h.snippet)));
     let vault_dir = vault_dir_for_db(&st.db_path);
-    let out = run_byo_ai_draft(&vault_dir, cid, active, &b.task, &b.prompt, &pulse, &kb_pairs).await;
+    let out = run_byo_ai_draft(&vault_dir, cid, active, active_profile.as_deref(), &b.task, &b.prompt, &pulse, &kb_pairs).await;
     (
         StatusCode::OK,
         Json(json!({
@@ -420,8 +443,9 @@ pub async fn api_v3_resolve_agent_note(State(st): State<AppState>, AuthCtx(sessi
 }
 
 pub async fn api_v3_list_learned_rules(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "company learned accounting rules") { return resp; }
+    if !matches!(session.role, Role::Owner | Role::Manager) || !session.allowed_venues.is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner or Manager may read company learned accounting rules");
+    }
     match st.pool.read(|db| db.list_learned_rules(session.active_company_id)) {
         Ok(rules) => (StatusCode::OK, Json(json!({ "ok": true, "rules": rules }))).into_response(),
         Err(e) => store_err_response(&e),
@@ -456,10 +480,7 @@ pub async fn api_v3_promote_learned_rule(State(st): State<AppState>, AuthCtx(ses
 }
 
 #[derive(Debug, Deserialize)]
-pub struct QuarantineRuleBody {
-    #[serde(default)]
-    pub reason: String,
-}
+pub struct QuarantineRuleBody { #[serde(default)] pub reason: String }
 
 pub async fn api_v3_quarantine_learned_rule(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>, Json(b): Json<QuarantineRuleBody>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
@@ -470,13 +491,10 @@ pub async fn api_v3_quarantine_learned_rule(State(st): State<AppState>, AuthCtx(
     }
 }
 
-pub async fn api_v3_list_mini_notes(AuthCtx(session): AuthCtx) -> impl IntoResponse {
+pub async fn api_v3_list_reference_notes(AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager | statera_core::banking::Role::Technician | statera_core::banking::Role::LabTechnician) {
-        return json_err(StatusCode::FORBIDDEN, "Engineering mini-notes require Owner, Manager, or Technician role");
+        return json_err(StatusCode::FORBIDDEN, "Engineering reference notes require Owner, Manager, or Technician role");
     }
-    let notes: Vec<serde_json::Value> = statera_core::agent_manifest::EMBEDDED_MINI_NOTES
-        .iter()
-        .map(|(file, title, markdown)| json!({ "file": file, "title": title, "markdown": markdown }))
-        .collect();
+    let notes: Vec<serde_json::Value> = statera_core::agent_manifest::EMBEDDED_REFERENCE_NOTES.iter().map(|(file, title, markdown)| json!({ "file": file, "title": title, "markdown": markdown })).collect();
     (StatusCode::OK, Json(json!({ "ok": true, "notes": notes }))).into_response()
 }

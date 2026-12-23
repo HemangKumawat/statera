@@ -83,7 +83,13 @@ pub fn has_valid_tse(r: &PosReceiptInput) -> bool {
     }
     match &r.tse {
         None => false,
-        Some(t) => !t.tse_serial.is_empty() && t.signature_counter > 0 && t.certified_bsi,
+        Some(t) => {
+            t.provider != TseProviderKind::SandboxUnverified
+                && !t.tse_serial.trim().is_empty()
+                && t.signature_counter > 0
+                && !t.signature_value.trim().is_empty()
+                && t.certified_bsi
+        }
     }
 }
 

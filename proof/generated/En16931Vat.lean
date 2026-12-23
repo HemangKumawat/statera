@@ -1,4 +1,4 @@
-/- AUTO-GENERATED from `specifications/en16931_vat.toml` by `scripts/lanyon_synth.py`.
+/- AUTO-GENERATED from `specifications/en16931_vat.toml` by `scripts/spec_synth.py`.
    DO NOT EDIT BY HAND — verified byte-for-byte in `proof/check.sh` and CI.
    EN 16931 Document-Level Half-Up VAT Conservation (shared by XRechnung, Ledger & UStVA). -/
 

@@ -37,7 +37,7 @@ pub enum AgentAction {
         #[arg(long, default_value_t = 1)]
         company: u64,
     },
-    /// Generate an Omarchy-style agent prompt & scaffold command for a new cartridge, workflow, or Lanyon spec
+    /// Generate an agent prompt & scaffold command for a new cartridge, workflow, or formal specification
     Make {
         /// Target kind: `cartridge`, `workflow`, or `spec`
         kind: String,
@@ -75,13 +75,13 @@ pub fn run_commands_cli(group: &str, as_json: bool) -> Result<(), Box<dyn std::e
             serde_json::to_string_pretty(&json!({
                 "ok": true,
                 "product": "Statera",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": statera_core::ota_update::compiled_release_version(),
                 "count": cmds.len(),
                 "commands": cmds,
             }))?
         );
     } else {
-        println!("Statera v{} — Self-Describing CLI ({} commands)\n", env!("CARGO_PKG_VERSION"), cmds.len());
+        println!("Statera v{} — Self-Describing CLI ({} commands)\n", statera_core::ota_update::compiled_release_version(), cmds.len());
         for c in cmds {
             println!("  {:<32} [{}] {}", c.route, c.safety, c.summary);
             if !c.examples.is_empty() {
@@ -199,12 +199,12 @@ pub fn run_agent_cli(db_path: &Path, action: AgentAction) -> Result<(), Box<dyn 
                 ),
                 "spec" => (
                     "AGENTS.md + specifications/README.md",
-                    format!("Author a Lanyon-style mathematical specification 'specifications/{}.toml', run python3 scripts/lanyon_synth.py --write, wire it into statera-core, and verify with bash proof/check.sh.", clean.replace('-', "_")),
-                    "python3 scripts/lanyon_synth.py --write && bash proof/check.sh".to_owned(),
+                    format!("Author a formal specification 'specifications/{}.toml', run the specification generator, wire it into statera-core, and verify with the proof suite.", clean.replace('-', "_")),
+                    "bash proof/check.sh".to_owned(),
                 ),
                 _ => (
                     "statera-make-cartridge",
-                    format!("Create a Ring-2 Statera cartridge '{clean}' (provides_model = \"{model}\") following the statera-make-cartridge skill, upload it with `statera module upload`, and verify live CRUD."),
+                    format!("Create a Statera cartridge pack '{clean}' (provides_model = \"{model}\") following the statera-make-cartridge skill, upload it with `statera module upload`, and verify live CRUD."),
                     format!("statera cartridges init {clean}"),
                 ),
             };

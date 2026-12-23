@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::{Action, render_qr_svg};
+use statera_core::banking::{Action, render_qr_svg_with_label};
 use statera_store::ops::{NewPublicEvent, SignageItem};
 
 use crate::web::AppState;
@@ -119,6 +119,15 @@ pub async fn public_signage_html(
 ) -> impl IntoResponse {
     let data = st.pool.read(|db| {
         let sc = db.get_public_signage_screen(&venue, &screen)?;
+        if let Some(ref s) = sc
+            && !db.is_module_enabled(s.company_id, "banquet-events")?
+            && !db.is_module_enabled(s.company_id, "projects-field")?
+            && !db.is_module_enabled(s.company_id, "hospitality-pos")?
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Module 'banquet-events', 'projects-field', or 'hospitality-pos' is disabled for this workspace.".to_owned(),
+            ));
+        }
         let sold_out_names: Vec<String> = sc.as_ref().map_or_else(Vec::new, |s| {
             db.list_menu_items(s.company_id)
                 .unwrap_or_default()
@@ -139,7 +148,7 @@ pub async fn public_signage_html(
                     .iter()
                     .any(|n| it.name.to_ascii_lowercase().contains(n) || n.contains(&it.name.to_ascii_lowercase()));
                 let sold_pill = if is_86 {
-                    "<span class=\"alg\" style=\"background:#7f1d1d;color:#fecaca;margin-left:6px\">AUSVERKAUFT</span>"
+                    "<span class=\"alg\" style=\"background:#7f1d1d;color:#fecaca;margin-inline-start:6px\">AUSVERKAUFT</span>"
                 } else {
                     ""
                 };
@@ -178,10 +187,10 @@ pub async fn public_signage_html(
                  ul{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}}\
                  .row{{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:14px 0;\
                  border-bottom:1px solid #262e3b}}\
-                 .item{{font-size:20px;font-weight:650;margin-right:10px}}\
+                 .item{{font-size:20px;font-weight:650;margin-inline-end:10px}}\
                  .alg{{display:inline-block;padding:2px 8px;border-radius:999px;background:#242c38;color:#cbd5e1;font-size:12px}}\
                  .price{{font-variant-numeric:tabular-nums;font-size:22px;font-weight:800;color:#f3c669;white-space:nowrap}}\
-                 .price small{{display:block;font-size:11px;font-weight:500;color:#94a3b8;text-align:right}}\
+                 .price small{{display:block;font-size:11px;font-weight:500;color:#94a3b8;text-align:end}}\
                  footer{{margin-top:26px;padding-top:16px;border-top:1px solid #262e3b;font-size:13px;color:#94a3b8;display:flex;\
                  justify-content:space-between;flex-wrap:wrap;gap:8px}}\
                  </style></head>\
@@ -308,13 +317,45 @@ pub async fn public_event_page(
     State(st): State<AppState>,
     AxumPath(slug): AxumPath<String>,
 ) -> impl IntoResponse {
-    match st.pool.read(|db| db.get_event_by_slug(&slug)) {
-        Ok(Some(ev)) => {
+    match st.pool.read(|db| {
+        let ev = db.get_event_by_slug(&slug)?;
+        if let Some(ref e) = ev
+            && !db.is_module_enabled(e.company_id, "banquet-events")?
+            && !db.is_module_enabled(e.company_id, "projects-field")?
+            && !db.is_module_enabled(e.company_id, "hospitality-pos")?
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Module 'banquet-events', 'projects-field', or 'hospitality-pos' is disabled for this workspace.".to_owned(),
+            ));
+        }
+        let legal = ev.as_ref().and_then(|e| db.get_company_legal_profile(e.company_id).ok());
+        Ok(ev.map(|e| (e, legal)))
+    }) {
+        Ok(Some((ev, legal))) => {
             let title = html_esc(&ev.title);
             let desc = html_esc(&ev.description);
             let slug_js = serde_json::to_string(&ev.slug).unwrap_or_else(|_| "\"\"".to_owned());
             let eur = ev.price_minor / 100;
             let cents = ev.price_minor % 100;
+            let safe_href = |raw: &str| -> Option<String> {
+                let t = raw.trim();
+                if t.is_empty() || t.starts_with("//") || t.contains('\\') || t.chars().any(char::is_control) { return None; }
+                if t.starts_with('/') { return Some(html_esc(t)); }
+                reqwest::Url::parse(t).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty()) && u.username().is_empty() && u.password().is_none()).map(|_| html_esc(t))
+            };
+            let link_or_span = |raw: Option<&str>, label: &str| -> String {
+                raw.and_then(safe_href).map_or_else(|| format!("<span>{label}</span>"), |u| format!(r#"<a href="{u}" rel="noopener noreferrer">{label}</a>"#))
+            };
+            let legal_entity = legal.as_ref().map(|l| l.legal_entity_line.trim()).filter(|s| !s.is_empty()).unwrap_or(&ev.title);
+            let legal_footer = format!(
+                "<footer style=\"margin-top:24px;padding-top:16px;border-top:1px solid #ece8df;font-size:12px;color:#5b6472;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px\">\
+                 <div>{}</div><nav aria-label=\"Rechtliche Hinweise\">{} · {} · {} · <a href=\"/widerruf?company_id={}\">Vertrag widerrufen (§ 356a BGB)</a></nav></footer>",
+                html_esc(legal_entity),
+                link_or_span(legal.as_ref().map(|l| l.impressum_url.as_str()), "Impressum (§ 5 DDG)"),
+                link_or_span(legal.as_ref().map(|l| l.datenschutz_url.as_str()), "Datenschutz (DSGVO)"),
+                link_or_span(legal.as_ref().map(|l| l.bfsg_statement_url.as_str()), "Barrierefreiheit (BFSG)"),
+                ev.company_id,
+            );
             let html = format!(
                 "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">\
                  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -333,6 +374,7 @@ pub async fn public_event_page(
                  input{{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px}}\
                  button{{padding:12px 16px;border:0;border-radius:8px;background:#c81e3a;color:#fff;font-size:15px;\
                  font-weight:700;cursor:pointer}}button:hover{{background:#a61730}}\
+                 footer a{{color:#146c43;text-decoration:underline}}\
                  #ticket-out{{margin-top:18px;padding:16px;border-radius:12px;background:#f8fafc;border:1px solid #cbd5e1;display:none}}\
                  #ticket-out img{{display:block;margin-top:12px;border-radius:8px;border:1px solid #e2e8f0}}\
                  </style></head>\
@@ -343,17 +385,19 @@ pub async fn public_event_page(
                  <div><label for=\"n\">Ihr Name</label><input id=\"n\" required placeholder=\"Clara Beispiel\"></div>\
                  <div><label for=\"e\">E-Mail</label><input id=\"e\" type=\"email\" required placeholder=\"guest@example.org\"></div>\
                  <div><label for=\"q\">Anzahl Tickets</label><input id=\"q\" type=\"number\" min=\"1\" max=\"10\" value=\"2\"></div>\
+                 <div><label for=\"p\">Zahlungsreferenz (optional, SEPA-Überweisung)</label><input id=\"p\" placeholder=\"z. B. Überweisungsreferenz oder leer lassen für Reservierung\"></div>\
                  <button type=\"submit\">Instant QR-Ticket buchen (0% Gebühr)</button></form>\
-                 <div id=\"ticket-out\" role=\"status\"></div>\
+                 <div id=\"ticket-out\" role=\"status\"></div>{legal_footer}\
                  <script>document.getElementById('f').addEventListener('submit',async function(ev){{\
                  ev.preventDefault();const out=document.getElementById('ticket-out');\
-                 const r=await fetch('/api/v3/public/events/'+encodeURIComponent({slug_js})+'/checkout',{{method:'POST',\
+                 const refVal=document.getElementById('p').value.trim();\
+                 try{{const r=await fetch('/api/v3/public/events/'+encodeURIComponent({slug_js})+'/checkout',{{method:'POST',\
                  headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{\
                  buyer_name:document.getElementById('n').value,buyer_email:document.getElementById('e').value,\
-                 qty:Number(document.getElementById('q').value)||1,payment_method:'sepa_instant',payment_ref:'DEMO'}})\
+                 qty:Number(document.getElementById('q').value)||1,payment_method:'sepa_instant',payment_ref:refVal}})\
                  }});const d=await r.json();out.style.display='block';\
                  if(d.ok){{out.textContent='';const st=document.createElement('strong');const lbl=d.ticket&&d.ticket.status==='paid'?'Ticket bestätigt: ':'Reservierung vorgemerkt (Zahlung ausstehend): ';st.textContent=lbl+String(d.ticket&&d.ticket.ticket_code||'');out.appendChild(st);out.appendChild(document.createElement('br'));const img=document.createElement('img');img.alt='Ticket QR';img.width=180;img.height=180;const q=String(d.qr_url||'');if(q.startsWith('/')||q.startsWith('https://'))img.src=q;out.appendChild(img);}}\
-                 else{{out.textContent='Fehler: '+(d.error||r.status);}}}});</script>\
+                 else{{out.textContent='Fehler: '+(d.error||r.status);}}}}catch(_e){{out.style.display='block';out.textContent='Verbindungsfehler — bitte erneut versuchen.';}}}});</script>\
                  </main></body></html>"
             );
             (StatusCode::OK, Html(html)).into_response()
@@ -384,6 +428,15 @@ pub async fn api_v3_public_ticket_checkout(
     Json(b): Json<TicketCheckoutBody>,
 ) -> impl IntoResponse {
     match st.pool.write(|db| {
+        if let Some(ev) = db.get_event_by_slug(&slug)?
+            && !db.is_module_enabled(ev.company_id, "banquet-events")?
+            && !db.is_module_enabled(ev.company_id, "projects-field")?
+            && !db.is_module_enabled(ev.company_id, "hospitality-pos")?
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Module 'banquet-events', 'projects-field', or 'hospitality-pos' is disabled for this workspace.".to_owned(),
+            ));
+        }
         db.checkout_event_ticket(
             &slug,
             &b.buyer_name,
@@ -406,9 +459,20 @@ pub async fn api_v3_public_ticket_checkout(
     }
 }
 
-pub async fn api_v3_public_ticket_qr(AxumPath(code): AxumPath<String>) -> impl IntoResponse {
+pub async fn api_v3_public_ticket_qr(
+    State(st): State<AppState>,
+    AxumPath(code): AxumPath<String>,
+) -> impl IntoResponse {
+    let cid = match st.pool.read(|db| db.get_event_ticket_company(&code)) {
+        Ok(Some(c)) => c,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "ticket not found"),
+        Err(e) => return store_err_response(&e),
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["banquet-events", "projects-field", "hospitality-pos"]) {
+        return r;
+    }
     let payload = format!("STATERA-TICKET:{code}");
-    let Some(svg) = render_qr_svg(&payload, 220) else {
+    let Some(svg) = render_qr_svg_with_label(&payload, 220, "Event Ticket QR") else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     (StatusCode::OK, [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")], svg).into_response()

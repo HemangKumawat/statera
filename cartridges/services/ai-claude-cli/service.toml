@@ -7,5 +7,5 @@ cli_binary = "claude"
 endpoint_url = ""
 default_model = "sonnet"
 config_fields = ["model"]
-notes = "Runs on your own signed-in claude CLI login ($0 extra API fees). Draft-only bounded by AgentGate."
+notes = "Runs on your own signed-in claude CLI login ($0 extra API fees). Draft-only bounded by Statera's agent safety guard."
 github_path = "cartridges/services/ai-claude-cli/service.toml"

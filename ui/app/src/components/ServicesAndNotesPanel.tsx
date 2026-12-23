@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, Bot, CheckCircle2, CloudDownload, KeyRound, Plus, SlidersHorizontal, Stethoscope, Terminal, Trash2, Wrench } from 'lucide-react';
 import type { BootstrapPayload, ServiceConnectorStatusRow } from '../types';
-import { postJson } from '../api';
+import { getJson, postJson } from '../api';
+import { humanizeEnum } from '../humanize';
 import { AgentNativeDiscoveryCard } from './AgentNativeDiscoveryCard';
 
 interface Props {
@@ -15,7 +16,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
   const services = data.service_connectors ?? [];
   const notes = data.agent_notes ?? [];
 
-  const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
+  const [githubRepo, setGithubRepo] = useState('');
   const [preferGithub, setPreferGithub] = useState(false);
   const [selectedSvc, setSelectedSvc] = useState<ServiceConnectorStatusRow | null>(null);
   const [secretInput, setSecretInput] = useState('');
@@ -23,9 +24,9 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
   const [busy, setBusy] = useState<string | null>(null);
 
   const [aiBrief, setAiBrief] = useState<{ provider: string; mode: string; draft: string; fallback_note?: string | null } | null>(null);
-  const [miniNotes, setMiniNotes] = useState<Array<{ file: string; title: string; markdown: string }> | null>(null);
-  const [openMiniNote, setOpenMiniNote] = useState('');
-  const [doctorJson, setDoctorJson] = useState<string>('');
+  const [agentNotes, setAgentNotes] = useState<Array<{ file: string; title: string; markdown: string }> | null>(null);
+  const [openAgentNote, setOpenAgentNote] = useState('');
+  const [doctorReport, setDoctorReport] = useState<Record<string, unknown> | null>(null);
   const [probeMap, setProbeMap] = useState<Record<string, { ok: boolean; summary: string; detail: string; latency_ms: number }>>({});
 
   const testService = async (slug: string) => {
@@ -44,8 +45,13 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
     }
   };
 
+  const hasPos = Boolean(data.modules?.enabled_ids?.includes('hospitality-pos'));
+  const hasInbox = Boolean(data.modules?.enabled_ids?.includes('inbox-crm'));
   const [noteKind, setNoteKind] = useState('fix');
-  const [noteArea, setNoteArea] = useState('pos');
+  const [noteArea, setNoteArea] = useState(hasPos ? 'pos' : 'general');
+  useEffect(() => {
+    if (!hasPos && noteArea === 'pos') setNoteArea('general');
+  }, [hasPos, noteArea]);
   const [noteSeverity, setNoteSeverity] = useState('normal');
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
@@ -67,7 +73,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
         secret_value: opts?.secret || undefined,
         set_as_ai_default: opts?.setDefault ?? svc.manifest.category.startsWith('ai_'),
       });
-      onNotify(`Configured "${svc.manifest.name}" (${res.service?.source_kind ?? 'bundled'})`);
+      onNotify(`Configured "${svc.manifest.name}" (${humanizeEnum(res.service?.source_kind ?? 'bundled')})`);
       setSelectedSvc(null);
       setSecretInput('');
       setModelOrUrl('');
@@ -83,7 +89,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
     setBusy(`rm:${slug}`);
     try {
       await postJson(`/api/v3/connectors/services/${slug}/remove`);
-      onNotify(`Removed "${slug}" and cleared its 0600 vault secret`);
+      onNotify(`Removed "${slug}" and cleared its encrypted vault secret`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -111,10 +117,9 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
   const runDoctor = async () => {
     setBusy('doctor');
     try {
-      const r = await fetch('/api/v3/agent/doctor', { credentials: 'same-origin' });
-      const d = (await r.json()) as { doctor?: unknown };
-      setDoctorJson(JSON.stringify(d.doctor ?? d, null, 2));
-      onNotify('Live statera doctor report refreshed');
+      const d = await getJson<{ doctor?: Record<string, unknown> }>('/api/v3/agent/doctor');
+      setDoctorReport(d.doctor ?? (d as Record<string, unknown>));
+      onNotify('Live system doctor report refreshed');
     } catch (err) {
       onNotify(String(err), true);
     } finally {
@@ -136,7 +141,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
       });
       setNoteTitle('');
       setNoteBody('');
-      onNotify('Saved mini-note to live Agent Fix Queue (visible in statera doctor)');
+      onNotify('Saved note to live Agent Fix Queue (visible in statera doctor)');
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -168,13 +173,15 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
             <h3 className="card-title">Bring Your Own AI (Your Signed-In CLI Subscription, Local Ollama, or API Key)</h3>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void runAiBrief()}>
-              <SlidersHorizontal size={13} /> Test AI Owner Brief (Draft-Only)
-            </button>
+            {hasInbox && (
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void runAiBrief()}>
+                <SlidersHorizontal size={13} /> Test AI Owner Brief (Draft-Only)
+              </button>
+            )}
           </div>
         </div>
         <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-          Zero vendor markup: in-app AI buttons run on <strong>your own logged-in Claude / Gemini / Codex CLI subscription</strong>, local <strong>Ollama</strong> (100% DSGVO), or your own API key (stored in an external <code>0600</code> vault file, never SQLite). Strictly draft-only under <code>AgentGate</code>.
+          Zero vendor markup: in-app AI buttons run on <strong>your own logged-in Claude / Gemini / Codex CLI subscription</strong>, local <strong>Ollama</strong> (100% DSGVO), or your own API key (stored in an encrypted local vault file, kept separate from your business database). Strictly draft-only by default.
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(255px, 1fr))', gap: 10 }}>
@@ -203,7 +210,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                       <Terminal size={10} /> {s.cli_detected_on_host ? `CLI '${s.manifest.cli_binary}' Detected` : `CLI '${s.manifest.cli_binary}' not in PATH`}
                     </span>
                   )}
-                  {s.has_secret && <span className="badge badge-ok"><KeyRound size={10} /> 0600 Key Saved</span>}
+                  {s.has_secret && <span className="badge badge-ok"><KeyRound size={10} /> Encrypted Key Saved</span>}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 6 }}>{s.manifest.notes}</div>
                 {probeMap[s.manifest.slug] && (
@@ -223,7 +230,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                 )}
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.manifest.default_model || s.manifest.auth_mode}</span>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.manifest.default_model || humanizeEnum(s.manifest.auth_mode)}</span>
                 <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
                   <button
                     type="button"
@@ -231,7 +238,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                     style={{ whiteSpace: 'nowrap' }}
                     disabled={busy !== null}
                     onClick={() => void testService(s.manifest.slug)}
-                    title="Run live host CLI / local / 0600 vault health probe"
+                    title="Run live host CLI / local / encrypted vault health probe"
                   >
                     <Activity size={11} /> Test
                   </button>
@@ -263,7 +270,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                     </button>
                   ))}
                   {isOwner && s.installed && (
-                    <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
+                    <button type="button" className="btn btn-sm" aria-label={`Remove ${s.manifest.name}`} disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
                       <Trash2 size={12} />
                     </button>
                   )}
@@ -277,7 +284,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
           <div style={{ marginTop: 12, padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface-2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <strong style={{ fontSize: 12.5 }}>AI Owner Brief (Draft-Only)</strong>
-              <span className="badge badge-info">{aiBrief.provider} · {aiBrief.mode}</span>
+              <span className="badge badge-info">{humanizeEnum(aiBrief.provider)} · {humanizeEnum(aiBrief.mode)}</span>
             </div>
             {aiBrief.fallback_note && (
               <div style={{ fontSize: 11.5, color: 'var(--warn)', marginBottom: 6 }}>Fallback reason: {aiBrief.fallback_note}</div>
@@ -299,7 +306,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
               <input type="checkbox" checked={preferGithub} onChange={(e) => setPreferGithub(e.target.checked)} />
               GitHub Sync
             </label>
-            <input className="input mono" style={{ width: 195, fontSize: 11.5 }} value={githubRepo} onChange={(e) => setGithubRepo(e.target.value)} />
+            <input className="input mono" style={{ width: 195, fontSize: 11.5 }} value={githubRepo} onChange={(e) => setGithubRepo(e.target.value)} aria-label="GitHub connector repository" placeholder="owner/repo" />
           </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(255px, 1fr))', gap: 10 }}>
@@ -308,7 +315,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <strong style={{ fontSize: 13 }}>{s.manifest.name}</strong>
-                  <span className={`badge ${s.installed ? 'badge-ok' : 'badge-neutral'}`}>{s.installed ? 'Connected' : s.manifest.category}</span>
+                  <span className={`badge ${s.installed ? 'badge-ok' : 'badge-neutral'}`}>{s.installed ? 'Connected' : humanizeEnum(s.manifest.category)}</span>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>{s.manifest.notes}</div>
                 {probeMap[s.manifest.slug] && (
@@ -338,7 +345,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                     </button>
                   )}
                   {isOwner && s.installed && (
-                    <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
+                    <button type="button" className="btn btn-sm" aria-label={`Remove ${s.manifest.name}`} disabled={busy !== null} onClick={() => void removeService(s.manifest.slug)}>
                       <Trash2 size={12} />
                     </button>
                   )}
@@ -360,47 +367,46 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
             }}
             style={{ marginTop: 14, padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface)', display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: 8, alignItems: 'end' }}
           >
-            <div>
-              <label className="field-label">API Key / Secret for {selectedSvc.manifest.name} (ML-KEM-1024 + X25519 encrypted vault)</label>
-              <input className="input mono" type="password" autoComplete="new-password" aria-label="sk-... / token / app-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
-            </div>
-            <div>
-              <label className="field-label">Model or Endpoint (optional)</label>
-              <input className="input mono" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} aria-label="Field input" placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
-            </div>
+            <label style={{ display: 'block' }}>
+              <span className="field-label">API Key / Secret for {selectedSvc.manifest.name} (Encrypted Vault)</span>
+              <input className="input mono" type="password" autoComplete="new-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
+            </label>
+            <label style={{ display: 'block' }}>
+              <span className="field-label">Model or Endpoint (optional)</span>
+              <input className="input mono" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
+            </label>
             <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}>Save &amp; Activate</button>
             <button type="button" className="btn btn-sm" onClick={() => setSelectedSvc(null)}>Cancel</button>
           </form>
         )}
       </div>
 
-      {/* Section 3: Owner <-> Agent Mini-Notes, Gripes & Live Doctor (DHH x Omarchy x Soma) */}
+      {/* Section 3: Owner <-> Agent Notes, Feedback & Live Doctor */}
       <AgentNativeDiscoveryCard onNotify={onNotify} />
       <div className="card card-pad">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 13.5 }}>Embedded Architecture Mini-Notes (01–06 · incl. Problem-Solution Ontology)</strong>
+          <strong style={{ fontSize: 13.5 }}>Embedded Architecture & Operator Reference Notes</strong>
           <button type="button" className="btn btn-sm" onClick={async () => {
-            if (miniNotes) { setMiniNotes(null); setOpenMiniNote(''); return; }
+            if (agentNotes) { setAgentNotes(null); setOpenAgentNote(''); return; }
             try {
-              const r = await fetch('/api/v3/agent/mini-notes', { credentials: 'same-origin' });
-              const j = (await r.json()) as { notes?: Array<{ file: string; title: string; markdown: string }> };
-              setMiniNotes(j.notes ?? []);
-              if (j.notes?.[0]) setOpenMiniNote(j.notes[0].file);
+              const j = await getJson<{ notes?: Array<{ file: string; title: string; markdown: string }> }>('/api/v3/agent/reference-notes');
+              setAgentNotes(j.notes ?? []);
+              if (j.notes?.[0]) setOpenAgentNote(j.notes[0].file);
             } catch (e) { onNotify(String(e), true); }
           }}>
-            {miniNotes ? 'Hide Mini-Notes' : 'Read .statera/notes/ (01..06)'}
+            {agentNotes ? 'Hide Reference Notes' : 'Read Operator Reference Notes'}
           </button>
         </div>
-        {miniNotes && (
+        {agentNotes && (
           <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {miniNotes.map((n) => (
-                <button key={n.file} type="button" className={`btn btn-sm ${openMiniNote === n.file ? 'btn-primary' : ''}`} onClick={() => setOpenMiniNote(n.file)}>
+              {agentNotes.map((n) => (
+                <button key={n.file} type="button" aria-pressed={openAgentNote === n.file} className={`btn btn-sm ${openAgentNote === n.file ? 'btn-primary' : ''}`} onClick={() => setOpenAgentNote(n.file)}>
                   {n.file.slice(0, 2)} · {n.title}
                 </button>
               ))}
             </div>
-            {miniNotes.filter((n) => n.file === openMiniNote).map((n) => (
+            {agentNotes.filter((n) => n.file === openAgentNote).map((n) => (
               <pre key={n.file} className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: 11.5, maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{n.markdown}</pre>
             ))}
           </div>
@@ -411,7 +417,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Wrench size={16} style={{ color: 'var(--brand)' }} />
-              <h3 className="card-title">Leave a Mini-Note for AI Agents</h3>
+              <h3 className="card-title">Leave a Note for AI Agents</h3>
             </div>
             <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>statera doctor</span>
           </div>
@@ -420,26 +426,27 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
           </p>
           <form onSubmit={(e) => void addNote(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-              <select className="select" value={noteKind} onChange={(e) => setNoteKind(e.target.value)}>
+              <select className="select" aria-label="Agent note kind" value={noteKind} onChange={(e) => setNoteKind(e.target.value)}>
                 <option value="fix">Bug / Fix</option>
                 <option value="idea">Feature Idea</option>
                 <option value="gripe">Gripe</option>
                 <option value="runbook">Runbook</option>
               </select>
-              <select className="select" value={noteArea} onChange={(e) => setNoteArea(e.target.value)}>
-                <option value="pos">POS / KDS</option>
+              <select className="select" aria-label="Agent note area" value={noteArea} onChange={(e) => setNoteArea(e.target.value)}>
+                <option value="general">General / Operations</option>
+                {hasPos && <option value="pos">POS / KDS</option>}
                 <option value="banking">Banking</option>
                 <option value="accounting">Accounting</option>
-                <option value="crm">CRM / Inbox</option>
+                {hasInbox && <option value="crm">CRM / Inbox</option>}
                 <option value="modules">Modules</option>
               </select>
-              <select className="select" value={noteSeverity} onChange={(e) => setNoteSeverity(e.target.value)}>
+              <select className="select" aria-label="Agent note severity" value={noteSeverity} onChange={(e) => setNoteSeverity(e.target.value)}>
                 <option value="normal">Normal</option>
                 <option value="high">High</option>
                 <option value="low">Low</option>
               </select>
             </div>
-            <input className="input" required aria-label="Short title (e.g. Add 10% group discount preset)" placeholder="Short title (e.g. Add 10% group discount preset)" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} />
+            <input className="input" required aria-label="Agent note title" placeholder="Short title (e.g. Add 10% group discount preset)" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} />
             <textarea className="textarea" style={{ minHeight: 74 }} aria-label="Details for the agent (files, symptoms, or desired behavior)" placeholder="Details for the agent (files, symptoms, or desired behavior)..." value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}><Plus size={13} /> Save Agent Note</button>
@@ -450,16 +457,16 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
 
         <div className="card col-7">
           <div className="card-head">
-            <h3 className="card-title">Live Agent Mini-Notes &amp; Fix Queue ({notes.filter((n) => n.status === 'open').length} Open)</h3>
+            <h3 className="card-title">Live Agent Notes &amp; Fix Queue ({notes.filter((n) => n.status === 'open').length} Open)</h3>
             <span className="badge badge-info">Read by AGENTS.md &amp; MCP</span>
           </div>
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
             {notes.map((n) => (
               <div key={n.id} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)', opacity: n.status === 'resolved' ? 0.6 : 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className={`badge ${n.severity === 'high' ? 'badge-danger' : 'badge-info'}`}>{n.kind} · {n.area}</span>
+                  <span className={`badge ${n.severity === 'high' ? 'badge-danger' : 'badge-info'}`}>{humanizeEnum(n.kind)} · {humanizeEnum(n.area)}</span>
                   <strong style={{ fontSize: 13 }}>{n.title}</strong>
-                  <span style={{ marginLeft: 'auto' }}>
+                  <span style={{ marginInlineStart: 'auto' }}>
                     {n.status === 'open' ? (
                       <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void resolveNote(n.id)}>
                         <CheckCircle2 size={12} /> Resolve
@@ -472,10 +479,17 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                 {n.body_md && <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>{n.body_md}</div>}
               </div>
             ))}
-            {doctorJson && (
-              <pre className="mono" style={{ margin: '8px 0 0', padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface)', border: '1px solid var(--border)', fontSize: 11, maxHeight: 180, overflow: 'auto' }}>
-                {doctorJson}
-              </pre>
+            {doctorReport && (
+              <div style={{ marginTop: 8, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface)', border: '1px solid var(--border)', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: 8, fontSize: 12 }}>
+                {Object.entries(doctorReport).map(([k, v]) => (
+                  <div key={k} style={{ padding: '6px 8px', borderRadius: 6, background: 'var(--surface-2)' }}>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{humanizeEnum(k)}</div>
+                    <strong style={{ fontSize: 12, wordBreak: 'break-word' }}>
+                      {Array.isArray(v) ? `${v.length} items` : typeof v === 'boolean' ? (v ? 'Healthy' : 'Attention needed') : typeof v === 'object' && v !== null ? `${Object.keys(v).length} entries` : String(v ?? '—')}
+                    </strong>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

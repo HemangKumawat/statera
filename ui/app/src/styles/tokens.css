@@ -93,7 +93,6 @@
   --dur-sheet: 280ms;
   --ease-organic: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
-  --quick-dock-h: 38px;
   accent-color: var(--brand);
   caret-color: var(--brand);
 }
@@ -340,7 +339,7 @@ body,
   justify-content: space-between;
   padding: 0 24px;
   position: sticky;
-  top: var(--quick-dock-h, 34px);
+  top: 0;
   z-index: 25;
   gap: 12px;
 }

@@ -163,11 +163,12 @@ export function DonorSettingsTab({ donor, nowSec, onChanged, onNotify }: Props) 
       </label>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <label style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-secondary)' }}>
+        <label htmlFor="donor-reset-at" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-secondary)' }}>
           When does your AI credit allowance reset next?
         </label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <input
+            id="donor-reset-at"
             type="datetime-local"
             className="input"
             style={{ maxWidth: 260 }}
@@ -245,7 +246,7 @@ export function DonorSettingsTab({ donor, nowSec, onChanged, onNotify }: Props) 
           checked={allowInternal}
           onChange={(e) => setAllowInternal(e.target.checked)}
         />
-        Also receive prompts marked Internal volunteer team only
+        Also receive prompts marked Internal team only
       </label>
 
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 4 }}>

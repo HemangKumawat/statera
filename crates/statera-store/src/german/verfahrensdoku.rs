@@ -50,7 +50,7 @@ impl StateraDb {
             |r| r.get(0),
         )?;
         let move_count: i64 = self.conn_ref().query_row(
-            "SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND state = 'posted'",
+            "SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND state = 'posted' AND COALESCE(source_model, '') != 'hgb_consolidation'",
             params![cid_i],
             |r| r.get(0),
         )?;
@@ -79,12 +79,12 @@ impl StateraDb {
              - **Kontenrahmen / Preset:** `{}`\n\
              - **Gebuchte Journaleinträge (festgeschrieben):** `{move_count}`\n\
              - **Aktive Kassen / Fiskalregister (§ 146a AO):** `{reg_count}`\n\
-             - **Anwendungsbereich:** Doppelte Buchführung (HGB/AO), Kassenführung (KassenSichV/DSFinV-K), E-Rechnung (XRechnung 3.0.2 / ZUGFeRD 2.3), Bankabgleich (ISO 20022 CAMT.053 / SEPA pain.001) sowie GoBD-Z1/Z3-Prüfungszugriff.\n\n\
+             - **Anwendungsbereich:** Doppelte Buchführung (HGB/AO), Kassenführung (KassenSichV/DSFinV-K 2.4), E-Rechnung (XRechnung 3.0.2 UBL / PDF 1.7 mit ZUGFeRD 2.3 EN 16931 XML-Anhang), Bankabgleich (ISO 20022 CAMT.053 / SEPA pain.001) sowie GoBD-Z1/Z3-Prüfungszugriff.\n\n\
              ## 2. Anwenderdokumentation & Rollenmatrix (GoBD Rz. 153)\n\n\
-             - **Buchungs-Workflow:** Entwurf (`draft`) -> Prüfung (Soll = Haben, offene Periode, gleicher Mandant) -> Festschreibung (`posted`) mit sofortiger `ML-DSA-65`-Signatur. Korrekturen erfolgen ausschließlich über Stornobuchungen (`reversal`), niemals durch Überschreiben.\n\
+             - **Buchungs-Workflow:** Entwurf (`draft`) -> Prüfung (Soll = Haben, offene Periode, gleicher Mandant) -> Festschreibung (`posted`) mit sofortiger kryptographischer FIPS-204-Signatur. Korrekturen erfolgen ausschließlich über Stornobuchungen (`reversal`), niemals durch Überschreiben.\n\
              - **Z-Abschluss & Kassensturz:** Kassensitzung schließen -> Zählprotokoll erfassen -> Differenz buchen -> automatischer SKR03/SKR04-Z-Bericht.\n\
-             - **ELSTER 2-Stufen-Gate:** Steuererklärungen (`UStVA`, `Anlage EÜR`, `E-Bilanz`) pausieren nach XML-Erzeugung im Status `awaiting_confirm` und verlangen explizite Bestätigung (`confirm=true`) sowie bestandene Integritätsprüfung.\n\n\
-             ### Automatisch ausgewertete Cedar-RBAC-Berechtigungsmatrix (Passkey = aus / an)\n\n\
+             - **ELSTER 2-Stufen-Gate:** `UStVA`-Meldungen pausieren nach XML-Erzeugung im Status `awaiting_confirm` und verlangen explizite Bestätigung (`confirm=true`), Step-Up-Verifikation sowie bestandene Integritätsprüfung. `Anlage EÜR` und `E-Bilanz XBRL` erzeugen geprüfte Steuerberater-/ERiC-Voransichten.\n\n\
+             ### Automatisch ausgewertete Rollen-Berechtigungsmatrix (Passkey = aus / an)\n\n\
              | Rolle | ReadLedger | RingPos | BookTable | EditCrm | ExportPii | MutateLedger | ChangeLockDate* | ApproveSepaBatch* | RotateKeys* |\n\
              |---|---|---|---|---|---|---|---|---|---|\n",
             comp.name, comp.legal_form, comp.name, comp.legal_form, comp.vat_id, comp.city, comp.preset
@@ -130,16 +130,16 @@ impl StateraDb {
              ## 3. Technische Systemdokumentation (GoBD Rz. 153)\n\n\
              - **Software:** Statera Single-Binary Rust ERP & POS (`#![forbid(unsafe_code)]`, Open Source `MIT OR Apache-2.0`)\n\
              - **Datenhaltung:** SQLite WAL (`PRAGMA foreign_keys = ON`, `VACUUM INTO` konsistente Hot-Snapshots)\n\
-             - **Post-Quantum-Kryptographie:**\n\
-               - **Audit-Hash-Chain & Exporte:** `FIPS 204 ML-DSA-65` + `SHA3-256` (Schlüssel-Fingerabdruck: `{key_fp}…`, externer `0600` Schlüssel: `{}`)\n\
-               - **Transportverschlüsselung (TLS 1.3):** Hybrid `X25519MLKEM768` + `SECP256R1MLKEM768` bevorzugt auf Listener & allen ausgehenden Clients\n\
-               - **Backups & Connector-Tresor (At-Rest):** Hybrid `ML-KEM-1024` (FIPS 203 Cat-5) + `X25519` + `AES-256-GCM` Streaming-Envelope (`.statera.pqenc` / `.pqvault`)\n\
-             - **Formale Verifikation:** {} Lean-4-Beweismodule ({} Kernel-geprüfte Theoreme, `0 sorryAx`) inkl. Buchungsbilanz, Periodensperren, KassenSichV/TSE, ELSTER-2-Stufen-Gate, Z1-Prüferisolation, SupportDesk-OTP/Quarantäne, OTA-Patch-Sicherheit & PQC-Profilzwang.\n\
-             - **Schnittstellen:** DATEV EXTF v700, GoBD Z3 (`gdpdu-01-08-2002.dtd` + `index.xml`), DSFinV-K, XRechnung 3.0.2 / ZUGFeRD 2.3, ISO 20022 CAMT.053 / SEPA `pain.001`.\n\n\
+             - **Kryptographie & Integritätsschutz:**\n\
+               - **Audit-Hash-Chain & Exporte:** `FIPS 204` Digitalsignaturen + `SHA3-256` (Schlüssel-Fingerabdruck: `{key_fp}…`, externer `0600` Schlüssel: `{}`)\n\
+               - **Transportverschlüsselung (TLS 1.3):** Hybride Schlüsselvereinbarung (FIPS 203 + X25519) bevorzugt auf Listener & allen ausgehenden Clients\n\
+               - **Backups & Geheimnistresor (At-Rest):** Hybride `FIPS 203` + `X25519` + `AES-256-GCM` Streaming-Verschlüsselung\n\
+             - **Formale Verifikation:** {} geprüfte Sicherheitsmodule ({} formal nachgewiesene Invarianten) inkl. Buchungsbilanz, Periodensperren, KassenSichV/TSE, ELSTER-2-Stufen-Gate, Z1-Prüferisolation, SupportDesk-OTP/Quarantäne & Update-Integrität.\n\
+             - **Schnittstellen:** DATEV EXTF v700, GoBD Z3 (`gdpdu-01-08-2002.dtd` + `index.xml`), DSFinV-K 2.4, XRechnung 3.0.2 / PDF 1.7 + ZUGFeRD 2.3 XML, ISO 20022 CAMT.053 / SEPA `pain.001`.\n\n\
              ## 4. Betriebsdokumentation & Datensicherheit (GoBD Rz. 153–155)\n\n\
              - **Live-Integritätsprüfung (`verify_all`):** **{}** (`{}` Audit-Chain-Einträge verifiziert)\n\
              - **Periodensperren / Festschreibung:** `fiscalyear_lock={fy_lock}`, `hard_lock={hard_lock}`, `closed_periods={closed_json}`\n\
-             - **Datensicherung:** 1-Klick-PQ-verschlüsselter Hot-Snapshot (`GET /api/v3/backup/download`) inkl. `SHA3-256`-Digest und `ML-DSA-65`-Signatur; regelmäßige Rücksicherungsprüfung empfohlen.\n\
+             - **Datensicherung:** 1-Klick-verschlüsselter Hot-Snapshot (`GET /api/v3/backup/download`) inkl. `SHA3-256`-Digest und kryptographischer FIPS-204-Signatur; regelmäßige Rücksicherungsprüfung empfohlen.\n\
              - **Aufbewahrungsfristen (§ 147 AO / BEG IV):**\n\
                - **10 Jahre:** Handelsbücher, Inventare, Jahresabschlüsse, Verfahrensdokumentation (inkl. Historisierung bei Versionswechsel)\n\
                - **8 Jahre:** Buchungsbelege / Eingangs- & Ausgangsrechnungen (BEG IV ab 01.01.2025)\n\
@@ -188,13 +188,13 @@ impl StateraDb {
              <title>Verfahrensdokumentation — {}</title>\
              <style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:860px;margin:28px auto;padding:0 20px;color:#111827;line-height:1.55}}\
              h1{{border-bottom:2px solid #111827;padding-bottom:8px;font-size:22px}}h2{{margin-top:26px;font-size:17px;color:#0f172a;border-bottom:1px solid #e2e8f0;padding-bottom:4px}}\
-             .meta{{background:#f8fafc;border-left:3px solid #0284c7;padding:10px 14px;font-size:13px}}.li{{margin:4px 0 4px 12px;font-size:13px}}\
+             .meta{{background:#f8fafc;border-inline-start:3px solid #0284c7;padding:10px 14px;font-size:13px}}.li{{margin:4px 0;margin-inline-start:12px;font-size:13px}}\
              .tbl{{margin:0;font-family:ui-monospace,monospace;font-size:11px;background:#f8fafc;padding:2px 6px}}\
              .seal{{margin-top:28px;padding:12px;border:1px solid #cbd5e1;font-family:ui-monospace,monospace;font-size:11px;background:#f8fafc}}\
              @media print{{.no-print{{display:none}}}}</style></head><body>\
              <div class=\"no-print\" style=\"margin-bottom:14px\"><button onclick=\"window.print()\">Drucken / Als PDF speichern</button></div>\
              {body}\
-             <div class=\"seal\">SHA3-256 Dokument-Digest: {sha3} · FIPS 204 ML-DSA-65 signiert im HTTP-Header X-Statera-ML-DSA-65-Signature</div>\
+             <div class=\"seal\">SHA3-256 Dokument-Digest: {sha3} · Kryptografisch signierter Export</div>\
              </body></html>",
             html_esc(&comp.name),
         ))

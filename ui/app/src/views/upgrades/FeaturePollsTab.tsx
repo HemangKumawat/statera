@@ -13,7 +13,7 @@ export function FeaturePollsTab({ data, onChanged, onNotify }: Props) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [optionsText, setOptionsText] = useState(
-    'City Course Flyer Pack\nWhatsApp Group Summary Helper\nMulti-City Teacher Scheduler\nVoice Meeting Recap Sync'
+    'Custom Invoice Templates\nShared Inbox Summary Helper\nAutomated Shift Scheduler\nVoice Meeting Recap Sync'
   );
   const [creating, setCreating] = useState(false);
   const [busyPollId, setBusyPollId] = useState<number | null>(null);
@@ -37,7 +37,7 @@ export function FeaturePollsTab({ data, onChanged, onNotify }: Props) {
       });
       setTitle('');
       setDescription('');
-      onNotify('Feature priority poll published for all volunteers.');
+      onNotify('Feature priority poll published for the workspace.');
       await onChanged();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not publish poll', true);
@@ -136,7 +136,9 @@ export function FeaturePollsTab({ data, onChanged, onNotify }: Props) {
                     </span>
                     {poll.status === 'open' && (
                       <button
+                        key={opt.index}
                         type="button"
+                        aria-pressed={picked}
                         className={`btn btn-sm ${picked ? 'btn-primary' : ''}`}
                         disabled={busyPollId === poll.id}
                         onClick={() => void vote(poll.id, opt.index)}
@@ -147,7 +149,7 @@ export function FeaturePollsTab({ data, onChanged, onNotify }: Props) {
                   </div>
                 </div>
                 <div style={{ height: 6, borderRadius: 999, background: 'var(--border)', overflow: 'hidden' }}>
-                  <div style={{ width: '100%', height: '100%', background: 'var(--accent)', transform: `scaleX(${pct / 100})`, transformOrigin: 'left center', transition: 'transform 0.25s ease' }} />
+                  <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.25s ease' }} />
                 </div>
               </div>
             );
@@ -169,14 +171,14 @@ export function FeaturePollsTab({ data, onChanged, onNotify }: Props) {
             Publish a Feature &amp; Improvement Poll (Admins)
           </h3>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-            Let volunteers vote on which suggested upgrades, plugins, or improvements should be prioritized and approved next.
+            Let workspace members vote on which suggested upgrades, plugins, or improvements should be prioritized and approved next.
           </p>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             Poll Question
             <input
               type="text"
               className="input"
-              placeholder="e.g. Which volunteer upgrade should we consolidate next?"
+              placeholder="e.g. Which team upgrade should we consolidate next?"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required

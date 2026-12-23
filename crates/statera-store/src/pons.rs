@@ -1,6 +1,6 @@
 //! `Pons` Tier-1 Deterministic Pack Compiler (`statera pons pack`).
 //!
-//! Compiles external Odoo 20.0 declarative localization CSVs (`account.account-*.csv`,
+//! Compiles external Legacy ERP declarative localization CSVs (`account.account-*.csv`,
 //! `account.tax-*.csv`) into `ML-DSA-65`-signed, zero-Python Statera data packs,
 //! gated by `statera_core::extensions::check_extension` (`proof/ExtensionSafety.lean`).
 //! No LGPL source code is bundled in Statera; users run this locally on their own files.
@@ -23,7 +23,7 @@ pub enum PonsError {
     Csv(#[from] csv::Error),
     #[error("TOML serialize error: {0}")]
     Toml(#[from] toml::ser::Error),
-    #[error("PQC signing error: {0}")]
+    #[error("cryptographic signing error: {0}")]
     Pqc(#[from] PqcError),
     #[error("extension safety gate rejected pack: {0:?}")]
     ExtensionRejected(ExtensionVerdict),
@@ -64,8 +64,8 @@ pub struct SignedStateraPack {
     pub ml_dsa_65_signature_hex: String,
 }
 
-/// Compile any Odoo 20.0 `l10n_*` folder (`data/template/*.csv`) into a signed Statera pack.
-pub fn compile_odoo_l10n_dir(
+/// Compile any Legacy ERP `l10n_*` folder (`data/template/*.csv`) into a signed Statera pack.
+pub fn compile_erp_l10n_dir(
     addon_dir: &Path,
     keypair: &AuditKeypair,
 ) -> Result<SignedStateraPack, PonsError> {
@@ -179,7 +179,7 @@ pub fn compile_odoo_l10n_dir(
     let payload = CompiledPackPayload {
         pack_name,
         namespace_prefix,
-        source_format: "odoo-20-l10n-csv".to_owned(),
+        source_format: "legacy-erp-l10n-csv".to_owned(),
         accounts,
         taxes,
     };

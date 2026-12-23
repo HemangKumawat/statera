@@ -5,8 +5,6 @@
 
 pub mod service_desk;
 
-use std::fmt::Write as _;
-
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,64 +20,37 @@ use crate::slice2::current_period_id;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EdgePosReceipt {
-    pub local_receipt_uid: String,
-    pub kasse_client_id: String,
-    pub tse_counter: u64,
-    pub net_19_minor: MinorUnits,
-    pub vat_19_minor: MinorUnits,
-    pub net_7_minor: MinorUnits,
-    pub vat_7_minor: MinorUnits,
-    pub tip_minor: MinorUnits,
-    pub change_minor: MinorUnits,
-    pub voucher_redeemed_minor: MinorUnits,
-    pub promo_discount_minor: MinorUnits,
-    pub cash_paid_minor: MinorUnits,
-    pub card_paid_minor: MinorUnits,
+    pub local_receipt_uid: String, pub kasse_client_id: String, pub tse_counter: u64,
+    pub net_19_minor: MinorUnits, pub vat_19_minor: MinorUnits, pub net_7_minor: MinorUnits, pub vat_7_minor: MinorUnits,
+    pub tip_minor: MinorUnits, pub change_minor: MinorUnits, pub voucher_redeemed_minor: MinorUnits,
+    #[serde(default)] pub voucher_code: String,
+    pub promo_discount_minor: MinorUnits, pub cash_paid_minor: MinorUnits, pub card_paid_minor: MinorUnits,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EdgePosSyncReport {
-    pub synced_new: u64,
-    pub skipped_duplicates: u64,
-    pub highest_tse_counter: u64,
-    pub total_net_minor: MinorUnits,
-    pub total_vat_minor: MinorUnits,
-    pub total_tip_minor: MinorUnits,
-    pub signature_verified: bool,
+    pub synced_new: u64, pub skipped_duplicates: u64, pub highest_tse_counter: u64,
+    pub total_net_minor: MinorUnits, pub total_vat_minor: MinorUnits, pub total_tip_minor: MinorUnits, pub signature_verified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PayrollSettingsRow {
-    pub minijob_cap_minor: MinorUnits,
-    pub warn_margin_minor: MinorUnits,
-    pub night_surcharge_bps: u64,
-    pub sunday_surcharge_bps: u64,
-    pub holiday_surcharge_bps: u64,
+    pub minijob_cap_minor: MinorUnits, pub warn_margin_minor: MinorUnits,
+    pub night_surcharge_bps: u64, pub sunday_surcharge_bps: u64, pub holiday_surcharge_bps: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StaffClockInput {
-    pub company_id: CompanyId,
-    pub worker_id: u64,
-    pub work_date: String,
-    pub net_work_mins: u64,
-    pub break_mins: u64,
-    pub rest_since_prior_mins: u64,
-    pub night_mins: u64,
-    pub sunday_mins: u64,
-    pub holiday_mins: u64,
-    pub hospitality_exception: bool,
-    pub days_lag_to_record: u64,
+    pub company_id: CompanyId, pub worker_id: u64, pub work_date: String,
+    pub net_work_mins: u64, pub break_mins: u64, pub rest_since_prior_mins: u64,
+    pub night_mins: u64, pub sunday_mins: u64, pub holiday_mins: u64,
+    pub hospitality_exception: bool, pub days_lag_to_record: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StaffClockResult {
-    pub entry_id: u64,
-    pub arbzg_verdict: ArbzgVerdict,
-    pub gross_minor: MinorUnits,
-    pub tax_free_surcharge_minor: MinorUnits,
-    pub cross_entity_month_gross_minor: MinorUnits,
-    pub minijob_verdict: MinijobVerdict,
+    pub entry_id: u64, pub arbzg_verdict: ArbzgVerdict, pub gross_minor: MinorUnits,
+    pub tax_free_surcharge_minor: MinorUnits, pub cross_entity_month_gross_minor: MinorUnits, pub minijob_verdict: MinijobVerdict,
 }
 
 impl StateraDb {
@@ -115,6 +86,11 @@ impl StateraDb {
     ) -> Result<(Vec<u8>, String), StoreError> {
         let payload = serde_json::to_vec(receipts)
             .map_err(|e| StoreError::Conflict(format!("serialize edge batch: {e}")))?;
+        if self.is_latched_de_prod()? {
+            return Err(StoreError::Forbidden(
+                "Offline Edge POS batch sync without certified BSI TSE transactions is forbidden in German KassenSichV de_prod".to_owned(),
+            ));
+        }
         let kp = self.active_audit_keypair()?;
         let mut msg = format!("statera.edge_pos.v2|c={company_id}|").into_bytes();
         msg.extend_from_slice(&payload);
@@ -134,11 +110,16 @@ impl StateraDb {
         payload_bytes: &[u8],
         signature_hex: &str,
     ) -> Result<EdgePosSyncReport, StoreError> {
+        if self.is_latched_de_prod()? {
+            return Err(StoreError::Forbidden(
+                "Offline Edge POS batch sync without certified BSI TSE transactions is forbidden in German KassenSichV de_prod".to_owned(),
+            ));
+        }
         let kp = self.active_audit_keypair()?;
         let mut msg = format!("statera.edge_pos.v2|c={company_id}|").into_bytes();
         msg.extend_from_slice(payload_bytes);
         if !verify_detached(&kp.public_key_hex, &msg, signature_hex).unwrap_or(false) {
-            return Err(StoreError::Conflict("Edge POS ML-DSA-65 batch signature invalid for company".to_owned()));
+            return Err(StoreError::Conflict("Edge POS batch cryptographic signature invalid for company".to_owned()));
         }
         let receipts: Vec<EdgePosReceipt> = serde_json::from_slice(payload_bytes)
             .map_err(|e| StoreError::Conflict(format!("invalid edge pos batch JSON: {e}")))?;
@@ -178,14 +159,48 @@ impl StateraDb {
                         "Edge POS receipt {} tender {} != revenue+vat+tip {}", r.local_receipt_uid, total_debits, total_credits
                     )));
                 }
+                let is_ku = db.check_kleinunternehmer_for_sale(company_id, total_net.saturating_add(total_vat))?;
+                if is_ku {
+                    if total_vat > 0 {
+                        return Err(StoreError::Conflict(format!("Edge POS receipt {} cannot book VAT under § 19 UStG Kleinunternehmer", r.local_receipt_uid)));
+                    }
+                } else {
+                    let exp19 = if r.net_19_minor == 0 { 0 } else { statera_core::idempotency::summarize_de_invoice(&[statera_core::idempotency::InvoiceLine { description: String::new(), net_minor: r.net_19_minor, rate_bps: 1900 }]).vat_19 };
+                    let exp7 = if r.net_7_minor == 0 { 0 } else { statera_core::idempotency::summarize_de_invoice(&[statera_core::idempotency::InvoiceLine { description: String::new(), net_minor: r.net_7_minor, rate_bps: 700 }]).vat_7 };
+                    if (r.net_19_minor == 0 && r.vat_19_minor > 0) || (r.net_7_minor == 0 && r.vat_7_minor > 0)
+                        || r.vat_19_minor.abs_diff(exp19) > 1 || r.vat_7_minor.abs_diff(exp7) > 1
+                    {
+                        return Err(StoreError::Integrity(format!("Edge POS receipt {} VAT mismatch (got 19%={},7%={}, expected ~{}/{})", r.local_receipt_uid, r.vat_19_minor, r.vat_7_minor, exp19, exp7)));
+                    }
+                }
+                if r.voucher_redeemed_minor > 0 {
+                    let vc = r.voucher_code.trim();
+                    if vc.is_empty() {
+                        return Err(StoreError::Integrity(format!("Edge POS receipt {} voucher redemption requires voucher_code", r.local_receipt_uid)));
+                    }
+                    let upd = db.conn.execute(
+                        "UPDATE gift_vouchers SET balance_minor = balance_minor - ?1
+                         WHERE company_id = ?2 AND LOWER(code) = LOWER(?3)
+                           AND COALESCE(voucher_kind, 'multi_purpose') = 'multi_purpose'
+                           AND balance_minor >= ?1",
+                        params![to_i64(r.voucher_redeemed_minor)?, to_i64(company_id)?, vc],
+                    )?;
+                    if upd == 0 {
+                        return Err(StoreError::Conflict(format!("Edge POS voucher '{vc}' missing, single-purpose, or insufficient balance")));
+                    }
+                }
                 let mut lines = Vec::new();
                 if r.cash_paid_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.cash, debit: r.cash_paid_minor, credit: 0, label: format!("Cash POS {}", r.local_receipt_uid) }); }
                 if r.card_paid_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.bank, debit: r.card_paid_minor, credit: 0, label: format!("Card POS {}", r.local_receipt_uid) }); }
                 if r.voucher_redeemed_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.voucher_liability, debit: r.voucher_redeemed_minor, credit: 0, label: format!("Voucher redeem {}", r.local_receipt_uid) }); }
-                if r.net_19_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: r.net_19_minor, label: format!("POS 19% net {}", r.local_receipt_uid) }); }
-                if r.vat_19_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: r.vat_19_minor, label: format!("POS 19% VAT {}", r.local_receipt_uid) }); }
-                if r.net_7_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: r.net_7_minor, label: format!("POS 7% net {}", r.local_receipt_uid) }); }
-                if r.vat_7_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: r.vat_7_minor, label: format!("POS 7% VAT {}", r.local_receipt_uid) }); }
+                if is_ku {
+                    if total_net > 0 { lines.push(JournalLine { company_id, account_id: ca.rev0, debit: 0, credit: total_net, label: format!("POS § 19 UStG {}", r.local_receipt_uid) }); }
+                } else {
+                    if r.net_19_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: r.net_19_minor, label: format!("POS 19% net {}", r.local_receipt_uid) }); }
+                    if r.vat_19_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: r.vat_19_minor, label: format!("POS 19% VAT {}", r.local_receipt_uid) }); }
+                    if r.net_7_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: r.net_7_minor, label: format!("POS 7% net {}", r.local_receipt_uid) }); }
+                    if r.vat_7_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: r.vat_7_minor, label: format!("POS 7% VAT {}", r.local_receipt_uid) }); }
+                }
                 if r.tip_minor > 0 { lines.push(JournalLine { company_id, account_id: ca.tip_clearing, debit: 0, credit: r.tip_minor, label: format!("Trinkgeld § 3 Nr. 51 {}", r.local_receipt_uid) }); }
                 let mv = db.post_journal_move(&format!("C{company_id}:EDGE-POS-{}", r.local_receipt_uid), &JournalMove {
                     id: 0, company_id, period_id, state: MoveState::Draft, reference: format!("EDGE-POS-{}", r.local_receipt_uid), lines,
@@ -249,27 +264,33 @@ impl StateraDb {
     }
 
     pub fn get_payroll_settings(&self) -> Result<PayrollSettingsRow, StoreError> {
-        let row: Option<(i64, i64, i64, i64, i64)> = self
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
+        self.get_payroll_settings_for_date(1, &today)
+    }
+
+    /// Resolve payroll settings for `company_id` as of `iso_date`, always deriving the statutory
+    /// Minijob earnings cap from the live/OTA `StatutoryRulepack` (never a frozen legacy constant).
+    pub fn get_payroll_settings_for_date(&self, company_id: CompanyId, iso_date: &str) -> Result<PayrollSettingsRow, StoreError> {
+        let (rp, _) = self.active_statutory_rulepack(company_id)?;
+        let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, iso_date);
+        let row: Option<(i64, i64, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT minijob_cap_minor, warn_margin_minor, night_surcharge_bps, sunday_surcharge_bps, holiday_surcharge_bps
+                "SELECT warn_margin_minor, night_surcharge_bps, sunday_surcharge_bps, holiday_surcharge_bps
                  FROM payroll_settings WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        Ok(if let Some((cap_m, warn_m, night_b, sun_b, hol_b)) = row {
+        Ok(if let Some((warn_m, night_b, sun_b, hol_b)) = row {
             PayrollSettingsRow {
-                minijob_cap_minor: to_u64(cap_m)?,
+                minijob_cap_minor: active.minijob_cap_minor,
                 warn_margin_minor: to_u64(warn_m)?,
                 night_surcharge_bps: to_u64(night_b)?,
                 sunday_surcharge_bps: to_u64(sun_b)?,
                 holiday_surcharge_bps: to_u64(hol_b)?,
             }
         } else {
-            let today = Utc::now().format("%Y-%m-%d").to_string();
-            let rp = statera_core::statutory_rules::embedded_de_rulepack();
-            let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
             PayrollSettingsRow {
                 minijob_cap_minor: active.minijob_cap_minor,
                 warn_margin_minor: 5_000,
@@ -281,7 +302,7 @@ impl StateraDb {
     }
 
     /// Register a worker (shared across group entities so cross-entity Minijob aggregation works automatically).
-    /// Enforces the active effective-dated German statutory `Mindestlohn` (`€13.90` 2026 -> `€14.60` 2027).
+    /// Enforces the strictest active live/OTA German statutory `Mindestlohn` across entities (including rejecting €0/h).
     pub fn register_staff_worker(
         &self,
         full_name: &str,
@@ -290,11 +311,30 @@ impl StateraDb {
         hourly_rate_minor: MinorUnits,
         personal_nr: &str,
     ) -> Result<u64, StoreError> {
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let rp = statera_core::statutory_rules::embedded_de_rulepack();
-        let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
-        if hourly_rate_minor > 0
-            && statera_core::statutory_rules::eval_mindestlohn(&rp, &today, hourly_rate_minor)
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
+        let mut stmt = self.conn.prepare("SELECT id FROM companies ORDER BY id ASC")?;
+        let mut cids: Vec<CompanyId> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|id| u64::try_from(id).ok().filter(|&v| v > 0))
+            .collect();
+        if cids.is_empty() { cids.push(1); }
+        let mut strictest = None;
+        for cid in cids {
+            let (rp, _) = self.active_statutory_rulepack(cid)?;
+            let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
+            if strictest.as_ref().is_none_or(|(_, a): &(_, statera_core::statutory_rules::MindestlohnEntry)| active.hourly_minor > a.hourly_minor) {
+                strictest = Some((rp, active));
+            }
+        }
+        let (rp, active) = strictest.unwrap_or_else(|| {
+            let e = statera_core::statutory_rules::embedded_de_rulepack();
+            let a = statera_core::statutory_rules::resolve_mindestlohn(&e, &today);
+            (e, a)
+        });
+        if hourly_rate_minor == 0
+            || statera_core::statutory_rules::eval_mindestlohn(&rp, &today, hourly_rate_minor)
                 == statera_core::statutory_rules::WageCheckDecision::RejectBelowMindestlohn
         {
             return Err(StoreError::Integrity(format!(
@@ -366,8 +406,9 @@ impl StateraDb {
             || inp.night_mins > inp.net_work_mins
             || inp.sunday_mins > inp.net_work_mins
             || inp.holiday_mins > inp.net_work_mins
+            || inp.sunday_mins.saturating_add(inp.holiday_mins) > inp.net_work_mins
         {
-            return Err(StoreError::Integrity("shift minutes exceed 24h or surcharge minutes exceed net_work_mins".to_owned()));
+            return Err(StoreError::Integrity("shift minutes exceed 24h, surcharge minutes exceed net_work_mins, or Sunday+Holiday surcharges overlap (§ 3b EStG)".to_owned()));
         }
         if let Some(allowed) = allowed_companies {
             let mut stmt = self.conn.prepare(
@@ -390,14 +431,27 @@ impl StateraDb {
         if on_leave {
             return Err(StoreError::Conflict(format!("shift blocked: worker {} has approved leave/eAU covering {work_date}", inp.worker_id)));
         }
-        let verdict = evaluate_shift_compliance(inp.net_work_mins, inp.break_mins, inp.rest_since_prior_mins, inp.hospitality_exception, inp.days_lag_to_record);
+        let (prior_day_mins, prior_day_breaks): (i64, i64) = self.conn.query_row(
+            "SELECT COALESCE(SUM(net_work_mins), 0), COALESCE(SUM(break_mins), 0) FROM staff_time_entries WHERE worker_id = ?1 AND work_date = ?2",
+            params![to_i64(inp.worker_id)?, work_date],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let day_total_mins = to_u64(prior_day_mins.max(0))?.saturating_add(inp.net_work_mins);
+        let day_total_breaks = to_u64(prior_day_breaks.max(0))?.saturating_add(inp.break_mins);
+        let verdict = evaluate_shift_compliance(day_total_mins, day_total_breaks, inp.rest_since_prior_mins, inp.hospitality_exception, inp.days_lag_to_record);
         let hourly_rate: i64 = self.conn.query_row("SELECT hourly_rate_minor FROM staff_workers WHERE id = ?1", params![to_i64(inp.worker_id)?], |r| r.get(0))?;
         let rate_u = to_u64(hourly_rate)?;
-        let settings = self.get_payroll_settings()?;
-        let gross_minor = u64::try_from((u128::from(rate_u) * u128::from(inp.net_work_mins)) / 60)
+        let (rp, _) = self.active_statutory_rulepack(inp.company_id)?;
+        if rate_u == 0 || statera_core::statutory_rules::eval_mindestlohn(&rp, work_date, rate_u) == statera_core::statutory_rules::WageCheckDecision::RejectBelowMindestlohn {
+            let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, work_date);
+            return Err(StoreError::Integrity(format!("Worker hourly wage €{:.2} is below statutory Mindestlohn €{:.2}/h for {work_date}", f64::from(u32::try_from(rate_u).unwrap_or(u32::MAX)) / 100.0, f64::from(u32::try_from(active.hourly_minor).unwrap_or(u32::MAX)) / 100.0)));
+        }
+        let settings = self.get_payroll_settings_for_date(inp.company_id, work_date)?;
+        let gross_minor = u64::try_from((u128::from(rate_u) * u128::from(inp.net_work_mins)).div_ceil(60))
             .map_err(|_| StoreError::Integrity("shift gross wage overflow".to_owned()))?;
+        let grundlohn_cap = rate_u.min(5_000); // § 3b Abs. 2 S. 1 EStG: max €50.00/h Grundlohn base
         let sc = |mins: u64, bps: u64| -> Result<MinorUnits, StoreError> {
-            u64::try_from((u128::from(rate_u) * u128::from(mins) * u128::from(bps)) / 600_000)
+            u64::try_from((u128::from(grundlohn_cap) * u128::from(mins) * u128::from(bps)) / 600_000)
                 .map_err(|_| StoreError::Integrity("shift surcharge overflow".to_owned()))
         };
         let tax_free_surcharge = sc(inp.night_mins, settings.night_surcharge_bps)?
@@ -432,33 +486,5 @@ impl StateraDb {
         let total_cross: MinorUnits = wages.iter().fold(0_u64, |a, w| a.saturating_add(w.gross_minor));
         let mj = evaluate_minijob_cap(settings.minijob_cap_minor, settings.warn_margin_minor, &wages);
         Ok(StaffClockResult { entry_id, arbzg_verdict: verdict, gross_minor, tax_free_surcharge_minor: tax_free_surcharge, cross_entity_month_gross_minor: total_cross, minijob_verdict: mj })
-    }
-
-    /// Generate a **DATEV LODAS** ASCII wage-data import file (`[Allgemein]` + `[Satzbeschreibung]` + `[Bewegungsdaten]`).
-    pub fn export_datev_lodas(&self, company_id: CompanyId, month_key: &str) -> Result<String, StoreError> {
-        let mut out = String::from(
-            "[Allgemein]\r\nZiel=LODAS\r\nVersion_SST=1.0\r\nBeraterNr=1001\r\nMandantenNr=1\r\n\r\n\
-             [Satzbeschreibung]\r\n1;u_lod_bwd_buchung_standard;pnr#bwd;la_eigene#bwd;bs_nr#bwd;wert#bwd;abrechnung_monat#bwd;\r\n\r\n\
-             [Bewegungsdaten]\r\n",
-        );
-        let mut stmt = self.conn.prepare(
-            "SELECT w.personal_nr, COALESCE(SUM(e.net_work_mins), 0), COALESCE(SUM(e.gross_minor), 0), COALESCE(SUM(e.tax_free_surcharge_minor), 0)
-             FROM staff_time_entries e
-             JOIN staff_workers w ON w.id = e.worker_id
-             WHERE e.company_id = ?1 AND e.month_key = ?2
-             GROUP BY w.personal_nr ORDER BY w.personal_nr",
-        )?;
-        let rows = stmt.query_map(params![to_i64(company_id)?, month_key], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
-        })?;
-        for row in rows {
-            let (pnr, mins, gross, sur) = row?;
-            let _ = write!(out, "1;{pnr};200;1;{}.{:02};{month_key};\r\n", gross / 100, gross.abs() % 100);
-            if sur > 0 {
-                let _ = write!(out, "1;{pnr};305;1;{}.{:02};{month_key};\r\n", sur / 100, sur.abs() % 100);
-            }
-            let _ = write!(out, ";hours_mins={mins}\r\n");
-        }
-        Ok(out)
     }
 }

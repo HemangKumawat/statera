@@ -230,8 +230,7 @@ async fn api_ngo_record_donation(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<RecordDonationInput>,
 ) -> impl IntoResponse {
-    let msg = format!("Recorded NGO donation from {}", inp.donor_name.trim());
-    run_ngo_item(&st, &session, MOD_FUNDS, &msg, |db, cid| db.ngo_record_donation(cid, &inp))
+    run_ngo_item(&st, &session, MOD_FUNDS, "Recorded NGO donation", |db, cid| db.ngo_record_donation(cid, &inp))
 }
 
 async fn api_ngo_list_grants(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
@@ -266,8 +265,7 @@ async fn api_ngo_upsert_member(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpsertMemberInput>,
 ) -> impl IntoResponse {
-    let msg = format!("Saved NGO member '{}'", inp.full_name.trim());
-    run_ngo_item(&st, &session, MOD_FUNDS, &msg, |db, cid| db.ngo_upsert_member(cid, &inp))
+    run_ngo_item(&st, &session, MOD_FUNDS, "Saved NGO member", |db, cid| db.ngo_upsert_member(cid, &inp))
 }
 
 async fn api_ngo_list_stipends(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
@@ -279,8 +277,7 @@ async fn api_ngo_record_stipend(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<RecordStipendInput>,
 ) -> impl IntoResponse {
-    let msg = format!("Recorded NGO stipend for {}", inp.volunteer_name.trim());
-    run_ngo_item(&st, &session, MOD_FUNDS, &msg, |db, cid| db.ngo_record_stipend(cid, &inp))
+    run_ngo_item(&st, &session, MOD_FUNDS, "Recorded NGO stipend", |db, cid| db.ngo_record_stipend(cid, &inp))
 }
 
 async fn api_ngo_list_courses(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
@@ -305,8 +302,7 @@ async fn api_ngo_issue_zpp_packet(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<IssueZppPacketInput>,
 ) -> impl IntoResponse {
-    let msg = format!("Issued ZPP § 20 SGB V packet for {}", inp.participant_name.trim());
-    run_ngo_item(&st, &session, MOD_COURSES, &msg, |db, cid| db.ngo_issue_zpp_packet(cid, &inp))
+    run_ngo_item(&st, &session, MOD_COURSES, "Issued ZPP § 20 SGB V packet", |db, cid| db.ngo_issue_zpp_packet(cid, &inp))
 }
 
 async fn api_ngo_list_partner_checkins(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
@@ -396,24 +392,30 @@ async fn api_ngo_seed_demo(
             tier: "foerder".to_owned(), annual_dues_cents: 12_000, included_course_credits: 2,
             sepa_mandate_ref: "MNDT-2026-001".to_owned(),
         })?;
-        let _ = db.ngo_create_course(cid, &CreateCourseInput {
-            title: "Atem & Stressbewältigung (§ 20 SGB V)".to_owned(), track_level: "basis".to_owned(),
-            zpp_course_id: "KU-ST-994218".to_owned(), zpp_certified: true,
-            primary_teacher: "Anja Richter".to_owned(), fallback_teacher: "Miriam Keller".to_owned(),
-            total_units: 8, fee_cents: 19_000, starts_at: "2027-01-14".to_owned(),
-        })?;
-        let _ = db.ngo_upsert_chapter(cid, &UpsertChapterInput {
-            name: "Berlin Mitte Chapter".to_owned(), city: "Berlin".to_owned(),
-            chapter_kind: "city_chapter".to_owned(), lead_name: "Anja Richter".to_owned(),
-            lead_email: "berlin@verein-demo.de".to_owned(), active_volunteers: 18,
-            last_touched_at: chrono::Utc::now().to_rfc3339(),
-        })?;
-        let _ = db.ngo_create_outreach_org(cid, &CreateOutreachOrgInput {
-            name: "Volkshochschule Charlottenburg".to_owned(), category: "education".to_owned(),
-            city: "Berlin".to_owned(), contact_name: "Sabine Kraus".to_owned(),
-            contact_email: "s.kraus@vhs-demo.de".to_owned(), dsgvo_opt_in: true,
-            stage: "engaged".to_owned(), notes: "Gemeinsamer Frühlingskurs geplant".to_owned(),
-        })?;
+        let has_courses = db.is_module_enabled(cid, MOD_COURSES).unwrap_or(false);
+        let has_outreach = db.is_module_enabled(cid, MOD_OUTREACH).unwrap_or(false);
+        if has_courses {
+            let _ = db.ngo_create_course(cid, &CreateCourseInput {
+                title: "Atem & Stressbewältigung (§ 20 SGB V)".to_owned(), track_level: "basis".to_owned(),
+                zpp_course_id: "KU-ST-994218".to_owned(), zpp_certified: true,
+                primary_teacher: "Anja Richter".to_owned(), fallback_teacher: "Miriam Keller".to_owned(),
+                total_units: 8, fee_cents: 19_000, starts_at: "2027-01-14".to_owned(),
+            })?;
+        }
+        if has_outreach {
+            let _ = db.ngo_upsert_chapter(cid, &UpsertChapterInput {
+                name: "Berlin Mitte Chapter".to_owned(), city: "Berlin".to_owned(),
+                chapter_kind: "city_chapter".to_owned(), lead_name: "Anja Richter".to_owned(),
+                lead_email: "berlin@verein-demo.de".to_owned(), active_volunteers: 18,
+                last_touched_at: chrono::Utc::now().to_rfc3339(),
+            })?;
+            let _ = db.ngo_create_outreach_org(cid, &CreateOutreachOrgInput {
+                name: "Volkshochschule Charlottenburg".to_owned(), category: "education".to_owned(),
+                city: "Berlin".to_owned(), contact_name: "Sabine Kraus".to_owned(),
+                contact_email: "s.kraus@vhs-demo.de".to_owned(), dsgvo_opt_in: true,
+                stage: "engaged".to_owned(), notes: "Gemeinsamer Frühlingskurs geplant".to_owned(),
+            })?;
+        }
         Ok(true)
     });
     match seeded {

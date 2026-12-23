@@ -1,7 +1,7 @@
 /-!
 ConsolidationReleaseSafety — Formal Lean 4 Safety Kernel for Omarchy-Style
 Feature Consolidation, Release Trains (`proposal -> rc -> stable -> retired`),
-and Idempotent Timestamped Migrations in Seva AI Hub & Statera.
+and Idempotent Timestamped Migrations in Statera.
 
 Proves mathematically (zero `sorry`, zero custom `axiom`, zero vacuous bools):
 1. Only a `maintainer` can promote a feature into `rc` or `stable` (non-escalation).

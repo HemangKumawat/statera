@@ -1,7 +1,7 @@
 //! Native `statera prompts` CLI for power users & local agent piping.
 //!
-//! Works directly against a local SQLite `--db` OR against any live Seva Hub / Statera
-//! server via `--server <https://...> --token <bearer>` (over PQC TLS 1.3).
+//! Works directly against a local SQLite `--db` OR against any live Community Workspace / Statera
+//! server via `--server <https://...> --token <bearer>` (over encrypted TLS 1.3).
 
 #![forbid(unsafe_code)]
 
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use statera_store::db::StateraDb;
 use statera_store::prompt_commons_store::{SubmitPromptInput, UpsertDonorInput};
 
-use crate::egress::build_pqc_http_client;
+use crate::egress::{EgressPolicy, pqc_client_for_url};
 
 #[derive(Debug, Subcommand)]
 pub enum PromptsAction {
@@ -54,7 +54,7 @@ pub enum PromptsAction {
         prompt_file: Option<PathBuf>,
         #[arg(long, default_value = "")]
         expected_output: String,
-        #[arg(long, default_value = "public_seva")]
+        #[arg(long, default_value = "public_community")]
         sensitivity: String,
         #[arg(long, default_value_t = true)]
         heavy: bool,
@@ -96,7 +96,7 @@ pub enum PromptsAction {
         #[arg(long, default_value_t = false)]
         reset_cycle_counter: bool,
     },
-    /// Run the Lean-verified T-24h reset-window distributor now
+    /// Run the formally verified T-24h reset-window distributor now
     Distribute {
         #[arg(long, env = "STATERA_SERVER")]
         server: Option<String>,
@@ -177,20 +177,23 @@ async fn remote_call(
     path: &str,
     post_body: Option<&Value>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let client = build_pqc_http_client(Duration::from_secs(30), false)
-        .map_err(|e| format!("HTTP client error: {e}"))?;
     let base = server.trim_end_matches('/');
     let url = format!("{base}{path}");
+    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::ConnectorOrLocal, Duration::from_secs(30))
+        .await
+        .map_err(|e| format!("HTTP client/egress error: {e}"))?;
     let mut req = match post_body {
-        Some(body) => client.post(&url).json(body),
-        None => client.get(&url),
+        Some(body) => client.post(parsed).json(body),
+        None => client.get(parsed),
     };
     if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.bearer_auth(tok);
     }
     let resp = req.send().await?;
     let status = resp.status();
-    let text = resp.text().await?;
+    let text = crate::egress::read_response_text_capped(resp, 4 * 1024 * 1024, "prompts CLI response")
+        .await
+        .map_err(|e| format!("Response read error: {e}"))?;
     if !status.is_success() {
         return Err(format!("Server returned {status}: {text}").into());
     }

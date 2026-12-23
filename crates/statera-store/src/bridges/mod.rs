@@ -2,7 +2,7 @@
 //! - Cloud POS daily GL importer (`Lightspeed K-Series`)
 //! - Legacy hardware POS Z-report bridge (`Bluepos` / `Schultes` with `Trinkgeld` & `Wechselgeld` split)
 //! - Legacy PMS (`hogatex`) archive importer -> Banquet bookings + `GoBD` Vault
-//! - Table-booking & delivery-portal payout reconcilers (`Zenchef`/`Quandoo`/`TheFork`/`DISH`,
+//! - Table-booking & delivery-portal payout reconcilers (table-booking & delivery portals,
 //!   `Lieferando`/`Wolt`/`FoodMato`, `Event-Inc` lead parser + `L12` guard)
 //! - Batch legacy scan OCR ingestor enforcing 100% `SHA3-256` parity before any source delete!
 
@@ -50,11 +50,26 @@ pub struct BlueposZReport {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PortalPayoutSpec {
-    pub portal_name: String, // "lieferando" | "wolt" | "foodmato" | "zenchef" | "quandoo" | "thefork" | "dish" | "event_inc"
+    pub portal_name: String, // "lieferando" | "wolt" | "foodmato" | "quandoo" | "thefork" | "dish" | "event_inc"
     pub payout_ref: String,
     pub gross_minor: MinorUnits,
     pub commission_minor: MinorUnits,
     pub net_payout_minor: MinorUnits,
+    /// Optional explicit VAT regime for commission: `"de_19"` (domestic gross incl. 19% Vorsteuer),
+    /// `"eu_13b"` (EU reverse-charge § 13b `UStG`), or `"exempt"`. Defaults from portal jurisdiction.
+    #[serde(default)]
+    pub commission_vat_regime: String,
+}
+
+fn period_from_iso_date(date_str: &str) -> u64 {
+    let digits: String = date_str.trim().chars().filter(char::is_ascii_digit).take(8).collect();
+    if digits.len() == 8 && let Ok(v) = digits.parse::<u64>() {
+        let (y, m, d) = (v / 10_000, (v / 100) % 100, v % 100);
+        if (2000..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            return v;
+        }
+    }
+    current_period_id()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -90,19 +105,30 @@ pub struct OcrBatchReport {
 }
 
 impl StateraDb {
-    /// Post a balanced, idempotent daily `SKR03` GL move from a `Lightspeed K-Series` cloud POS summary.
+    /// Post a balanced, idempotent daily GL move from a `Lightspeed K-Series` cloud POS summary.
     pub fn import_lightspeed_daily_gl(
         &mut self,
         company_id: CompanyId,
         summary: &LightspeedDailySummary,
     ) -> Result<crate::db::PostResult, StoreError> {
-        let tax = summarize_de_invoice(&[
-            InvoiceLine { description: "Lightspeed 19%".to_owned(), net_minor: summary.net_19_minor, rate_bps: 1900 },
-            InvoiceLine { description: "Lightspeed 7%".to_owned(), net_minor: summary.net_7_minor, rate_bps: 700 },
-        ]);
+        let raw_net = summary.net_19_minor.saturating_add(summary.net_7_minor);
+        let yr = summary.business_date.trim().get(0..4).and_then(|s| s.parse::<i32>().ok());
+        let is_ku = self.check_kleinunternehmer_for_sale_in_year(company_id, yr, raw_net)?;
+        let tax = if is_ku {
+            summarize_de_invoice(&[InvoiceLine { description: "Lightspeed § 19 UStG".to_owned(), net_minor: raw_net, rate_bps: 0 }])
+        } else {
+            summarize_de_invoice(&[
+                InvoiceLine { description: "Lightspeed 19%".to_owned(), net_minor: summary.net_19_minor, rate_bps: 1900 },
+                InvoiceLine { description: "Lightspeed 7%".to_owned(), net_minor: summary.net_7_minor, rate_bps: 700 },
+            ])
+        };
         let gross = tax.gross_total;
-        let cash = summary.cash_minor.min(gross);
-        let card = gross.saturating_sub(cash);
+        if gross == 0 {
+            return Err(StoreError::Integrity("Lightspeed daily summary gross total must be > 0".to_owned()));
+        }
+        let cash = summary.cash_minor;
+        let card = summary.card_minor;
+        let tendered = cash.checked_add(card).ok_or_else(|| StoreError::Integrity("Lightspeed tender overflow".to_owned()))?;
         let ca = self.chart_accounts(company_id)?;
         let mut lines = Vec::new();
         if cash > 0 {
@@ -111,17 +137,39 @@ impl StateraDb {
         if card > 0 {
             lines.push(JournalLine { company_id, account_id: ca.bank_clearing, debit: card, credit: 0, label: format!("Lightspeed Card {}", summary.business_date) });
         }
-        if tax.net_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Lightspeed Revenue 19%".to_owned() });
+        if tendered != gross {
+            if tendered == 0 {
+                return Err(StoreError::Integrity(format!(
+                    "Lightspeed daily summary requires explicit cash_minor + card_minor matching gross={gross}"
+                )));
+            }
+            self.conn_ref().execute(
+                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Cash Over/Short (Kassendifferenz)', 'Kassendifferenz', 'expense')",
+                params![to_i64(company_id)?, to_i64(ca.cash_diff)?],
+            )?;
+            if tendered < gross {
+                lines.push(JournalLine { company_id, account_id: ca.cash_diff, debit: gross - tendered, credit: 0, label: format!("Lightspeed Kassendifferenz Fehlbetrag {}", summary.business_date) });
+            } else {
+                lines.push(JournalLine { company_id, account_id: ca.cash_diff, debit: 0, credit: tendered - gross, label: format!("Lightspeed Kassendifferenz Ueberschuss {}", summary.business_date) });
+            }
         }
-        if tax.vat_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
-        }
-        if tax.net_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Lightspeed Revenue 7%".to_owned() });
-        }
-        if tax.vat_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+        if is_ku {
+            if raw_net > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev0, debit: 0, credit: raw_net, label: "Lightspeed Revenue § 19 UStG".to_owned() });
+            }
+        } else {
+            if tax.net_19 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Lightspeed Revenue 19%".to_owned() });
+            }
+            if tax.vat_19 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
+            }
+            if tax.net_7 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Lightspeed Revenue 7%".to_owned() });
+            }
+            if tax.vat_7 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+            }
         }
         let key = format!("bridge:lightspeed:{company_id}:{}:{}", summary.venue_name, summary.business_date);
         self.post_journal_move(
@@ -129,7 +177,7 @@ impl StateraDb {
             &JournalMove {
                 id: 0,
                 company_id,
-                period_id: current_period_id(),
+                period_id: period_from_iso_date(&summary.business_date),
                 state: MoveState::Draft,
                 reference: format!("LS-{}-{}", summary.venue_name, summary.business_date),
                 lines,
@@ -144,37 +192,66 @@ impl StateraDb {
         company_id: CompanyId,
         z: &BlueposZReport,
     ) -> Result<crate::db::PostResult, StoreError> {
-        let tax = summarize_de_invoice(&[
-            InvoiceLine { description: "Z-Bon 19%".to_owned(), net_minor: z.net_19_minor, rate_bps: 1900 },
-            InvoiceLine { description: "Z-Bon 7%".to_owned(), net_minor: z.net_7_minor, rate_bps: 700 },
-        ]);
+        let raw_net = z.net_19_minor.saturating_add(z.net_7_minor);
+        let yr = z.business_date.trim().get(0..4).and_then(|s| s.parse::<i32>().ok());
+        let is_ku = self.check_kleinunternehmer_for_sale_in_year(company_id, yr, raw_net)?;
+        let tax = if is_ku {
+            summarize_de_invoice(&[InvoiceLine { description: "Z-Bon § 19 UStG".to_owned(), net_minor: raw_net, rate_bps: 0 }])
+        } else {
+            summarize_de_invoice(&[
+                InvoiceLine { description: "Z-Bon 19%".to_owned(), net_minor: z.net_19_minor, rate_bps: 1900 },
+                InvoiceLine { description: "Z-Bon 7%".to_owned(), net_minor: z.net_7_minor, rate_bps: 700 },
+            ])
+        };
         let ca = self.chart_accounts(company_id)?;
+        let cash_debit = tax.gross_total
+            .saturating_add(z.tax_free_tip_minor)
+            .saturating_add(z.cash_float_change_minor);
         let mut lines = vec![JournalLine {
             company_id,
             account_id: ca.cash,
-            debit: tax.gross_total.saturating_add(z.tax_free_tip_minor),
+            debit: cash_debit,
             credit: 0,
             label: format!("Bluepos Z-Bon {} ({})", z.z_bon_number, z.venue_name),
         }];
-        if tax.net_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Z-Bon Erloese 19%".to_owned() });
-        }
-        if tax.vat_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
-        }
-        if tax.net_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Z-Bon Erloese 7%".to_owned() });
-        }
-        if tax.vat_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+        if is_ku {
+            if raw_net > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev0, debit: 0, credit: raw_net, label: "Z-Bon Erloese § 19 UStG".to_owned() });
+            }
+        } else {
+            if tax.net_19 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev19, debit: 0, credit: tax.net_19, label: "Z-Bon Erloese 19%".to_owned() });
+            }
+            if tax.vat_19 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.output_vat19, debit: 0, credit: tax.vat_19, label: "USt 19%".to_owned() });
+            }
+            if tax.net_7 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.rev7, debit: 0, credit: tax.net_7, label: "Z-Bon Erloese 7%".to_owned() });
+            }
+            if tax.vat_7 > 0 {
+                lines.push(JournalLine { company_id, account_id: ca.output_vat7, debit: 0, credit: tax.vat_7, label: "USt 7%".to_owned() });
+            }
         }
         if z.tax_free_tip_minor > 0 {
+            self.conn_ref().execute(
+                "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Employee Tips Clearing (§ 3 Nr. 51 EStG)', 'Trinkgeld durchlaufend § 3 Nr. 51 EStG', 'liability')",
+                params![to_i64(company_id)?, to_i64(ca.tip_clearing)?],
+            )?;
+            lines.push(JournalLine {
+                company_id,
+                account_id: ca.tip_clearing,
+                debit: 0,
+                credit: z.tax_free_tip_minor,
+                label: "Trinkgeld § 3 Nr. 51 EStG (Durchlaufender Posten)".to_owned(),
+            });
+        }
+        if z.cash_float_change_minor > 0 {
             lines.push(JournalLine {
                 company_id,
                 account_id: ca.transit,
                 debit: 0,
-                credit: z.tax_free_tip_minor,
-                label: "Trinkgeld § 3 Nr. 51 EStG (Durchlaufender Posten)".to_owned(),
+                credit: z.cash_float_change_minor,
+                label: format!("Wechselgeld Einlage Z-Bon {}", z.z_bon_number),
             });
         }
         let key = format!("bridge:bluepos:{company_id}:{}:{}", z.venue_name, z.z_bon_number);
@@ -183,7 +260,7 @@ impl StateraDb {
             &JournalMove {
                 id: 0,
                 company_id,
-                period_id: current_period_id(),
+                period_id: period_from_iso_date(&z.business_date),
                 state: MoveState::Draft,
                 reference: format!("ZBON-{}", z.z_bon_number),
                 lines,
@@ -191,8 +268,8 @@ impl StateraDb {
         )
     }
 
-    /// Reconcile delivery/table-booking portal payouts (`Lieferando`, `Wolt`, `FoodMato`, `Zenchef`,
-    /// `Quandoo`, `TheFork`, `DISH`) posting exact balanced `Bank + Commission = Gross AR` moves.
+    /// Reconcile delivery/table-booking portal payouts (`Lieferando`, `Wolt`, `FoodMato`, booking portals,
+    /// `Quandoo`, `TheFork`, `DISH`) posting exact balanced `Bank + Commission + Vorsteuer/§ 13b = Gross AR` moves.
     pub fn reconcile_portal_payout(
         &mut self,
         company_id: CompanyId,
@@ -204,6 +281,17 @@ impl StateraDb {
             ));
         }
         let ca = self.chart_accounts(company_id)?;
+        let is_ku = self.get_company_legal_profile(company_id)?.kleinunternehmer_active;
+        let regime = match p.commission_vat_regime.trim().to_ascii_lowercase().as_str() {
+            "de_19" => "de_19",
+            "eu_13b" => "eu_13b",
+            "exempt" => "exempt",
+            "" => {
+                let pl = p.portal_name.trim().to_ascii_lowercase();
+                if pl.contains("wolt") || pl.contains("uber") { "eu_13b" } else { "de_19" }
+            }
+            other => return Err(StoreError::Integrity(format!("unsupported commission_vat_regime '{other}'"))),
+        };
         let mut lines = vec![JournalLine {
             company_id,
             account_id: ca.bank,
@@ -212,13 +300,30 @@ impl StateraDb {
             label: format!("Portal Payout {} {}", p.portal_name, p.payout_ref),
         }];
         if p.commission_minor > 0 {
-            lines.push(JournalLine {
-                company_id,
-                account_id: ca.fees,
-                debit: p.commission_minor,
-                credit: 0,
-                label: format!("Portal Commission {}", p.portal_name),
-            });
+            match regime {
+                "de_19" if !is_ku => {
+                    let comm_net = u64::try_from((u128::from(p.commission_minor) * 10_000 + 5_950) / 11_900).map_err(|_| StoreError::IntConv)?;
+                    let comm_vat = p.commission_minor.saturating_sub(comm_net);
+                    if comm_net > 0 {
+                        lines.push(JournalLine { company_id, account_id: ca.fees, debit: comm_net, credit: 0, label: format!("Portal Commission Net {}", p.portal_name) });
+                    }
+                    if comm_vat > 0 {
+                        lines.push(JournalLine { company_id, account_id: ca.input_vat19, debit: comm_vat, credit: 0, label: format!("Vorsteuer 19% Portal Commission {}", p.portal_name) });
+                    }
+                }
+                "eu_13b" => {
+                    lines.push(JournalLine { company_id, account_id: ca.fees, debit: p.commission_minor, credit: 0, label: format!("EU Portal Commission § 13b {}", p.portal_name) });
+                    let rc_vat = u64::try_from((u128::from(p.commission_minor) * 1900 + 5_000) / 10_000).map_err(|_| StoreError::IntConv)?;
+                    if rc_vat > 0 {
+                        let deb_acc = if is_ku { ca.fees } else { ca.input_vat_13b };
+                        lines.push(JournalLine { company_id, account_id: deb_acc, debit: rc_vat, credit: 0, label: format!("§ 13b UStG Vorsteuer/Aufwand {}", p.portal_name) });
+                        lines.push(JournalLine { company_id, account_id: ca.output_vat_13b, debit: 0, credit: rc_vat, label: format!("§ 13b UStG Umsatzsteuer 19% {}", p.portal_name) });
+                    }
+                }
+                _ => {
+                    lines.push(JournalLine { company_id, account_id: ca.fees, debit: p.commission_minor, credit: 0, label: format!("Portal Commission {}", p.portal_name) });
+                }
+            }
         }
         lines.push(JournalLine {
             company_id,

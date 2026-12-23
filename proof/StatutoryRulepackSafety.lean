@@ -3,7 +3,7 @@
 # and Germany/EU 2026–2027 Compliance Gates (§ 14 UStG, § 19 UStG, § 12 Abs. 2 Nr. 15 UStG,
 # MiLoG 2026/2027, § 146a Abs. 4 AO Kassenmeldung, § 201 StGB Recording Consent, Widerrufsbutton).
 
-All 12 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
+All 13 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
 
 namespace Statera.StatutoryRulepackSafety
@@ -113,7 +113,7 @@ def evalKassenmeldung (isReported : Bool) (daysSinceEvent : Nat) : Kassenmeldung
   else .pendingWithinWindow
 
 -- ============================================================================
--- 12 Kernel-Checked Theorems (Zero sorryAx)
+-- 13 Kernel-Checked Theorems (Zero sorryAx)
 -- ============================================================================
 
 theorem unsigned_rulepack_always_denied (c m n e : Nat) :

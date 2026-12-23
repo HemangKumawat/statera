@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import { downloadWithRole } from '../../api';
+import { downloadWithRole, getJson } from '../../api';
 
 interface AuditCheckCard {
   id: string;
@@ -44,47 +44,62 @@ interface Props {
 
 export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
   const [report, setReport] = useState<TaxAuditReadinessReport | null>(null);
-  const [year, setYear] = useState<number>(() => new Date().getFullYear());
+  const curYear = new Date().getFullYear();
+  const yearOptions = [curYear + 1, curYear, curYear - 1, curYear - 2];
+  const [year, setYear] = useState<number>(curYear);
   const [loading, setLoading] = useState(false);
   const [loadErr, setLoadErr] = useState<string>('');
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
 
-  const loadReport = useCallback(async (signal?: AbortSignal) => {
+  const loadReport = useCallback(async (externalSignal?: AbortSignal) => {
+    ctrlRef.current?.abort();
+    const localCtrl = externalSignal ? null : new AbortController();
+    ctrlRef.current = localCtrl;
+    const signal = externalSignal ?? localCtrl?.signal;
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setLoadErr('');
     try {
-      const r = await fetch(`/api/v3/tax/audit/readiness?year=${year}`, {
-        credentials: 'same-origin',
+      const j = await getJson<{ report?: TaxAuditReadinessReport }>(`/api/v3/tax/audit/readiness?year=${year}`, {
         signal,
       });
-      if (r.ok) {
-        const j = (await r.json()) as { report?: TaxAuditReadinessReport };
-        if (j.report) setReport(j.report);
+      if (reqId !== reqIdRef.current || signal?.aborted) return;
+      if (j.report) {
+        setReport(j.report);
       } else {
-        const err = (await r.json().catch(() => ({}))) as { error?: string };
-        setLoadErr(err.error ?? `Audit readiness unavailable (HTTP ${r.status})`);
+        setReport(null);
+        setLoadErr('Audit readiness report was empty');
       }
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
+      if (reqId === reqIdRef.current && !signal?.aborted && (err as { name?: string })?.name !== 'AbortError') {
         const msg = String(err);
+        setReport(null);
         setLoadErr(msg);
         onNotify(msg, true);
       }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current && !signal?.aborted) setLoading(false);
     }
   }, [year, onNotify]);
 
   useEffect(() => {
     const ctrl = new AbortController();
+    setReport(null);
+    setLoadErr('');
     void loadReport(ctrl.signal);
-    return () => ctrl.abort();
+    return () => {
+      reqIdRef.current += 1;
+      ctrl.abort();
+      ctrlRef.current?.abort();
+    };
   }, [loadReport, ledgerVersion]);
 
   const handleSignedDownload = async (url: string, filename: string, label: string) => {
     try {
       const meta = await downloadWithRole(url, filename);
-      const sigBit = meta.mlDsaSig ? ` · ML-DSA-65 signed` : '';
-      const shaBit = meta.sha3 ? ` · SHA3 ${meta.sha3.slice(0, 12)}…` : '';
+      const sigBit = meta.signature ? ' · Signed' : '';
+      const shaBit = meta.sha3 ? ` · Checksum ${meta.sha3.slice(0, 12)}…` : '';
       onNotify(`Downloaded ${label}${shaBit}${sigBit}`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -107,17 +122,18 @@ export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
             Betriebsprüfungs-Simulator (§ 193 AO) &amp; Kassen-Nachschau (§ 146b AO)
           </h3>
           <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
-            10 Lean-proved GoBD / IDEA pre-audit checks (<code>proof/TaxAuditCompliance.lean</code>) · Auto-generated 4-section GoBD Verfahrensdokumentation
+            Automated GoBD / IDEA pre-audit checks · Auto-generated 4-section GoBD Verfahrensdokumentation
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <select
             className="select"
+            aria-label="Tax audit year"
             style={{ width: 92, minHeight: 30, fontSize: 12 }}
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
           >
-            {[2026, 2025, 2024].map((y) => (
+            {yearOptions.map((y) => (
               <option key={y} value={y}>{y}</option>
             ))}
           </select>
@@ -161,6 +177,12 @@ export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
         </div>
       </div>
 
+      {loadErr && (
+        <div role="alert" style={{ padding: 12, marginBottom: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--warn)', background: 'var(--surface-2)', fontSize: 12.5 }}>
+          {loadErr}
+        </div>
+      )}
+
       {report ? (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
@@ -184,7 +206,7 @@ export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
             <span className="badge badge-neutral">
               {report.pass_count} Pass, {report.warn_count} Warn, {report.critical_count} Critical
             </span>
-            <span style={{ fontSize: 11, color: 'var(--ink-muted)', marginLeft: 'auto' }}>
+            <span style={{ fontSize: 11, color: 'var(--ink-muted)', marginInlineStart: 'auto' }}>
               {report.owner_work_product_notice}
             </span>
           </div>
@@ -234,13 +256,9 @@ export function TaxAuditReadinessCard({ ledgerVersion, onNotify }: Props) {
             })}
           </div>
         </>
-      ) : loadErr ? (
-        <div style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--warn)', background: 'var(--surface-2)', fontSize: 12.5 }}>
-          {loadErr}
-        </div>
-      ) : (
+      ) : !loadErr ? (
         <div className="skeleton" style={{ height: 140 }} />
-      )}
+      ) : null}
     </div>
   );
 }

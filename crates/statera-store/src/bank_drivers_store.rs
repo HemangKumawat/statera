@@ -179,7 +179,8 @@ impl StateraDb {
                     if rail.contains("ebics") {
                         driver.ebics_url.clone()
                     } else if rail == "aqbanking_bridge" {
-                        if driver.fints_url.starts_with("http://127.0.0.1:") || driver.fints_url.starts_with("http://localhost:") {
+                        let fl = driver.fints_url.trim().to_ascii_lowercase();
+                        if fl.starts_with("http://127.0.0.1:") || fl.starts_with("http://localhost:") || fl.starts_with("http://[::1]:") {
                             driver.fints_url.clone()
                         } else {
                             String::new()
@@ -190,6 +191,11 @@ impl StateraDb {
                 },
                 str::to_owned,
             );
+        if !detected.iban_valid_checksum {
+            return Err(StoreError::Integrity(
+                "IBAN failed ISO 7064 Mod-97 checksum validation — verify account IBAN before connecting bank rail".to_owned(),
+            ));
+        }
         let cfg_json = serde_json::json!({
             "driver_slug": driver.slug,
             "driver_version": driver.version,
@@ -260,7 +266,7 @@ mod tests {
                 1,
                 bsk,
                 "Berliner Sparkasse Kasse",
-                "DE02 1005 0000 0000 0000 01",
+                "DE73 1005 0000 0000 0000 01",
                 None,
                 None,
                 "SPK-USER",

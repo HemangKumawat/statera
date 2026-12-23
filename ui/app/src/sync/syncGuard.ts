@@ -50,7 +50,7 @@ export function isSyncWriteLocked(): boolean {
   return currentSnapshot.state !== 'online';
 }
 
-/** Fail-closed transport guard: blocks mutations whenever the server computer is unreachable or reconnecting. */
+/** Strict transport guard: blocks mutations whenever the server computer is unreachable or reconnecting. */
 export function assertSyncWritable(): void {
   if (currentSnapshot.state !== 'online') {
     throw new SyncOfflineError();

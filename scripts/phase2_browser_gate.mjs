@@ -217,7 +217,7 @@ try {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        venue_slug: 'pavillon', screen_slug: 'bar-1', title: 'Sommer-Karte Bar 1',
+        venue_slug: 'gartenhaus', screen_slug: 'bar-1', title: 'Sommer-Karte Bar 1',
         items_json: JSON.stringify([{ name: 'Flammkuchen Klassik', price_minor: 1450, allergens: ['Gluten', 'Milch'] }]),
         allergen_legend: 'A=Gluten, G=Milch (LMIV/LMIDV)'
       })
@@ -230,7 +230,7 @@ try {
         slug: 'sommerfest-2026', title: 'Sommerfest am See 2026',
         description: 'Live Musik und Buffet am Wasser', starts_at: '2026-07-18T18:00:00+02:00',
         ends_at: '2026-07-18T23:00:00+02:00',
-        venue_name: 'Seeblick Pavillon', capacity: 120, price_minor: 3500, vat_rate_bps: 1900
+        venue_name: 'Lindenhof Gartenhaus', capacity: 120, price_minor: 3500, vat_rate_bps: 1900
       })
     });
     if (!r2.ok) throw new Error('event create failed ' + r2.status);
@@ -239,7 +239,7 @@ try {
   for (const [routePath, label] of [
     ['/book', 'Public /book'],
     ['/forms/banquet-enquiry', 'Public /forms/banquet-enquiry'],
-    ['/signage/pavillon/bar-1', 'Public /signage/pavillon/bar-1'],
+    ['/signage/gartenhaus/bar-1', 'Public /signage/gartenhaus/bar-1'],
     ['/events/sommerfest-2026', 'Public /events/sommerfest-2026'],
   ]) {
     await cdp.send('Page.navigate', { url: `${baseUrl}${routePath}` });

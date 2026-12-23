@@ -1,6 +1,6 @@
-/- AUTO-GENERATED from `specifications/agent_spend_gate.toml` by `scripts/lanyon_synth.py`.
+/- AUTO-GENERATED from `specifications/agent_spend_gate.toml` by `scripts/spec_synth.py`.
    DO NOT EDIT BY HAND — verified byte-for-byte in `proof/check.sh` and CI.
-   AgentGate Post-Quantum Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel. -/
+   Agent Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel. -/
 
 namespace Statera.Verified.AgentSpendGate
 

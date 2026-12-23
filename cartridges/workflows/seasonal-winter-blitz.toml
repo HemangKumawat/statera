@@ -1,0 +1,20 @@
+# Statera Automation Workflow Recipe (Seasonal Event Lead Blitz)
+slug = "seasonal-winter-blitz"
+name = "Seasonal Hall & Event Location Lead Blitz"
+version = "1.0.0"
+author = "Statera Hospitality"
+category = "hospitality"
+trigger = "banquet.enquiry.received"
+required_module = "banquet-events"
+enabled = false
+description = "Queues a rapid DIN 5008 hall quote task and follow-up note whenever an event enquiry arrives."
+
+[[actions]]
+kind = "tag_contact"
+target = "Winter-Blitz"
+template = "Seasonal-Lead"
+
+[[actions]]
+kind = "create_task"
+target = "sales"
+template = "Send DIN 5008 event quote within 2h for {{venue}} / {{room}} ({{guests}} guests on {{event_date}})"

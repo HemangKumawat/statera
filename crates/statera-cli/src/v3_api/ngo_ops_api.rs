@@ -153,11 +153,11 @@ async fn api_ngo_fanout_promo_drop(
                 cid,
                 "ngo",
                 &format!(
-                    "Dispatched promo drop #{drop_id} across {} social channel(s)",
+                    "Prepared promo ready-kit for drop #{drop_id} across {} channel(s) (not posted externally without bridge)",
                     result.dispatches.len()
                 ),
             );
-            (StatusCode::OK, Json(json!({ "ok": true, "result": result }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "posted_externally": false, "result": result }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -181,8 +181,23 @@ async fn api_ngo_share_drop_to_group(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<ShareToGroupInput>,
 ) -> impl IntoResponse {
-    let msg = format!("Shared promo drop #{} to target group #{}", inp.drop_id, inp.group_id);
-    run_ngo_item(&st, &session, MOD_SOCIAL, &msg, |db, cid| db.ngo_share_drop_to_group(cid, &inp))
+    if let Err(r) = guard_ngo_write(&st, &session, MOD_SOCIAL) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.ngo_share_drop_to_group(cid, &inp)) {
+        Ok(item) => {
+            st.emit_for(cid, "ngo", &format!("Queued promo ready-kit #{} for target group #{} (external relay required)", inp.drop_id, inp.group_id));
+            (StatusCode::OK, Json(json!({
+                "ok": true,
+                "item": item,
+                "posted_externally": false,
+                "external_bridge_required": true,
+                "notice": "Share kit logged after anti-spam/cooldown checks. No external Telegram/Discord/WhatsApp API was called by Statera."
+            }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,10 +274,23 @@ async fn api_ngo_publish_media(
     AxumPath(id): AxumPath<u64>,
     Json(b): Json<PublishMediaBody>,
 ) -> impl IntoResponse {
-    let msg = format!("Published NGO media item #{id}");
-    run_ngo_item(&st, &session, MOD_ADS, &msg, |db, cid| {
-        db.ngo_publish_media(cid, id, &b.current_payload)
-    })
+    if let Err(r) = guard_ngo_write(&st, &session, MOD_ADS) {
+        return r;
+    }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.ngo_publish_media(cid, id, &b.current_payload)) {
+        Ok(item) => {
+            st.emit_for(cid, "ngo", &format!("Approved & finalized NGO media item #{id} (ready for external export)"));
+            (StatusCode::OK, Json(json!({
+                "ok": true,
+                "item": item,
+                "posted_externally": false,
+                "external_bridge_required": true,
+                "notice": "Content hash and budget cap verified locally. Export or connect an external ad/social bridge to publish externally."
+            }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
 }
 
 async fn api_ngo_list_quotes(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {

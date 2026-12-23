@@ -61,7 +61,7 @@ impl CapiDecision {
     }
 }
 
-/// All 6 verified omnichannel DND surfaces observed across `GoHighLevel` (`Email`, `Sms`, `Call`,
+/// All 6 verified omnichannel DND surfaces supported across CRM channels (`Email`, `Sms`, `Call`,
 /// `Whatsapp`, `Fb`, `Gmb`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

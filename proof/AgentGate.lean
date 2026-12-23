@@ -187,6 +187,7 @@ theorem agent_cannot_self_escalate (caps : List AgentCapability) (liveState next
 #print axioms cross_company_agent_denied
 #print axioms over_ceiling_requires_human_cosign
 #print axioms posted_record_never_mutated
+#print axioms simulation_never_allows_commit
 #print axioms simulation_never_mutates_live
 #print axioms agent_cannot_self_escalate
 

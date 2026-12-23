@@ -81,10 +81,25 @@ export interface CompanyInfo {
   preset?: string;
   iban: string;
   bic: string;
+  legal_form?: string;
+  vat_id?: string;
+  city?: string;
+  street?: string;
+  postal_code?: string;
+  phone?: string;
+  email?: string;
+  hrb_ref?: string;
+  managing_director?: string;
+  registry_court?: string;
+  beraternummer?: string;
+  mandantennummer?: string;
+  steuernummer?: string;
+  totp_enrolled?: boolean;
 }
 
 export interface TransportsStatus {
   mode: string;
+  module_enabled?: boolean;
   send_mode?: 'read_and_draft_only' | 'live_send' | string;
   imap_configured?: boolean;
   smtp_configured: boolean;
@@ -114,7 +129,6 @@ export interface VerificationReport {
   total_credit_minor: number;
   audit_entries_verified: number;
   stock_quants_checked: number;
-  pqc_admitted: boolean;
   audit_private_key_external?: boolean;
   age_pq_binary_available?: boolean;
   issues: string[];
@@ -194,6 +208,7 @@ export interface InboxMessage {
   created_at: string;
   subject?: string;
   body_html?: string;
+  has_html?: boolean;
   cc_addresses?: string;
   in_reply_to?: string;
   thread_key?: string;

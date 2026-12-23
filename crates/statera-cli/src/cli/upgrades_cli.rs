@@ -1,7 +1,7 @@
 //! Native `statera upgrades` CLI for GitHub-linked volunteer proposals & Omarchy consolidation.
 //!
-//! Works directly against local `--db` OR against any live Seva Hub / Statera server via
-//! `--server <https://...> --token <bearer>` (over post-quantum TLS 1.3).
+//! Works directly against local `--db` OR against any live Community Workspace / Statera server via
+//! `--server <https://...> --token <bearer>` (over encrypted TLS 1.3).
 
 #![forbid(unsafe_code)]
 
@@ -16,7 +16,7 @@ use statera_store::upgrades_store::{
     ApplyMigrationInput, LinkGithubInput, ProposeUpgradeInput,
 };
 
-use crate::egress::build_pqc_http_client;
+use crate::egress::{EgressPolicy, pqc_client_for_url};
 
 #[derive(Debug, Subcommand)]
 pub enum UpgradesAction {
@@ -93,7 +93,7 @@ pub enum UpgradesAction {
         #[arg(long, default_value = "")]
         changelog: String,
     },
-    /// Admin-only: promote proposal along `proposal -> rc -> stable -> retired` (Lean 4 gated)
+    /// Admin-only: promote proposal along `proposal -> rc -> stable -> retired` (formally verified release gate)
     Promote {
         #[arg(long, env = "STATERA_SERVER")]
         server: Option<String>,
@@ -109,15 +109,15 @@ pub enum UpgradesAction {
         target: String,
         #[arg(long, default_value_t = false)]
         ci_passed: bool,
-        #[arg(long, default_value_t = false)]
+        #[arg(long = "proofs-passed", default_value_t = false)]
         lean_passed: bool,
         #[arg(long, default_value_t = false)]
         visual_passed: bool,
         #[arg(long, default_value_t = false)]
         rc_soak_passed: bool,
-        #[arg(long, default_value_t = false)]
+        #[arg(long = "signature-valid", alias = "pq-signature-valid", default_value_t = false)]
         pq_signature_valid: bool,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = false)]
         migration_idempotent: bool,
         #[arg(long, default_value_t = false)]
         rollback_snapshot_ready: bool,
@@ -155,20 +155,23 @@ async fn remote_call(
     path: &str,
     post_body: Option<&Value>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let client = build_pqc_http_client(Duration::from_secs(30), false)
-        .map_err(|e| format!("HTTP client error: {e}"))?;
     let base = server.trim_end_matches('/');
     let url = format!("{base}{path}");
+    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::ConnectorOrLocal, Duration::from_secs(30))
+        .await
+        .map_err(|e| format!("HTTP client/egress error: {e}"))?;
     let mut req = match post_body {
-        Some(body) => client.post(&url).json(body),
-        None => client.get(&url),
+        Some(body) => client.post(parsed).json(body),
+        None => client.get(parsed),
     };
     if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.bearer_auth(tok);
     }
     let resp = req.send().await?;
     let status = resp.status();
-    let text = resp.text().await?;
+    let text = crate::egress::read_response_text_capped(resp, 4 * 1024 * 1024, "upgrades CLI response")
+        .await
+        .map_err(|e| format!("Response read error: {e}"))?;
     if !status.is_success() {
         return Err(format!("Server returned {status}: {text}").into());
     }

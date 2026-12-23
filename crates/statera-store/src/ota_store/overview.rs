@@ -1,4 +1,4 @@
-//! Read-side overview & row types for Phase 20 (`v0.8.0`) `IWinter` PQC-signed OTA Engine.
+//! Read-side overview & row types for Phase 20 (`v0.8.0`) PQC-signed OTA Engine.
 
 use chrono::{DateTime, Timelike, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -88,6 +88,7 @@ pub struct OtaOverview {
     pub open_pos_checks: i64,
     pub service_idle: bool,
     pub in_maintenance_window: bool,
+    pub running_binary_version: String,
     pub canary_ring_soaked: bool,
 }
 
@@ -164,33 +165,32 @@ impl StateraDb {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional()?;
-        let host_max_seq = host_state.as_ref().and_then(|(s, _, _)| u64::try_from(*s).ok()).unwrap_or(8);
+        let compiled_seq = statera_core::ota_update::compiled_release_seq();
+        let compiled_ver = statera_core::ota_update::compiled_release_version();
+        let host_seq_u = host_state.as_ref().and_then(|(s, _, _)| u64::try_from(*s).ok());
+        let host_max_seq = host_seq_u.unwrap_or(compiled_seq).max(compiled_seq);
         match maybe {
             Ok(mut row) => {
                 if host_max_seq > row.current_seq {
                     row.current_seq = host_max_seq;
-                    if let Some((_, ver, slot)) = host_state {
-                        row.current_version = ver;
+                    if let Some((hs, ver, slot)) = host_state {
                         row.active_slot = slot;
+                        row.current_version = if u64::try_from(hs).is_ok_and(|s| s >= compiled_seq) { ver } else { compiled_ver.to_owned() };
+                    } else {
+                        compiled_ver.clone_into(&mut row.current_version);
                     }
+                } else if row.current_seq == compiled_seq && row.current_version.starts_with("prev-before-") {
+                    compiled_ver.clone_into(&mut row.current_version);
                 }
                 return Ok(row);
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
             Err(e) => return Err(StoreError::from(e)),
         }
-        // Read public key directly from `audit_keys` so readonly `DbPool::read` connections work without 404.
-        let pk: String = self
-            .conn
-            .query_row(
-                "SELECT public_key_hex FROM audit_keys ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(StoreError::from)?;
+        let pk = statera_pqc::PINNED_RELEASE_PUBKEY_HEX.trim().to_owned();
         let (cur_ver, cur_slot) = host_state.map_or_else(
-            || (env!("CARGO_PKG_VERSION").to_owned(), "slot_a".to_owned()),
-            |(_, v, s)| (v, s),
+            || (compiled_ver.to_owned(), "slot_a".to_owned()),
+            |(hs, v, s)| (if u64::try_from(hs).is_ok_and(|x| x >= compiled_seq) { v } else { compiled_ver.to_owned() }, s),
         );
         Ok(OtaPolicyRow {
             company_id,
@@ -203,7 +203,7 @@ impl StateraDb {
             hold_reason: String::new(),
             rollout_ring: 1,
             health_watchdog_sec: 60,
-            release_feed_url: "https://github.com/HemangKumawat/statera/releases/latest/download/ota-manifest.json".to_owned(),
+            release_feed_url: statera_core::ota_update::default_ota_feed_url(),
             pinned_pubkey_hex: pk,
             current_version: cur_ver,
             current_seq: host_max_seq,
@@ -271,7 +271,7 @@ impl StateraDb {
                 place_kind: r.get(2)?,
                 rollout_ring: to_u64(r.get::<_, i64>(3)?).unwrap_or(2),
                 current_version: r.get(4)?,
-                current_seq: to_u64(r.get::<_, i64>(5)?).unwrap_or(8),
+                current_seq: to_u64(r.get::<_, i64>(5)?).unwrap_or_else(|_| statera_core::ota_update::compiled_release_seq()),
                 active_slot: r.get(6)?,
                 health_status: r.get(7)?,
                 canary_soak_hours: r.get(8)?,
@@ -312,6 +312,7 @@ impl StateraDb {
             open_pos_checks,
             service_idle: open_pos_checks == 0,
             canary_ring_soaked,
+            running_binary_version: statera_core::ota_update::compiled_release_version().to_owned(),
         })
     }
 }

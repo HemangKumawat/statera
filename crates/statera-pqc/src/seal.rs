@@ -19,7 +19,7 @@ use sha3::{Digest, Sha3_256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::PqcError;
-use crate::secret_io::{enforce_file_0600, write_0600_atomic};
+use crate::secret_io::write_0600_create_new_atomic;
 
 const MAGIC: &[u8; 6] = b"STPQ1\0";
 const MLKEM1024_CT_LEN: usize = 1568;
@@ -77,16 +77,16 @@ impl std::fmt::Debug for PqSealKeypair {
 /// Generate a fresh Hybrid `ML-KEM-1024` + `X25519` sealing keypair.
 pub fn generate_pq_seal_keypair() -> Result<PqSealKeypair, PqcError> {
     let dk = DecapsulationKey::generate(&kem::ML_KEM_1024)
-        .map_err(|_| PqcError::Keygen("ML-KEM-1024 keygen failed".to_owned()))?;
+        .map_err(|_| PqcError::Keygen("FIPS 203 KEM keygen failed".to_owned()))?;
     let dk_bytes = dk
         .key_bytes()
-        .map_err(|_| PqcError::Keygen("ML-KEM-1024 dk export failed".to_owned()))?;
+        .map_err(|_| PqcError::Keygen("FIPS 203 KEM dk export failed".to_owned()))?;
     let ek = dk
         .encapsulation_key()
-        .map_err(|_| PqcError::Keygen("ML-KEM-1024 ek derive failed".to_owned()))?;
+        .map_err(|_| PqcError::Keygen("FIPS 203 KEM ek derive failed".to_owned()))?;
     let ek_bytes = ek
         .key_bytes()
-        .map_err(|_| PqcError::Keygen("ML-KEM-1024 ek export failed".to_owned()))?;
+        .map_err(|_| PqcError::Keygen("FIPS 203 KEM ek export failed".to_owned()))?;
 
     let mut x_sk = Zeroizing::new([0_u8; 32]);
     aws_lc_rs::rand::fill(x_sk.as_mut())
@@ -112,23 +112,48 @@ pub fn generate_pq_seal_keypair() -> Result<PqSealKeypair, PqcError> {
     })
 }
 
-/// Load or atomically generate a `0600` Hybrid `ML-KEM-1024 + X25519` keypair at `path`.
+fn reject_symlink_keyfile(path: &Path) -> Result<(), PqcError> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(PqcError::Keygen(format!(
+            "refusing to read or create seal key at symlink {}",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PqcError::Io(e)),
+    }
+}
+
+/// Read an existing `0600` Hybrid `ML-KEM-1024 + X25519` keypair without creating one if missing.
+pub fn load_pq_seal_keypair_readonly(path: &Path) -> Result<PqSealKeypair, PqcError> {
+    reject_symlink_keyfile(path)?;
+    let raw = crate::secret_io::read_file_nofollow_0600(path, false)?;
+    serde_json::from_slice(&raw)
+        .map_err(|e| PqcError::Keygen(format!("parse backup seal keyfile failed: {e}")))
+}
+
+/// Load or atomically generate a `0600` Hybrid `ML-KEM-1024 + X25519` keypair at `path`
+/// using non-overwriting `create_new` + `hard_link` and `O_NOFOLLOW` fd reads/fchmod so symlinks
+/// and concurrent callers can never clobber or hijack the keyfile.
 pub fn load_or_create_pq_seal_keypair_0600(path: &Path) -> Result<PqSealKeypair, PqcError> {
-    match fs::read(path) {
-        Ok(raw) => {
-            let raw = Zeroizing::new(raw);
-            let _ = enforce_file_0600(path);
-            serde_json::from_slice(&raw)
-                .map_err(|e| PqcError::Keygen(format!("parse PQ seal keyfile failed: {e}")))
-        }
+    reject_symlink_keyfile(path)?;
+    match crate::secret_io::read_file_nofollow_0600(path, true) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|e| PqcError::Keygen(format!("parse backup seal keyfile failed: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let kp = generate_pq_seal_keypair()?;
             let json_bytes = Zeroizing::new(
                 serde_json::to_vec_pretty(&kp)
-                    .map_err(|err| PqcError::Keygen(format!("serialize PQ seal key: {err}")))?,
+                    .map_err(|err| PqcError::Keygen(format!("serialize backup seal key: {err}")))?,
             );
-            write_0600_atomic(path, &json_bytes)?;
-            Ok(kp)
+            if write_0600_create_new_atomic(path, &json_bytes)? {
+                Ok(kp)
+            } else {
+                reject_symlink_keyfile(path)?;
+                let raw = crate::secret_io::read_file_nofollow_0600(path, true)?;
+                serde_json::from_slice(&raw)
+                    .map_err(|err| PqcError::Keygen(format!("parse backup seal keyfile failed: {err}")))
+            }
         }
         Err(e) => Err(PqcError::Io(e)),
     }
@@ -186,10 +211,10 @@ pub fn seal_stream_pq(
     let recip_ek_bytes = hex::decode(&recipient.mlkem1024_ek_hex)?;
     let recip_x_bytes = hex::decode(&recipient.x25519_pk_hex)?;
     let ek = EncapsulationKey::new(&kem::ML_KEM_1024, &recip_ek_bytes)
-        .map_err(|_| PqcError::PolicyRejected("invalid ML-KEM-1024 public key".to_owned()))?;
+        .map_err(|_| PqcError::PolicyRejected("invalid FIPS 203 public key".to_owned()))?;
     let (ct_mlkem, ss_mlkem) = ek
         .encapsulate()
-        .map_err(|_| PqcError::Keygen("ML-KEM-1024 encapsulate failed".to_owned()))?;
+        .map_err(|_| PqcError::Keygen("FIPS 203 encapsulate failed".to_owned()))?;
 
     let rng = aws_lc_rs::rand::SystemRandom::new();
     let ephemeral_priv = EphemeralPrivateKey::generate(&agreement::X25519, &rng)
@@ -229,7 +254,7 @@ pub fn seal_stream_pq(
     dst.write_all(&header)?;
     stream_hasher.update(&header);
 
-    let mut read_buf = vec![0_u8; CHUNK_PLAIN_MAX];
+    let mut read_buf = Zeroizing::new(vec![0_u8; CHUNK_PLAIN_MAX]);
     let mut counter: u64 = 0;
     loop {
         let mut filled = 0_usize;
@@ -260,7 +285,6 @@ pub fn seal_stream_pq(
             break;
         }
     }
-    read_buf.zeroize();
     Ok(hex::encode(stream_hasher.finalize()))
 }
 
@@ -287,7 +311,7 @@ pub fn open_stream_pq(
     let mut ct_mlkem = vec![0_u8; MLKEM1024_CT_LEN];
     let mut eph_pk = [0_u8; X25519_PK_LEN];
     src.read_exact(&mut ct_mlkem)
-        .map_err(|_| PqcError::PolicyRejected("truncated ML-KEM-1024 ciphertext".to_owned()))?;
+        .map_err(|_| PqcError::PolicyRejected("truncated FIPS 203 ciphertext".to_owned()))?;
     src.read_exact(&mut eph_pk)
         .map_err(|_| PqcError::PolicyRejected("truncated X25519 public key".to_owned()))?;
 
@@ -304,10 +328,10 @@ pub fn open_stream_pq(
     let x_pk_bytes = hex::decode(&keypair.x25519_pk_hex)?;
 
     let dk = DecapsulationKey::new(&kem::ML_KEM_1024, dk_bytes.as_ref())
-        .map_err(|_| PqcError::PolicyRejected("invalid ML-KEM-1024 secret key".to_owned()))?;
+        .map_err(|_| PqcError::PolicyRejected("invalid FIPS 203 secret key".to_owned()))?;
     let ss_mlkem = dk
         .decapsulate(Ciphertext::from(ct_mlkem.as_slice()))
-        .map_err(|_| PqcError::PolicyRejected("ML-KEM-1024 decapsulation failed".to_owned()))?;
+        .map_err(|_| PqcError::PolicyRejected("FIPS 203 decapsulation failed".to_owned()))?;
 
     let x_priv = PrivateKey::from_private_key(&agreement::X25519, x25519_priv_bytes.as_ref())
         .map_err(|_| PqcError::PolicyRejected("invalid X25519 secret key".to_owned()))?;
@@ -341,13 +365,13 @@ pub fn open_stream_pq(
         if !(GCM_TAG_LEN..=CHUNK_PLAIN_MAX + GCM_TAG_LEN).contains(&chunk_len) {
             return Err(PqcError::PolicyRejected("chunk length out of bounds".to_owned()));
         }
-        let mut chunk = vec![0_u8; chunk_len];
+        let mut chunk = Zeroizing::new(vec![0_u8; chunk_len]);
         src.read_exact(&mut chunk)
             .map_err(|_| PqcError::PolicyRejected("truncated STPQ1 chunk".to_owned()))?;
 
         // Try non-final nonce first unless smaller than full chunk; verify final flag on last chunk.
         let non_final_res = if chunk_len == CHUNK_PLAIN_MAX + GCM_TAG_LEN {
-            let mut copy = chunk.clone();
+            let mut copy = Zeroizing::new(chunk.to_vec());
             aead_key
                 .open_in_place(
                     Nonce::assume_unique_for_key(chunk_nonce(counter, false)),
@@ -355,7 +379,7 @@ pub fn open_stream_pq(
                     &mut copy,
                 )
                 .ok()
-                .map(|pt| pt.to_vec())
+                .map(|pt| Zeroizing::new(pt.to_vec()))
         } else {
             None
         };

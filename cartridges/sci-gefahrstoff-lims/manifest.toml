@@ -1,6 +1,6 @@
 id = "sci-gefahrstoff-lims"
 name = "Science OS German Gefahrstoffkataster (GefStoffV § 6 Abs. 12 / TRGS 510)"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"

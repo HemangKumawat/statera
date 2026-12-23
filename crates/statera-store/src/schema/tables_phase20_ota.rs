@@ -1,5 +1,5 @@
 //! Phase 20 (`v0.8.0`) SQLite schema (Migration 18):
-//! Internet Winter (`IWinter`) PQC-Signed, Anti-Rollback, Active-Service-Safe,
+//! PQC-Signed, Anti-Rollback, Active-Service-Safe,
 //! Canary-Ring Atomic A/B OTA Patch & Update Engine.
 
 pub(super) const PHASE20_OTA_SCHEMA_SQL: &str = "
@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS ota_policy (
     hold_reason TEXT NOT NULL DEFAULT '',
     rollout_ring INTEGER NOT NULL DEFAULT 1,
     health_watchdog_sec INTEGER NOT NULL DEFAULT 60,
-    release_feed_url TEXT NOT NULL DEFAULT 'https://github.com/HemangKumawat/statera/releases/latest/download/ota-manifest.json',
+    release_feed_url TEXT NOT NULL DEFAULT '',
     pinned_pubkey_hex TEXT NOT NULL DEFAULT '',
-    current_version TEXT NOT NULL DEFAULT '0.8.2',
-    current_seq INTEGER NOT NULL DEFAULT 8,
+    current_version TEXT NOT NULL DEFAULT '0.12.0',
+    current_seq INTEGER NOT NULL DEFAULT 120005000,
     active_slot TEXT NOT NULL DEFAULT 'slot_a',
     updated_at TEXT NOT NULL
 );
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS ota_releases (
     amd64_sha3_256 TEXT NOT NULL DEFAULT '',
     arm64_sha3_256 TEXT NOT NULL DEFAULT '',
     container_digest TEXT NOT NULL DEFAULT '',
-    schema_reversible INTEGER NOT NULL DEFAULT 1,
+    schema_reversible INTEGER NOT NULL DEFAULT 0,
     expires_utc TEXT NOT NULL,
     ml_dsa_65_sig_hex TEXT NOT NULL DEFAULT '',
     sig_verified INTEGER NOT NULL DEFAULT 0,
@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS ota_fleet_nodes (
     node_name TEXT NOT NULL,
     place_kind TEXT NOT NULL DEFAULT 'restaurant',
     rollout_ring INTEGER NOT NULL DEFAULT 2,
-    current_version TEXT NOT NULL DEFAULT '0.8.2',
-    current_seq INTEGER NOT NULL DEFAULT 8,
+    current_version TEXT NOT NULL DEFAULT '0.12.0',
+    current_seq INTEGER NOT NULL DEFAULT 120005000,
     active_slot TEXT NOT NULL DEFAULT 'slot_a',
     health_status TEXT NOT NULL DEFAULT 'healthy',
     canary_soak_hours INTEGER NOT NULL DEFAULT 0,

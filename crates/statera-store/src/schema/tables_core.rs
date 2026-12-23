@@ -2,6 +2,23 @@
 //! inventory, commerce, POS, banking, and compliance tables.
 
 pub(super) const CORE_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS system_fiscal_latch (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    mode TEXT NOT NULL,
+    latched_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_fiscal_latch
+BEFORE DELETE ON system_fiscal_latch
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability: system_fiscal_latch cannot be deleted');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_downgrade_fiscal_latch
+BEFORE UPDATE ON system_fiscal_latch
+WHEN OLD.mode = 'de_prod' AND NEW.mode != 'de_prod'
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability: system_fiscal_latch cannot downgrade from de_prod');
+END;
+
 CREATE TABLE IF NOT EXISTS companies (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -54,6 +71,16 @@ CREATE TABLE IF NOT EXISTS journal_moves (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_moves_ext
     ON journal_moves(company_id, source_model, source_id) WHERE source_id IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_journal_moves
+BEFORE UPDATE ON journal_moves
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability (§ 146 Abs. 4 AO): posted journal_moves cannot be modified; post a reversal instead');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_journal_moves
+BEFORE DELETE ON journal_moves
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability (§ 146 Abs. 4 AO): journal_moves cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS journal_lines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,6 +92,16 @@ CREATE TABLE IF NOT EXISTS journal_lines (
     label TEXT NOT NULL,
     CHECK (debit_minor = 0 OR credit_minor = 0)
 );
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_journal_lines
+BEFORE UPDATE ON journal_lines
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability (§ 146 Abs. 4 AO): journal_lines cannot be modified');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_journal_lines
+BEFORE DELETE ON journal_lines
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability (§ 146 Abs. 4 AO): journal_lines cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS stock_quants (
     company_id INTEGER NOT NULL,
@@ -110,6 +147,16 @@ CREATE TABLE IF NOT EXISTS audit_keys (
     created_at TEXT NOT NULL,
     prev_key_id TEXT
 );
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_audit_keys
+BEFORE UPDATE ON audit_keys
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD violation: audit_keys rows are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_audit_keys
+BEFORE DELETE ON audit_keys
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD violation: audit_keys rows cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS audit_chain (
     seq INTEGER PRIMARY KEY,
@@ -120,8 +167,19 @@ CREATE TABLE IF NOT EXISTS audit_chain (
     sig_alg TEXT NOT NULL,
     signature_hex TEXT NOT NULL,
     event_type TEXT NOT NULL,
+    company_id INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_audit_chain
+BEFORE UPDATE ON audit_chain
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability: audit_chain entries cannot be modified');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_audit_chain
+BEFORE DELETE ON audit_chain
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD immutability: audit_chain entries cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS app_users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,6 +188,8 @@ CREATE TABLE IF NOT EXISTS app_users (
     role TEXT NOT NULL DEFAULT 'owner',
     password_hash TEXT NOT NULL DEFAULT '',
     totp_secret_hex TEXT NOT NULL DEFAULT '',
+    totp_pending_secret_hex TEXT NOT NULL DEFAULT '',
+    totp_last_step INTEGER NOT NULL DEFAULT 0,
     allowed_companies_json TEXT NOT NULL DEFAULT '[1]',
     default_company_id INTEGER NOT NULL DEFAULT 1,
     passkey_enabled INTEGER NOT NULL DEFAULT 1,
@@ -168,7 +228,9 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     allowed_companies_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0
+    revoked INTEGER NOT NULL DEFAULT 0,
+    auth_synced_passkey INTEGER NOT NULL DEFAULT 0,
+    auth_via_passkey INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS webauthn_challenges (

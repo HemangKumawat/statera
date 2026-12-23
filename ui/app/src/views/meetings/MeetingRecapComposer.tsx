@@ -65,7 +65,7 @@ export function MeetingRecapComposer({
         <strong style={{ fontSize: 13.5 }}>Call Recap Email Composer</strong>
         <span
           className={`badge ${willSendLive ? 'badge-warn' : 'badge-ok'}`}
-          style={{ whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.35 }}
+          style={{ whiteSpace: 'normal', textAlign: 'start', lineHeight: 1.35 }}
         >
           {willSendLive
             ? 'Live SMTP unlocked: clicking queues outbound delivery'

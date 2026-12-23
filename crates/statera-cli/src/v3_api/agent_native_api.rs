@@ -14,7 +14,7 @@ use statera_core::agent_gate::AgentCapability;
 use statera_core::agent_manifest::{render_agent_build_guide, render_llms_txt};
 use statera_core::banking::{Action, Role};
 
-use crate::mcp::{build_live_agent_manifest, handle_mcp_jsonrpc};
+use crate::mcp::{build_live_agent_manifest, handle_mcp_jsonrpc_with_mode};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_external_fiscal, enforce_cedar, json_err, store_err_response};
 
@@ -30,9 +30,9 @@ pub async fn api_llms_txt() -> impl IntoResponse {
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
         render_llms_txt(
-            env!("CARGO_PKG_VERSION"),
+            statera_core::ota_update::compiled_release_version(),
             statera_core::LEAN_THEOREMS,
-            statera_core::LANYON_VERIFIED_SPECS,
+            statera_core::SYNTHESIZED_VERIFIED_SPECS,
         ),
     )
 }
@@ -42,7 +42,7 @@ pub async fn api_agent_build_guide() -> impl IntoResponse {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-        render_agent_build_guide(env!("CARGO_PKG_VERSION"), statera_core::LEAN_THEOREMS),
+        render_agent_build_guide(statera_core::ota_update::compiled_release_version(), statera_core::LEAN_THEOREMS),
     )
 }
 
@@ -74,6 +74,9 @@ pub async fn api_v1_agent_manifest(
     }
     if let Err(resp) = deny_external_fiscal(&session, "agent capability manifest & x_* schemas") {
         return resp;
+    }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot read full workspace module/cartridge manifest");
     }
     // Fail-closed: venue-scoped managers cannot bypass venue walls through company-wide MCP tools.
     if !session.allowed_venues.is_empty() {
@@ -135,7 +138,8 @@ pub async fn api_v3_remote_mcp(
                 .and_then(Value::as_str),
             Some("save" | "reset")
         );
-    match st.pool.write(|db| Ok(handle_mcp_jsonrpc(db, &cap, &req))) {
+    let fm = st.fiscal_mode;
+    match st.pool.write(|db| Ok(handle_mcp_jsonrpc_with_mode(db, &cap, Some(fm), &req))) {
         Ok(resp) => {
             if is_surface_mut {
                 st.emit_for(cid, "ui_surface", "Updated adaptive surface via MCP");

@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
+use std::net::SocketAddr;
 use tower::ServiceExt;
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
@@ -44,12 +46,13 @@ impl Drop for TempWorkspace {
     }
 }
 
-pub(crate) async fn send_req(
+pub(crate) async fn send_req_with_peer(
     app: &Router,
     method: Method,
     uri: &str,
     headers: &[(&str, &str)],
     body: Option<Value>,
+    peer: Option<SocketAddr>,
 ) -> (StatusCode, String, Vec<String>) {
     let mut hdrs = headers.to_vec();
     let payload = match body {
@@ -59,8 +62,21 @@ pub(crate) async fn send_req(
         }
         None => Vec::new(),
     };
-    let (status, bytes, set_cookies) = send_raw_req_with_cookies(app, method, uri, &hdrs, payload).await;
+    let (status, bytes, set_cookies) = match peer {
+        Some(addr) => send_raw_req_with_cookies_peer(app, method, uri, &hdrs, payload, Some(addr)).await,
+        None => send_raw_req_with_cookies(app, method, uri, &hdrs, payload).await,
+    };
     (status, String::from_utf8_lossy(&bytes).into_owned(), set_cookies)
+}
+
+pub(crate) async fn send_req(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, String, Vec<String>) {
+    send_req_with_peer(app, method, uri, headers, body, None).await
 }
 
 pub(crate) async fn send_raw_req_with_cookies(
@@ -70,11 +86,46 @@ pub(crate) async fn send_raw_req_with_cookies(
     headers: &[(&str, &str)],
     body: Vec<u8>,
 ) -> (StatusCode, Vec<u8>, Vec<String>) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    send_raw_req_with_cookies_peer(app, method, uri, headers, body, None).await
+}
+
+pub(crate) async fn send_raw_req_with_cookies_peer(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+    peer: Option<SocketAddr>,
+) -> (StatusCode, Vec<u8>, Vec<String>) {
+    let mut builder = Request::builder().method(method.clone()).uri(uri);
+    let mut has_cookie = false;
+    let mut has_csrf_hdr = false;
+    let mut host_hdr_val: Option<&str> = None;
     for (k, v) in headers {
+        if k.eq_ignore_ascii_case("cookie") { has_cookie = true; }
+        if k.eq_ignore_ascii_case("host") { host_hdr_val = Some(*v); }
+        if k.eq_ignore_ascii_case("origin") || k.eq_ignore_ascii_case("referer") || k.eq_ignore_ascii_case("sec-fetch-site") {
+            has_csrf_hdr = true;
+        }
         builder = builder.header(*k, *v);
     }
-    let req = builder.body(Body::from(body)).expect("build raw request");
+    let default_loopback = has_cookie && !has_csrf_hdr && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
+    if default_loopback {
+        let def_origin = match host_hdr_val {
+            Some(h) if !h.starts_with("localhost") && !h.starts_with("127.0.0.1") => format!("https://{h}"),
+            Some(h) => format!("http://{h}"),
+            None => "http://localhost".to_owned(),
+        };
+        builder = builder.header("sec-fetch-site", "same-origin").header("origin", def_origin);
+        if host_hdr_val.is_none() {
+            builder = builder.header("host", "localhost");
+        }
+    }
+    let mut req = builder.body(Body::from(body)).expect("build raw request");
+    let effective_peer = peer.or_else(|| default_loopback.then(|| "127.0.0.1:42000".parse().expect("loopback")));
+    if let Some(addr) = effective_peer {
+        req.extensions_mut().insert(ConnectInfo(statera_cli::web::tls::PeerAddr(addr)));
+    }
     let resp = app.clone().oneshot(req).await.expect("oneshot request");
     let status = resp.status();
     let set_cookies: Vec<String> = resp
@@ -122,19 +173,21 @@ pub(crate) async fn passkey_login_cookie(
         )
         .expect("enroll test passkey");
     }
-    let (st_opt, opt_body, _) = send_req(
+    let loopback = Some(SocketAddr::from(([127, 0, 0, 1], 49152)));
+    let origin = "http://localhost";
+    let rp_id = "localhost";
+    let (st_opt, opt_body, _) = send_req_with_peer(
         app,
         Method::POST,
         "/api/v3/auth/passkey/login/options",
-        &[("host", "statera.local")],
+        &[("origin", origin), ("host", rp_id)],
         Some(json!({ "email": email })),
+        loopback,
     )
     .await;
     assert_eq!(st_opt, StatusCode::OK, "passkey login options failed: {opt_body}");
     let opt_v: Value = serde_json::from_str(&opt_body).expect("options json");
     let challenge = opt_v["challenge_b64url"].as_str().expect("challenge");
-    let origin = "https://statera.local";
-    let rp_id = "statera.local";
     let client_data = json!({
         "type": "webauthn.get",
         "challenge": challenge,
@@ -149,7 +202,7 @@ pub(crate) async fn passkey_login_cookie(
     signed_msg.extend_from_slice(digest(&SHA256, client_data.as_bytes()).as_ref());
     let sig = kp.sign(&signed_msg);
 
-    let (status, body, cookies) = send_req(
+    let (status, body, cookies) = send_req_with_peer(
         app,
         Method::POST,
         "/api/v3/auth/passkey/login/verify",
@@ -164,6 +217,7 @@ pub(crate) async fn passkey_login_cookie(
             "signature_hex": hex::encode(sig.as_ref()),
             "company_id": company_id,
         })),
+        loopback,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "passkey login verify failed: {body}");

@@ -1,6 +1,6 @@
 id = "sci-cryo-sample-biobank"
 name = "Science OS Cryo-Freezer, LN2 Dewar & Sample Aliquot LIMS"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"

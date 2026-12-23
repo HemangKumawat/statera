@@ -98,7 +98,7 @@ pub enum BookOutcome {
     RejectedOverlap,
 }
 
-/// Calls Lanyon-synthesized `verified_kernels::interval_booking::intervals_overlap`.
+/// Calls spec-synthesized `verified_kernels::interval_booking::intervals_overlap`.
 pub fn half_open_overlap(a: Reservation, b: Reservation) -> bool {
     crate::verified_kernels::interval_booking::intervals_overlap(
         &crate::verified_kernels::interval_booking::Parameters {
@@ -114,7 +114,7 @@ pub fn half_open_overlap(a: Reservation, b: Reservation) -> bool {
     )
 }
 
-/// Calls Lanyon-synthesized `verified_kernels::interval_booking::interval_valid` & `intervals_overlap`.
+/// Calls spec-synthesized `verified_kernels::interval_booking::interval_valid` & `intervals_overlap`.
 pub fn confirm_reservation(
     existing: &[Reservation],
     r: Reservation,

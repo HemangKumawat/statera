@@ -13,6 +13,7 @@ interface TopBarControlsProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   inkOpen: boolean;
+  showInk?: boolean;
   onToggleInk: () => void;
   onOpenCommand: () => void;
   syncConnected: boolean;
@@ -34,6 +35,7 @@ export function TopBarControls({
   theme,
   onToggleTheme,
   inkOpen,
+  showInk = true,
   onToggleInk,
   onOpenCommand,
   syncConnected,
@@ -48,6 +50,7 @@ export function TopBarControls({
     <div className="topbar-right">
       <AmbientLifeline
         data={data}
+        locale={locale}
         syncConnected={syncConnected}
         syncOpen={syncOpen}
         onSyncOpen={onSyncOpen}
@@ -61,11 +64,12 @@ export function TopBarControls({
         <span>{t(locale, 'topbar.search')}</span>
         <kbd>⌘K</kbd>
       </button>
-      <div className="seg-toggle topbar-lang-toggle" role="group" aria-label="Language selector">
+      <div className="seg-toggle topbar-lang-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')}>
         {SUPPORTED_LOCALES.map((loc) => (
           <button
             key={loc.code}
             type="button"
+            aria-pressed={locale === loc.code}
             className={`seg-btn ${locale === loc.code ? 'active' : ''}`}
             onClick={() => onLocaleChange(loc.code)}
           >
@@ -73,20 +77,24 @@ export function TopBarControls({
           </button>
         ))}
       </div>
-      <button
-        type="button"
-        className={`btn btn-icon ${inkOpen ? 'btn-primary' : ''}`}
-        data-ink-fold-toggle="true"
-        onClick={onToggleInk}
-        title={t(locale, 'topbar.ink')}
-        aria-label={t(locale, 'topbar.ink')}
-      >
-        <PenTool size={15} />
-      </button>
+      {showInk && (
+        <button
+          type="button"
+          aria-pressed={inkOpen}
+          className={`btn btn-icon ${inkOpen ? 'btn-primary' : ''}`}
+          data-ink-fold-toggle="true"
+          onClick={onToggleInk}
+          title={t(locale, 'topbar.ink')}
+          aria-label={t(locale, 'topbar.ink')}
+        >
+          <PenTool size={15} />
+        </button>
+      )}
       {!simplifiedVolunteer && (
-        <div className="seg-toggle topbar-mode-toggle" title="Switch Owner Simple vs Full Pro Mode">
+        <div className="seg-toggle topbar-mode-toggle" role="group" aria-label={t(locale, 'topbar.modeToggleTitle')} title={t(locale, 'topbar.modeToggleTitle')}>
           <button
             type="button"
+            aria-pressed={uxMode === 'simple'}
             className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
             onClick={() => onUxModeChange('simple')}
           >
@@ -94,6 +102,7 @@ export function TopBarControls({
           </button>
           <button
             type="button"
+            aria-pressed={uxMode === 'pro'}
             className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
             onClick={() => onUxModeChange('pro')}
           >
@@ -105,8 +114,8 @@ export function TopBarControls({
         type="button"
         className="btn btn-icon"
         onClick={onToggleTheme}
-        title={`Switch to ${theme === 'chalk' ? 'Obsidian' : 'Chalk'}`}
-        aria-label="Toggle theme"
+        title={theme === 'chalk' ? t(locale, 'topbar.switchToObsidian') : t(locale, 'topbar.switchToChalk')}
+        aria-label={t(locale, 'topbar.toggleTheme')}
       >
         {theme === 'chalk' ? <Moon size={16} /> : <Sun size={16} />}
       </button>

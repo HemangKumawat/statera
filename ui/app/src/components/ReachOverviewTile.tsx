@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Globe, Star } from 'lucide-react';
+import { getJson } from '../api';
 import type { ReputationOverviewPayload } from '../views/marketing/SentimentRadarPanel';
 
 interface Props {
@@ -12,38 +13,45 @@ const fmtNum = (n: number) => new Intl.NumberFormat('de-DE').format(n);
 export function ReachOverviewTile({ venue, onOpenMarketing }: Props) {
   const [ov, setOv] = useState<ReputationOverviewPayload | null>(null);
   const [err, setErr] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    setOv(null);
+    setErr('');
     const qs = venue && venue !== 'ALL' ? `?venue=${encodeURIComponent(venue)}` : '';
-    void fetch(`/api/v3/reputation/overview${qs}`, {
-      credentials: 'same-origin',
+    void getJson<{ overview?: ReputationOverviewPayload }>(`/api/v3/reputation/overview${qs}`, {
+      signal: controller.signal,
     })
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((body: { overview?: ReputationOverviewPayload } | null) => {
-        if (active && body?.overview) {
+      .then((body) => {
+        if (controller.signal.aborted) return;
+        if (body?.overview) {
           setOv(body.overview);
           setErr('');
+        } else {
+          setErr('Empty reputation overview response');
         }
       })
       .catch((e) => {
-        if (active) setErr(e instanceof Error ? e.message : String(e));
+        if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
       });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [venue]);
+  }, [venue, attempt]);
 
   if (err && !ov) {
     return (
-      <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div role="alert" style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <span>Web Reach &amp; Sentiment unavailable ({err})</span>
-        <button type="button" className="btn btn-sm" onClick={onOpenMarketing}>
-          Open Sentiment Radar &amp; All Places
-        </button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sm" onClick={() => setAttempt((n) => n + 1)}>
+            Retry
+          </button>
+          <button type="button" className="btn btn-sm" onClick={onOpenMarketing}>
+            Open Sentiment Radar &amp; All Places
+          </button>
+        </div>
       </div>
     );
   }
@@ -69,7 +77,7 @@ export function ReachOverviewTile({ venue, onOpenMarketing }: Props) {
             {rc.total_places} places ({rc.event_pages_count} event pages) · {fmtNum(rc.total_enquiries_30d)} enquiries
           </div>
         </div>
-        <div style={{ textAlign: 'right' }}>
+        <div style={{ textAlign: 'end' }}>
           <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)' }}>Weighted Rating</div>
           <div className="num" style={{ fontSize: 22, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Star size={16} style={{ color: 'var(--warn)' }} />

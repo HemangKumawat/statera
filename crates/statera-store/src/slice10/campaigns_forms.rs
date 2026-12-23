@@ -143,7 +143,7 @@ impl StateraDb {
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let audit = format!("campaign.send|id={id}|sent={sent}|blocked_dnd={blocked}");
-        signer.append_tx(&tx, "campaign.send", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "campaign.send", audit.as_bytes())?;
         tx.commit()?;
         for (cid, recipient) in &queued_recipients {
             let payload = serde_json::json!({ "campaign_id": id, "subject": subject.trim(), "body": body.trim() });
@@ -305,6 +305,9 @@ impl StateraDb {
         event_name: &str,
         contact_id: Option<u64>,
     ) -> Vec<crate::slice9::WorkflowRunRow> {
+        if !self.is_module_enabled(company_id, "growth-automation").unwrap_or(false) {
+            return Vec::new();
+        }
         let Ok(rules) = self.list_workflow_rules(company_id) else {
             return Vec::new();
         };

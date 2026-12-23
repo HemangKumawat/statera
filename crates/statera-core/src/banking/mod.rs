@@ -6,7 +6,7 @@
 
 mod qr;
 
-pub use qr::{encode_qr_matrix, render_qr_svg};
+pub use qr::{encode_qr_matrix, render_qr_svg, render_qr_svg_with_label};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +63,7 @@ impl Role {
             "waiter_pos" | "waiter" | "pos" | "kellner" => Some(Self::WaiterPos),
             "order_taker" | "ordertaker" | "runner" | "bestellservice" => Some(Self::OrderTaker),
             "kitchen_kds" | "kitchen" | "kds" | "kueche" | "bar_kds" => Some(Self::KitchenKds),
-            "host_desk" | "host" | "empfang" | "reception" | "zenchef" => Some(Self::HostDesk),
+            "host_desk" | "host" | "empfang" | "reception" => Some(Self::HostDesk),
             "cleaner" | "sweeper" | "housekeeping" | "reinigung" | "reinigungskraft" => {
                 Some(Self::Cleaner)
             }
@@ -371,7 +371,10 @@ pub fn render_epc_girocode_payload(
         .take(140)
         .collect();
 
-    if !valid_girocode(clean_iban.len(), clean_name.len(), amount_minor) {
+    if !valid_girocode(clean_iban.len(), clean_name.len(), amount_minor)
+        || !crate::bank_drivers::validate_iban_checksum(&clean_iban)
+        || (!clean_bic.is_empty() && !matches!(clean_bic.len(), 8 | 11))
+    {
         return None;
     }
 
@@ -457,7 +460,7 @@ mod tests {
             "Alpine Gastro Group GmbH",
             "DE89 3704 0044 0532 0130 00",
             148_500,
-            "RE-2026-0099 Bankett Seeblick Pavillon",
+            "RE-2026-0099 Bankett North Hall",
         )
         .expect("valid girocode");
         assert!(payload.starts_with("BCD\n002\n1\nSCT\nBELADEBEXXX\n"));

@@ -15,12 +15,12 @@ pub(crate) fn tool_definitions() -> Value {
     json!([
         {
             "name": "statera_describe",
-            "description": "Introspect Statera company graph, Lean 4 proof pillars, connector suite, and active agent capability bounds.",
+            "description": "Introspect Statera company graph, formal verification summary, connector suite, and active agent capability bounds.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "statera_verify",
-            "description": "Run full cryptographic ML-DSA-65 audit-chain, double-entry conservation, and IWinter X25519MLKEM768 PQC self-verification.",
+            "description": "Run full cryptographic audit-chain, double-entry conservation, and transport security self-verification.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -71,7 +71,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "statera_list_workflows",
-            "description": "Read deterministic CRM workflows and their Lean visit-budget caps (read-only).",
+            "description": "Read deterministic CRM workflows and their verified visit-budget caps (read-only).",
             "inputSchema": { "type": "object", "properties": { "company_id": { "type": "integer", "default": 1 } } }
         },
         {
@@ -106,7 +106,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "statera_capi_outbox",
-            "description": "List DSGVO-gated, ML-DSA-65 signed server-side conversions with hashed PII only.",
+            "description": "List DSGVO-gated, cryptographically signed server-side conversions with hashed PII only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -117,7 +117,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "statera_doc_search",
-            "description": "Full-text SQLite FTS5 search across the GoBD Document Vault.",
+            "description": "Full-text search across the GoBD Document Vault.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -144,7 +144,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "statera_check_policy",
-            "description": "Evaluate Lean-proved Cedar-compatible RBAC/ABAC policy.",
+            "description": "Evaluate formally verified RBAC/ABAC access policy.",
             "inputSchema": {
                 "type": "object",
                 "required": ["role", "action"],
@@ -157,7 +157,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "statera_post_move",
-            "description": "Simulate or commit a double-entry journal move bounded by AgentGate.lean. Commits above max_auto_commit_minor require a real server-minted stepup_token (client booleans are ignored).",
+            "description": "Simulate or commit a double-entry journal move bounded by verified spending limits. Commits above max_auto_commit_minor require a real server-minted stepup_token (client booleans are ignored).",
             "inputSchema": {
                 "type": "object",
                 "required": ["idempotency_key", "period_id", "reference", "lines"],
@@ -197,19 +197,20 @@ fn err_text(msg: impl Into<String>) -> Value {
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
     if cap.revoked {
-        return Err(err_text("AgentGate: capability revoked"));
+        return Err(err_text("Authorization guard: capability revoked"));
     }
-    let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let cid = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
     } else {
-        Err(err_text("AgentGate: deny_company"))
+        Err(err_text("Authorization guard: deny_company"))
     }
 }
 
 pub(crate) fn handle_tool_call(
     db: &mut StateraDb,
     cap: &AgentCapability,
+    fiscal_mode: statera_store::slice9::FiscalMode,
     name: &str,
     args: &Value,
 ) -> Value {
@@ -219,7 +220,7 @@ pub(crate) fn handle_tool_call(
                 Some(_) => match check_company(cap, args) { Ok(c) => c, Err(e) => return e },
                 None => match cap.allowed_companies.first().copied() {
                     Some(c) if !cap.revoked => c,
-                    _ => return err_text("AgentGate: deny_company"),
+                    _ => return err_text("Authorization guard: deny_company"),
                 },
             };
             let report = match db.verify_company(cid) {
@@ -228,10 +229,10 @@ pub(crate) fn handle_tool_call(
             };
             let payload = json!({
                 "product": "Statera",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": statera_core::ota_update::compiled_release_version(),
                 "lean_proof_modules_count": statera_core::LEAN_PROOF_MODULES,
                 "lean_theorems": statera_core::LEAN_THEOREMS,
-                "lanyon_verified_specs": statera_core::LANYON_VERIFIED_SPECS,
+                "verified_spec_kernels": statera_core::SYNTHESIZED_VERIFIED_SPECS,
                 "agent_capability": cap,
                 "connectors": default_dhh_connector_suite(),
                 "verification": report,
@@ -243,7 +244,7 @@ pub(crate) fn handle_tool_call(
                 Some(_) => match check_company(cap, args) { Ok(c) => c, Err(e) => return e },
                 None => match cap.allowed_companies.first().copied() {
                     Some(c) if !cap.revoked => c,
-                    _ => return err_text("AgentGate: deny_company"),
+                    _ => return err_text("Authorization guard: deny_company"),
                 },
             };
             match db.verify_company(cid) {
@@ -256,14 +257,14 @@ pub(crate) fn handle_tool_call(
             Err(e) => e,
         },
         "statera_list_orders" => match check_mcp_action(db, cap, args, PolicyAction::ReadLedger, "sales orders") {
-            Ok(cid) => db.list_sales_orders(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+            Ok(cid) => db.list_sales_orders(cid).map_or_else(|e| err_text(e.to_string()), |mut r| { if cap.effective_role == Some(PolicyRole::AiAgent) { r.iter_mut().for_each(crate::json2::redact_ai_order); } ok_text(&r) }),
             Err(e) => e,
         },
         "statera_pos_status" => match check_mcp_action(db, cap, args, PolicyAction::ReadLedger, "POS sessions") {
             Ok(cid) => db.list_pos_sessions(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
             Err(e) => e,
         },
-        "statera_fifo_valuation" => match check_mcp_action(db, cap, args, PolicyAction::ReadLedger, "FIFO valuation") {
+        "statera_fifo_valuation" => match check_mcp_action(db, cap, args, PolicyAction::ExportPii, "FIFO valuation") {
             Ok(cid) => {
                 let pid = args.get("product_id").and_then(Value::as_u64).unwrap_or(1);
                 db.fifo_valuation_summary(cid, pid)
@@ -301,23 +302,25 @@ pub(crate) fn handle_tool_call(
                 .map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
             Err(e) => e,
         },
-        "statera_doc_search" => match check_doc_pii_strip(db, cap, args) {
-            Ok((cid, strip)) => db.search_doc_vault(cid, args.get("query").and_then(Value::as_str).unwrap_or(""))
-                .map_or_else(|e| err_text(e.to_string()), |mut r| {
-                    if strip { r.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease")); }
-                    ok_text(&r)
-                }),
-            Err(e) => e,
+        "statera_doc_search" => if cap.effective_role == Some(PolicyRole::AiAgent) {
+            err_text("Authorization guard: full-text GoBD document search requires a human ledger role")
+        } else {
+            match check_doc_pii_strip(db, cap, args) {
+                Ok((cid, strip)) => db.search_doc_vault_filtered(cid, args.get("query").and_then(Value::as_str).unwrap_or(""), strip)
+                    .map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+                Err(e) => e,
+            }
         },
         "statera_doc_list" => match check_doc_pii_strip(db, cap, args) {
             Ok((cid, strip)) => db.list_doc_vault(cid).map_or_else(|e| err_text(e.to_string()), |mut r| {
-                if strip { r.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease")); }
+                if strip { r.retain(|d| !statera_core::docvault::is_non_fiscal_restricted_doc_category(d.category.as_str())); }
+                if cap.effective_role == Some(PolicyRole::AiAgent) { r.iter_mut().for_each(crate::json2::redact_ai_doc); }
                 ok_text(&r)
             }),
             Err(e) => e,
         },
         "statera_bank_transactions" => match check_mcp_action(db, cap, args, PolicyAction::ReadLedger, "bank transactions") {
-            Ok(cid) => db.list_bank_transactions(cid).map_or_else(|e| err_text(e.to_string()), |r| ok_text(&r)),
+            Ok(cid) => db.list_bank_transactions(cid).map_or_else(|e| err_text(e.to_string()), |mut r| { if cap.effective_role == Some(PolicyRole::AiAgent) { r.iter_mut().for_each(crate::json2::redact_ai_bank_tx); } ok_text(&r) }),
             Err(e) => e,
         },
         "statera_list_vouchers" => match check_mcp_action(db, cap, args, PolicyAction::ExportPii, "gift vouchers") {
@@ -335,7 +338,7 @@ pub(crate) fn handle_tool_call(
             Err(e) => e,
         },
         "statera_convert_deal_to_order" => {
-            if !cap.allow_live_commit { return err_text("AgentGate: deny_commit_disabled"); }
+            if !cap.allow_live_commit { return err_text("Authorization guard: deny_commit_disabled"); }
             match check_mcp_action(db, cap, args, PolicyAction::MutateLedger, "deal conversion") {
                 Ok(cid) => {
                     let oid = args.get("opportunity_id").and_then(Value::as_u64).unwrap_or(0);
@@ -348,7 +351,7 @@ pub(crate) fn handle_tool_call(
             }
         }
         "statera_post_move" => handle_post_move(db, cap, args),
-        other => super::ops_tools::handle_extra_tool_call(db, cap, other, args)
+        other => super::ops_tools::handle_extra_tool_call(db, cap, fiscal_mode, other, args)
             .unwrap_or_else(|| err_text(format!("unknown tool: {other}"))),
     }
 }
@@ -399,11 +402,11 @@ pub fn mcp_post_move_payload_hash(
 }
 
 fn handle_post_move(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -> Value {
-    let company_id = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let company_id = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     let period_id = args.get("period_id").and_then(Value::as_u64).unwrap_or_else(current_period_id);
     let idempotency_key = args.get("idempotency_key").and_then(Value::as_str).unwrap_or("");
     if idempotency_key.is_empty() {
-        return err_text("idempotency_key is required (Idempotency.lean)");
+        return err_text("idempotency_key is required for replay-safe ledger posting");
     }
     let reserved_prefixes = [
         "pos:", "asset:", "sub:", "proposal:", "voucher.", "camt053:",
@@ -438,7 +441,7 @@ fn handle_post_move(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -> 
     // D7: Client-supplied `"human_cosigned": true` is IGNORED! Only a valid, single-use
     // server-minted `stepup_token` bound to the full lines + reference hash unlocks human co-sign.
     let payload_hash = mcp_post_move_payload_hash(company_id, period_id, idempotency_key, &reference, &lines);
-    let expected_caller = cap.agent_id.strip_prefix("http-mcp:").unwrap_or("");
+    let expected_caller = cap.agent_id.strip_prefix("http-mcp:");
     let human_cosigned = if !simulate_only && total_amt > cap.max_auto_commit_minor {
         match args.get("stepup_token").and_then(Value::as_str) {
             Some(tok) if !tok.trim().is_empty() => match db.consume_stepup_token_for_company(tok, expected_caller, company_id, "mcp_post_move", &payload_hash) {

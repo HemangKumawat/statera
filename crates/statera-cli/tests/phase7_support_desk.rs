@@ -19,6 +19,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
     let ws = TempWorkspace::new("support-desk");
     let mut db = StateraDb::open(&ws.db_path).expect("open db");
     db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
+    db.set_company_module(1, "support-desk", true, true).expect("enable support-desk");
     let tables = db.list_pos_tables(1).expect("tables");
     let tid = tables.iter().find(|t| t.seats >= 4).expect("4-seat table").id;
     let res = db
@@ -27,13 +28,13 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
             &NewTableReservation {
                 table_id: tid,
                 guest_name: "Elena Gast".to_owned(),
-                guest_email: "elena@seeblick-guest.de".to_owned(),
+                guest_email: "elena@lindenhof-guest.de".to_owned(),
                 guest_phone: "+49170123456".to_owned(),
                 party_size: 4,
                 res_date: "2029-06-15".to_owned(),
                 start_time: "18:00".to_owned(),
                 end_time: "20:00".to_owned(),
-                notes: "Seeterrasse".to_owned(),
+                notes: "Sonnenterrasse".to_owned(),
             },
         )
         .expect("seed guest table reservation");
@@ -180,7 +181,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
         Method::POST,
         &format!("/api/v3/support/widget/{pk}/otp/request"),
         &[],
-        Some(json!({ "session_token": sess_tok, "email": "elena@seeblick-guest.de", "channel": "email" })),
+        Some(json!({ "session_token": sess_tok, "email": "elena@lindenhof-guest.de", "channel": "email" })),
     )
     .await;
     assert_eq!(st_otp_req, StatusCode::OK, "otp req: {otp_req_body}");
@@ -231,7 +232,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
     let resch: Value = serde_json::from_str(&resch_body).expect("resch");
     assert_eq!(resch["reservation"]["start_time"], "20:00");
 
-    // 5. Mark resolved -> increments AI deflection & Intercom/Zendesk savings; Escalation stops AI reply!
+    // 5. Mark resolved -> increments AI deflection & self-hosted savings; Escalation stops AI reply!
     let (st_res, _, _) = send_req(
         &app,
         Method::POST,
@@ -281,7 +282,7 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
         &app,
         Method::GET,
         "/api/v3/support/portal/resolve",
-        &[("host", "support.seeblick.example.de"), ("x-tenant-id", "999")],
+        &[("host", "support.example.org"), ("x-tenant-id", "999")],
         None,
     )
     .await;
@@ -332,5 +333,5 @@ async fn support_desk_end_to_end_widget_kb_otp_booking_escalation_and_portal() {
     let (_, ov_final_body, _) = send_req(&app, Method::GET, "/api/v3/support/overview", &[("cookie", &cookie)], None).await;
     let ov_final: Value = serde_json::from_str(&ov_final_body).expect("ov_final");
     assert!(ov_final["metrics"]["ai_resolved_sessions"].as_u64().unwrap_or(0) >= 1);
-    assert!(ov_final["metrics"]["intercom_saved_cents"].as_u64().unwrap_or(0) >= 99);
+    assert!(ov_final["metrics"]["per_resolution_saved_cents"].as_u64().unwrap_or(0) >= 99);
 }

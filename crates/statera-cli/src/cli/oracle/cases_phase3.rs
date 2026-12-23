@@ -7,7 +7,7 @@ use statera_core::enterprise_math::{
     evaluate_shift_compliance, release_vat_on_payment, EliminationDecision,
 };
 
-use statera_core::ghl_parity::{
+use statera_core::crm_parity::{
     BankLineStatus, RetentionClass, evaluate_agency_snapshot, evaluate_bank_line_admit,
     evaluate_hard_delete,
 };
@@ -29,7 +29,7 @@ use statera_core::passkey_hospitality::{
 use statera_core::wasm_ext::{WasmHostCap, WasmPluginManifest, evaluate_wasm_plugin};
 
 pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
-    vec![
+    let mut out = vec![
         (
             "consol|2900|0|50000".to_owned(),
             {
@@ -248,34 +248,6 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
             if check_webauthn_login_sign_count(5, 4, true) { "ok" } else { "replay_rejected" }.to_owned(),
         ),
         (
-            "role_policy|order_taker|take_order|0".to_owned(),
-            match eval_role_policy(Role::OrderTaker, Action::TakeOrder, false) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
-            "role_policy|order_taker|ring_pos|1".to_owned(),
-            match eval_role_policy(Role::OrderTaker, Action::RingPos, true) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
-            "role_policy|kitchen_kds|manage_menu_86|0".to_owned(),
-            match eval_role_policy(Role::KitchenKds, Action::ManageMenu86, false) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
-            "role_policy|host_desk|book_table|0".to_owned(),
-            match eval_role_policy(Role::HostDesk, Action::BookTable, false) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
             "service_slot|6|1|12|20|24|1|1".to_owned(),
             admit_service_slot(6, 1, 12, 20, 24, true, true).as_str().to_owned(),
         ),
@@ -421,5 +393,31 @@ pub(crate) fn phase3_differential_cases() -> Vec<(String, String)> {
             "effective_passkey|0|1|1".to_owned(),
             if effective_passkey_only(false, true, 1) { "sealed" } else { "open_kitchen" }.to_owned(),
         ),
-    ]
+    ];
+    // Exhaustive 13 roles x 17 actions x 2 passkey_verified = 442-cell Rust-vs-Lean RBAC matrix.
+    let all_roles = [
+        Role::Owner, Role::Manager, Role::WaiterPos, Role::OrderTaker, Role::KitchenKds, Role::HostDesk,
+        Role::Cleaner, Role::Technician, Role::LabTechnician, Role::TempWorker, Role::TaxAdvisor,
+        Role::Betriebspruefer, Role::AiAgent,
+    ];
+    let all_actions = [
+        ("read_ledger", Action::ReadLedger), ("take_order", Action::TakeOrder), ("ring_pos", Action::RingPos),
+        ("void_pos_item", Action::VoidPosItem), ("view_kds", Action::ViewKds), ("manage_menu_86", Action::ManageMenu86),
+        ("book_table", Action::BookTable), ("facility_task", Action::FacilityTask), ("manage_maintenance", Action::ManageMaintenance),
+        ("operate_lab_safety", Action::OperateLabSafety), ("run_diagnostics", Action::RunDiagnostics), ("edit_crm", Action::EditCrm),
+        ("export_pii", Action::ExportPii), ("mutate_ledger", Action::MutateLedger), ("change_lock_date", Action::ChangeLockDate),
+        ("approve_sepa_batch", Action::ApproveSepaBatch), ("rotate_keys", Action::RotateKeys),
+    ];
+    for role in all_roles {
+        for (act_name, act) in all_actions {
+            for pv in [false, true] {
+                let expected = match eval_role_policy(role, act, pv) {
+                    PolicyDecision::Allow => "allow",
+                    PolicyDecision::Deny => "deny",
+                };
+                out.push((format!("role_policy|{}|{act_name}|{}", role.as_str(), u8::from(pv)), expected.to_owned()));
+            }
+        }
+    }
+    out
 }

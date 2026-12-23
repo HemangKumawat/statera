@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Copy, ExternalLink, Lock, Send } from 'lucide-react';
 import type { RepoVisibility, UpgradeProposalItem, UpgradeStage, UpgradesOverviewPayload } from '../../types';
-import { postJson } from '../../api';
+import { humanizeEnum, postJson, safeExternalHref } from '../../api';
 
 interface Props {
   data: UpgradesOverviewPayload;
@@ -26,10 +26,11 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
   const [branchOrPr, setBranchOrPr] = useState('main');
   const [visibility, setVisibility] = useState<RepoVisibility>(data.my_link.default_visibility || 'private_collaborator');
   const [shareScope, setShareScope] = useState<'merge_request' | 'share_with_volunteers'>('merge_request');
-  const [privateReady, setPrivateReady] = useState(true);
+  const [privateReady, setPrivateReady] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [notes, setNotes] = useState<Record<number, string>>({});
+  const [gateChecks, setGateChecks] = useState<Record<number, Partial<UpgradeProposalItem['gates']>>>({});
 
   const visible = useMemo(() => {
     if (stageFilter === 'all') return data.proposals;
@@ -66,20 +67,28 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
     }
   }
 
+  function gateVal(p: UpgradeProposalItem, key: keyof UpgradeProposalItem['gates']): boolean {
+    const ov = gateChecks[p.id];
+    if (ov && key in ov) return Boolean(ov[key]);
+    return Boolean(p.gates[key]);
+  }
+
+  function setGateVal(id: number, key: keyof UpgradeProposalItem['gates'], val: boolean) {
+    setGateChecks((prev) => ({ ...prev, [id]: { ...prev[id], [key]: val } }));
+  }
+
   async function promote(p: UpgradeProposalItem, target: UpgradeStage) {
     setBusyId(p.id);
     try {
-      const isRc = target === 'rc';
-      const isStable = target === 'stable';
       await postJson(`/api/v3/upgrades/${p.id}/promote`, {
         target_stage: target,
-        ci_passed: isRc || isStable || p.gates.ci_passed,
-        lean_passed: isRc || isStable || p.gates.lean_passed,
-        visual_passed: isRc || isStable || p.gates.visual_passed,
-        migration_idempotent: true,
-        rc_soak_passed: isStable || p.gates.rc_soak_passed,
-        pq_signature_valid: isStable || p.gates.pq_signature_valid,
-        rollback_snapshot_ready: isStable || p.gates.rollback_snapshot_ready,
+        ci_passed: gateVal(p, 'ci_passed'),
+        lean_passed: gateVal(p, 'lean_passed'),
+        visual_passed: gateVal(p, 'visual_passed'),
+        migration_idempotent: gateVal(p, 'migration_idempotent'),
+        rc_soak_passed: gateVal(p, 'rc_soak_passed'),
+        pq_signature_valid: gateVal(p, 'pq_signature_valid'),
+        rollback_snapshot_ready: gateVal(p, 'rollback_snapshot_ready'),
         review_note: notes[p.id] ?? '',
       });
       onNotify(`Upgrade #${p.id} moved to ${STAGE_LABEL[target]}.`);
@@ -147,9 +156,9 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
             Upgrade Type
             <select className="input" value={upgradeKind} onChange={(e) => setUpgradeKind(e.target.value)}>
-              <option value="cartridge_plugin">Ring-2 Plugin / Cartridge (.toml)</option>
+              <option value="cartridge_plugin">Installable Plugin (.toml)</option>
               <option value="workflow_toml">Omarchy Automation Workflow (.toml)</option>
-              <option value="mini_app">Volunteer Web Mini-App</option>
+              <option value="mini_app">Web Mini-App</option>
               <option value="migration_script">Timestamped Migration</option>
               <option value="core_pr">Core Statera Pull Request</option>
             </select>
@@ -199,13 +208,13 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
               onChange={(e) => setShareScope(e.target.value as 'merge_request' | 'share_with_volunteers')}
             >
               <option value="merge_request">Review &amp; Merge Into Hub</option>
-              <option value="share_with_volunteers">Approve Sharing Private Repo with Volunteers</option>
+              <option value="share_with_volunteers">Approve Sharing Private Repo with Team</option>
             </select>
           </label>
         </div>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-          What does this upgrade improve for volunteers?
+          What does this upgrade improve for the workspace?
           <textarea
             rows={3}
             className="input"
@@ -250,6 +259,7 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
           <button
             key={k}
             type="button"
+            aria-pressed={stageFilter === k}
             className={`btn btn-sm ${stageFilter === k ? 'btn-primary' : ''}`}
             onClick={() => setStageFilter(k)}
           >
@@ -273,14 +283,14 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
                     <span className={`badge ${p.stage === 'stable' ? 'badge-ok' : p.stage === 'rc' ? 'badge-warn' : ''}`}>
                       {STAGE_LABEL[p.stage]}
                     </span>
-                    <span className="badge">{p.upgrade_kind}</span>
-                    <span className={`badge ${p.share_approval_status.startsWith('approved') ? 'badge-ok' : p.share_approval_status === 'rejected' ? 'badge-warn' : ''}`}>
-                      {p.share_approval_status.replace(/_/g, ' ')}
+                    <span className="badge">{humanizeEnum(p.upgrade_kind)}</span>
+                    <span className={`badge ${p.share_approval_status.startsWith('approved') ? 'badge-ok' : p.share_approval_status === 'rejected' ? 'badge-danger' : ''}`}>
+                      {humanizeEnum(p.share_approval_status)}
                     </span>
                     {p.project_task_id > 0 && <span className="badge">Project #{p.project_task_id}</span>}
                     {p.visibility !== 'public' && (
                       <span className="badge">
-                        <Lock size={11} /> {p.visibility}
+                        <Lock size={11} /> {humanizeEnum(p.visibility)}
                       </span>
                     )}
                     <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
@@ -288,14 +298,14 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
                     </span>
                   </div>
                 </div>
-                <a
-                  href={p.repo_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-sm"
-                >
-                  <ExternalLink size={13} /> Open Repo ({p.branch_or_pr})
-                </a>
+                {(() => {
+                  const safeRepo = safeExternalHref(p.repo_url, ['https:', 'http:']);
+                  return safeRepo ? (
+                    <a href={safeRepo} target="_blank" rel="noreferrer" className="btn btn-sm">
+                      <ExternalLink size={13} /> Open Repo ({p.branch_or_pr})
+                    </a>
+                  ) : null;
+                })()}
               </div>
 
               <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>{p.summary}</p>
@@ -340,11 +350,40 @@ export function ProposalsTab({ data, onChanged, onOpenGithubTab, onNotify }: Pro
                     <input
                       type="text"
                       className="input"
-                      placeholder="Short note on CI, Lean proofs, visual check, or soak..."
+                      placeholder="Short note on tests, review checks, or staging verification..."
                       value={notes[p.id] ?? ''}
                       onChange={(e) => setNotes((prev) => ({ ...prev, [p.id]: e.target.value }))}
                     />
                   </label>
+                  {(p.stage === 'proposal' || p.stage === 'rc') && (
+                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={gateVal(p, 'ci_passed')} onChange={(e) => setGateVal(p.id, 'ci_passed', e.target.checked)} /> CI tests green
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={gateVal(p, 'lean_passed')} onChange={(e) => setGateVal(p.id, 'lean_passed', e.target.checked)} /> Safety proofs verified
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={gateVal(p, 'visual_passed')} onChange={(e) => setGateVal(p.id, 'visual_passed', e.target.checked)} /> Visual review passed
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={gateVal(p, 'migration_idempotent')} onChange={(e) => setGateVal(p.id, 'migration_idempotent', e.target.checked)} /> Migration idempotent
+                      </label>
+                      {p.stage === 'rc' && (
+                        <>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                            <input type="checkbox" checked={gateVal(p, 'rc_soak_passed')} onChange={(e) => setGateVal(p.id, 'rc_soak_passed', e.target.checked)} /> RC soak passed
+                          </label>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                            <input type="checkbox" checked={gateVal(p, 'pq_signature_valid')} onChange={(e) => setGateVal(p.id, 'pq_signature_valid', e.target.checked)} /> Release signature verified
+                          </label>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                            <input type="checkbox" checked={gateVal(p, 'rollback_snapshot_ready')} onChange={(e) => setGateVal(p.id, 'rollback_snapshot_ready', e.target.checked)} /> Rollback snapshot ready
+                          </label>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {p.share_approval_status === 'pending_admin' && (
                       <>

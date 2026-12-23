@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { fmtDateTime, postJson } from '../api';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
   data: BootstrapPayload;
@@ -19,17 +20,29 @@ interface Props {
 }
 
 export function SignView({ data, onRefresh, onNotify }: Props) {
+  const isHospitality = Boolean(
+    data.modules?.allowed_routes?.includes('banquet') || data.modules?.allowed_routes?.includes('pos')
+  );
   const [showNew, setShowNew] = useState(false);
   const [showTemplate, setShowTemplate] = useState(false);
-  const [templateId, setTemplateId] = useState<number>(data.sign_templates[0]?.id ?? 1);
+  useEscapeKey(showNew || showTemplate, () => { setShowNew(false); setShowTemplate(false); });
+  const [templateId, setTemplateId] = useState<number>(data.sign_templates[0]?.id ?? 0);
   const [title, setTitle] = useState('');
   const [signerName, setSignerName] = useState(data.contacts[0]?.name ?? '');
   const [signerEmail, setSignerEmail] = useState(data.contacts[0]?.email_lower ?? '');
+  useEffect(() => {
+    if (data.sign_templates.length > 0 && !data.sign_templates.some((t) => t.id === templateId)) {
+      setTemplateId(data.sign_templates[0].id);
+    }
+  }, [data.sign_templates, templateId]);
+  const curYear = new Date().getFullYear();
 
   const [tTitle, setTTitle] = useState('');
-  const [tCategory, setTCategory] = useState('Bankettvertrag');
+  const [tCategory, setTCategory] = useState(isHospitality ? 'Bankettvertrag' : 'Vereinbarung');
   const [tBody, setTBody] = useState(
-    `## Vereinbarung\n\nZwischen ${data.company.name} und dem Kunden wird folgende Leistung vereinbart:\n\n- Veranstaltungsort & Raum\n- Stornierungsfrist: 14 Tage vor Termin\n- Zahlungsziel: 50% Anzahlung bei Buchung`
+    isHospitality
+      ? `## Vereinbarung\n\nZwischen ${data.company.name} und dem Kunden wird folgende Leistung vereinbart:\n\n- Veranstaltungsort & Raum\n- Stornierungsfrist: 14 Tage vor Termin\n- Zahlungsziel: 50% Anzahlung bei Buchung`
+      : `## Vereinbarung\n\nZwischen ${data.company.name} und dem Unterzeichnenden wird folgende Vereinbarung getroffen:\n\n- Gegenstand & Umfang\n- Laufzeit / Termin\n- Datenschutz & Einwilligung`
   );
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -43,7 +56,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
       });
       setShowNew(false);
       setTitle('');
-      onNotify('Live E-Sign link created — guest can sign right away');
+      onNotify('Live E-Sign link created — signer can sign right away');
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -72,16 +85,16 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
       <div className="card card-pad">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
           <div>
-            <h3 className="card-title">German E-Signature Templates (Canvas + Countersign + ML-DSA-65 PDF)</h3>
+            <h3 className="card-title">Digital Agreement Templates (Signature Canvas, Countersign &amp; PDF Certificate)</h3>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Guests draw or type their signature at <span className="mono">/sign/:token</span> — signed contracts auto-archive into <span className="mono">05_Vertraege_Miete</span>.
+              Signers draw or type their signature at <span className="mono">/sign/:token</span> — signed agreements auto-archive into <span className="mono">05_Vertraege_Miete</span>.
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn-sm" onClick={() => setShowTemplate(true)}>
+            <button type="button" className="btn btn-sm" onClick={() => setShowTemplate(true)}>
               <Plus size={14} /> New Template
             </button>
-            <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
               <Plus size={14} /> Send Contract
             </button>
           </div>
@@ -106,7 +119,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
                 <span className="badge badge-info">{t.category}</span>
                 <div style={{ fontWeight: 700, fontSize: 14, marginTop: 8 }}>{t.title}</div>
               </div>
-              <button
+              <button type="button"
                 className="btn btn-sm"
                 onClick={() => {
                   setTemplateId(t.id);
@@ -170,7 +183,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
                       )}
                     </td>
                     <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
+                      <button type="button"
                         className="btn btn-sm"
                         onClick={() => {
                           void navigator.clipboard?.writeText(link);
@@ -183,7 +196,7 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
                         <ExternalLink size={12} /> {req.status === 'signed' ? 'View' : 'Sign Page'}
                       </a>
                       {req.status === 'signed' && !req.countersigner_name && (
-                        <button
+                        <button type="button"
                           className="btn btn-sm btn-ok"
                           onClick={async () => {
                             try {
@@ -214,17 +227,17 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
 
       {/* Send Contract Modal */}
       {showNew && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Send Document for E-Signature">
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNew(false)} tabIndex={-1} />
           <div className="modal-card">
             <div className="card-head">
               <h3 className="card-title">Send Document for E-Signature</h3>
-              <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
+              <button type="button" className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
             </div>
             <form onSubmit={handleCreate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label className="field-label">Template</label>
-                <select className="select" value={templateId} onChange={(e) => setTemplateId(Number(e.target.value))}>
+                <select className="select" aria-label="Agreement template" value={templateId} onChange={(e) => setTemplateId(Number(e.target.value))}>
                   {data.sign_templates.map((t) => (
                     <option key={t.id} value={t.id}>{t.title}</option>
                   ))}
@@ -232,16 +245,23 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
               </div>
               <div>
                 <label className="field-label">Document title</label>
-                <input className="input" required aria-label="e.g. Bankettvertrag Hochzeit Becker" placeholder="e.g. Bankettvertrag Hochzeit Becker" value={title} onChange={(e) => setTitle(e.target.value)} />
+                <input
+                  className="input"
+                  required
+                  aria-label="Document title"
+                  placeholder={isHospitality ? 'e.g. Bankettvertrag Hochzeit Becker' : `e.g. Service Agreement ${curYear}`}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
                   <label className="field-label">Signer name</label>
-                  <input className="input" required value={signerName} onChange={(e) => setSignerName(e.target.value)} />
+                  <input className="input" aria-label="Signer name" required value={signerName} onChange={(e) => setSignerName(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Signer email</label>
-                  <input className="input" type="email" required value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
+                  <input className="input" aria-label="Signer email" type="email" required value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} />
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -255,27 +275,34 @@ export function SignView({ data, onRefresh, onNotify }: Props) {
 
       {/* New / Edit Template Modal */}
       {showTemplate && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Create or Edit E-Sign Agreement Template">
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowTemplate(false)} tabIndex={-1} />
           <div className="modal-card" style={{ maxWidth: 620 }}>
             <div className="card-head">
               <h3 className="card-title">Create / Edit E-Sign Agreement Template</h3>
-              <button className="btn btn-sm" onClick={() => setShowTemplate(false)}>Close</button>
+              <button type="button" className="btn btn-sm" onClick={() => setShowTemplate(false)}>Close</button>
             </div>
             <form onSubmit={handleSaveTemplate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">Template title</label>
-                  <input className="input" required aria-label="e.g. Catering-Rahmenvertrag" placeholder="e.g. Catering-Rahmenvertrag" value={tTitle} onChange={(e) => setTTitle(e.target.value)} />
+                  <input
+                    className="input"
+                    required
+                    aria-label="Agreement template title"
+                    placeholder={isHospitality ? 'e.g. Catering-Rahmenvertrag' : 'e.g. Standard Framework Agreement'}
+                    value={tTitle}
+                    onChange={(e) => setTTitle(e.target.value)}
+                  />
                 </div>
                 <div>
-                  <label className="field-label">Category</label>
-                  <input className="input" required value={tCategory} onChange={(e) => setTCategory(e.target.value)} />
+                  <label htmlFor="sign-tmpl-cat" className="field-label">Category</label>
+                  <input id="sign-tmpl-cat" className="input" required value={tCategory} onChange={(e) => setTCategory(e.target.value)} />
                 </div>
               </div>
               <div>
-                <label className="field-label">Agreement Body (Markdown / German Legal Clauses)</label>
-                <textarea className="textarea" rows={8} required value={tBody} onChange={(e) => setTBody(e.target.value)} />
+                <label htmlFor="sign-tmpl-body" className="field-label">Agreement Body (Markdown / German Legal Clauses)</label>
+                <textarea id="sign-tmpl-body" className="textarea" rows={8} required value={tBody} onChange={(e) => setTBody(e.target.value)} />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={() => setShowTemplate(false)}>Cancel</button>

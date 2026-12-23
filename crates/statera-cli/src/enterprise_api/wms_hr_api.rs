@@ -34,6 +34,12 @@ pub async fn api_v3_edge_pos_sync(
     if let Err(resp) = deny_venue_scoped(&session, "company-wide Edge POS sync") {
         return resp;
     }
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Offline Edge POS batch sync is disabled in German KassenSichV de_prod without live BSI TSE transactions; use certified /api/v3/pos endpoints",
+        );
+    }
     match st.pool.write(|db| {
         db.sync_edge_pos_batch(session.active_company_id, b.payload_json.as_bytes(), &b.signature_hex)
     }) {

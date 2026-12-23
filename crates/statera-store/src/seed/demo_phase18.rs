@@ -55,7 +55,7 @@ impl StateraDb {
             for node in &edge.wifi_nodes {
                 let preset = if node.id == lab_wifi_id {
                     "research_lab_airgap"
-                } else if node.venue_name.contains("Seeblick") {
+                } else if node.venue_name.contains("Lindenhof") {
                     "banquet_high_density"
                 } else if node.vendor == "fritzbox" {
                     "ngo_small_office_soho"
@@ -306,7 +306,7 @@ impl StateraDb {
                 active_booking_grant: None,
                 active_booking_project: Some("actin-superres".to_owned()),
                 active_booking_sample: None,
-                operator_short: "hkumawat".to_owned(),
+                operator_short: "lmueller".to_owned(),
                 size_bytes: 1_840_220_160,
             },
         );

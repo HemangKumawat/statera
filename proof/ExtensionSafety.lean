@@ -1,8 +1,8 @@
 /-!
 # Statera.ExtensionSafety — Safe Zero-Fork Extensibility & Lossless Schema Evolution
 
-Preserves Odoo's core extensibility moat (custom fields, localization packs,
-WASM vertical plugins) while mathematically eliminating Odoo's upgrade fragility
+Preserves full workspace extensibility (custom fields, localization packs,
+WASM vertical plugins) while mathematically eliminating upgrade fragility
 and `_inherit` monkey-patching bugs:
 
 1. `core_namespace_never_shadowed`     — No plugin or custom field may define or overwrite a protected core namespace (`core.*`, `ledger.*`, `stock.*`, `auth.*`, `pqc.*`).

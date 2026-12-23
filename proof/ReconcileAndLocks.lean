@@ -1,14 +1,14 @@
 /-!
   Statera.ReconcileAndLocks — Formal Verification of Slice S5 Accounting Invariants
-  Derived from clean-room Odoo 19.0/20.0 Enterprise RE (docs/re/01-accounting-fiscal-banksync.md):
-    Kills F1 (odoo#279278), F2 (odoo#266543), F6 (lock bypass), F8 (odoo#266662), F9 (float residual).
+  Formal invariants for partial/full reconciliation and fiscal lock dates:
+    Prevents partial-reconcile corruption, lock bypass, provider partial residuals, and float drift.
 
   Zero `sorry` / `sorryAx`. Kernel-verified in Lean 4.
 -/
 
 namespace Statera.ReconcileAndLocks
 
-/-- Five-tier Odoo 19/20 lock-date hierarchy (YYYYMMDD natural integers; 0 = unset). -/
+/-- Five-tier fiscal lock-date hierarchy (YYYYMMDD natural integers; 0 = unset). -/
 structure LockDates where
   fiscalyearLock : Nat
   taxLock        : Nat
@@ -148,7 +148,7 @@ theorem over_reconcile_rejected (s : ReconcileState) (b i amt : Nat) (prov : Boo
   have hne : amt ≠ 0 := by omega
   simp [hne, hover]
 
-/-- Theorem 6 (F8, odoo#266662): External payment provider captures cannot create partial residuals. -/
+/-- Theorem 6 (F8): External payment provider captures cannot create partial residuals. -/
 theorem provider_payment_is_atomic (s : ReconcileState) (b i amt : Nat)
     (hpos : amt > 0) (hb : amt ≤ s.bankOpenMinor) (hi : amt ≤ s.invoiceOpenMinor)
     (hpart : amt ≠ s.bankOpenMinor) :
@@ -158,20 +158,20 @@ theorem provider_payment_is_atomic (s : ReconcileState) (b i amt : Nat)
   have hnotgt : ¬ (amt > s.bankOpenMinor ∨ amt > s.invoiceOpenMinor) := by omega
   simp [hne, hnotgt, hpart]
 
-/-- Theorem 7 (F1, odoo#279278): Unreconciling partial `targetId` preserves every distinct partial `q`. -/
+/-- Theorem 7 (F1): Unreconciling partial `targetId` preserves every distinct partial `q`. -/
 theorem unreconcile_is_local (ps : List PartialMatch) (targetId : Nat) (q : PartialMatch)
     (hin : q ∈ ps) (hne : q.id ≠ targetId) :
     q ∈ removePartial ps targetId := by
   unfold removePartial
   simp [List.mem_filter, hin, hne]
 
-/-- Theorem 8 (F2, odoo#266543): Full reconciliation holds iff open residual is identically zero. -/
+/-- Theorem 8 (F2): Full reconciliation holds iff open residual is identically zero. -/
 theorem full_reconcile_iff_zero (openMinor : Nat) :
     isFullyReconciled openMinor = true ↔ openMinor = 0 := by
   unfold isFullyReconciled
   simp
 
-/-- Theorem 9 (F2, odoo#266543): Displayed matching label is `none` iff the partial graph is empty. -/
+/-- Theorem 9 (F2): Displayed matching label is `none` iff the partial graph is empty. -/
 theorem matching_number_iff_graph (ps : List PartialMatch) (openMinor : Nat) :
     matchingLabel ps openMinor = none ↔ ps = [] := by
   unfold matchingLabel
@@ -230,6 +230,8 @@ theorem depreciation_board_exact (base periods : Nat) (hpos : periods > 0) :
 #print axioms unreconcile_is_local
 #print axioms full_reconcile_iff_zero
 #print axioms matching_number_iff_graph
+#print axioms sumNat_append
+#print axioms sumNat_replicate
 #print axioms depreciation_board_exact
 
 end Statera.ReconcileAndLocks

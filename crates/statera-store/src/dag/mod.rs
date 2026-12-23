@@ -1,4 +1,4 @@
-//! Wave 1.2 Persistent Workflow DAG Engine (`D13`, GHL `#5`):
+//! Wave 1.2 Persistent Workflow DAG Engine (`D13`):
 //! Durable `workflow_enrollments` + `workflow_timers` state machine supporting Waits, If/Else
 //! branches, deterministic A/B Splits, Drip intervals, Goals, and real CRM/Outbox/Task/Quote/
 //! Sign/CAPI/Webhook actions — loop-bounded & DND/retire-answered enforced by Lean 4.
@@ -162,6 +162,11 @@ impl StateraDb {
         vars_json: &str,
         quiet_override: Option<bool>,
     ) -> Result<WorkflowEnrollmentRow, StoreError> {
+        if !self.is_module_enabled(company_id, "growth-automation")? {
+            return Err(StoreError::Forbidden(
+                "Module 'growth-automation' is disabled; cannot enroll workflow DAG".to_owned(),
+            ));
+        }
         let contact = self.get_crm_contact(contact_id)?;
         if contact.company_id != company_id {
             return Err(StoreError::Forbidden(format!(
@@ -217,27 +222,34 @@ impl StateraDb {
         let lim = i64::try_from(limit.max(1)).unwrap_or(50);
         let due: Vec<(i64, i64)> = if let Some(cid) = company_filter {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT id, enrollment_id FROM workflow_timers
-                 WHERE company_id = ?1 AND fired = 0 AND wake_at <= ?2 ORDER BY id ASC LIMIT ?3",
+                "SELECT t.id, t.enrollment_id FROM workflow_timers t
+                 WHERE t.company_id = ?1 AND t.fired = 0 AND t.wake_at <= ?2
+                   AND EXISTS (SELECT 1 FROM company_modules cm WHERE cm.company_id = t.company_id AND cm.module_id = 'growth-automation' AND cm.enabled = 1)
+                 ORDER BY t.id ASC LIMIT ?3",
             )?;
             stmt.query_map(params![to_i64(cid)?, now, lim], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT id, enrollment_id FROM workflow_timers
-                 WHERE fired = 0 AND wake_at <= ?1 ORDER BY id ASC LIMIT ?2",
+                "SELECT t.id, t.enrollment_id FROM workflow_timers t
+                 WHERE t.fired = 0 AND t.wake_at <= ?1
+                   AND EXISTS (SELECT 1 FROM company_modules cm WHERE cm.company_id = t.company_id AND cm.module_id = 'growth-automation' AND cm.enabled = 1)
+                 ORDER BY t.id ASC LIMIT ?2",
             )?;
             stmt.query_map(params![now, lim], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?
         };
         let mut resumed = 0_u64;
         for (timer_id, enr_id_i) in due {
+            let Ok(enr_id) = to_u64(enr_id_i) else { continue };
+            let Ok(enr) = self.get_workflow_enrollment(enr_id) else { continue };
+            if !self.is_module_enabled(enr.company_id, "growth-automation")? {
+                continue;
+            }
             self.conn_ref().execute(
                 "UPDATE workflow_timers SET fired = 1 WHERE id = ?1",
                 params![timer_id],
             )?;
-            let Ok(enr_id) = to_u64(enr_id_i) else { continue };
-            let Ok(enr) = self.get_workflow_enrollment(enr_id) else { continue };
             if enr.status == "waiting" {
                 self.conn_ref().execute(
                     "UPDATE workflow_enrollments SET status = 'active', updated_at = ?1 WHERE id = ?2",
@@ -264,7 +276,7 @@ impl StateraDb {
         quiet_override: Option<bool>,
     ) -> Result<WorkflowEnrollmentRow, StoreError> {
         let mut enr = self.get_workflow_enrollment(enrollment_id)?;
-        if enr.status != "active" {
+        if enr.status != "active" || !self.is_module_enabled(enr.company_id, "growth-automation")? {
             return Ok(enr);
         }
         let rules = self.list_workflow_rules(enr.company_id)?;
@@ -289,7 +301,7 @@ impl StateraDb {
             match decide_dag_step(contact.global_dnd, answered, enr.step_count, enr.max_steps) {
                 DagStepDecision::CancelledDnd => {
                     "cancelled_dnd".clone_into(&mut enr.status);
-                    trace.push("HALTED: contact global_dnd active (Lean 4)".to_owned());
+                    trace.push("HALTED: contact global_dnd active".to_owned());
                     break;
                 }
                 DagStepDecision::CancelledAnswered => {
@@ -299,7 +311,7 @@ impl StateraDb {
                 }
                 DagStepDecision::HaltedStepLimit => {
                     "halted_step_limit".clone_into(&mut enr.status);
-                    trace.push(format!("HALTED: loop bound {} reached (Lean 4)", enr.max_steps));
+                    trace.push(format!("HALTED: loop bound {} reached", enr.max_steps));
                     break;
                 }
                 DagStepDecision::ExecuteNode => {}

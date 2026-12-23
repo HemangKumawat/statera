@@ -241,7 +241,7 @@ impl StateraDb {
             req.display_name.trim().to_owned()
         };
         let venue = if req.venue_name.trim().is_empty() {
-            "Seeblick Pavillon".to_owned()
+            "Lindenhof Gartenhaus".to_owned()
         } else {
             req.venue_name.trim().to_owned()
         };

@@ -30,6 +30,8 @@ async fn phase19_granular_roles_temp_leases_and_breakglass_diagnostics() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "team-hr-de", true, true).expect("enable team-hr-de");
+        db.set_company_module(1, "venue-edge-ops", true, true).expect("enable venue-edge-ops");
         // Verify temp worker without lease is fail-closed denied at session creation
         db.upsert_auth_user("unleased.temp@demo.de", "Unleased Temp", Role::TempWorker, None, &[1])
             .expect("upsert unleased");
@@ -57,7 +59,7 @@ async fn phase19_granular_roles_temp_leases_and_breakglass_diagnostics() {
         "/api/v3/facility/tasks",
         &h_cleaner,
         Some(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "zone_name": "Restrooms North",
             "task_kind": "cleaning",
             "title": "Restock soap & sanitize sinks",
@@ -142,7 +144,7 @@ async fn phase19_granular_roles_temp_leases_and_breakglass_diagnostics() {
         &h_owner,
         Some(json!({
             "system_key": "isp_wan",
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "severity": "down",
             "summary": "Telekom fiber flap; local LAN POS WAL offline mode active"
         })),

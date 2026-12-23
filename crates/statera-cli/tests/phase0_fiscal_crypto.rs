@@ -30,6 +30,8 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
     let (dnd_contact_id, wf_id, table_id) = {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
+        db.set_company_module(1, "team-hr-de", true, true).expect("enable hr");
+        db.set_company_module(1, "growth-automation", true, true).expect("enable growth");
         assert!(db.audit_private_key_is_external().expect("ext key check"));
 
         // Gate 4a: 100 randomized mixed-VAT (19%, 7%, 0%) orders + confirm + invoice + full credit-note storno => net 0
@@ -137,15 +139,32 @@ async fn gate3_and_gate4_crypto_mixed_vat_fiscal_consent_tracking_ics_payroll() 
     );
     assert!(bad_backup.is_err(), "same-dir key_out MUST fail");
 
-    // Gate 4b: DeProd POS checkout without certified BSI TSE => 403 Forbidden
-    let prod_state = AppState::open(ws.db_path.clone(), "whsec-gate4".to_owned(), FiscalMode::DeProd, false)
+    // Gate 4b: DeProd POS checkout without certified BSI TSE => 403 Forbidden (and DB latches against DevSandbox downgrade)
+    let ws_prod = TempWorkspace::new("gate4-deprod");
+    let prod_table_id = {
+        let mut pdb = StateraDb::open(&ws_prod.db_path).expect("open prod db");
+        pdb.seed_hospitality_demo(&ws_prod.vault_dir).expect("seed prod");
+        pdb.upsert_auth_user("owner@demo.local", "Owner", Role::Owner, Some("OwnerPass!2026"), &[1]).expect("owner prod");
+        let tid = pdb.list_pos_tables(1).expect("tables").into_iter().next().expect("t1").id;
+        let mid = pdb.list_menu_items(1).expect("menu").into_iter().next().map_or(0, |m| m.id);
+        pdb.save_pos_table_check(1, tid, 2, "", &[PosCheckItem {
+            menu_item_id: mid, name: "Test Dish".to_owned(), qty: 1, unit_minor: 1900,
+            vat_bps: 1900, course: "Hauptgang".to_owned(), seat_no: Some(1),
+        }]).expect("save prod check");
+        tid
+    };
+    let prod_state = AppState::open(ws_prod.db_path.clone(), "whsec-gate4".to_owned(), FiscalMode::DeProd, false)
         .expect("prod state");
+    assert!(
+        AppState::open(ws_prod.db_path.clone(), "whsec-gate4".to_owned(), FiscalMode::DevSandbox, false).is_err(),
+        "DB latched in de_prod MUST refuse downgrade to dev_sandbox"
+    );
     let prod_app = build_router(prod_state);
-    let ck_prod = passkey_login_cookie(&prod_app, &ws.db_path, "owner@demo.local", Some(1)).await;
+    let ck_prod = passkey_login_cookie(&prod_app, &ws_prod.db_path, "owner@demo.local", Some(1)).await;
     let (st_prod_pos, prod_pos_body, _) = send_req(
         &prod_app,
         Method::POST,
-        &format!("/api/v2/pos/tables/{table_id}/checkout"),
+        &format!("/api/v2/pos/tables/{prod_table_id}/checkout"),
         &[("cookie", ck_prod.as_str())],
         Some(json!({ "method": "card", "tip_minor": 0 })),
     )

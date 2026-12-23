@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Statera Ring-3 Local ELSTER ERiC Sidecar Companion (`statera.thread/1`).
+"""Statera Local ELSTER ERiC Sidecar Companion (`statera.thread/1`).
 
 Zero external dependencies (Python 3 stdlib only). Binds 127.0.0.1:18491 by default,
-verifies HMAC-SHA256 `X-Statera-Signature` (failing closed on empty secret), and
+verifies HMAC-SHA256 `X-Statera-Signature` (rejecting empty secrets), and
 bridges `/eric/validate` and `/eric/transmit` to the operator's locally installed
 German Finanzamt ERiC CLI (`ERIC_CLI_BIN`, e.g. official ERiC wrapper + `.pfx`
-Elster certificate) without linking proprietary ERiC binaries into Ring-0 Rust.
+Elster certificate) without linking proprietary ERiC binaries into Statera's core.
 
 Environment:
   STATERA_WEBHOOK_SECRET   Shared HMAC secret matching Statera server (REQUIRED)
@@ -117,5 +117,5 @@ if __name__ == "__main__":
         raise SystemExit("STATERA_WEBHOOK_SECRET is required (refusing to bind unsigned ERiC sidecar)")
     host = os.environ.get("ERIC_SIDECAR_HOST", "127.0.0.1")
     port = int(os.environ.get("ERIC_SIDECAR_PORT", "18491"))
-    print(f"Statera Ring-3 ELSTER ERiC sidecar listening on http://{host}:{port}", flush=True)
+    print(f"Statera ELSTER ERiC sidecar listening on http://{host}:{port}", flush=True)
     HTTPServer((host, port), Handler).serve_forever()

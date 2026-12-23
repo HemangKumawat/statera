@@ -29,6 +29,8 @@ pub enum DiagnosticScope {
     DiagLabInstruments,
     DiagExternalBridges,
     DiagBlackboxLogs,
+    DiagRemoteDesk,
+    DiagIpKvmPower,
 }
 
 impl DiagnosticScope {
@@ -39,6 +41,8 @@ impl DiagnosticScope {
         Self::DiagLabInstruments,
         Self::DiagExternalBridges,
         Self::DiagBlackboxLogs,
+        Self::DiagRemoteDesk,
+        Self::DiagIpKvmPower,
     ];
 
     #[must_use]
@@ -50,6 +54,8 @@ impl DiagnosticScope {
             Self::DiagLabInstruments => "diag_lab_instruments",
             Self::DiagExternalBridges => "diag_external_bridges",
             Self::DiagBlackboxLogs => "diag_blackbox_logs",
+            Self::DiagRemoteDesk => "diag_remote_desk",
+            Self::DiagIpKvmPower => "diag_ip_kvm_power",
         }
     }
 
@@ -60,8 +66,10 @@ impl DiagnosticScope {
             Self::DiagCctvHealth => "CCTV / NVR Health & FPS (ZERO Video Frames — DSGVO)",
             Self::DiagPosTsePrinters => "POS / TSE Fiscal / Printers / EC Terminal (Zero Revenue/PII)",
             Self::DiagLabInstruments => "Lab Microscopes / Ingest NAS / Cryo Sensors (Zero ELN Data)",
-            Self::DiagExternalBridges => "External Outages: ISP WAN / Bank / Delivery / SMTP / Ollama",
+            Self::DiagExternalBridges => "External Outages: ISP WAN / Bank / SMTP / Local AI Bridges",
             Self::DiagBlackboxLogs => "PII-Redacted RAM Blackbox Logs",
+            Self::DiagRemoteDesk => "Break-Glass Interactive Remote Desk Session",
+            Self::DiagIpKvmPower => "Break-Glass Out-of-Band Hardware IP-KVM (Power / ISO / Serial)",
         }
     }
 
@@ -76,6 +84,8 @@ impl DiagnosticScope {
                 Some(Self::DiagExternalBridges)
             }
             "diag_blackbox_logs" | "blackbox" | "logs" => Some(Self::DiagBlackboxLogs),
+            "diag_remote_desk" | "remote_desk" => Some(Self::DiagRemoteDesk),
+            "diag_ip_kvm_power" | "ip_kvm" | "ip_kvm_power" => Some(Self::DiagIpKvmPower),
             _ => None,
         }
     }
@@ -140,6 +150,8 @@ pub const fn eval_diagnostic_grant(
             | (DiagnosticScope::DiagLabInstruments, DiagnosticScope::DiagLabInstruments)
             | (DiagnosticScope::DiagExternalBridges, DiagnosticScope::DiagExternalBridges)
             | (DiagnosticScope::DiagBlackboxLogs, DiagnosticScope::DiagBlackboxLogs)
+            | (DiagnosticScope::DiagRemoteDesk, DiagnosticScope::DiagRemoteDesk)
+            | (DiagnosticScope::DiagIpKvmPower, DiagnosticScope::DiagIpKvmPower)
     ) {
         DiagDecision::DenyScopeMismatch
     } else {
@@ -179,7 +191,7 @@ pub const EXTERNAL_SYSTEM_SPECS: &[ExternalSystemSpec] = &[
         key: "isp_wan",
         label: "ISP Fiber / WAN Uplink",
         diag_scope: "diag_external_bridges",
-        offline_fallback: "Local LAN SQLite WAL stays 100% live; POS, KDS & bookings queue offline and auto-sync when WAN recovers.",
+        offline_fallback: "Local LAN SQLite WAL stays 100% live; active workflows & records queue offline and auto-sync when WAN recovers.",
     },
     ExternalSystemSpec {
         key: "tse_fiscal",
@@ -201,9 +213,9 @@ pub const EXTERNAL_SYSTEM_SPECS: &[ExternalSystemSpec] = &[
     },
     ExternalSystemSpec {
         key: "wifi_gateway",
-        label: "Venue / Campus Wi-Fi Gateway (MikroTik / FRITZ!Box / OpenWrt)",
+        label: "Site / Campus Wi-Fi Gateway (MikroTik / FRITZ!Box / OpenWrt)",
         diag_scope: "diag_network_wifi",
-        offline_fallback: "Verify POS VLAN 20 ethernet switchpath; export dry-run router config for technician recovery.",
+        offline_fallback: "Verify isolated operations VLAN ethernet switchpath; export dry-run router config for technician recovery.",
     },
     ExternalSystemSpec {
         key: "frigate_nvr",
@@ -221,7 +233,7 @@ pub const EXTERNAL_SYSTEM_SPECS: &[ExternalSystemSpec] = &[
         key: "freezer_sensor",
         label: "Cold-Room / -80°C ULT & LN2 Cryo Telemetry",
         diag_scope: "diag_lab_instruments",
-        offline_fallback: "Trigger on-call lab/kitchen technician alert immediately; log manual probe check in HACCP / Cryo log.",
+        offline_fallback: "Trigger on-call lab technician alert immediately; log manual probe check in Cryo telemetry log.",
     },
     ExternalSystemSpec {
         key: "delivery_webhook",
@@ -233,9 +245,28 @@ pub const EXTERNAL_SYSTEM_SPECS: &[ExternalSystemSpec] = &[
         key: "ollama_vlm",
         label: "Local Ollama / OpenVINO Inference Node",
         diag_scope: "diag_external_bridges",
-        offline_fallback: "Fail-open to deterministic Frigate/rule alerts with zero cloud egress.",
+        offline_fallback: "Fail-open to deterministic local rule processing with zero cloud egress.",
     },
 ];
+
+/// Validate and normalize an external system key against `EXTERNAL_SYSTEM_SPECS`, returning its
+/// canonical lowercase key and optional required module (fails closed on unknown keys).
+#[must_use]
+pub fn normalize_external_system_key(raw: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "isp_wan" => Some(("isp_wan", None)),
+        "ollama_vlm" => Some(("ollama_vlm", None)),
+        "tse_fiscal" => Some(("tse_fiscal", Some("hospitality-pos"))),
+        "ec_terminal" => Some(("ec_terminal", Some("hospitality-pos"))),
+        "pos_printer" => Some(("pos_printer", Some("hospitality-pos"))),
+        "delivery_webhook" => Some(("delivery_webhook", Some("delivery-aggregators"))),
+        "frigate_nvr" => Some(("frigate_nvr", Some("venue-edge-ops"))),
+        "wifi_gateway" => Some(("wifi_gateway", Some("venue-edge-ops"))),
+        "lab_nas" => Some(("lab_nas", Some("science-lab-ops"))),
+        "freezer_sensor" => Some(("freezer_sensor", Some("science-lab-ops"))),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {

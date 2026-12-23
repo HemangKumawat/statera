@@ -1,7 +1,7 @@
 /-!
 # Statera.OtaUpdateSafety — Formal Verification of Post-Quantum (`ML-DSA-65`) Signed,
 # Anti-Rollback, Active-Service-Safe, Canary-Ring, Atomic A/B OTA Patch Rollouts
-# (Internet Winter / IWinter Weekly & Daily Upstream CVE Patching).
+# (Continuous Weekly & Daily Upstream CVE Patching).
 
 All 12 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/

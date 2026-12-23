@@ -9,7 +9,7 @@ use serde_json::json;
 use statera_core::banking::{Action, Role};
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, check_venue_store, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct SeatReservationBody {
@@ -17,18 +17,15 @@ pub struct SeatReservationBody {
     pub actual_guests: Option<u64>,
 }
 
-fn check_res_venue(
-    st: &AppState,
+fn check_res_venue_db(
+    db: &statera_store::db::StateraDb,
     session: &statera_store::auth::AuthenticatedSession,
     cid: u64,
     id: u64,
-) -> Result<(), axum::response::Response> {
+) -> Result<(), statera_store::db::StoreError> {
     if !session.allowed_venues.is_empty() {
-        let vn = st
-            .pool
-            .read(|db| db.get_zenchef_reservation_venue(cid, id))
-            .map_err(|e| store_err_response(&e))?;
-        enforce_venue_access(session, &vn)?;
+        let vn = db.get_reservation_venue(cid, id)?;
+        check_venue_store(session, &vn)?;
     }
     Ok(())
 }
@@ -46,15 +43,12 @@ pub async fn api_v3_seat_table_reservation(
         return resp;
     }
     let cid = session.active_company_id;
-    if let Err(resp) = check_res_venue(&st, &session, cid, id) {
-        return resp;
-    }
-    match st
-        .pool
-        .write(|db| db.update_reservation_stage(cid, id, "seated", b.actual_guests))
-    {
+    match st.pool.write(|db| {
+        check_res_venue_db(db, &session, cid, id)?;
+        db.update_reservation_stage(cid, id, "seated", b.actual_guests)
+    }) {
         Ok(res) => {
-            st.emit_for(cid, "pos", &format!("Seated {} ({} guests) at {}", res.guest_name, res.party_size, res.table_label));
+            st.emit_for_venue(cid, &res.venue_name, "pos", &format!("Seated reservation #{id} ({} guests) at {}", res.party_size, res.table_label));
             (StatusCode::OK, Json(json!({ "ok": true, "reservation": res }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -73,15 +67,12 @@ pub async fn api_v3_cancel_table_reservation(
         return resp;
     }
     let cid = session.active_company_id;
-    if let Err(resp) = check_res_venue(&st, &session, cid, id) {
-        return resp;
-    }
-    match st
-        .pool
-        .write(|db| db.update_reservation_stage(cid, id, "cancelled", None))
-    {
-        Ok(_) => {
-            st.emit_for(cid, "pos", &format!("Cancelled table reservation #{id}"));
+    match st.pool.write(|db| {
+        check_res_venue_db(db, &session, cid, id)?;
+        db.update_reservation_stage(cid, id, "cancelled", None)
+    }) {
+        Ok(res) => {
+            st.emit_for_venue(cid, &res.venue_name, "pos", &format!("Cancelled table reservation #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),

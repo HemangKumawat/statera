@@ -1,11 +1,11 @@
 /-!
 DecisionInboxSafety — Formal Safety Kernel for the Statera Decision Inbox.
 
-Proves across all verticals (AoL Germany Seva Hub, Hospitality, Science Labs,
+Proves across all verticals (Community Chapters, Hospitality, Science Labs,
 Personal/Solo Builders) that:
 1. Closed floors (financial/SEPA, externalSend, destructive, privilege,
-   gurudevT1, art9, unknown) NEVER enter the open auto-apply path.
-2. Marks (Gurudev T1, GDPR Art. 9) override any stored floor and restrict drafts.
+   tier1Strict, art9, unknown) NEVER enter the open auto-apply path.
+2. Marks (Tier-1 Strict, GDPR Art. 9) override any stored floor and restrict drafts.
 3. Taste learning is per-(company, actor), bounded within ±base/5 on open items,
    ignored on closed items, and closed items strictly sort in lane 0 above open.
 4. Minting an auto rule requires human action, dwell >= 1500 ms, specificity >= 2,
@@ -36,7 +36,7 @@ inductive Undo where
   deriving DecidableEq, Repr
 
 inductive Floor where
-  | open | externalSend | financial | destructive | privilege | gurudevT1 | art9 | unknown
+  | open | externalSend | financial | destructive | privilege | tier1Strict | art9 | unknown
   deriving DecidableEq, Repr
 
 inductive Verdict where
@@ -48,11 +48,11 @@ inductive Band where
   deriving DecidableEq, Repr
 
 inductive Pack where
-  | personal | aol | hospitality | lab
+  | personal | community | hospitality | lab
   deriving DecidableEq, Repr
 
 inductive Source where
-  | agentTool | stewardEnroll | baselineRefine | sankalpaDue | promiseDue
+  | agentTool | stewardEnroll | baselineRefine | commitmentDue | promiseDue
   | messageDraft | sepa | calendarConflict | unknownSource
   deriving DecidableEq, Repr
 
@@ -106,7 +106,7 @@ structure OwnerSwitch where
 
 def admitFloor (p : Pack) (s : Source) (m : Marks) : Floor :=
   let _ := p
-  if m.t1 then .gurudevT1
+  if m.t1 then .tier1Strict
   else if m.art9 then .art9
   else if s = .sepa then .financial
   else if m.destructive then .destructive
@@ -116,7 +116,7 @@ def admitFloor (p : Pack) (s : Source) (m : Marks) : Floor :=
   else .open
 
 def floorOf (i : Item) : Floor :=
-  if i.t1Marked then .gurudevT1
+  if i.t1Marked then .tier1Strict
   else if i.art9Marked then .art9
   else i.floor
 
@@ -194,7 +194,7 @@ def precedes (a b : Item) (overA overB : Bool) : Bool :=
 
 def draftAllowed (i : Item) (v : DraftVerb) : Bool :=
   match floorOf i with
-  | .gurudevT1 => decide (v = .keepLocal) || decide (v = .snooze)
+  | .tier1Strict => decide (v = .keepLocal) || decide (v = .snooze)
   | .art9 =>
       !(decide (v = .cloudComplete) || decide (v = .send) || decide (v = .pay)
         || decide (v = .setRole) || decide (v = .delete))
@@ -210,7 +210,7 @@ def applyOnExpiry : Bool := false
 /-! ## Admission & Mark Dominance -/
 
 theorem t1_dominates_admit (p : Pack) (s : Source) (m : Marks) (h : m.t1 = true) :
-    admitFloor p s m = .gurudevT1 := by simp [admitFloor, h]
+    admitFloor p s m = .tier1Strict := by simp [admitFloor, h]
 
 theorem art9_dominates_sepa (p : Pack) (m : Marks) (ht : m.t1 = false) (ha : m.art9 = true) :
     admitFloor p .sepa m = .art9 := by simp [admitFloor, ht, ha]
@@ -388,7 +388,7 @@ theorem taste_cannot_bury_past_cap (base deltaUp deltaDown : Nat) :
     base - base / 5 ≤ score base deltaUp deltaDown true := by
   simp only [score, Bool.cond_true]; omega
 
-theorem t1_no_cloud (i : Item) (h : floorOf i = .gurudevT1) :
+theorem t1_no_cloud (i : Item) (h : floorOf i = .tier1Strict) :
     draftAllowed i .cloudComplete = false := by simp [draftAllowed, h]
 
 theorem art9_no_send_or_cloud (i : Item) (h : floorOf i = .art9) :
@@ -446,6 +446,8 @@ theorem expiry_never_auto_approves : applyOnExpiry = false := rfl
 #print axioms closed_click_requires_consequence
 #print axioms surprise_disarms
 #print axioms observe_never_a_card
+#print axioms gates_fail_when_stale
+#print axioms allDelegable_false_of_mem
 #print axioms expiry_never_auto_approves
 
 end DecisionInboxSafety

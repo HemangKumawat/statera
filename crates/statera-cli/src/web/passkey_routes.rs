@@ -19,73 +19,20 @@ use crate::web::staff_passkey_api::{
     api_revoke_passkey, api_staff_create_invite, api_staff_list, api_update_auth_policy,
 };
 
-fn strip_host_port(host: &str) -> String {
-    let h = host.trim();
-    if let Some(rest) = h.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or(h).trim().to_owned();
-    }
-    if h.matches(':').count() == 1 {
-        return h.split(':').next().unwrap_or(h).trim().to_owned();
-    }
-    h.to_owned()
-}
+use crate::web::origin_security::{
+    extract_rp_for_get, request_is_https_with_peer, validated_webauthn_origin_rp,
+};
 
-pub(crate) fn validated_webauthn_origin_rp(
+fn session_ok_response_for_headers(
     st: &AppState,
-    headers: &HeaderMap,
-) -> Result<(Option<String>, Option<String>), Response> {
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_owned());
-    let rp_id = headers.get(header::HOST).and_then(|v| v.to_str().ok())
-        .map(strip_host_port)
-        .filter(|h| !h.is_empty());
-    if let Ok(allowed) = std::env::var("STATERA_ALLOWED_ORIGINS") {
-        let list: Vec<&str> = allowed.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-        if !list.is_empty() {
-            let Some(ref o) = origin else {
-                return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin header required by STATERA_ALLOWED_ORIGINS"));
-            };
-            if !list.iter().any(|a| a.eq_ignore_ascii_case(o)) {
-                return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin not in STATERA_ALLOWED_ORIGINS"));
-            }
-        }
-    }
-    let norm_url_host = |u: &str| {
-        reqwest::Url::parse(u).ok().and_then(|p| p.host_str().map(|s| s.trim_matches(['[', ']']).to_owned()))
-    };
-    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
-        let Some(ref o) = origin else {
-            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires an explicit https:// Origin header"));
-        };
-        let Some(ref rp) = rp_id else {
-            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires an explicit Host header"));
-        };
-        if !o.starts_with("https://") {
-            return Err(json_err(StatusCode::FORBIDDEN, "de_prod WebAuthn requires https:// Origin"));
-        }
-        if norm_url_host(o).as_deref() != Some(rp.as_str()) {
-            return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin host does not match Host RP ID"));
-        }
-    } else if let (Some(o), Some(rp)) = (origin.as_deref(), rp_id.as_deref())
-        && norm_url_host(o).as_deref() != Some(rp)
-    {
-        return Err(json_err(StatusCode::FORBIDDEN, "WebAuthn Origin host does not match Host RP ID"));
-    }
-    Ok((origin, rp_id))
-}
-
-fn extract_origin_and_rp(headers: &HeaderMap) -> (Option<String>, Option<String>) {
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let rp_id = headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(strip_host_port).filter(|h| !h.is_empty());
-    (origin, rp_id)
-}
-
-fn session_ok_response(
-    st: &AppState,
+    headers: Option<&HeaderMap>,
+    peer_addr: Option<std::net::SocketAddr>,
     raw_token: &str,
     session: &statera_store::auth::AuthenticatedSession,
     extra: &serde_json::Value,
 ) -> Response {
-    let cookie = format_session_cookie(raw_token, 43_200, st.tls_enabled);
+    let secure = headers.map_or(st.tls_enabled, |h| request_is_https_with_peer(st, h, peer_addr));
+    let cookie = format_session_cookie(raw_token, 43_200, secure);
     let mut map = serde_json::Map::new();
     map.insert("ok".to_owned(), json!(true));
     map.insert("session".to_owned(), json!(session));
@@ -100,17 +47,30 @@ fn session_ok_response(
     if let Ok(hv) = cookie.parse() {
         resp.headers_mut().insert(header::SET_COOKIE, hv);
     }
+    resp.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
     resp
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct AuthPolicyQuery {
+    #[serde(default)]
+    pub company_id: Option<u64>,
+}
+
 /// `GET /api/v3/auth/policy` — public passkey policy & (in `dev_sandbox` ONLY) quick preview accounts.
-pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
+pub async fn api_auth_policy(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<AuthPolicyQuery>,
+) -> impl IntoResponse {
     let fiscal = st.fiscal_mode;
+    let req_cid = q.company_id.unwrap_or(1);
     let res = st.pool.read(move |db| {
-        let policy = db.get_auth_policy(1)?;
-        let master_passkeys = db.count_master_passkeys(1)?;
+        let companies = db.list_companies()?;
+        let cid = if companies.iter().any(|c| c.id == req_cid) { req_cid } else { companies.first().map_or(1, |c| c.id) };
+        let policy = db.get_auth_policy(cid)?;
+        let master_passkeys = db.count_any_master_passkeys()?;
         let sandbox_accounts = if fiscal == FiscalMode::DevSandbox {
-            db.list_staff_accounts_with_passkeys(1)?
+            db.list_staff_accounts_with_passkeys(cid)?
                 .into_iter()
                 .filter(|u| u.active)
                 .map(|u| {
@@ -130,9 +90,10 @@ pub async fn api_auth_policy(State(st): State<AppState>) -> impl IntoResponse {
     });
     match res {
         Ok((policy, master_passkeys, sandbox_accounts)) => {
+            let is_prod = fiscal == FiscalMode::DeProd;
             let effective = statera_core::passkey_hospitality::effective_passkey_only(
-                fiscal == FiscalMode::DeProd,
-                policy.passkey_only,
+                is_prod,
+                is_prod || policy.passkey_only,
                 master_passkeys,
             );
             let google_cfg = st.google_sso.as_deref();
@@ -169,10 +130,14 @@ pub struct PasskeyLoginOptionsBody {
 
 pub async fn api_passkey_login_options(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
     headers: HeaderMap,
     Json(b): Json<PasskeyLoginOptionsBody>,
 ) -> impl IntoResponse {
-    let (_, rp_opt) = extract_origin_and_rp(&headers);
+    let (_, rp_opt) = match validated_webauthn_origin_rp(&st, &headers, peer.map(|c| c.0.0.0)) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let rp_id = rp_opt.unwrap_or_else(|| "localhost".to_owned());
     let email = b.email.filter(|s| !s.trim().is_empty());
     match st.pool.write(|db| {
@@ -189,7 +154,7 @@ pub async fn api_passkey_login_options(
                 "rp_name": policy.rp_name,
                 "allow_credentials": creds,
                 "timeout_ms": 60_000,
-                "user_verification": "preferred",
+                "user_verification": "required",
             })),
         )
             .into_response(),
@@ -199,10 +164,12 @@ pub async fn api_passkey_login_options(
 
 pub async fn api_passkey_login_verify(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
     headers: HeaderMap,
     Json(proof): Json<WebAuthnLoginProof>,
 ) -> impl IntoResponse {
-    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers) {
+    let peer_addr = peer.map(|c| c.0.0.0);
+    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers, peer_addr) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -214,29 +181,22 @@ pub async fn api_passkey_login_verify(
         )
     }) {
         Ok((raw_token, session, sign_count)) => {
-            st.emit(
-                "auth",
-                &format!(
-                    "Passkey sign-in {} ({})",
-                    session.user_email,
-                    session.role.as_str()
-                ),
-            );
-            session_ok_response(&st, &raw_token, &session, &json!({ "sign_count": sign_count }))
+            st.emit_for(session.active_company_id, "auth", &format!("Passkey sign-in ({})", session.role.as_str()));
+            session_ok_response_for_headers(&st, Some(&headers), peer_addr, &raw_token, &session, &json!({ "sign_count": sign_count }))
         }
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::UNAUTHORIZED, m),
-        Err(StoreError::Pqc(e)) => json_err(StatusCode::UNAUTHORIZED, e.to_string()),
+        Err(StoreError::Pqc(e)) => { eprintln!("[statera][webauthn] passkey login verify error: {e}"); json_err(StatusCode::UNAUTHORIZED, "WebAuthn cryptographic verification failed") }
         Err(e) => store_err_response(&e),
     }
 }
 
 pub async fn api_passkey_peek_invite(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> impl IntoResponse {
-    let (_, rp_opt) = extract_origin_and_rp(&headers);
-    let rp_id = rp_opt.unwrap_or_else(|| "localhost".to_owned());
+    let rp_id = extract_rp_for_get(&headers, peer.map(|c| c.0.0.0)).unwrap_or_else(|| "localhost".to_owned());
     match st.pool.read(|db| {
         let inv = db.peek_passkey_invite(&token)?;
         let policy = db.get_auth_policy(inv.company_id)?;
@@ -246,9 +206,11 @@ pub async fn api_passkey_peek_invite(
             StatusCode::OK,
             Json(json!({
                 "ok": true,
+                "company_id": invite.company_id,
                 "invite": invite,
                 "rp_id": rp_id,
                 "rp_name": policy.rp_name,
+                "fiscal_mode": st.fiscal_mode.as_str(),
             })),
         )
             .into_response(),
@@ -263,10 +225,14 @@ pub struct RegisterOptionsBody {
 
 pub async fn api_passkey_register_options(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
     headers: HeaderMap,
     Json(b): Json<RegisterOptionsBody>,
 ) -> impl IntoResponse {
-    let (_, rp_opt) = extract_origin_and_rp(&headers);
+    let (_, rp_opt) = match validated_webauthn_origin_rp(&st, &headers, peer.map(|c| c.0.0.0)) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let rp_id = rp_opt.unwrap_or_else(|| "localhost".to_owned());
     match st.pool.write(|db| {
         let inv = db.peek_passkey_invite(&b.invite_token)?;
@@ -289,6 +255,7 @@ pub async fn api_passkey_register_options(
                     "allowed_venues": inv.allowed_venues,
                 },
                 "pub_key_cred_params": [-7, -8],
+                "user_verification": "required",
                 "timeout_ms": 60_000,
             })),
         )
@@ -299,10 +266,12 @@ pub async fn api_passkey_register_options(
 
 pub async fn api_passkey_register_verify(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
     headers: HeaderMap,
     Json(proof): Json<WebAuthnRegistrationProof>,
 ) -> impl IntoResponse {
-    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers) {
+    let peer_addr = peer.map(|c| c.0.0.0);
+    let (origin_hdr, rp_hdr) = match validated_webauthn_origin_rp(&st, &headers, peer_addr) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -314,24 +283,22 @@ pub async fn api_passkey_register_verify(
                 session.role,
                 statera_core::banking::Role::Owner | statera_core::banking::Role::Manager
             );
-            st.emit(
+            st.emit_for(
+                session.active_company_id,
                 "auth",
-                &format!(
-                    "Enrolled passkey & signed in {} ({}){}",
-                    session.user_email,
-                    session.role.as_str(),
-                    if auto_sealed { " — passkey-only auto-sealed" } else { "" }
-                ),
+                &format!("Enrolled passkey ({}){}", session.role.as_str(), if auto_sealed { " — passkey-only auto-sealed" } else { "" }),
             );
-            session_ok_response(
+            session_ok_response_for_headers(
                 &st,
+                Some(&headers),
+                peer_addr,
                 &raw_token,
                 &session,
                 &json!({ "enrolled": true, "auto_sealed": auto_sealed }),
             )
         }
         Err(StoreError::Forbidden(m)) => json_err(StatusCode::FORBIDDEN, m),
-        Err(StoreError::Pqc(e)) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(StoreError::Pqc(e)) => { eprintln!("[statera][webauthn] passkey registration verify error: {e}"); json_err(StatusCode::BAD_REQUEST, "WebAuthn registration cryptographic verification failed") }
         Err(e) => store_err_response(&e),
     }
 }
@@ -348,6 +315,8 @@ pub struct SandboxPasskeyBody {
 /// can test every staff passkey tier immediately. Refused (`403`) in `de_prod`.
 pub async fn api_sandbox_passkey_login(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
+    headers: HeaderMap,
     Json(b): Json<SandboxPasskeyBody>,
 ) -> impl IntoResponse {
     if st.fiscal_mode != FiscalMode::DevSandbox {
@@ -361,18 +330,36 @@ pub async fn api_sandbox_passkey_login(
         .write(|db| db.sandbox_webauthn_login_for_email(&b.email, b.company_id))
     {
         Ok((raw_token, session)) => {
-            st.emit(
-                "auth",
-                &format!(
-                    "Sandbox passkey sign-in {} ({})",
-                    session.user_email,
-                    session.role.as_str()
-                ),
-            );
-            session_ok_response(&st, &raw_token, &session, &json!({ "sandbox_webauthn": true }))
+            st.emit_for(session.active_company_id, "auth", &format!("Sandbox passkey sign-in ({})", session.role.as_str()));
+            session_ok_response_for_headers(&st, Some(&headers), peer.map(|c| c.0.0.0), &raw_token, &session, &json!({ "sandbox_webauthn": true }))
         }
         Err(e) => store_err_response(&e),
     }
+}
+
+async fn api_auth_bootstrap_status(State(st): State<AppState>) -> impl IntoResponse {
+    let has_passkey = match st.pool.read(|db| Ok(db.count_any_master_passkeys()? > 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[statera][auth] bootstrap-status DB check failed: {e}");
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "bootstrap status unavailable");
+        }
+    };
+    let is_prod = st.fiscal_mode == FiscalMode::DeProd;
+    let hint = if has_passkey {
+        ""
+    } else if is_prod {
+        "First-boot owner setup required: open the one-time /enroll/<token> link printed in server logs (or run `statera auth invite --email owner@example.de --name \"Owner\" --role owner`) via https:// or http://localhost."
+    } else {
+        "Demo mode active: sign in with a sandbox passkey below, or register a hardware passkey via an enrollment link."
+    };
+    (StatusCode::OK, Json(json!({
+        "ok": true,
+        "has_owner_passkey": has_passkey,
+        "needs_first_boot_setup": is_prod && !has_passkey,
+        "fiscal_mode": st.fiscal_mode.as_str(),
+        "setup_hint": hint,
+    }))).into_response()
 }
 
 pub fn attach_passkey_public_routes(router: Router<AppState>) -> Router<AppState> {
@@ -380,6 +367,7 @@ pub fn attach_passkey_public_routes(router: Router<AppState>) -> Router<AppState
         .route("/enroll/{token}", get(crate::v2_api::serve_spa_index))
         .route("/booking/{token}", get(crate::v2_api::serve_spa_index))
         .route("/api/v3/auth/policy", get(api_auth_policy))
+        .route("/api/v3/auth/bootstrap-status", get(api_auth_bootstrap_status))
         .route(
             "/api/v3/auth/passkey/login/options",
             post(api_passkey_login_options),

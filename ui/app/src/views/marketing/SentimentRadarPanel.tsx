@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, ExternalLink, MessageSquarePlus, RefreshCw, Star, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { postJson } from '../../api';
+import { getJson, humanizeEnum, postJson, safeExternalHref } from '../../api';
 
 export interface AspectHitRow {
   aspect: string;
@@ -88,17 +88,33 @@ export interface ReputationOverviewPayload {
 
 interface Props {
   venues: string[];
+  defaultPreset?: string;
+  enabledModules?: string[];
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
 const PLATFORMS = [
-  'ALL', 'google_maps', 'tripadvisor', 'zenchef', 'lieferando', 'wolt', 'uber_eats', 'eventinc', 'trustpilot',
+  'ALL', 'google_maps', 'tripadvisor', 'table_booking', 'lieferando', 'wolt', 'uber_eats', 'eventinc', 'trustpilot',
   'social_instagram', 'social_facebook', 'social_x', 'social_tiktok', 'social_gbp',
 ];
 
-export function SentimentRadarPanel({ venues, onNotify }: Props) {
+const HOSPITALITY_PLATFORMS = new Set(['tripadvisor', 'table_booking', 'lieferando', 'wolt', 'uber_eats', 'eventinc']);
+
+export function SentimentRadarPanel({ venues, defaultPreset = 'general', enabledModules, onNotify }: Props) {
+  const hasHospitality = !enabledModules || enabledModules.includes('hospitality-pos') || enabledModules.includes('banquet-events') || enabledModules.includes('reservations-host');
+  const hasNgo = !enabledModules || enabledModules.includes('ngo-funds-grants');
+  const hasScience = !enabledModules || enabledModules.includes('science-lab-ops');
+  const allowedPresets = [
+    ...(hasHospitality ? ['hospitality'] : []),
+    ...(hasNgo ? ['ngo'] : []),
+    ...(hasScience ? ['university'] : []),
+    'general',
+  ];
   const [venue, setVenue] = useState('ALL');
-  const [preset, setPreset] = useState('hospitality');
+  const [preset, setPreset] = useState(allowedPresets.includes(defaultPreset) ? defaultPreset : 'general');
+  useEffect(() => {
+    setPreset(allowedPresets.includes(defaultPreset) ? defaultPreset : 'general');
+  }, [defaultPreset, hasHospitality, hasNgo, hasScience]);
   const [platformFilter, setPlatformFilter] = useState('ALL');
   const [overview, setOverview] = useState<ReputationOverviewPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
@@ -109,21 +125,39 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
   const [newStars, setNewStars] = useState(5);
   const [newText, setNewText] = useState('');
 
+  useEffect(() => {
+    if (venue !== 'ALL' && !venues.includes(venue)) setVenue('ALL');
+    if (newVenue && !venues.includes(newVenue)) setNewVenue(venues[0] ?? '');
+  }, [venues, venue, newVenue]);
+
+  useEffect(() => {
+    if (preset !== 'hospitality' && HOSPITALITY_PLATFORMS.has(newPlat)) setNewPlat('google_maps');
+    if (preset !== 'hospitality' && HOSPITALITY_PLATFORMS.has(platformFilter)) setPlatformFilter('ALL');
+  }, [preset, newPlat, platformFilter]);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const [loadErr, setLoadErr] = useState('');
+
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setOverview(null);
+    setLoadErr('');
     try {
       const qs = new URLSearchParams({ venue, preset });
-      const res = await fetch(`/api/v3/reputation/overview?${qs.toString()}`, { credentials: 'same-origin' });
-      if (res.ok) {
-        const body = (await res.json()) as { overview: ReputationOverviewPayload };
-        setOverview(body.overview);
-      }
-    } catch {
-      // Transient fetch error
+      const body = await getJson<{ overview: ReputationOverviewPayload }>(`/api/v3/reputation/overview?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setOverview(body.overview);
+    } catch (e) {
+      if (!controller.signal.aborted) setLoadErr(e instanceof Error ? e.message : String(e));
     }
   }, [preset, venue]);
 
   useEffect(() => {
     void load();
+    return () => abortRef.current?.abort();
   }, [load]);
 
   useEffect(() => {
@@ -180,7 +214,11 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
     }
   };
 
-  const dynamicPlatforms = Array.from(new Set([...PLATFORMS, ...(overview?.reviews ?? []).map((r) => r.platform)]));
+  const isHospitalityPreset = preset === 'hospitality';
+  const basePlatforms = isHospitalityPreset
+    ? PLATFORMS
+    : PLATFORMS.filter((p) => !HOSPITALITY_PLATFORMS.has(p));
+  const dynamicPlatforms = Array.from(new Set([...basePlatforms, ...(overview?.reviews ?? []).map((r) => r.platform)]));
   const filteredReviews = (overview?.reviews ?? []).filter(
     (r) => platformFilter === 'ALL' || r.platform === platformFilter
   );
@@ -191,18 +229,20 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
         <div>
           <h3 style={{ margin: 0, fontSize: 16 }}>Adaptive Aspect Sentiment Radar</h3>
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            Scores Google Maps, TripAdvisor, Zenchef, Lieferando/Wolt/Uber Eats &amp; Event portals by domain aspects (Food, Speed, Warmth, Delivery, Events).
+            {isHospitalityPreset
+              ? 'Scores Google Maps, TripAdvisor, reservation portals, delivery apps & event pages by domain aspects (Food, Speed, Warmth, Delivery, Events).'
+              : 'Scores Google Maps, Trustpilot, social channels & public directories by domain aspects tailored to your organization.'}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <select className="input" style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)} aria-label="Filter venue">
-            <option value="ALL">All Venues</option>
+          <select className="input" style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)} aria-label={isHospitalityPreset ? 'Filter venue' : 'Filter location'}>
+            <option value="ALL">{isHospitalityPreset ? 'All Venues' : 'All Locations'}</option>
             {venues.map((v) => <option key={v} value={v}>{v}</option>)}
           </select>
           <select className="input" style={{ width: 'auto' }} value={preset} onChange={(e) => setPreset(e.target.value)} aria-label="Aspect domain preset">
-            <option value="hospitality">Restaurant / Gastro Aspects</option>
-            <option value="ngo">NGO / Verein Aspects</option>
-            <option value="university">University / Lab Aspects</option>
+            {hasHospitality && <option value="hospitality">Restaurant / Gastro Aspects</option>}
+            {hasNgo && <option value="ngo">NGO / Verein Aspects</option>}
+            {hasScience && <option value="university">University / Lab Aspects</option>}
             <option value="general">General Business Aspects</option>
           </select>
           <button type="button" className="btn btn-sm" onClick={() => void load()}><RefreshCw size={12} /> Refresh</button>
@@ -212,19 +252,26 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
         </div>
       </div>
 
+      {loadErr && (
+        <div role="alert" className="card card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderColor: 'var(--danger)', color: 'var(--danger)', fontSize: 13 }}>
+          <span>{loadErr}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
+
       {adding && (
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10, borderColor: 'var(--brand)' }}>
           <strong style={{ fontSize: 13 }}>Ingest &amp; Auto-Score External Review</strong>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
-            <select className="input" value={newPlat} onChange={(e) => setNewPlat(e.target.value)}>
-              {PLATFORMS.filter((p) => p !== 'ALL').map((p) => <option key={p} value={p}>{p}</option>)}
+            <select className="input" aria-label="Review platform" value={newPlat} onChange={(e) => setNewPlat(e.target.value)}>
+              {basePlatforms.filter((p) => p !== 'ALL').map((p) => <option key={p} value={p}>{humanizeEnum(p)}</option>)}
             </select>
-            <select className="input" value={newVenue} onChange={(e) => setNewVenue(e.target.value)}>
+            <select className="input" aria-label="Review location" value={newVenue} onChange={(e) => setNewVenue(e.target.value)}>
               <option value="">All / General</option>
               {venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
             <input className="input" aria-label="Reviewer name" placeholder="Reviewer name" value={newAuthor} onChange={(e) => setNewAuthor(e.target.value)} />
-            <select className="input" value={newStars} onChange={(e) => setNewStars(Number(e.target.value))}>
+            <select className="input" aria-label="Star rating" value={newStars} onChange={(e) => setNewStars(Number(e.target.value))}>
               {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} ★</option>)}
             </select>
           </div>
@@ -266,13 +313,19 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
           <div className="num" style={{ fontSize: 28, fontWeight: 800, color: (overview?.urgent_review_count ?? 0) > 0 ? 'var(--danger)' : 'var(--ok)' }}>
             {overview?.urgent_review_count ?? 0}
           </div>
-          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>food safety, hygiene, billing</div>
+          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+            {isHospitalityPreset ? 'food safety, hygiene, billing' : 'compliance, quality, billing'}
+          </div>
         </div>
       </div>
 
       {/* Aspect Heatmap */}
       <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <strong style={{ fontSize: 14 }}>Aspect-Level Sentiment Heatmap (Restaurant &amp; Venue Breakdown)</strong>
+        <strong style={{ fontSize: 14 }}>
+          {isHospitalityPreset
+            ? 'Aspect-Level Sentiment Heatmap (Restaurant & Venue Breakdown)'
+            : 'Aspect-Level Sentiment Heatmap (Organization & Channel Breakdown)'}
+        </strong>
         {(overview?.aspects?.length ?? 0) === 0 ? (
           <div style={{ color: 'var(--ink-muted)', fontSize: 13 }}>No aspect mentions scored yet.</div>
         ) : (
@@ -312,8 +365,8 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
           <strong style={{ fontSize: 14 }}>Multi-Platform Reviews ({filteredReviews.length})</strong>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {dynamicPlatforms.map((p) => (
-              <button key={p} type="button" className={`btn btn-sm ${platformFilter === p ? 'btn-primary' : ''}`} onClick={() => setPlatformFilter(p)}>
-                {p === 'ALL' ? 'All Platforms' : p.replace(/_/g, ' ')}
+              <button key={p} type="button" aria-pressed={platformFilter === p} className={`btn btn-sm ${platformFilter === p ? 'btn-primary' : ''}`} onClick={() => setPlatformFilter(p)}>
+                {p === 'ALL' ? 'All Platforms' : humanizeEnum(p)}
               </button>
             ))}
           </div>
@@ -322,7 +375,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
           {filteredReviews.map((r) => (
             <div key={r.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <span className="badge badge-info">{r.platform.replace('_', ' ')}</span>
+                <span className="badge badge-info">{humanizeEnum(r.platform)}</span>
                 <strong>{r.author_name}</strong>
                 {r.rating_tenths > 0 ? (
                   <span className="badge badge-warn num">{(r.rating_tenths / 10).toFixed(1)} ★</span>
@@ -331,13 +384,13 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
                 )}
                 {r.venue_name && <span className="badge">{r.venue_name}</span>}
                 <span className={`badge ${r.sentiment_label === 'positive' ? 'badge-ok' : r.sentiment_label === 'negative' ? 'badge-danger' : 'badge-warn'}`}>
-                  {r.sentiment_label} ({r.overall_score > 0 ? '+' : ''}{r.overall_score})
+                  {humanizeEnum(r.sentiment_label)} ({r.overall_score > 0 ? '+' : ''}{r.overall_score})
                 </span>
                 {r.urgent_flags.map((f) => (
-                  <span key={f} className="badge badge-danger"><AlertTriangle size={11} /> {f}</span>
+                  <span key={f} className="badge badge-danger"><AlertTriangle size={11} /> {humanizeEnum(f)}</span>
                 ))}
-                {r.source_url && (
-                  <a href={r.source_url} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {safeExternalHref(r.source_url) && (
+                  <a href={safeExternalHref(r.source_url)!} target="_blank" rel="noreferrer" style={{ marginInlineStart: 'auto', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     Source <ExternalLink size={11} />
                   </a>
                 )}
@@ -355,6 +408,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   className="input"
+                  aria-label="Draft owner reply"
                   style={{ flex: 1, minWidth: 220 }}
                   placeholder="Draft owner reply (never auto-posted externally)..."
                   value={drafts[r.id] ?? r.reply_draft}
@@ -368,7 +422,7 @@ export function SentimentRadarPanel({ venues, onNotify }: Props) {
                     Mark Posted
                   </button>
                 )}
-                <span className="badge">{r.reply_status}</span>
+                <span className="badge">{humanizeEnum(r.reply_status)}</span>
               </div>
             </div>
           ))}

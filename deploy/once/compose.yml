@@ -1,7 +1,7 @@
 # ONCE-compatible rootless Compose stack for Statera (digest-pinned after each signed GHCR release).
 services:
   statera:
-    image: ghcr.io/hemangkumawat/statera:0.8.2
+    image: ${STATERA_IMAGE:-ghcr.io/statera-os/statera:0.12.0}
     user: "1000:1000"
     restart: unless-stopped
     read_only: true
@@ -18,14 +18,18 @@ services:
       PORT: "8080"
       STATERA_DB: /storage/statera.db
       STATERA_FISCAL_MODE: "${STATERA_FISCAL_MODE:-de_prod}"
+      STATERA_PROFILE: "${STATERA_PROFILE:-minimal-books}"
       STATERA_COMPANY: "${STATERA_COMPANY:-My Company GmbH}"
       STATERA_COUNTRY: "${STATERA_COUNTRY:-DE}"
       STATERA_WEBHOOK_SECRET: "${STATERA_WEBHOOK_SECRET:?set STATERA_WEBHOOK_SECRET}"
       STATERA_BACKUP_RECIPIENT: "${STATERA_BACKUP_RECIPIENT:-}"
+      STATERA_TRUST_PROXY: "${STATERA_TRUST_PROXY:-0}"
+      STATERA_ALLOWED_ORIGINS: "${STATERA_ALLOWED_ORIGINS:-}"
+      STATERA_HOST_PORT: "${STATERA_PORT:-8432}"
     volumes:
       - statera_storage:/storage
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/up"]
+      test: ["CMD", "/usr/local/bin/statera", "container", "healthcheck"]
       interval: 15s
       timeout: 3s
       retries: 3

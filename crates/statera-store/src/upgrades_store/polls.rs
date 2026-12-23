@@ -132,7 +132,7 @@ impl StateraDb {
         };
         if !can_approve_private_share(role) {
             return Err(StoreError::Forbidden(
-                "Only Workspace Admins can approve private-repo sharing or merge requests (ConsolidationReleaseSafety.lean)"
+                "Only Workspace Admins can approve private-repo sharing or merge requests"
                     .to_owned(),
             ));
         }
@@ -217,7 +217,7 @@ impl StateraDb {
         };
         if !can_create_feature_poll(role) {
             return Err(StoreError::Forbidden(
-                "Only Workspace Admins can publish feature & improvement polls (ConsolidationReleaseSafety.lean)"
+                "Only Workspace Admins can publish feature & improvement polls"
                     .to_owned(),
             ));
         }

@@ -13,7 +13,7 @@ use statera_store::slice6::NewOpportunity;
 use statera_store::slice9::ContactMetaRow;
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
 pub struct InboxReplyBody {
@@ -39,90 +39,100 @@ pub async fn api_v2_inbox_reply(
     let author = session.user_email;
     if b.internal_note {
         return match st.pool.write(|db| {
+            let ct = db.get_crm_contact(b.contact_id)?;
+            if ct.company_id != cid {
+                return Err(statera_store::db::StoreError::NotFound(format!("contact {}", b.contact_id)));
+            }
             db.add_chatter(cid, "contact", b.contact_id, "note", &author, b.body.trim(), "")
         }) {
             Ok(c) => {
                 st.emit_for(cid, "inbox", &format!("Internal note on contact #{}", b.contact_id));
-                (
-                    StatusCode::OK,
-                    Json(json!({ "ok": true, "internal_note": true, "chatter": c })),
-                )
-                    .into_response()
+                (StatusCode::OK, Json(json!({ "ok": true, "internal_note": true, "chatter": c }))).into_response()
             }
             Err(e) => store_err_response(&e),
         };
     }
     let ch = SixChannel::parse(&b.channel);
-    let mtype = if ch == SixChannel::Gmb {
-        "review_reply"
-    } else if !b.to_override.trim().is_empty() {
-        "forward"
-    } else {
-        "reply"
-    };
-    let eff_subject = if b.subject.trim().is_empty() {
-        mtype.to_owned()
-    } else {
-        b.subject.trim().to_owned()
-    };
-    let env_live_smtp = std::env::var("STATERA_LIVE_SMTP").as_deref() == Ok("1");
-    let vault_dir = super::vault_dir_for_db(&st.db_path);
-    match st.pool.write(|db| {
-        let reply_meta = statera_store::slice7::OutboundReplyMeta {
-            subject: b.subject.trim().to_owned(),
-            cc_addresses: b.cc.trim().to_owned(),
-            in_reply_to: b.in_reply_to.trim().to_owned(),
-            thread_key: b.thread_key.trim().to_owned(),
+    let is_forward = ch == SixChannel::Email && !b.to_override.trim().is_empty();
+    let clean_to_override = if is_forward {
+        let Some(addr) = crate::transports::smtp_imap::extract_bare_email(b.to_override.trim()) else {
+            return json_err(StatusCode::BAD_REQUEST, "invalid Forward To email address");
         };
-        let r = db.send_inbox_reply_rich(cid, b.contact_id, ch, mtype, b.body.trim(), &reply_meta)?;
-        let mut safe_draft = false;
-        if r.sent {
-            let dest = if !b.to_override.trim().is_empty() && ch == SixChannel::Email {
-                b.to_override.trim().to_ascii_lowercase()
-            } else {
-                db.get_crm_contact(b.contact_id).ok().map_or_else(
-                    || format!("contact#{}", b.contact_id),
-                    |c| if matches!(ch, SixChannel::Whatsapp | SixChannel::Sms) && !c.phone_e164.is_empty() { c.phone_e164 } else if !c.email_lower.is_empty() { c.email_lower } else { format!("contact#{}", b.contact_id) },
-                )
-            };
-            let payload = json!({
-                "body": b.body.trim(),
-                "channel": ch.as_str(),
-                "type": mtype,
-                "subject": eff_subject,
-                "cc": b.cc.trim(),
-                "in_reply_to": b.in_reply_to.trim(),
-            });
-            let idem = format!("inbox-reply:{}:{}:{}", b.contact_id, ch.as_str(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
-            let job = db.enqueue_outbox_job(&statera_store::transports::NewOutboxJob {
-                company_id: cid, channel: ch.as_str(), contact_id: Some(b.contact_id),
-                thread_key: &format!("contact:{}:{}", b.contact_id, ch.as_str()),
-                destination: &dest, subject: &eff_subject, payload_json: &payload.to_string(),
-                idempotency_key: &idem, max_attempts: 4,
-            })?;
-            if ch == SixChannel::Email {
-                let explicit = db.get_transport_config(cid, "email")?.or(db.get_transport_config(cid, "smtp")?);
-                let live_send = match explicit {
-                    Some(c) => c.active && c.mode == "live",
-                    None => env_live_smtp || (statera_store::connectors_store::read_connector_secret_0600(
-                        &vault_dir, cid, crate::transports::mail_sync_svc::MAIL_VAULT_SLUG,
-                    ).is_some_and(|s| !s.is_empty()) && db.list_service_connectors_status(cid).is_ok_and(|svcs| {
-                        svcs.into_iter().any(|s| s.installed && s.manifest.slug == crate::transports::mail_sync_svc::MAIL_VAULT_SLUG)
-                    })),
-                };
-                if !live_send {
-                    db.mark_outbox_status(job.id, "safe_draft", "", "saved locally in Safe Draft mode")?;
-                    safe_draft = true;
-                }
-            }
+        addr
+    } else {
+        String::new()
+    };
+    let clean_cc = if ch == SixChannel::Email && !b.cc.trim().is_empty() {
+        let parsed = crate::transports::smtp_imap::extract_bare_email_list(b.cc.trim());
+        if parsed.is_empty() {
+            return json_err(StatusCode::BAD_REQUEST, "invalid Cc email address");
         }
-        Ok((r, safe_draft))
+        parsed.join(", ")
+    } else {
+        String::new()
+    };
+    let mtype = if ch == SixChannel::Gmb { "review_reply" } else if is_forward { "forward" } else { "reply" };
+    let eff_subject = if b.subject.trim().is_empty() { mtype.to_owned() } else { b.subject.trim().to_owned() };
+    match st.pool.write(|db| {
+        db.run_atomic_tx("inbox_reply", |db| {
+            let live_send_ok = match ch {
+                SixChannel::Email => crate::transports::mail_sync_svc::is_email_live_send_enabled(db, cid),
+                SixChannel::Whatsapp => crate::transports::mail_sync_svc::is_openwa_live_send_enabled(db, cid),
+                _ => true,
+            };
+            let safe_draft = matches!(ch, SixChannel::Email | SixChannel::Whatsapp) && !live_send_ok;
+            let reply_meta = statera_store::slice7::OutboundReplyMeta {
+                subject: b.subject.trim().to_owned(),
+                cc_addresses: clean_cc.clone(),
+                in_reply_to: if is_forward { String::new() } else { b.in_reply_to.trim().to_owned() },
+                thread_key: b.thread_key.trim().to_owned(),
+                is_forward,
+                is_safe_draft: safe_draft,
+                forward_to_override: clean_to_override.clone(),
+            };
+            let r = db.send_inbox_reply_rich(cid, b.contact_id, ch, mtype, b.body.trim(), &reply_meta)?;
+            let accepted = r.sent || (safe_draft && r.reason == "saved_as_draft");
+            if accepted {
+                let dest = if is_forward {
+                    clean_to_override.clone()
+                } else {
+                    db.get_crm_contact(b.contact_id).ok().map_or_else(
+                        || format!("contact#{}", b.contact_id),
+                        |c| if matches!(ch, SixChannel::Whatsapp | SixChannel::Sms) && !c.phone_e164.is_empty() { c.phone_e164 } else if !c.email_lower.is_empty() { c.email_lower } else { format!("contact#{}", b.contact_id) },
+                    )
+                };
+                let payload = json!({
+                    "body": b.body.trim(), "channel": ch.as_str(), "type": mtype,
+                    "subject": eff_subject, "cc": clean_cc, "in_reply_to": reply_meta.in_reply_to,
+                });
+                let outbox_contact_id = if is_forward {
+                    db.find_crm_contact_id_by_email(cid, &clean_to_override)?
+                } else {
+                    Some(b.contact_id)
+                };
+                let outbox_thread_key = if is_forward {
+                    format!("forward:{}:{}", b.contact_id, ch.as_str())
+                } else {
+                    format!("contact:{}:{}", b.contact_id, ch.as_str())
+                };
+                let idem = format!("inbox-reply:{}:{}:{}", b.contact_id, ch.as_str(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+                let init_status = if safe_draft { "safe_draft" } else { "pending" };
+                let init_note = if safe_draft { "saved locally in Safe Draft mode" } else { "" };
+                db.enqueue_outbox_job_with_status(&statera_store::transports::NewOutboxJob {
+                    company_id: cid, channel: ch.as_str(), contact_id: outbox_contact_id,
+                    thread_key: &outbox_thread_key,
+                    destination: &dest, subject: &eff_subject, payload_json: &payload.to_string(),
+                    idempotency_key: &idem, max_attempts: 4,
+                }, init_status, init_note)?;
+            }
+            Ok((r, safe_draft, accepted))
+        })
     }) {
-        Ok((r, safe_draft)) => {
+        Ok((r, safe_draft, accepted)) => {
             let label = if safe_draft { "Safe draft saved" } else { "Reply" };
             st.emit_for(cid, "inbox", &format!("{label} on {} for contact #{}", ch.as_str(), b.contact_id));
-            let err_msg = if r.sent { "" } else { r.reason.as_str() };
-            (StatusCode::OK, Json(json!({ "ok": r.sent, "safe_draft": safe_draft, "error": err_msg, "result": r }))).into_response()
+            let err_msg = if accepted { "" } else { r.reason.as_str() };
+            (StatusCode::OK, Json(json!({ "ok": accepted, "sent": r.sent, "safe_draft": safe_draft, "error": err_msg, "result": r }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -188,10 +198,10 @@ fn default_score() -> u64 {
     60
 }
 fn default_segment() -> String {
-    "Event Lead".to_owned()
+    "Lead".to_owned()
 }
 fn default_venue() -> String {
-    "Main Venue".to_owned()
+    String::new()
 }
 
 pub async fn api_v2_create_contact(
@@ -225,7 +235,7 @@ pub async fn api_v2_create_contact(
     });
     match res {
         Ok(row) => {
-            st.emit_for(cid, "contacts", &format!("Created contact {}", row.name));
+            st.emit_for(cid, "contacts", &format!("Created contact #{}", row.id));
             (StatusCode::OK, Json(json!({ "ok": true, "contact": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -277,7 +287,7 @@ pub async fn api_v2_update_contact_meta(
                 lead_score: b.lead_score.unwrap_or_else(|| existing.as_ref().map_or(60, |m| m.lead_score)),
                 segment: b.segment.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Lead".to_owned(), |m| m.segment.clone())),
                 company_name: b.company_name.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.company_name.clone())),
-                preferred_venue: b.preferred_venue.unwrap_or_else(|| existing.as_ref().map_or_else(|| "Main Venue".to_owned(), |m| m.preferred_venue.clone())),
+                preferred_venue: b.preferred_venue.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.preferred_venue.clone())),
                 notes: b.notes.unwrap_or_else(|| existing.as_ref().map_or_else(String::new, |m| m.notes.clone())),
                 custom_fields_json: existing.map_or_else(|| "{}".to_owned(), |m| m.custom_fields_json),
             };
@@ -303,10 +313,10 @@ pub struct OppCreateBody {
 }
 
 fn default_pipeline() -> String {
-    "Events & Banquets".to_owned()
+    "Main Pipeline".to_owned()
 }
 fn default_stage() -> String {
-    "Anfrage".to_owned()
+    "New".to_owned()
 }
 
 pub async fn api_v2_create_opp(
@@ -368,6 +378,11 @@ pub async fn api_v2_move_opp_stage(
         let _ = db.fire_event_workflows(cid, "stage_changed", Some(o.contact_id));
         if b.status.as_deref() == Some("won") || b.stage_name.eq_ignore_ascii_case("gewonnen") {
             let _ = db.fire_event_workflows(cid, "deal_won", Some(o.contact_id));
+            let _ = db.fire_omarchy_workflows_for_event(
+                cid,
+                "deal.stage.won",
+                &json!({ "stage": "won", "opportunity_id": o.id, "contact_id": o.contact_id, "title": o.title, "value_minor": o.monetary_value_minor }),
+            );
         }
         Ok(o)
     });
@@ -389,53 +404,53 @@ pub async fn api_v2_convert_opp(
     if let Err(resp) = deny_venue_scoped(&session, "deal-to-order conversion") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
-        let ord = db.convert_opportunity_to_order_for_company(cid, id, 1, 1, 1900)?;
-        let _ = db.update_crm_opportunity_stage(cid, id, "Gewonnen", Some("won"));
-        let _ = db.add_chatter(
-            cid,
-            "deal",
-            id,
-            "system",
-            "Statera",
-            &format!("Converted to Sales Order {}", ord.reference),
-            "",
-        );
-        Ok(ord)
+        db.run_atomic_tx("convert_opportunity", |db| {
+            let ord = db.convert_opportunity_to_order_for_company(cid, id, 1, 1, 1900)?;
+            db.update_crm_opportunity_stage(cid, id, "Gewonnen", Some("won"))?;
+            db.add_chatter(
+                cid,
+                "deal",
+                id,
+                "system",
+                "Statera",
+                &format!("Converted to Sales Order {}", ord.reference),
+                "",
+            )?;
+            Ok(ord)
+        })
     });
     match res {
         Ok(ord) => {
-            st.emit_for(
-                cid,
-                "pipeline",
-                &format!("Converted deal #{id} -> order {}", ord.reference),
-            );
+            st.emit_for(cid, "pipeline", &format!("Converted deal #{id} -> order {}", ord.reference));
             (StatusCode::OK, Json(json!({ "ok": true, "order": ord }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
 }
 
-pub async fn api_v2_list_chatter(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath((record_type, record_id)): AxumPath<(String, u64)>,
-) -> impl IntoResponse {
+pub async fn api_v2_list_chatter(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath((record_type, record_id)): AxumPath<(String, u64)>) -> impl IntoResponse {
     let allow_booking_floor = record_type == "booking"
         && matches!(session.role, statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds);
     if !allow_booking_floor && let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        if record_type == "booking" {
-            let bks = match st.pool.read(|db| db.list_banquet_bookings(cid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-            let Some(bk) = bks.into_iter().find(|x| x.id == record_id) else { return StatusCode::NOT_FOUND.into_response(); };
-            if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) { return resp; }
-        } else if let Err(resp) = deny_venue_scoped(&session, "company CRM chatter") {
-            return resp;
-        }
+    if !session.allowed_venues.is_empty() && record_type != "booking"
+        && let Err(resp) = deny_venue_scoped(&session, "company CRM chatter")
+    {
+        return resp;
     }
-    match st.pool.read(|db| db.list_chatter(cid, &record_type, record_id)) {
+    match st.pool.read(|db| {
+        if !session.allowed_venues.is_empty() {
+            let bk = db
+                .list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|x| x.id == record_id)
+                .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{record_id}")))?;
+            crate::web::auth::check_venue_store(&session, &bk.venue_name)?;
+        }
+        db.list_chatter(cid, &record_type, record_id)
+    }) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "ok": true, "items": rows }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -443,36 +458,25 @@ pub async fn api_v2_list_chatter(
 
 #[derive(Debug, Deserialize)]
 pub struct ChatterAddBody {
-    #[serde(default = "default_note")]
-    pub kind: String,
+    #[serde(default = "default_note")] pub kind: String,
     pub body: String,
-    #[serde(default)]
-    pub due_date: String,
+    #[serde(default)] pub due_date: String,
 }
 
-fn default_note() -> String {
-    "note".to_owned()
-}
+fn default_note() -> String { "note".to_owned() }
 
-pub async fn api_v2_add_chatter(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath((record_type, record_id)): AxumPath<(String, u64)>,
-    Json(b): Json<ChatterAddBody>,
-) -> impl IntoResponse {
+pub async fn api_v2_add_chatter(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath((record_type, record_id)): AxumPath<(String, u64)>, Json(b): Json<ChatterAddBody>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        if record_type == "booking" {
-            let bks = match st.pool.read(|db| db.list_banquet_bookings(cid)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-            let Some(bk) = bks.into_iter().find(|x| x.id == record_id) else { return StatusCode::NOT_FOUND.into_response(); };
-            if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) { return resp; }
-        } else if let Err(resp) = deny_venue_scoped(&session, "company CRM chatter") {
-            return resp;
-        }
-    }
-    let author = session.user_email;
+    if !session.allowed_venues.is_empty() && record_type != "booking"
+        && let Err(resp) = deny_venue_scoped(&session, "company CRM chatter") { return resp; }
+    let author = session.user_email.clone();
     match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let bk = db.list_banquet_bookings(cid)?.into_iter().find(|x| x.id == record_id)
+                .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{record_id}")))?;
+            crate::web::auth::check_venue_store(&session, &bk.venue_name)?;
+        }
         db.add_chatter(cid, &record_type, record_id, &b.kind, &author, b.body.trim(), b.due_date.trim())
     }) {
         Ok(row) => (StatusCode::OK, Json(json!({ "ok": true, "item": row }))).into_response(),
@@ -480,11 +484,7 @@ pub async fn api_v2_add_chatter(
     }
 }
 
-pub async fn api_v2_toggle_chatter(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(id): AxumPath<u64>,
-) -> impl IntoResponse {
+pub async fn api_v2_toggle_chatter(State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(id): AxumPath<u64>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "company chatter tasks") { return resp; }
     let cid = session.active_company_id;

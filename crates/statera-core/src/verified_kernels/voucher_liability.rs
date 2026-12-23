@@ -1,4 +1,4 @@
-//! AUTO-GENERATED from `specifications/voucher_liability.toml` by `scripts/lanyon_synth.py`.
+//! AUTO-GENERATED from `specifications/voucher_liability.toml` by `scripts/spec_synth.py`.
 //! DO NOT EDIT BY HAND — drift fails `proof/check.sh` and CI.
 // Spec summary: Hospitality Gift Voucher Deferred-Liability Conservation (SKR03 1718 Mehrzweckgutschein).
 

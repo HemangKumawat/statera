@@ -1,4 +1,4 @@
-//! Phase 24: Online Gutschein Shop, Branded PDF Vouchers, Zenchef No-Show Card Guarantees,
+//! Phase 24: Online Gutschein Shop, Branded PDF Vouchers, Hospitality No-Show Card Guarantees,
 //! and Automatic Reservation Lifecycle Messages Schema.
 
 pub(super) const PHASE24_GUTSCHEIN_REVENUE_SCHEMA_SQL: &str = r"
@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS voucher_orders (
     expires_on TEXT NOT NULL DEFAULT '',
     gl_move_id INTEGER,
     receipt_outbox_id INTEGER,
+    stripe_payment_intent_id TEXT NOT NULL DEFAULT '',
+    stripe_charge_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     fulfilled_at TEXT
 );
@@ -66,6 +68,12 @@ CREATE TABLE IF NOT EXISTS reservation_guarantees (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_res_guarantees_comp ON reservation_guarantees(company_id, reservation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_res_guarantees_uniq_psp_ref
+    ON reservation_guarantees(company_id, payment_method_ref)
+    WHERE status = 'captured' AND payment_method_ref != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_res_guarantees_uniq_gl_move
+    ON reservation_guarantees(company_id, gl_move_id)
+    WHERE gl_move_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS reservation_lifecycle_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -41,6 +41,7 @@ fn require_prompts(
     write: bool,
 ) -> Result<(u64, u64, String, bool), Response> {
     deny_external_fiscal(session, "AI Prompt Commons")?;
+    crate::web::auth::deny_venue_scoped(session, "AI Prompt Commons")?;
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return Err(json_err(
             StatusCode::FORBIDDEN,

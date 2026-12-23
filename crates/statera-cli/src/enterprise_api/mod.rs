@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::Action;
+use statera_core::banking::{Action, Role};
 use statera_store::enterprise_acct::peppol_reports::{
     PeppolInvoiceInput, build_peppol_bis3_ubl, validate_peppol_bis3_rules,
 };
@@ -167,11 +167,49 @@ pub async fn api_v3_fx_reval(
 }
 
 pub async fn api_v3_peppol_bis3(
+    State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
-    Json(b): Json<PeppolInvoiceInput>,
+    Json(mut b): Json<PeppolInvoiceInput>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "PEPPOL BIS 3.0 export") { return resp; }
+    if matches!(session.role, Role::AiAgent) {
+        return json_err(StatusCode::FORBIDDEN, "PEPPOL BIS 3.0 export requires a human ledger role");
+    }
+    let target_year = b.issue_date.trim().get(0..4).and_then(|s| s.parse::<i32>().ok());
+    let (is_ku, comp_stnr, comp_hrb) = match st.pool.read(|db| {
+        let ku = db.check_kleinunternehmer_for_sale_in_year(session.active_company_id, target_year, b.net_minor)?;
+        let (stnr, hrb) = db
+            .get_company(session.active_company_id)
+            .map(|c| (c.steuernummer, c.hrb_ref))
+            .unwrap_or_default();
+        Ok((ku, stnr, hrb))
+    }) {
+        Ok(v) => v,
+        Err(e) => return store_err_response(&e),
+    };
+    if is_ku && b.vat_rate_bps > 0 {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "§ 19 UStG Kleinunternehmer cannot emit a PEPPOL BIS 3.0 invoice with vat_rate_bps > 0",
+        );
+    }
+    if !is_ku && b.is_kleinunternehmer {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Non-Kleinunternehmer entity cannot emit a § 19 UStG Kleinunternehmer PEPPOL BIS 3.0 invoice",
+        );
+    }
+    b.is_kleinunternehmer = is_ku;
+    if b.seller_tax_number.trim().is_empty() && !comp_stnr.trim().is_empty() {
+        comp_stnr.trim().clone_into(&mut b.seller_tax_number);
+    }
+    if b.seller_legal_id.trim().is_empty() && !comp_hrb.trim().is_empty() {
+        comp_hrb.trim().clone_into(&mut b.seller_legal_id);
+    }
+    if b.seller_vat_id.trim().is_empty() && b.seller_legal_id.trim().is_empty() && b.seller_id.trim().is_empty() {
+        b.seller_id = format!("STATERA-CO-{}", session.active_company_id);
+    }
     match build_peppol_bis3_ubl(&b) {
         Ok(xml) => match validate_peppol_bis3_rules(&xml) {
             Ok(()) => (

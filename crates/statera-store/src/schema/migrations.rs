@@ -50,25 +50,26 @@ pub(super) fn migrate_legacy_tables_if_present(
 ) -> Result<(), StoreError> {
     // 1. Externalize legacy audit_keys.secret_key_hex out of SQLite (D4)
     if has_column(conn, "audit_keys", "secret_key_hex")? {
-        if let Some(kp_path) = key_path {
-            let row: Option<(String, String, String)> = conn
-                .query_row(
-                    "SELECT key_id, public_key_hex, secret_key_hex FROM audit_keys ORDER BY rowid DESC LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            if let Some((kid, pk, sk)) = row
-                && !sk.is_empty()
-                && !kp_path.exists()
-            {
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT key_id, public_key_hex, secret_key_hex FROM audit_keys ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((kid, pk, sk)) = row
+            && !sk.is_empty()
+        {
+            let Some(kp_path) = key_path else {
+                return Err(StoreError::Integrity(
+                    "refusing to drop legacy audit_keys.secret_key_hex without an external key_path target".to_owned(),
+                ));
+            };
+            if !kp_path.exists() {
                 save_audit_keypair_0600(
                     kp_path,
                     &kid,
-                    &AuditKeypair {
-                        public_key_hex: pk,
-                        secret_key_hex: sk,
-                    },
+                    &AuditKeypair { public_key_hex: pk, secret_key_hex: sk },
                 )?;
             }
         }
@@ -83,7 +84,9 @@ pub(super) fn migrate_legacy_tables_if_present(
             INSERT INTO audit_keys_new (key_id, alg, public_key_hex, created_at, prev_key_id)
                 SELECT key_id, alg, public_key_hex, created_at, prev_key_id FROM audit_keys;
             DROP TABLE audit_keys;
-            ALTER TABLE audit_keys_new RENAME TO audit_keys;",
+            ALTER TABLE audit_keys_new RENAME TO audit_keys;
+            CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_audit_keys BEFORE UPDATE ON audit_keys BEGIN SELECT RAISE(ABORT, 'GoBD violation: audit_keys rows are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_audit_keys BEFORE DELETE ON audit_keys BEGIN SELECT RAISE(ABORT, 'GoBD violation: audit_keys rows cannot be deleted'); END;",
         )?;
     }
 
@@ -141,14 +144,16 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         )?;
     }
 
-    // Passkeys (absorbs auth_passkeys)
+    // Passkeys & sessions (absorbs auth_passkeys)
+    add_column_if_missing(conn, "auth_sessions", "auth_synced_passkey", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "auth_sessions", "auth_via_passkey", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "passkey_credentials", "user_email", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(conn, "passkey_credentials", "alg", "TEXT NOT NULL DEFAULT 'ed_dsa'")?;
     if table_exists(conn, "auth_passkeys")? {
         conn.execute_batch(
             "INSERT OR IGNORE INTO passkey_credentials
                 (company_id, credential_id, user_email, label, role, public_key_hex, sign_count, created_at)
-             SELECT 1, credential_id, user_email, user_email, role, public_key_hex, sign_count, created_at
+             SELECT 1, credential_id, LOWER(TRIM(user_email)), LOWER(TRIM(user_email)), role, public_key_hex, sign_count, created_at
              FROM auth_passkeys;
              DROP TABLE auth_passkeys;",
         )?;
@@ -343,7 +348,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     add_column_if_missing(conn, "hospitality_menu_items", "sold_out", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "hospitality_menu_items", "portions_left", "INTEGER")?;
 
-    // Migration v8 columns: staff venue scopes, passkey lifecycle, Zenchef reservation stages & guestbook
+    // Migration v8 columns: staff venue scopes, passkey lifecycle, reservation stages & guestbook
     add_column_if_missing(conn, "app_users", "allowed_venues_json", "TEXT NOT NULL DEFAULT '[]'")?;
     add_column_if_missing(conn, "passkey_credentials", "revoked", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "passkey_credentials", "last_used_at", "TEXT NOT NULL DEFAULT ''")?;
@@ -400,6 +405,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
 
     // Migration v20: track § 3 Nr. 51 EStG employee tips separately from 0%-VAT revenue on pos_receipts
     add_column_if_missing(conn, "pos_receipts", "is_tip", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "pos_receipts", "is_pfand", "INTEGER NOT NULL DEFAULT 0")?;
 
     // Migration v21: German § 35a GmbHG letterhead columns on companies, template link on banquet_bookings,
     // and doc_vault link + idempotent external_ref lookup on crm_inbox_messages.
@@ -423,6 +429,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         ("in_reply_to", "TEXT NOT NULL DEFAULT ''"),
         ("thread_key", "TEXT NOT NULL DEFAULT ''"),
         ("imap_folder", "TEXT NOT NULL DEFAULT 'INBOX'"),
+        ("spam_headers_flagged", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         add_column_if_missing(conn, "crm_inbox_messages", col, decl)?;
     }
@@ -432,9 +439,36 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     add_column_if_missing(conn, "upgrade_proposals", "project_task_id", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "upgrade_proposals", "share_scope", "TEXT NOT NULL DEFAULT 'merge_request'")?;
     add_column_if_missing(conn, "upgrade_proposals", "share_approval_status", "TEXT NOT NULL DEFAULT 'pending_admin'")?;
+    // Migration v30: German Steuerberater tax identifiers & real booking dates for DATEV/GoBD/ELSTER
+    for (col, decl) in [
+        ("beraternummer", "TEXT NOT NULL DEFAULT ''"),
+        ("mandantennummer", "TEXT NOT NULL DEFAULT ''"),
+        ("steuernummer", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        add_column_if_missing(conn, "companies", col, decl)?;
+    }
+    add_column_if_missing(conn, "journal_moves", "booking_date", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "app_users", "totp_pending_secret_hex", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "app_users", "totp_last_step", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "voucher_orders", "stripe_payment_intent_id", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "voucher_orders", "stripe_charge_id", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "gift_vouchers", "voucher_kind", "TEXT NOT NULL DEFAULT 'multi_purpose'")?;
+    add_column_if_missing(conn, "gift_vouchers", "vat_rate_bps", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "sign_requests", "signed_body_markdown", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "crm_contacts", "legal_hold", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "crm_contacts", "fiscal_retention_until_year", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "crm_contacts", "erased_at", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "down_payments", "cleared_move_id", "INTEGER")?;
+    add_column_if_missing(conn, "journal_moves", "move_kind", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "audit_chain", "company_id", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "sales_orders", "kleinunternehmer_exempt", "INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_crm_inbox_company_extref
-         ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';",
+         ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';
+         DROP INDEX IF EXISTS idx_support_widget_custom_domain;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_support_widget_custom_domain_verified
+         ON support_widget_configs(LOWER(TRIM(custom_domain)))
+         WHERE TRIM(custom_domain) != '' AND dns_verified = 1;",
     )?;
 
     Ok(())

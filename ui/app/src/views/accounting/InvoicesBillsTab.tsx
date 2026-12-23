@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { CheckCircle2, FileCode2, FileDown, Plus, QrCode, RotateCcw } from 'lucide-react';
 import type { BootstrapPayload, SalesOrder } from '../../types';
-import { fmtEur, fmtShortDate, postJson } from '../../api';
+import { fmtEur, fmtShortDate, humanizeEnum, postJson } from '../../api';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 
 interface Props {
   mode: 'invoices' | 'bills';
@@ -13,7 +14,12 @@ interface Props {
 
 export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBill }: Props) {
   const canMutate = Boolean(data.capabilities?.mutate_ledger);
+  const presetLower = (data.company?.preset ?? '').toLowerCase();
+  const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42', 'de_uni_drittmittel'].includes(presetLower);
+  const chartLabel = presetLower.includes('skr42') || presetLower.includes('ngo') ? 'SKR42' : presetLower.includes('drittmittel') ? 'Drittmittel' : isSkr04Like ? 'SKR04' : 'SKR03';
+  const isHospitality = Boolean(data.modules?.allowed_routes?.includes('pos') || data.modules?.allowed_routes?.includes('banquet'));
   const [previewOrder, setPreviewOrder] = useState<SalesOrder | null>(null);
+  useEscapeKey(Boolean(previewOrder), () => setPreviewOrder(null));
   const previewLines = previewOrder
     ? (data.order_lines ?? []).filter((l) => l.order_id === previewOrder.id)
     : [];
@@ -52,7 +58,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                       </td>
                       <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         {canMutate && ord.state === 'draft' && (
-                          <button
+                          <button type="button"
                             className="btn btn-sm"
                             onClick={async () => {
                               try {
@@ -68,7 +74,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                           </button>
                         )}
                         {canMutate && !ord.invoiced && ord.state !== 'draft' && (
-                          <button
+                          <button type="button"
                             className="btn btn-sm btn-ok"
                             onClick={async () => {
                               try {
@@ -84,7 +90,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                           </button>
                         )}
                         {canMutate && ord.invoiced && (
-                          <button
+                          <button type="button"
                             className="btn btn-sm"
                             onClick={async () => {
                               try {
@@ -101,7 +107,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                             <RotateCcw size={12} /> Storno
                           </button>
                         )}
-                        <button className="btn btn-sm" onClick={() => setPreviewOrder(ord)}>
+                        <button type="button" className="btn btn-sm" onClick={() => setPreviewOrder(ord)}>
                           <QrCode size={13} /> Preview
                         </button>
                         <a className="btn btn-sm" href={`/api/v2/orders/${ord.id}/invoice.pdf`} target="_blank" rel="noreferrer">
@@ -124,9 +130,9 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
       ) : (
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">Vendor Bills (Eingangsrechnungen · SKR03 3400 / 1571 / 1576 / 1600)</h3>
+            <h3 className="card-title">Vendor Bills (Eingangsrechnungen · {chartLabel})</h3>
             {canMutate && (
-              <button className="btn btn-primary btn-sm" onClick={onOpenNewBill}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={onOpenNewBill}>
                 <Plus size={13} /> New Vendor Bill
               </button>
             )}
@@ -136,7 +142,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
               <thead>
                 <tr>
                   <th>Reference</th>
-                  <th>Supplier &amp; Venue</th>
+                  <th>Supplier &amp; {isHospitality ? 'Venue' : 'Location'}</th>
                   <th>Dates</th>
                   <th>Net / VAT</th>
                   <th>Gross</th>
@@ -164,22 +170,22 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                           <CheckCircle2 size={11} /> Posted GL #{b.move_id}
                         </span>
                       ) : canMutate ? (
-                        <button
+                        <button type="button"
                           className="btn btn-sm btn-ok"
                           onClick={async () => {
                             try {
                               await postJson(`/api/v2/vendor-bills/${b.id}/post`);
-                              onNotify(`Posted vendor bill ${b.reference} to SKR03`);
+                              onNotify(`Posted vendor bill ${b.reference} to ${chartLabel}`);
                               await onRefresh();
                             } catch (err) {
                               onNotify(String(err), true);
                             }
                           }}
                         >
-                          Post to SKR03
+                          Post to {chartLabel}
                         </button>
                       ) : (
-                        <span className="badge badge-neutral">{b.state}</span>
+                        <span className="badge badge-neutral">{humanizeEnum(b.state)}</span>
                       )}
                     </td>
                   </tr>
@@ -191,12 +197,12 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
       )}
 
       {previewOrder && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={`DIN 5008 Invoice Preview ${previewOrder.reference}`}>
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setPreviewOrder(null)} tabIndex={-1} />
           <div className="modal-card" style={{ maxWidth: 720 }}>
             <div className="card-head">
               <h3 className="card-title">DIN 5008 Invoice Preview · {previewOrder.reference}</h3>
-              <button className="btn btn-sm" onClick={() => setPreviewOrder(null)}>Close</button>
+              <button type="button" className="btn btn-sm" onClick={() => setPreviewOrder(null)}>Close</button>
             </div>
             <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid var(--ink)', paddingBottom: 14 }}>
@@ -206,7 +212,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                     IBAN {data.company.iban} · BIC {data.company.bic}
                   </div>
                 </div>
-                <div style={{ textAlign: 'right' }}>
+                <div style={{ textAlign: 'end' }}>
                   <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>{previewOrder.reference}</div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
                     Rechnungsdatum: {new Date().toLocaleDateString('de-DE')}
@@ -219,18 +225,18 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                   <thead>
                     <tr>
                       <th>Position</th>
-                      <th style={{ textAlign: 'right' }}>Menge</th>
-                      <th style={{ textAlign: 'right' }}>MwSt</th>
-                      <th style={{ textAlign: 'right' }}>Brutto</th>
+                      <th style={{ textAlign: 'end' }}>Menge</th>
+                      <th style={{ textAlign: 'end' }}>MwSt</th>
+                      <th style={{ textAlign: 'end' }}>Brutto</th>
                     </tr>
                   </thead>
                   <tbody>
                     {previewLines.map((l) => (
                       <tr key={l.id}>
                         <td>{l.description}{l.discount_bps > 0 ? ` (−${l.discount_bps / 100}%)` : ''}</td>
-                        <td className="num" style={{ textAlign: 'right' }}>{l.qty}</td>
-                        <td className="num" style={{ textAlign: 'right' }}>{l.vat_rate_bps / 100}%</td>
-                        <td className="num" style={{ textAlign: 'right', fontWeight: 600 }}>{fmtEur(l.line_gross_minor)}</td>
+                        <td className="num" style={{ textAlign: 'end' }}>{l.qty}</td>
+                        <td className="num" style={{ textAlign: 'end' }}>{l.vat_rate_bps / 100}%</td>
+                        <td className="num" style={{ textAlign: 'end', fontWeight: 600 }}>{fmtEur(l.line_gross_minor)}</td>
                       </tr>
                     ))}
                   </tbody>

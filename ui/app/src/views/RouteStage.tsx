@@ -4,9 +4,9 @@ import type { ViewportProfile } from '../layout/useViewportProfile';
 import { ViewErrorBoundary } from '../components/ViewErrorBoundary';
 import {
   AccountingView, AppStoreView, BanquetView, ContactsView, DecisionInboxView, DocumentsView, EdgeOpsView, ForgeView,
-  InboxView, InventoryView, MarketingView, MeetingsView, NgoView, OverviewView, PipelineView, PosView,
-  ProjectsView, PromptCommonsView, ScienceLabView, SevaHomeView, SignView, SupportView, TeamView, TrustView, UpgradesView, WorkspaceStudioView,
-  SEVA_VOLUNTEER_ROUTES, isSevaNgoProfile,
+  InboxView, InventoryView, MarketingView, MeetingsView, NgoHomeView, NgoView, OverviewView, PipelineView, PosView,
+  COMMUNITY_VOLUNTEER_ROUTES, CommunityHomeView, ProjectsView, PromptCommonsView, ScienceLabView, SignView, SupportView, TeamView, TrustView, UpgradesView, WorkspaceStudioView,
+  isCommunityChapterProfile, isGenericNgoProfile,
 } from '../routes';
 
 export const ViewSkeleton = () => (
@@ -51,8 +51,9 @@ interface Props {
 
 export function RouteStage(p: Props) {
   const focus = (route: AppRoute) => (p.focusRecord?.route === route ? p.focusRecord.id : null);
-  const isNgoHome = isSevaNgoProfile(p.data.modules?.active_profile);
-  const volunteerBlocked = Boolean(p.simplifiedVolunteer) && !SEVA_VOLUNTEER_ROUTES.includes(p.effectiveRoute);
+  const isChapterHome = isCommunityChapterProfile(p.data.modules?.active_profile);
+  const isNgoHome = isGenericNgoProfile(p.data.modules?.active_profile);
+  const volunteerBlocked = Boolean(p.simplifiedVolunteer) && !COMMUNITY_VOLUNTEER_ROUTES.includes(p.effectiveRoute);
   return (
     <ViewErrorBoundary resetKey={`${p.session.active_company_id}:${p.effectiveRoute}`}>
       <div key={p.effectiveRoute} className="organic-stage">
@@ -72,22 +73,24 @@ export function RouteStage(p: Props) {
           ) : (
             <>
               {p.effectiveRoute === 'overview' && (
-                isNgoHome ? (
-                  <SevaHomeView
+                isChapterHome ? (
+                  <CommunityHomeView
                     data={p.data}
                     session={p.session}
                     volunteerPreview={Boolean(p.volunteerPreview)}
                     onToggleVolunteerPreview={() => p.onToggleVolunteerPreview?.()}
                     onNavigate={p.onNavigate}
                   />
+                ) : isNgoHome ? (
+                  <NgoHomeView data={p.data} session={p.session} onNavigate={p.onNavigate} />
                 ) : (
                   <OverviewView data={p.data} session={p.session} viewport={p.viewport} surfaceSyncTick={p.surfaceSyncTick} syncLocked={p.syncLocked} reorganiseMode={p.reorganiseMode} uxMode={p.uxMode} selectedVenue={p.selectedVenue} onNavigate={p.onNavigate} onJump={p.onJump} onNotify={p.onNotify} />
                 )
               )}
           {p.effectiveRoute === 'inbox' && <InboxView data={p.data} onRefresh={p.onRefresh} onNotify={p.onNotify} onNavigate={p.onNavigate} />}
-          {p.effectiveRoute === 'decisions' && <DecisionInboxView onRefresh={p.onRefresh} onNotify={p.onNotify} isOwner={p.session.role === 'owner'} currentRole={p.session.role} />}
-          {p.effectiveRoute === 'meetings' && <MeetingsView onRefresh={p.onRefresh} onNotify={p.onNotify} />}
-          {p.effectiveRoute === 'support' && <SupportView onNotify={p.onNotify} />}
+          {p.effectiveRoute === 'decisions' && <DecisionInboxView fiscalMode={p.data.fiscal_mode} onRefresh={p.onRefresh} onNotify={p.onNotify} isOwner={p.session.role === 'owner'} currentRole={p.session.role} />}
+          {p.effectiveRoute === 'meetings' && <MeetingsView fiscalMode={p.data.fiscal_mode} onRefresh={p.onRefresh} onNotify={p.onNotify} />}
+          {p.effectiveRoute === 'support' && <SupportView fiscalMode={p.data.fiscal_mode} onNotify={p.onNotify} />}
           {p.effectiveRoute === 'pipeline' && <PipelineView data={p.data} focusId={focus('pipeline')} onClearFocus={p.onClearFocus} onScheduleHall={p.onScheduleHall} onRefresh={p.onRefresh} onNotify={p.onNotify} onNavigate={p.onNavigate} />}
           {p.effectiveRoute === 'banquet' && <BanquetView data={p.data} selectedVenue={p.selectedVenue} focusId={focus('banquet')} onClearFocus={p.onClearFocus} prefillDraft={p.banquetDraft} onClearPrefill={p.onClearPrefill} onRefresh={p.onRefresh} onNotify={p.onNotify} />}
           {p.effectiveRoute === 'documents' && <DocumentsView data={p.data} focusId={focus('documents')} onClearFocus={p.onClearFocus} onRefresh={p.onRefresh} onNotify={p.onNotify} />}

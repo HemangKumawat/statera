@@ -7,7 +7,6 @@ use statera_core::CompanyId;
 use statera_core::security::ConsolidationMode;
 
 use crate::db::{CompanyRow, StateraDb, StoreError, to_i64, to_u64};
-use crate::german::clean_room_de_skr03_accounts;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PosReceiptPrintRow {
@@ -25,6 +24,14 @@ pub struct PosReceiptPrintRow {
     pub created_at: String,
 }
 
+pub(crate) fn validate_quote_template_lines_json(lines_json: &str) -> Result<(), StoreError> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(lines_json).map_err(|e| StoreError::Integrity(format!("invalid quote template lines_json: {e}")))?;
+    if let Some(bps) = arr.iter().filter_map(|i| i.get("vat_rate_bps").or_else(|| i.get("rate_bps")).and_then(serde_json::Value::as_u64)).find(|b| !matches!(b, 0 | 700 | 1900)) {
+        return Err(StoreError::Integrity(format!("unsupported German VAT rate {bps} bps in quote template (allowed: 0, 700, 1900)")));
+    }
+    Ok(())
+}
+
 impl StateraDb {
     /// Create or update an additional legal entity with explicit HGB § 290/§ 311 consolidation mode.
     #[expect(clippy::too_many_arguments, reason = "legal entity metadata columns")]
@@ -38,35 +45,40 @@ impl StateraDb {
         consolidation_mode: ConsolidationMode,
         ownership_bps: u32,
     ) -> Result<CompanyRow, StoreError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(StoreError::Integrity("company name cannot be empty".to_owned()));
+        }
         let now = Utc::now().to_rfc3339();
         let mode_str = consolidation_mode.as_str();
         let own_i = i64::from(ownership_bps.min(10_000));
-        self.conn.execute(
-            "INSERT INTO companies
-             (name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps, created_at)
-             VALUES (?1, 'DE', 'de_skr03', ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(name) DO UPDATE SET
-               legal_form = excluded.legal_form,
-               vat_id = excluded.vat_id,
-               iban = excluded.iban,
-               city = excluded.city,
-               consolidation_mode = excluded.consolidation_mode,
-               ownership_bps = excluded.ownership_bps",
-            params![name, legal_form, vat_id, iban, city, mode_str, own_i, now],
-        )?;
-        let id = to_u64(self.conn.query_row(
-            "SELECT id FROM companies WHERE name = ?1",
-            params![name],
-            |r| r.get::<_, i64>(0),
-        )?)?;
-        for acc in clean_room_de_skr03_accounts() {
-            let code_i = to_i64(acc.code)?;
-            let parent_i = acc.parent_code.map(to_i64).transpose()?;
+        let existing_ci: Option<(i64, String)> = self.conn.query_row(
+            "SELECT id, preset FROM companies WHERE LOWER(TRIM(name)) = LOWER(?1) ORDER BY id ASC LIMIT 1",
+            params![clean_name], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let (id, existing_preset): (u64, String) = if let Some((id_i, pr)) = existing_ci {
             self.conn.execute(
-                "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![to_i64(id)?, code_i, parent_i, acc.name_en, acc.name_de, acc.kind],
+                "UPDATE companies SET legal_form = ?2, vat_id = ?3, iban = ?4, city = ?5, consolidation_mode = ?6, ownership_bps = ?7 WHERE id = ?1",
+                params![id_i, legal_form, vat_id, iban, city, mode_str, own_i],
             )?;
+            (to_u64(id_i)?, pr)
+        } else {
+            self.conn.execute(
+                "INSERT INTO companies (name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps, created_at)
+                 VALUES (?1, 'DE', 'de_skr03', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![clean_name, legal_form, vat_id, iban, city, mode_str, own_i, now],
+            )?;
+            let id_i = self.conn.last_insert_rowid();
+            (to_u64(id_i)?, "de_skr03".to_owned())
+        };
+        let existing_acct_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM accounts WHERE company_id = ?1", params![to_i64(id)?], |r| r.get(0))?;
+        if existing_acct_count == 0 {
+            for acc in crate::german::clean_room_accounts_for_preset(&existing_preset) {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO accounts (company_id, code, parent_code, name_en, name_de, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![to_i64(id)?, to_i64(acc.code)?, acc.parent_code.map(to_i64).transpose()?, acc.name_en, acc.name_de, acc.kind],
+                )?;
+            }
         }
         self.get_company(id)
     }
@@ -75,7 +87,8 @@ impl StateraDb {
         self.conn
             .query_row(
                 "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
-                        street, postal_code, phone, email, hrb_ref, managing_director, registry_court
+                        street, postal_code, phone, email, hrb_ref, managing_director, registry_court,
+                        COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, '')
                  FROM companies WHERE id = ?1",
                 params![to_i64(company_id)?],
                 |r| {
@@ -84,22 +97,13 @@ impl StateraDb {
                     let own: i64 = r.get(9)?;
                     Ok(CompanyRow {
                         id: u64::try_from(id).unwrap_or(0),
-                        name: r.get(1)?,
-                        country: r.get(2)?,
-                        preset: r.get(3)?,
-                        legal_form: r.get(4)?,
-                        vat_id: r.get(5)?,
-                        iban: r.get(6)?,
-                        city: r.get(7)?,
+                        name: r.get(1)?, country: r.get(2)?, preset: r.get(3)?, legal_form: r.get(4)?,
+                        vat_id: r.get(5)?, iban: r.get(6)?, city: r.get(7)?,
                         consolidation_mode: ConsolidationMode::parse(&mode_s),
                         ownership_bps: u32::try_from(own.max(0)).unwrap_or(10_000),
-                        street: r.get(10)?,
-                        postal_code: r.get(11)?,
-                        phone: r.get(12)?,
-                        email: r.get(13)?,
-                        hrb_ref: r.get(14)?,
-                        managing_director: r.get(15)?,
-                        registry_court: r.get(16)?,
+                        street: r.get(10)?, postal_code: r.get(11)?, phone: r.get(12)?, email: r.get(13)?,
+                        hrb_ref: r.get(14)?, managing_director: r.get(15)?, registry_court: r.get(16)?,
+                        beraternummer: r.get(17)?, mandantennummer: r.get(18)?, steuernummer: r.get(19)?,
                     })
                 },
             )
@@ -110,7 +114,8 @@ impl StateraDb {
     pub fn list_companies(&self) -> Result<Vec<CompanyRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
-                    street, postal_code, phone, email, hrb_ref, managing_director, registry_court
+                    street, postal_code, phone, email, hrb_ref, managing_director, registry_court,
+                    COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, '')
              FROM companies ORDER BY id ASC",
         )?;
         let rows = stmt
@@ -120,22 +125,13 @@ impl StateraDb {
                 let own: i64 = r.get(9)?;
                 Ok(CompanyRow {
                     id: u64::try_from(id).unwrap_or(0),
-                    name: r.get(1)?,
-                    country: r.get(2)?,
-                    preset: r.get(3)?,
-                    legal_form: r.get(4)?,
-                    vat_id: r.get(5)?,
-                    iban: r.get(6)?,
-                    city: r.get(7)?,
+                    name: r.get(1)?, country: r.get(2)?, preset: r.get(3)?, legal_form: r.get(4)?,
+                    vat_id: r.get(5)?, iban: r.get(6)?, city: r.get(7)?,
                     consolidation_mode: ConsolidationMode::parse(&mode_s),
                     ownership_bps: u32::try_from(own.max(0)).unwrap_or(10_000),
-                    street: r.get(10)?,
-                    postal_code: r.get(11)?,
-                    phone: r.get(12)?,
-                    email: r.get(13)?,
-                    hrb_ref: r.get(14)?,
-                    managing_director: r.get(15)?,
-                    registry_court: r.get(16)?,
+                    street: r.get(10)?, postal_code: r.get(11)?, phone: r.get(12)?, email: r.get(13)?,
+                    hrb_ref: r.get(14)?, managing_director: r.get(15)?, registry_court: r.get(16)?,
+                    beraternummer: r.get(17)?, mandantennummer: r.get(18)?, steuernummer: r.get(19)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -174,6 +170,30 @@ impl StateraDb {
         self.get_company(company_id)
     }
 
+    /// Update German Steuerberater tax identifiers (`Beraternummer`, `Mandantennummer`, `Steuernummer`).
+    pub fn update_company_tax_ids(
+        &mut self,
+        company_id: CompanyId,
+        beraternummer: &str,
+        mandantennummer: &str,
+        steuernummer: &str,
+    ) -> Result<CompanyRow, StoreError> {
+        self.conn.execute(
+            "UPDATE companies SET beraternummer = ?1, mandantennummer = ?2, steuernummer = ?3 WHERE id = ?4",
+            params![beraternummer.trim(), mandantennummer.trim(), steuernummer.trim(), to_i64(company_id)?],
+        )?;
+        self.get_company(company_id)
+    }
+
+    /// Append a signed `ML-DSA-65` audit entry inside the active transaction/savepoint.
+    pub fn record_audit_event(&mut self, event_type: &str, payload: &str) -> Result<u64, StoreError> {
+        let signer = self.audit_signer()?;
+        let tx = self.conn.savepoint()?;
+        let seq = signer.append_tx(&tx, event_type, payload.as_bytes())?;
+        tx.commit()?;
+        Ok(seq)
+    }
+
     /// Load a `quote_templates` row (`name`, `display_mode`, `lines_json`) for this company.
     pub fn get_quote_template_raw(
         &self,
@@ -209,6 +229,7 @@ impl StateraDb {
         display_mode: &str,
         lines_json: &str,
     ) -> Result<u64, StoreError> {
+        validate_quote_template_lines_json(lines_json)?;
         self.conn.execute(
             "INSERT INTO quote_templates (company_id, name, display_mode, lines_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -218,14 +239,9 @@ impl StateraDb {
     }
 
     /// Return IDs of entities legally admissible into HGB § 290 `Vollkonsolidierung`
-    /// (strictly excluding minority/associate stakes like 29% per § 311 HGB and personal portfolios).
+    /// (honoring `entity_consolidation_links` including control agreements and § 311 exclusions).
     pub fn controlled_company_ids(&self) -> Result<Vec<CompanyId>, StoreError> {
-        Ok(self
-            .list_companies()?
-            .into_iter()
-            .filter(|c| c.consolidation_mode.included_in_full_consolidation(c.ownership_bps))
-            .map(|c| c.id)
-            .collect())
+        self.controlled_company_ids_with_links()
     }
 
     pub fn company_name(&self, company_id: CompanyId) -> Result<String, StoreError> {

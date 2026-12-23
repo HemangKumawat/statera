@@ -1,4 +1,4 @@
-//! Slice S6 `GoHighLevel` CRM, Consent/DND, Deterministic Workflows & Portable Snapshots
+//! Slice S6 CRM, Consent/DND, Deterministic Workflows & Portable Snapshots
 //! mirroring `proof/GrowthAndWorkflows.lean` 1-to-1.
 
 use serde::{Deserialize, Serialize};
@@ -118,7 +118,7 @@ pub fn is_blocked_by_dnd_or_consent(
     global_dnd
         || channel_dnd == DndStatus::Active
         || channel_dnd == DndStatus::Permanent
-        || (purpose == SendPurpose::Promo && !has_explicit_consent)
+        || (matches!(purpose, SendPurpose::Promo | SendPurpose::Review) && !has_explicit_consent)
 }
 
 /// Parameters for evaluating an outbound CRM/workflow send against `GrowthAndWorkflows.lean`.

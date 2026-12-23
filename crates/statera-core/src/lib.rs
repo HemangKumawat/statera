@@ -20,7 +20,7 @@ pub mod enterprise_math;
 pub mod extensions;
 pub mod forge_control;
 pub mod german_tax;
-pub mod ghl_parity;
+pub mod crm_parity;
 pub mod google_sso;
 pub mod growth;
 pub mod gutschein_revenue;
@@ -64,9 +64,9 @@ pub type MinorUnits = u64;
 pub type Qty = u64;
 
 /// Single source of truth for Statera's kernel-checked Lean 4 verification suite
-/// (matches `bash proof/check.sh`: 48 core + 6 Lanyon spec-synthesized + `Oracle.lean` = 55 modules, 515 theorems).
-pub const LANYON_VERIFIED_SPECS: usize = verified_kernels::VERIFIED_SPEC_COUNT;
+/// (matches `bash proof/check.sh`: 48 core + 6 spec-synthesized + `Oracle.lean` = 55 modules, 527 theorems).
+pub const SYNTHESIZED_VERIFIED_SPECS: usize = verified_kernels::VERIFIED_SPEC_COUNT;
 pub const LEAN_SPEC_MODULES: usize = 54;
 pub const LEAN_PROOF_MODULES: usize = 55;
-pub const LEAN_THEOREMS: usize = 515;
-pub const LEAN_ORACLE_VECTORS: usize = 131;
+pub const LEAN_THEOREMS: usize = 527;
+pub const LEAN_ORACLE_VECTORS: usize = 594;

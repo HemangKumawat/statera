@@ -1,6 +1,6 @@
 /-!
   Statera.SubscriptionsAndRental — Formal Verification of Slice S5 Operations Invariants
-  Derived from clean-room Odoo 19.0/20.0 Enterprise RE (docs/re/03-studio-subs-payroll-ai.md):
+  Formal invariants for recurring subscriptions, rental intervals, and billing:
     Subscriptions proration & collection locks, SEPA Direct Debit gate,
     Half-open physical asset/venue reservation disjointness, sticky SLA failure,
     and frozen payroll contract dates.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Save } from 'lucide-react';
 import type { RepoVisibility, UpgradesOverviewPayload } from '../../types';
 import { postJson } from '../../api';
@@ -21,7 +21,11 @@ export function GithubLinkTab({ data, onChanged, onNotify }: Props) {
   const [deployHint, setDeployHint] = useState(data.org_policy.deploy_pubkey_hint);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
+  const hydratedKeyRef = useRef<string>('');
+  const serverKey = `${data.my_link.github_handle}|${data.my_link.default_repo_url}|${data.my_link.default_visibility}|${data.my_link.agent_lane}|${data.org_policy.reviewer_github_handle}|${data.org_policy.forgejo_base_url}|${data.org_policy.deploy_pubkey_hint}`;
   useEffect(() => {
+    if (hydratedKeyRef.current === serverKey) return;
+    hydratedKeyRef.current = serverKey;
     setHandle(data.my_link.github_handle);
     setDefaultRepo(data.my_link.default_repo_url);
     setVisibility(data.my_link.default_visibility || 'private_collaborator');
@@ -29,7 +33,7 @@ export function GithubLinkTab({ data, onChanged, onNotify }: Props) {
     setReviewerHandle(data.org_policy.reviewer_github_handle);
     setForgejoUrl(data.org_policy.forgejo_base_url);
     setDeployHint(data.org_policy.deploy_pubkey_hint);
-  }, [data]);
+  }, [serverKey]);
 
   async function saveMyLink(e: React.FormEvent) {
     e.preventDefault();
@@ -111,7 +115,7 @@ export function GithubLinkTab({ data, onChanged, onNotify }: Props) {
               <option value="private_collaborator">Private Repo (Read-Only Collaborator Invite)</option>
               <option value="private_deploy_key">Private Repo (Read-Only Deploy Key)</option>
               <option value="public">Public GitHub Repo</option>
-              <option value="forgejo_internal">Internal Seva Forgejo</option>
+              <option value="forgejo_internal">Internal Org Git (Forgejo)</option>
             </select>
           </label>
         </div>
@@ -122,7 +126,7 @@ export function GithubLinkTab({ data, onChanged, onNotify }: Props) {
             <input
               type="url"
               className="input"
-              placeholder="https://github.com/your-handle/seva-plugins"
+              placeholder="https://github.com/your-handle/statera-plugins"
               value={defaultRepo}
               onChange={(e) => setDefaultRepo(e.target.value)}
             />

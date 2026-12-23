@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarDays, CheckCircle2, ExternalLink, GitPullRequest, Lock, Plus, Terminal } from 'lucide-react';
 import type { BootstrapPayload, ProjectTask, UpgradeProposalItem, UpgradesOverviewPayload } from '../types';
-import { getJson, postJson } from '../api';
+import { getJson, postJson, safeExternalHref } from '../api';
 import { ProjectAgentModal } from './projects/ProjectAgentModal';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
   data: BootstrapPayload;
@@ -20,6 +21,7 @@ const COLS = [
 export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props) {
   const [filterProj, setFilterProj] = useState('ALL');
   const [showNew, setShowNew] = useState(false);
+  useEscapeKey(showNew, () => setShowNew(false));
   const [upgrades, setUpgrades] = useState<UpgradesOverviewPayload | null>(null);
   const [agentTask, setAgentTask] = useState<ProjectTask | null>(null);
 
@@ -48,18 +50,33 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
     return map;
   }, [upgrades?.proposals]);
 
+  const banquetEnabled = Boolean(data.modules?.allowed_routes?.includes('banquet'));
   const venueOptions = useMemo(() => {
     const names = Array.from(new Set(data.venues.map((v) => v.venue_name).filter(Boolean)));
-    return names.length > 0 ? names : ['Main Venue'];
-  }, [data.venues]);
+    return names.length > 0 ? names : [data.company.name || 'Main Location'];
+  }, [data.venues, data.company.name]);
 
-  const [projectName, setProjectName] = useState('Event Checklists');
+  const [projectName, setProjectName] = useState(banquetEnabled ? 'Event Checklists' : 'Operations');
   const [venueName, setVenueName] = useState(venueOptions[0]);
+  useEffect(() => {
+    if (!venueOptions.includes(venueName)) setVenueName(venueOptions[0]);
+  }, [venueOptions, venueName]);
+  useEffect(() => {
+    if (!banquetEnabled && projectName === 'Event Checklists') setProjectName('Operations');
+    if (banquetEnabled && projectName === 'Operations') setProjectName('Event Checklists');
+  }, [banquetEnabled, projectName]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assignee, setAssignee] = useState(data.employees[0]?.name ?? 'Team');
+  useEffect(() => {
+    if (data.employees.length === 0) {
+      if (assignee !== 'Team') setAssignee('Team');
+    } else if (!data.employees.some((em) => em.name === assignee)) {
+      setAssignee(data.employees[0].name);
+    }
+  }, [data.employees, assignee]);
   const [priority, setPriority] = useState('high');
-  const [dueDate, setDueDate] = useState('2026-12-14');
+  const [dueDate, setDueDate] = useState(() => new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10));
   const [bookingId, setBookingId] = useState<string>('');
 
   const projects = useMemo(
@@ -117,6 +134,8 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
           {projects.map((p) => (
             <button
               key={p}
+              type="button"
+              aria-pressed={filterProj === p}
               className={`btn btn-sm ${filterProj === p ? 'btn-primary' : ''}`}
               onClick={() => setFilterProj(p)}
             >
@@ -124,7 +143,7 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
             </button>
           ))}
         </div>
-        <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
           <Plus size={14} /> New Task / Staff Request
         </button>
       </div>
@@ -190,9 +209,14 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                                 </span>
                                 {m.visibility !== 'public' && <Lock size={10} />}
                               </span>
-                              <a href={m.repo_url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent)' }}>
-                                Repo <ExternalLink size={10} />
-                              </a>
+                              {(() => {
+                                const safeRepo = safeExternalHref(m.repo_url, ['https:', 'http:']);
+                                return safeRepo ? (
+                                  <a href={safeRepo} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent)' }}>
+                                    Repo <ExternalLink size={10} />
+                                  </a>
+                                ) : null;
+                              })()}
                             </div>
                           ))}
                         </div>
@@ -251,26 +275,30 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
       )}
 
       {showNew && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={banquetEnabled ? 'Create Event Checklist Task / Staff Request' : 'Create Project Task'}>
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNew(false)} tabIndex={-1} />
           <div className="modal-card">
             <div className="card-head">
-              <h3 className="card-title">Create Event Checklist Task / Staff Request</h3>
-              <button className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
+              <h3 className="card-title">{banquetEnabled ? 'Create Event Checklist Task / Staff Request' : 'Create Project Task'}</h3>
+              <button type="button" className="btn btn-sm" onClick={() => setShowNew(false)}>Close</button>
             </div>
             <form onSubmit={handleCreate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">Board / Project</label>
-                  <select className="select" value={projectName} onChange={(e) => setProjectName(e.target.value)}>
-                    <option value="Event Checklists">Event Checklists (BEO)</option>
-                    <option value="Staff Requests">Staff Requests</option>
+                  <select className="select" aria-label="Board or project" value={projectName} onChange={(e) => setProjectName(e.target.value)}>
+                    {banquetEnabled ? (
+                      <option value="Event Checklists">Event Checklists (BEO)</option>
+                    ) : (
+                      <option value="Operations">Operations</option>
+                    )}
+                    <option value="Staff Requests">Team Requests</option>
                     <option value="Maintenance">Facility &amp; Maintenance</option>
                   </select>
                 </div>
                 <div>
-                  <label className="field-label">Venue</label>
-                  <select className="select" value={venueName} onChange={(e) => setVenueName(e.target.value)}>
+                  <label className="field-label">{banquetEnabled ? 'Venue' : 'Location'}</label>
+                  <select className="select" aria-label={banquetEnabled ? 'Venue' : 'Location'} value={venueName} onChange={(e) => setVenueName(e.target.value)}>
                     {venueOptions.map((vn) => (
                       <option key={vn} value={vn}>{vn}</option>
                     ))}
@@ -279,24 +307,35 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
               </div>
               <div>
                 <label className="field-label">Title</label>
-                <input className="input" required aria-label="e.g. Floristik & Menü-Karten Palais aufstellen" placeholder="e.g. Floristik & Menü-Karten Palais aufstellen" value={title} onChange={(e) => setTitle(e.target.value)} />
+                <input
+                  className="input"
+                  required
+                  aria-label="Task title"
+                  placeholder={banquetEnabled ? 'e.g. Arrange floral centerpieces & table cards' : 'e.g. Prepare monthly board update'}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
               </div>
               <div>
                 <label className="field-label">Details</label>
-                <textarea className="textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
+                <textarea className="textarea" aria-label="Task details" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                 <div>
                   <label className="field-label">Assignee</label>
-                  <select className="select" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                    {data.employees.map((em) => (
-                      <option key={em.id} value={em.name}>{em.name}</option>
-                    ))}
+                  <select className="select" aria-label="Task assignee" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                    {data.employees.length === 0 ? (
+                      <option value="Team">Team</option>
+                    ) : (
+                      data.employees.map((em) => (
+                        <option key={em.id} value={em.name}>{em.name}</option>
+                      ))
+                    )}
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Priority</label>
-                  <select className="select" value={priority} onChange={(e) => setPriority(e.target.value)}>
+                  <select className="select" aria-label="Task priority" value={priority} onChange={(e) => setPriority(e.target.value)}>
                     <option value="normal">Normal</option>
                     <option value="high">High</option>
                     <option value="urgent">Urgent</option>
@@ -304,18 +343,20 @@ export function ProjectsView({ data, selectedVenue, onRefresh, onNotify }: Props
                 </div>
                 <div>
                   <label className="field-label">Due Date</label>
-                  <input type="date" className="input num" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+                  <input type="date" aria-label="Due date" className="input num" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
                 </div>
               </div>
-              <div>
-                <label className="field-label">Link to Banquet Booking (appears on BEO PDF!)</label>
-                <select className="select" value={bookingId} onChange={(e) => setBookingId(e.target.value)}>
-                  <option value="">None</option>
-                  {data.banquet_bookings.map((b) => (
-                    <option key={b.id} value={b.id}>#{b.id} · {b.title} ({b.room_name})</option>
-                  ))}
-                </select>
-              </div>
+              {banquetEnabled && (
+                <div>
+                  <label className="field-label">Link to Banquet Booking (appears on BEO PDF)</label>
+                  <select className="select" aria-label="Linked banquet booking" value={bookingId} onChange={(e) => setBookingId(e.target.value)}>
+                    <option value="">None</option>
+                    {data.banquet_bookings.map((b) => (
+                      <option key={b.id} value={b.id}>#{b.id} · {b.title} ({b.room_name})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={() => setShowNew(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary">Create Task</button>

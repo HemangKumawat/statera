@@ -20,7 +20,7 @@ pub(crate) fn onboarding_tool_definitions() -> Vec<Value> {
     vec![
         tool_def(
             "statera_email_setup",
-            "Configure company IMAP/SMTP mailbox (presets: ionos, gmail, gmail_xoauth2, m365, strato, all-inkl, hetzner, custom), sealing password into 0600 PQ vault. Defaults to Safe Draft mode.",
+            "Configure company IMAP/SMTP mailbox (presets: ionos, gmail, gmail_xoauth2, m365, strato, all-inkl, custom), sealing password into the encrypted 0600 vault. Defaults to Safe Draft mode.",
             &["email_address"],
             json!({
                 "company_id": { "type": "integer", "default": 1 },
@@ -72,8 +72,8 @@ pub(crate) fn onboarding_tool_definitions() -> Vec<Value> {
             }),
         ),
         tool_def(
-            "statera_zenchef_sync",
-            "Idempotently sync an external reservation (zenchef, google_reserve, dish, quandoo, thefork) onto Statera's floor plan.",
+            "statera_reservations_sync",
+            "Idempotently sync an external table reservation (google_reserve, dish, quandoo, thefork, or custom provider) onto Statera's floor plan.",
             &["provider", "external_ref", "venue_name", "res_date", "start_time", "party_size", "guest_name"],
             json!({
                 "company_id": { "type": "integer", "default": 1 },
@@ -92,7 +92,7 @@ pub(crate) fn onboarding_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "statera_project_task_create",
-            "Create a project/operations task linked optionally to a venue or banquet booking.",
+            "Create a project/operations task linked optionally to a location or project record.",
             &["project_name", "title"],
             json!({
                 "company_id": { "type": "integer", "default": 1 },
@@ -162,7 +162,7 @@ pub(crate) fn onboarding_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "statera_openwa_connect",
-            "Install and configure the first-class OpenWA WhatsApp gateway connector & transport (seals API key into 0600 PQ vault).",
+            "Install and configure the first-class OpenWA WhatsApp gateway connector & transport (seals API key into 0600 encrypted vault).",
             &["endpoint_url"],
             json!({
                 "company_id": { "type": "integer", "default": 1 },
