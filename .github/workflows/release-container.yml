@@ -7,18 +7,72 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. 0.11.2)"
+        description: "Image tag (e.g. 0.12.0)"
         required: true
-        default: "0.11.2"
+        default: "0.12.0"
 
 permissions: {}
 
-env:
-  IMAGE: ghcr.io/hemangkumawat/statera
-
 jobs:
+  verify-release-gate:
+    name: Pre-Release Formal Proofs, Clippy, Tests, Cartridges & Statutory Rules Gate
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Verify i18n, Honesty Gate & Embedded UI Build
+        working-directory: ui/app
+        run: |
+          node ../../scripts/i18n_check.mjs
+          node scripts/ui_honesty_check.mjs
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - name: Install Proof Toolchain (SHA-256 Pinned Elan v4.5.0) & Run Kernel Proof Gate
+        run: |
+          set -euo pipefail
+          ELAN_VER="v4.5.0"
+          ELAN_TGZ="/tmp/elan-${ELAN_VER}-x86_64.tar.gz"
+          ELAN_SHA256="797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+          curl -sfL --retry 3 --retry-delay 5 "https://github.com/leanprover/elan/releases/download/${ELAN_VER}/elan-x86_64-unknown-linux-gnu.tar.gz" -o "${ELAN_TGZ}"
+          echo "${ELAN_SHA256}  ${ELAN_TGZ}" | sha256sum -c -
+          tar -xzf "${ELAN_TGZ}" -C /tmp elan-init
+          chmod +x /tmp/elan-init
+          for attempt in 1 2 3; do
+            /tmp/elan-init -y --default-toolchain leanprover/lean4:v4.36.0-rc2 && break
+            sleep 10
+          done
+          rm -f "${ELAN_TGZ}" /tmp/elan-init
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+          PATH="$HOME/.elan/bin:$PATH" bash proof/check.sh
+      - name: Clippy (-D warnings), Workspace Tests (Core + wasm,postgres), Oracle, Cartridges & Rulepack Gate
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --locked --features wasm,postgres -- -D warnings
+          cargo test --workspace --locked
+          cargo test -p statera-store -p statera-cli --locked --features wasm,postgres
+          cargo build --release --locked --bin statera --features wasm,postgres
+          tmpdb=$(mktemp -u /tmp/statera-rel-XXXXXX.db)
+          ./target/release/statera --db "$tmpdb" init --name "Release Gate GmbH"
+          PATH="$HOME/.elan/bin:$PATH" ./target/release/statera --db "$tmpdb" verify --oracle proof
+          ./target/release/statera --db "$tmpdb" cartridges verify --dir cartridges
+          ./target/release/statera --db "$tmpdb" rules verify --file rules/de-statutory.toml --sig rules/signature.hex
+          rm -f "$tmpdb"*
+
   build:
-    name: Build ${{ matrix.platform }}
+    name: Build & Trivy Scan ${{ matrix.platform }} (Pre-Push)
+    needs: verify-release-gate
     permissions:
       contents: read
       packages: write
@@ -37,6 +91,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Determine version
         id: meta
@@ -49,13 +105,56 @@ jobs:
           else
             VER="${GITHUB_REF_NAME#v}"
           fi
-          if ! printf '%s' "${VER}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+          if ! printf '%s' "${VER}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|sec|patch)\.?[1-9][0-9]*)?$'; then
             echo "Invalid version tag: ${VER}" >&2
             exit 1
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          OWNER_LC="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE=ghcr.io/${OWNER_LC}/statera" >> "$GITHUB_ENV"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build local OCI archive ${{ matrix.platform }} (zero registry push before Trivy)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: STATERA_VERSION=${{ steps.meta.outputs.version }}
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=/tmp/statera-${{ matrix.arch }}.oci.tar
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Trivy Zero-CVE Gate on local OCI archive BEFORE GHCR push
+        id: trivy_scan
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          TRIVY_VER="0.77.0"
+          if [ "${MATRIX_ARCH}" = "arm64" ]; then
+            TRIVY_ASSET="trivy_${TRIVY_VER}_Linux-ARM64.tar.gz"
+            TRIVY_SHA256="fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
+          else
+            TRIVY_ASSET="trivy_${TRIVY_VER}_Linux-64bit.tar.gz"
+            TRIVY_SHA256="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+          fi
+          TRIVY_TGZ="/tmp/${TRIVY_ASSET}"
+          curl -sfL --retry 3 --retry-delay 5 "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/${TRIVY_ASSET}" -o "${TRIVY_TGZ}"
+          echo "${TRIVY_SHA256}  ${TRIVY_TGZ}" | sha256sum -c -
+          tar -xzf "${TRIVY_TGZ}" -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          rm -f "${TRIVY_TGZ}" /tmp/trivy
+          OCI_TAR="/tmp/statera-${MATRIX_ARCH}.oci.tar"
+          trivy image --input "${OCI_TAR}" --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1
+          SCANNED_DIGEST="$(tar -xOf "${OCI_TAR}" index.json | jq -r '.manifests[0].digest')"
+          if [ -z "${SCANNED_DIGEST}" ] || [ "${SCANNED_DIGEST}" = "null" ]; then
+            echo "Failed to read scanned OCI digest" >&2; exit 1
+          fi
+          echo "scanned_digest=${SCANNED_DIGEST}" >> "$GITHUB_OUTPUT"
+          rm -f "${OCI_TAR}"
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -63,21 +162,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.platform }} by digest
+      - name: Push Trivy-verified ${{ matrix.platform }} image by immutable digest
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          build-args: STATERA_VERSION=${{ steps.meta.outputs.version }}
+          provenance: false
+          sbom: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Export digest
+      - name: Verify pushed manifest matches Trivy-scanned OCI digest & export
+        env:
+          SCANNED: ${{ steps.trivy_scan.outputs.scanned_digest }}
+          PUSHED: ${{ steps.push.outputs.digest }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
+          set -euo pipefail
+          if [ "${SCANNED}" != "${PUSHED}" ]; then
+            echo "TOCTOU digest mismatch: Trivy scanned ${SCANNED} but push produced ${PUSHED}" >&2
+            exit 1
+          fi
           mkdir -p /tmp/digests
-          digest="${{ steps.push.outputs.digest }}"
-          printf '%s' "${{ matrix.platform }}" > "/tmp/digests/${digest#sha256:}"
+          printf '%s' "${MATRIX_PLATFORM}" > "/tmp/digests/${PUSHED#sha256:}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -87,15 +196,24 @@ jobs:
           retention-days: 1
 
   merge:
+    name: SBOM, OTA Sign/Verify, Multi-Arch Promote & Attestation
+    needs: build
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
-    name: Publish Multi-Arch Manifest, Trivy Zero-CVE Gate & Attestation
-    needs: build
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Compute lowercase GHCR image reference
+        run: |
+          OWNER_LC="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE=ghcr.io/${OWNER_LC}/statera" >> "$GITHUB_ENV"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: /tmp/digests
@@ -108,74 +226,65 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Trivy Zero-CVE Gate on ALL Architectures BEFORE publishing tags
+      - name: Stage multi-arch digest (NO live :ver/:latest tag yet)
+        id: stage_manifest
+        env:
+          VER: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
-          HASHES=$(ls /tmp/digests)
-          if [ -z "${HASHES}" ]; then
+          DIGESTS=$(ls /tmp/digests | sed "s|^|${IMAGE}@sha256:|" | tr '\n' ' ')
+          if [ -z "${DIGESTS}" ]; then
             echo "No built image digests found" >&2
             exit 1
           fi
-          curl -sfL --retry 3 --retry-delay 5 https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin v0.77.0
-          for H in ${HASHES}; do
-            PLAT=$(cat "/tmp/digests/${H}")
-            REF="${IMAGE}@sha256:${H}"
-            echo "::group::Trivy Zero-CVE Scan (${PLAT} ${REF})"
-            trivy image --platform "${PLAT}" --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 "${REF}"
-            echo "::endgroup::"
-          done
-
-      - name: Create & push multi-arch manifest list (only after Trivy 0-CVE PASS)
-        id: manifest
-        env:
-          VER: ${{ needs.build.outputs.version }}
-        run: |
-          DIGESTS=$(ls /tmp/digests | sed "s|^|${IMAGE}@sha256:|" | tr '\n' ' ')
-          EXTRA_TAGS=""
-          case "${VER}" in
-            *-*) ;;
-            *) EXTRA_TAGS="-t ${IMAGE}:latest" ;;
-          esac
-          echo "Merging digests into ${IMAGE}:${VER} ${EXTRA_TAGS} -> ${DIGESTS}"
-          docker buildx imagetools create -t "${IMAGE}:${VER}" ${EXTRA_TAGS} ${DIGESTS}
-          FINAL_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          STAGE_TAG="staging-${VER}-${GITHUB_RUN_ID}"
+          docker buildx imagetools create -t "${IMAGE}:${STAGE_TAG}" ${DIGESTS}
+          FINAL_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${STAGE_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "FINAL_IMAGE=${IMAGE}:${VER}@${FINAL_DIGEST}"
+          echo "STAGED_DIGEST=${IMAGE}@${FINAL_DIGEST}"
 
-      - name: Attest Build Provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.manifest.outputs.digest }}
-          push-to-registry: true
-
-      - name: Generate CycloneDX SBOM & Digest-Pinned OTA Manifest
+      - name: Generate CycloneDX SBOM on staged multi-arch digest (BEFORE publishing tags)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: "${{ env.IMAGE }}@${{ steps.manifest.outputs.digest }}"
+          image-ref: "${{ env.IMAGE }}@${{ steps.stage_manifest.outputs.digest }}"
           format: cyclonedx
           output: /tmp/statera-sbom.cdx.json
 
-      - name: Publish SBOM, Multi-Arch Binaries & Digest-Pinned OTA Feed to GitHub Release
+      - name: Extract static binaries & sign/verify Signed OTA Manifest (BEFORE publishing live tags)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATERA_OTA_SIGNING_KEY_JSON: ${{ secrets.STATERA_OTA_SIGNING_KEY_JSON }}
           VER: ${{ needs.build.outputs.version }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.stage_manifest.outputs.digest }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="v${VER#v}"
-          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          EXP="$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)"
           SEV="feature_release"
           case "$VER" in *sec*|*patch*) SEV="security_patch" ;; esac
-          RELEASE_SEQ="$(python3 -c 'import re,sys; s=sys.argv[1]; m=re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-sec(\d+))?", s); print((int(m.group(1))*1000000 + int(m.group(2))*10000 + int(m.group(3))*100 + int(m.group(4) or 0)) if m else 80200)' "${VER}")"
+          RELEASE_SEQ="$(python3 - "${VER}" <<'PY'
+          import re, sys
+          s = sys.argv[1]
+          m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc|sec|patch)\.?(\d+))?$", s)
+          if not m:
+              sys.exit(f"Unsupported release tag syntax for monotonic OTA sequence: {s}")
+          maj, mn, pat = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          tag, num = m.group(4), int(m.group(5) or 0)
+          if mn >= 1000 or pat >= 1000 or num >= 1000 or (tag and num == 0):
+              sys.exit(f"Version component out of monotonic range: {s}")
+          # Strict total order: alpha < beta < rc < GA (5000) < sec (6000) < patch (7000)
+          offset = {"alpha": 1000, "beta": 2000, "rc": 3000, None: 5000, "sec": 6000, "patch": 7000}[tag] + (num if tag else 0)
+          print(((maj * 1000 + mn) * 1000 + pat) * 10000 + offset)
+          PY
+          )"
+          SCHEMA_REV="$(grep -E '^SCHEMA_REVERSIBLE=' rules/release-policy.env | tail -n1 | cut -d= -f2 | tr -d '[:space:]')"
+          if [ "${SCHEMA_REV}" != "true" ] && [ "${SCHEMA_REV}" != "false" ]; then
+            echo "ERROR: rules/release-policy.env must explicitly declare SCHEMA_REVERSIBLE=true|false" >&2
+            exit 1
+          fi
+          REV_FLAG=""
+          if [ "${SCHEMA_REV}" = "true" ]; then REV_FLAG="--schema-reversible"; fi
 
-          # Extract true static ELF binaries via per-arch digests (avoids Docker non-containerd
-          # "cannot overwrite digest" when pulling amd64 + arm64 from the same manifest list)
-          OTA_DIR="$(mktemp -d)"
-          trap 'rm -rf "${OTA_DIR}"' EXIT
+          OTA_DIR="/tmp/statera-ota-release"
+          mkdir -p "${OTA_DIR}"
           AMD64_HASH="$(grep -rl '^linux/amd64$' /tmp/digests | head -n 1 | xargs -n1 basename)"
           ARM64_HASH="$(grep -rl '^linux/arm64$' /tmp/digests | head -n 1 | xargs -n1 basename)"
           CID_AMD64="$(docker create --platform linux/amd64 "${{ env.IMAGE }}@sha256:${AMD64_HASH}")"
@@ -191,14 +300,14 @@ jobs:
           "${OTA_DIR}/statera-linux-amd64" --version
 
           if [ -z "${STATERA_OTA_SIGNING_KEY_JSON:-}" ]; then
-            echo "ERROR: STATERA_OTA_SIGNING_KEY_JSON is required to sign & publish OTA release manifests (fail-closed for tags and workflow_dispatch)." >&2
+            echo "ERROR: STATERA_OTA_SIGNING_KEY_JSON is required to sign & publish OTA release manifests." >&2
             exit 1
           fi
+          trap 'rm -f "${OTA_DIR}/ota-key.json"' EXIT
           (
             umask 077
             printf '%s' "${STATERA_OTA_SIGNING_KEY_JSON}" > "${OTA_DIR}/ota-key.json"
           )
-          # Match host UID:GID so container can read mode-0600 keyfile & write manifest without EACCES
           docker run --rm --platform linux/amd64 \
             --user "$(id -u):$(id -g)" \
             -v "${OTA_DIR}:/ota" \
@@ -211,11 +320,61 @@ jobs:
               --arm64-binary /ota/statera-linux-arm64 \
               --keyfile /ota/ota-key.json \
               --container-digest "${{ env.IMAGE }}@${DIGEST}" \
+              ${REV_FLAG} \
               --out /ota/ota-manifest.json >/dev/null
           rm -f "${OTA_DIR}/ota-key.json"
+          # Prove compiled binary anti-rollback floor == RELEASE_SEQ (strict verify rejects same-seq, --allow-same-seq accepts)
+          if "${OTA_DIR}/statera-linux-amd64" ota verify-manifest \
+            --manifest "${OTA_DIR}/ota-manifest.json" \
+            --arch amd64 \
+            --binary "${OTA_DIR}/statera-linux-amd64" >/dev/null 2>&1; then
+            echo "ERROR: compiled binary anti-rollback floor is below RELEASE_SEQ (${RELEASE_SEQ})" >&2
+            exit 1
+          fi
           "${OTA_DIR}/statera-linux-amd64" ota verify-manifest \
             --manifest "${OTA_DIR}/ota-manifest.json" \
+            --arch amd64 \
+            --allow-same-seq \
             --binary "${OTA_DIR}/statera-linux-amd64"
+          "${OTA_DIR}/statera-linux-amd64" ota verify-manifest \
+            --manifest "${OTA_DIR}/ota-manifest.json" \
+            --arch arm64 \
+            --allow-same-seq \
+            --binary "${OTA_DIR}/statera-linux-arm64"
+
+      - name: Promote verified multi-arch digest to live :ver and :latest tags
+        id: manifest
+        env:
+          VER: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ steps.stage_manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          EXTRA_TAGS=""
+          case "${VER}" in
+            *-alpha*|*-beta*|*-rc*) ;;
+            *) EXTRA_TAGS="-t ${IMAGE}:latest" ;;
+          esac
+          docker buildx imagetools create -t "${IMAGE}:${VER}" ${EXTRA_TAGS} "${IMAGE}@${DIGEST}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "FINAL_IMAGE=${IMAGE}:${VER}@${DIGEST}"
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+
+      - name: Publish Verified SBOM, Multi-Arch Binaries & Signed OTA Feed to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="v${VER#v}"
+          OTA_DIR="/tmp/statera-ota-release"
           ASSETS=("${OTA_DIR}/ota-manifest.json" /tmp/statera-sbom.cdx.json "${OTA_DIR}/statera-linux-amd64" "${OTA_DIR}/statera-linux-arm64")
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" \
@@ -223,9 +382,12 @@ jobs:
               "${ASSETS[@]}" \
               --clobber
           else
+            PRE_FLAG=""
+            case "${VER}" in *-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;; esac
             gh release create "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
+              ${PRE_FLAG} \
               --title "Statera ${RELEASE_TAG}" \
-              --notes "Automated multi-arch distroless scratch release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, ML-DSA-65 signed binary SHA3-256 OTA manifest)." \
+              --notes "Automated multi-arch distroless scratch release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, cryptographically signed binary SHA3-256 OTA manifest)." \
               "${ASSETS[@]}"
           fi

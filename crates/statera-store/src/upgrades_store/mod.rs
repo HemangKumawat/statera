@@ -1,6 +1,6 @@
 //! Tenant-isolated SQLite store for the Ring-1 `upgrade-consolidation` plugin.
 //!
-//! Mirrors `proof/ConsolidationReleaseSafety.lean` (21 kernel-checked theorems, 0 `sorryAx`):
+//! Mirrors `proof/ConsolidationReleaseSafety.lean` (24 kernel-checked theorems, 0 `sorryAx`):
 //! volunteer GitHub linking (zero master tokens), zero-secret private repo sharing commands
 //! for AI agents, Admin-only `proposal -> rc -> stable -> retired` consolidation train,
 //! and strictly monotonic timestamped Omarchy-style migrations.
@@ -24,7 +24,7 @@ use statera_core::consolidation_release::{
 
 use crate::db::{StateraDb, StoreError, to_i64};
 
-pub(super) const LEAN_THEOREMS: u32 = 21;
+pub(super) const LEAN_THEOREMS: u32 = 24;
 
 pub(super) const PROP_COLS: &str = "id, company_id, author_id, author_email, author_github, \
 title, summary, upgrade_kind, repo_url, branch_or_pr, commit_sha, visibility, \

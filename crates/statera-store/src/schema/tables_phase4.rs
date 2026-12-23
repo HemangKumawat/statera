@@ -1,4 +1,4 @@
-//! Schema Migration v5: Phase 4 `GoHighLevel` Complete Growth & Agency Parity (`#1–#36` + `O8`).
+//! Schema Migration v5: Phase 4 Complete Growth & Agency (`#1–#36` + `O8`).
 
 pub(crate) const PHASE4_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS smart_lists (
@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS affiliates (
     UNIQUE(company_id, code)
 );
 
-CREATE TABLE IF NOT EXISTS ghl_contact_click_ids (
+CREATE TABLE IF NOT EXISTS crm_contact_click_ids (
     company_id INTEGER NOT NULL,
     contact_id INTEGER NOT NULL,
     msclikid TEXT NOT NULL DEFAULT '',

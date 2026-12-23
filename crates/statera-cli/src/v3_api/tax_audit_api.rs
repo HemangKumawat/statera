@@ -1,13 +1,12 @@
 //! German Tax Auditing (`Betriebsprüfung § 193 AO`, `Kassen-Nachschau § 146b AO`,
 //! Auto-Generated 4-Section `GoBD` `Verfahrensdokumentation`, & Period-Scoped `GoBD Z3 index.xml`)
-//! HTTP API — every statutory export carries `X-Statera-SHA3-256` & `X-Statera-ML-DSA-65-Signature`.
+//! HTTP API — every statutory export carries `X-Statera-SHA3-256` & `X-Statera-Signature`.
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::{Datelike as _, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, Role};
@@ -33,20 +32,21 @@ pub fn signed_export_response(
 ) -> Response {
     let bytes: Vec<u8> = body.into();
     let sha3 = sha3_256_hex(&bytes);
-    let (sig, key_fp) = match st.pool.write(|db| {
-        let kp = db.active_audit_keypair()?;
-        let s = sign_detached_in(SigDomain::Export, &kp, &bytes)?;
-        let fp = sha3_256_hex(kp.public_key_hex.as_bytes());
-        Ok((s, fp))
-    }) {
-        Ok(pair) => pair,
+    let kp = match st.pool.write(|db| db.active_audit_keypair()) {
+        Ok(k) => k,
         Err(e) => {
-            return json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("ML-DSA-65 statutory export signing failed (fail-closed): {e}"),
-            );
+            eprintln!("[statera][export] audit keypair read failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Statutory export signing unavailable");
         }
     };
+    let sig = match sign_detached_in(SigDomain::Export, &kp, &bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[statera][export] detached export signing failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Statutory export signing unavailable");
+        }
+    };
+    let key_fp = sha3_256_hex(kp.public_key_hex.as_bytes());
     let mut resp = Response::new(axum::body::Body::from(bytes));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
@@ -58,10 +58,10 @@ pub fn signed_export_response(
         h.insert("x-statera-sha3-256", v);
     }
     if let Ok(v) = HeaderValue::from_str(&sig) {
-        h.insert("x-statera-ml-dsa-65-signature", v);
+        h.insert("x-statera-signature", v);
     }
     if let Ok(v) = HeaderValue::from_str(&key_fp) {
-        h.insert("x-statera-ml-dsa-65-key-fp", v);
+        h.insert("x-statera-key-fp", v);
     }
     resp
 }
@@ -88,7 +88,7 @@ pub async fn api_v3_tax_audit_readiness(
     let cid = session.active_company_id;
     let year = q
         .year
-        .unwrap_or_else(|| u32::try_from(Utc::now().year()).unwrap_or(2026));
+        .unwrap_or_else(|| u32::try_from(statera_store::slice9::berlin_today_ymd().0).unwrap_or(2026));
     match st
         .pool
         .read(|db| db.compute_tax_audit_readiness(cid, year))

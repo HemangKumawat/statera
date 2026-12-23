@@ -12,6 +12,8 @@ import {
 import type { BanquetBooking, BootstrapPayload } from '../types';
 import { fmtDateTime, fmtShortDate, postJson } from '../api';
 import { BookingDetailDrawer, NewBookingModal } from './banquet/BanquetModals';
+import { useEscapeKey } from '../hooks/useEscapeKey';
+import { humanizeEnum } from '../humanize';
 
 export interface BanquetDraftPrefill {
   title: string;
@@ -70,6 +72,28 @@ export function BanquetView({
   });
   const [selectedBooking, setSelectedBooking] = useState<BanquetBooking | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showAddRoom, setShowAddRoom] = useState(false);
+  useEscapeKey(showAddRoom, () => setShowAddRoom(false));
+  const [newRoomVenue, setNewRoomVenue] = useState(() => data.venues[0]?.venue_name ?? data.company.name);
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomCap, setNewRoomCap] = useState('60');
+
+  const handleAddRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/v3/venues/spaces', {
+        venue_name: newRoomVenue.trim() || data.company.name,
+        room_name: newRoomName.trim(),
+        capacity: Number.parseInt(newRoomCap, 10) || 40,
+      });
+      setNewRoomName('');
+      setShowAddRoom(false);
+      onNotify(`Added room '${newRoomName.trim()}'`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
 
   const visibleVenues = useMemo(
     () => (selectedVenue === 'ALL' ? data.venues : data.venues.filter((v) => v.venue_name === selectedVenue)),
@@ -129,18 +153,18 @@ export function BanquetView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, -7))}>
-            <ChevronLeft size={14} /> Prev
+          <button type="button" className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, -7))}>
+            <ChevronLeft size={14} className="rtl-flip" /> Prev
           </button>
           <span className="num" style={{ fontWeight: 700, fontSize: 13.5, padding: '0 4px' }}>
             {fmtShortDate(days[0])} — {fmtShortDate(days[days.length - 1])}
           </span>
-          <button className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, 7))}>
-            Next <ChevronRight size={14} />
+          <button type="button" className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, 7))}>
+            Next <ChevronRight size={14} className="rtl-flip" />
           </button>
-          <div className="seg-toggle">
+          <div className="seg-toggle" role="group" aria-label="Calendar day span">
             {([7, 10, 21] as const).map((n) => (
-              <button key={n} className={`seg-btn ${spanDays === n ? 'active' : ''}`} onClick={() => setSpanDays(n)}>
+              <button key={n} type="button" aria-pressed={spanDays === n} className={`seg-btn ${spanDays === n ? 'active' : ''}`} onClick={() => setSpanDays(n)}>
                 {n}d
               </button>
             ))}
@@ -157,18 +181,23 @@ export function BanquetView({
           <a className="btn btn-sm" href="/book" target="_blank" rel="noreferrer">
             <ExternalLink size={13} /> Public /book
           </a>
-          <div className="seg-toggle">
-            <button className={`seg-btn ${viewMode === 'gantt' ? 'active' : ''}`} onClick={() => setViewMode('gantt')}>
-              <CalendarDays size={13} style={{ marginRight: 4 }} /> Gantt
+          <div className="seg-toggle" role="tablist" aria-label="Banquet view mode">
+            <button type="button" role="tab" aria-selected={viewMode === 'gantt'} className={`seg-btn ${viewMode === 'gantt' ? 'active' : ''}`} onClick={() => setViewMode('gantt')}>
+              <CalendarDays size={13} style={{ marginInlineEnd: 4 }} /> Gantt
             </button>
-            <button className={`seg-btn ${viewMode === 'list' ? 'active' : ''}`} onClick={() => setViewMode('list')}>
-              <List size={13} style={{ marginRight: 4 }} /> List
+            <button type="button" role="tab" aria-selected={viewMode === 'list'} className={`seg-btn ${viewMode === 'list' ? 'active' : ''}`} onClick={() => setViewMode('list')}>
+              <List size={13} style={{ marginInlineEnd: 4 }} /> List
             </button>
           </div>
           {canEditBanquet && (
-            <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
-              <Plus size={14} /> Book Room
-            </button>
+            <>
+              <button type="button" className="btn btn-sm" onClick={() => setShowAddRoom(true)}>
+                <Plus size={14} /> Add Room
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+                <Plus size={14} /> Book Room
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -178,7 +207,7 @@ export function BanquetView({
           <table className="data-table" style={{ minWidth: spanDays > 10 ? 1750 : 1020 }}>
             <thead>
               <tr>
-                <th style={{ width: 220, position: 'sticky', left: 0, zIndex: 2, background: 'var(--surface-2)' }}>
+                <th style={{ width: 220, position: 'sticky', insetInlineStart: 0, zIndex: 2, background: 'var(--surface-2)' }}>
                   Room / Hall
                 </th>
                 {days.map((d) => (
@@ -191,7 +220,7 @@ export function BanquetView({
             <tbody>
               {visibleVenues.map((room) => (
                 <tr key={room.id}>
-                  <td style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1, borderRight: '1px solid var(--border)' }}>
+                  <td style={{ position: 'sticky', insetInlineStart: 0, background: 'var(--surface)', zIndex: 1, borderInlineEnd: '1px solid var(--border)' }}>
                     <div style={{ fontWeight: 700, fontSize: 13 }}>{room.room_name}</div>
                     <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                       {room.venue_name} · {room.capacity_seated > 0 ? `${room.capacity_seated} seated` : `${room.capacity_standing} standing`}
@@ -207,7 +236,7 @@ export function BanquetView({
                     return (
                       <td
                         key={d}
-                        style={{ padding: 5, verticalAlign: 'top', borderLeft: '1px solid var(--border)' }}
+                        style={{ padding: 5, verticalAlign: 'top', borderInlineStart: '1px solid var(--border)' }}
                       >
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                           {canEditBanquet && dayBookings.length === 0 && (
@@ -251,7 +280,7 @@ export function BanquetView({
                                   ...stateStyle(b.state),
                                   borderRadius: 6,
                                   padding: '5px 7px',
-                                  textAlign: 'left',
+                                  textAlign: 'start',
                                   cursor: 'pointer',
                                   fontSize: 11.5,
                                   fontWeight: 600,
@@ -297,17 +326,16 @@ export function BanquetView({
               </thead>
               <tbody>
                 {bookings.map((b) => (
-                  <tr
-                    key={b.id}
-                    role="button"
-                    tabIndex={0}
-                    style={{ cursor: 'pointer' }}
-                    onClick={(e) => { if (!(e.target as HTMLElement).closest('button,a')) setSelectedBooking(b); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedBooking(b); } }}
-                  >
+                  <tr key={b.id}>
                     <td>
-                      <div style={{ fontWeight: 700 }}>{b.title}</div>
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{b.contact_name} · {b.event_type}</div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBooking(b)}
+                        style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'start', color: 'inherit', fontWeight: 700, font: 'inherit' }}
+                      >
+                        {b.title}
+                      </button>
+                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{b.contact_name} · {humanizeEnum(b.event_type)}</div>
                     </td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{b.room_name}</div>
@@ -335,7 +363,7 @@ export function BanquetView({
                                   : 'badge-info'
                           }`}
                         >
-                          {b.state}
+                          {humanizeEnum(b.state)}
                         </span>
                         {b.state === 'option' && b.option_expires_at && (
                           <span className={`badge ${b.option_expires_at < TODAY_ISO ? 'badge-danger' : 'badge-neutral'}`} style={{ fontSize: 10 }}>
@@ -349,7 +377,7 @@ export function BanquetView({
                         <FileDown size={12} /> BEO PDF
                       </a>
                       {canEditBanquet && b.state !== 'bestaetigt' && b.state !== 'storniert' && (
-                        <button className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
+                        <button type="button" className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
                           Bestätigen
                         </button>
                       )}
@@ -376,6 +404,27 @@ export function BanquetView({
         onRefresh={onRefresh}
         onNotify={onNotify}
       />
+
+      {showAddRoom && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add room or hall">
+          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowAddRoom(false)} tabIndex={-1} />
+          <div className="modal-card" style={{ maxWidth: 440 }}>
+            <div className="card-head">
+              <h3 className="card-title">Add Room / Hall</h3>
+              <button type="button" className="btn btn-sm" onClick={() => setShowAddRoom(false)}>Close</button>
+            </div>
+            <form onSubmit={(e) => void handleAddRoom(e)} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={{ display: 'block' }}><span className="field-label">Location / Venue Name</span><input className="input" required value={newRoomVenue} onChange={(e) => setNewRoomVenue(e.target.value)} /></label>
+              <label style={{ display: 'block' }}><span className="field-label">Room / Hall Name</span><input className="input" required placeholder="e.g. Main Hall" value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} /></label>
+              <label style={{ display: 'block' }}><span className="field-label">Guest Capacity</span><input className="input num" type="number" min={1} value={newRoomCap} onChange={(e) => setNewRoomCap(e.target.value)} /></label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setShowAddRoom(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Save Room</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <BookingDetailDrawer
         data={data}

@@ -1,6 +1,6 @@
 //! Phase 21 Adversarial Whole-Stack Hardening Regression Gates (`v0.8.2`):
 //! Proves all Pass-1 adversarial P0/P1 findings stay closed at the HTTP, RBAC,
-//! `SQLite` WAL, `GoBD`, PQC/OTA, POS/Zenchef, Lab/Edge/NGO, `/json/2/`, MCP, and SW layers.
+//! `SQLite` WAL, `GoBD`, PQC/OTA, POS/Reservations, Lab/Edge/NGO, `/json/2/`, MCP, and SW layers.
 
 mod common;
 
@@ -45,53 +45,38 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
     let lab_h = [("cookie", lab_ck.as_str())];
 
     // 1. Privilege-escalation walls: Manager MUST NOT overwrite Owner via staff lease or create Owner passkey invite
-    assert_eq!(
-        send_req(
-            &app,
-            Method::POST,
-            "/api/v3/staff/leases",
-            &mgr_h,
-            Some(json!({ "user_email": "owner@statera.demo", "role": "temp_worker", "duration_hours": 4 })),
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_req(
-            &app,
-            Method::POST,
-            "/api/v3/auth/staff/invite",
-            &mgr_h,
-            Some(json!({ "email": "owner@statera.demo", "role": "owner", "display_name": "Hijack" })),
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_req(
-            &app,
-            Method::POST,
-            "/api/v3/auth/staff/invite",
-            &mgr_h,
-            Some(json!({ "email": "owner@statera.demo", "role": "waiter_pos", "display_name": "Downgrade Hijack" })),
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    // Manager MUST NOT mutate OTA policy (Owner-only)
-    assert_eq!(
-        send_req(&app, Method::POST, "/api/v3/ota/policy", &mgr_h, Some(json!({ "channel": "full_release" }))).await.0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_req(&app, Method::POST, "/api/v3/ota/policy", &owner_h, Some(json!({ "channel": "security_only" }))).await.0,
-        StatusCode::OK
-    );
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/staff/leases", &mgr_h, Some(json!({ "user_email": "owner@statera.demo", "role": "temp_worker", "duration_hours": 4 }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/auth/staff/invite", &mgr_h, Some(json!({ "email": "owner@statera.demo", "role": "owner", "display_name": "Hijack" }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/auth/staff/invite", &mgr_h, Some(json!({ "email": "owner@statera.demo", "role": "waiter_pos", "display_name": "Downgrade Hijack" }))).await.0, StatusCode::FORBIDDEN);
+    // Manager MUST NOT mutate OTA policy (Owner-only) & Owner MUST provide valid passkey step-up token
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/ota/policy", &mgr_h, Some(json!({ "channel": "full_release" }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/ota/policy", &owner_h, Some(json!({ "channel": "security_only" }))).await.0, StatusCode::FORBIDDEN);
+    {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+        let pol_ph = statera_pqc::sha3_256_hex(b"ota_policy|1|security_only|false|1||true|false|03:00|05:00|60");
+        let mut db = StateraDb::open(&ws.db_path).expect("ota stepup db");
+        let ch = db.mint_webauthn_challenge("owner@statera.demo", "stepup", "ota_policy", &pol_ph).expect("ch");
+        let ekp = Ed25519KeyPair::generate().expect("ekp");
+        db.enroll_webauthn_passkey(1, "owner@statera.demo", "cred-p21-ota", "OTA Key", statera_core::banking::Role::Owner, statera_pqc::WebAuthnAlg::EdDsa, &hex::encode(ekp.public_key().as_ref())).expect("enroll");
+        let cd = json!({ "type": "webauthn.get", "challenge": ch, "origin": "http://localhost" }).to_string();
+        let mut ad = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"localhost").as_ref().to_vec();
+        ad.push(0x05); ad.extend_from_slice(&1_u32.to_be_bytes());
+        let mut msg = ad.clone(); msg.extend_from_slice(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, cd.as_bytes()).as_ref());
+        let tok = db.verify_webauthn_and_mint_stepup(&statera_store::auth::WebAuthnStepupProof {
+            challenge_b64url: ch, credential_id: "cred-p21-ota".to_owned(), origin: "http://localhost".to_owned(), rp_id: "localhost".to_owned(),
+            authenticator_data_hex: hex::encode(ad), client_data_json_utf8: cd, signature_hex: hex::encode(ekp.sign(&msg).as_ref()),
+        }).expect("stepup").0;
+        let (st_pol, body_pol, _) = send_req(&app, Method::POST, "/api/v3/ota/policy", &owner_h, Some(json!({ "channel": "security_only", "stepup_token": tok }))).await;
+        assert_eq!(st_pol, StatusCode::OK, "ota policy with passkey stepup: {body_pol}");
+    }
 
-    // 2. Revoking a temp lease immediately invalidates its bearer token
+    // 2. Staff leases fail closed while team-hr-de is disabled; revoking a temp lease immediately invalidates its bearer token
+    assert_eq!(
+        send_req(&app, Method::POST, "/api/v3/staff/leases", &owner_h, Some(json!({ "user_email": "temp-revoked@statera.demo", "role": "temp_worker", "duration_hours": 4 }))).await.0,
+        StatusCode::FORBIDDEN,
+        "staff leases must fail closed when team-hr-de is disabled"
+    );
+    StateraDb::open(&ws.db_path).expect("enable hr").set_company_module(1, "team-hr-de", true, false).expect("enable hr");
     let (st_l, body_l, _) = send_req(
         &app,
         Method::POST,
@@ -160,7 +145,7 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         );
         assert!(res.is_err(), "GoBD locked/signed doc metadata edit MUST fail");
 
-        let tid = db.upsert_pos_table(1, "Seeblick Pavillon", "Main", 99, "T99", 4, 50, 50, "rect").expect("tbl");
+        let tid = db.upsert_pos_table(1, "Lindenhof Gartenhaus", "Main", 99, "T99", 4, 50, 50, "rect").expect("tbl");
         let item = PosCheckItem {
             menu_item_id: 0,
             name: "Unlisted Special".to_owned(),
@@ -279,7 +264,7 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         let leaked = db.list_verified_visitor_orders(1, sess.id).expect("orders");
         assert!(leaked.is_empty(), "attacker with spoofed visitor_name must see 0 victim orders, got {leaked:?}");
 
-        // DAG guard node runs cleanly (no missing revoked_at column) & blocks without consent
+        // DAG guard node skips stepping while growth-automation is disabled, then blocks without consent once enabled
         let c_dag = db.upsert_crm_contact(1, "Guard Test", "guard@p21.test", "+49170123", "test", None).expect("c");
         let wf = db
             .upsert_workflow_rule(
@@ -292,6 +277,8 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
                 true,
             )
             .expect("wf");
+        assert!(db.enroll_workflow_dag(1, wf.id, c_dag.id, "{}", Some(false)).is_err(), "enroll must fail closed while growth-automation disabled");
+        db.set_company_module(1, "growth-automation", true, false).expect("enable growth");
         let enr = db.enroll_workflow_dag(1, wf.id, c_dag.id, "{}", Some(false)).expect("enroll guard");
         assert_eq!(enr.status, "cancelled_dnd");
 
@@ -300,7 +287,7 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         db.sync_social_comment_to_sentiment(
             1,
             &statera_store::social_autopilot_store::SyncSocialCommentInput {
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 platform: "instagram".to_owned(),
                 external_comment_id: "p21-unrated-comment".to_owned(),
                 author_name: "Happy Fan".to_owned(),
@@ -422,19 +409,18 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         .await;
         assert_eq!(parse_j(&r)["result"]["isError"], Value::Bool(true), "MCP {tool}.{action} must be blocked");
     }
-    // 9b. Live agent manifest emits mcp_tools array with 82 tools (incl. statera_ngo + intake/email + 6 meeting-crm + 4 workspace-studio + 3 decision-inbox + 5 prompt-commons + 7 upgrades/polls + 15 onboarding tools); diag_blackbox_logs probe runs cleanly
+    // 9b. Live agent manifest emits module-filtered mcp_tools (omitting disabled verticals like NGO/Science Lab); diag_blackbox_logs probe runs cleanly
     let (st_man, man_raw, _) = send_req(&app, Method::GET, "/api/v1/agent/manifest.json", &owner_h, None).await;
     assert_eq!(st_man, StatusCode::OK);
-    assert_eq!(parse_j(&man_raw)["mcp_tools"].as_array().map_or(0, Vec::len), 82);
-    let (_, bb_probe, _) = send_req(
-        &app,
-        Method::POST,
-        "/api/v3/mcp",
-        &owner_h,
-        Some(json!({ "jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": { "name": "statera_staff_diagnostics", "arguments": { "company_id": 1, "action": "run_probe", "scope": "diag_blackbox_logs" } } })),
-    )
-    .await;
-    assert_eq!(parse_j(&bb_probe)["result"]["isError"], Value::Bool(false), "diag_blackbox_logs must query blackbox_reports: {bb_probe}");
+    let man_tools = parse_j(&man_raw)["mcp_tools"].as_array().cloned().unwrap_or_default();
+    assert!(man_tools.len() >= 30 && man_tools.len() < 82, "expected module-filtered mcp_tools, got {}", man_tools.len());
+    assert!(!man_tools.iter().any(|t| t["name"] == "statera_ngo"), "disabled statera_ngo must be filtered from manifest");
+    let bb_call = |id: u64| Some(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "statera_staff_diagnostics", "arguments": { "company_id": 1, "action": "run_probe", "scope": "diag_blackbox_logs" } } }));
+    let (_, bb_probe_off, _) = send_req(&app, Method::POST, "/api/v3/mcp", &owner_h, bb_call(101)).await;
+    assert_eq!(parse_j(&bb_probe_off)["result"]["isError"], Value::Bool(true), "diag_blackbox_logs must be gated when voice-blackbox is disabled: {bb_probe_off}");
+    assert_eq!(send_req(&app, Method::POST, "/api/v3/modules/voice-blackbox/toggle", &owner_h, Some(json!({ "enabled": true }))).await.0, StatusCode::OK);
+    let (_, bb_probe, _) = send_req(&app, Method::POST, "/api/v3/mcp", &owner_h, bb_call(102)).await;
+    assert_eq!(parse_j(&bb_probe)["result"]["isError"], Value::Bool(false), "diag_blackbox_logs must query blackbox_reports once enabled: {bb_probe}");
     // 9c. External fiscal role blocked on Blackbox, NGO & Workflows; LabTechnician allowed on SSE/sync
     assert_eq!(send_req(&app, Method::GET, "/api/v3/blackbox/reports", &tax_h, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(send_req(&app, Method::GET, "/api/v3/ngo/overview", &tax_h, None).await.0, StatusCode::FORBIDDEN);
@@ -468,14 +454,14 @@ async fn phase21_adversarial_rbac_priv_esc_gobd_ota_pos_and_sync_gates() {
         db.upsert_auth_user("agent-p21@statera.demo", "Agent", statera_core::banking::Role::AiAgent, None, &[1]).expect("ai user");
         db.mint_bearer_token("agent-p21@statera.demo", "tax_advisor", 1, "statera-p21-ai-esc-tok").expect("mint");
         assert!(db.verify_bearer_token_scoped("statera-p21-ai-esc-tok").expect("v").is_none());
-        assert!(db.add_waitlist_entry(1, "Seeblick Pavillon", "2026-5-1", "18:00", "G", "", "", 2, "").is_err());
-        assert!(db.add_waitlist_entry(1, "Seeblick Pavillon", "2026-05-01", "+9:00", "G", "", "", 2, "").is_err());
+        assert!(db.add_waitlist_entry(1, "Lindenhof Gartenhaus", "2026-5-1", "18:00", "G", "", "", 2, "").is_err());
+        assert!(db.add_waitlist_entry(1, "Lindenhof Gartenhaus", "2026-05-01", "+9:00", "G", "", "", 2, "").is_err());
         assert!(statera_store::german::parse_camt053_entries("<Ntry><Sts>BOOK</Sts><CdtDbtInd>CRDT</CdtDbtInd><Amt Ccy=\"EUR\">1,234.56</Amt></Ntry>").is_err());
         let gobd_dir = ws.dir.join("gobd-p21");
         let rep = db.export_gobd_dir(1, &gobd_dir).expect("gobd dir");
         assert!(gobd_dir.join("gdpdu-01-08-2002.dtd").exists() && gobd_dir.join("accounts.csv").exists() && rep.audit_links_exported > 0);
     }
-    // 9e. Quarterly ELSTER emits <Zeitraum>41</Zeitraum>; malformed period rejected (400); public form & Zenchef strip CRM PII
+    // 9e. Quarterly ELSTER emits <Zeitraum>41</Zeitraum>; malformed period rejected (400); public form & Reservations strip CRM PII
     assert_eq!(send_req(&app, Method::POST, "/api/v3/tax/filings/prepare", &owner_h, Some(json!({ "filing_kind": "ustva", "period_label": "bogus", "steuernummer": "11/210/81508" }))).await.0, StatusCode::BAD_REQUEST);
     let (st_q1, q1_raw, _) = send_req(&app, Method::POST, "/api/v3/tax/filings/prepare", &owner_h, Some(json!({ "filing_kind": "ustva", "period_label": "2026-Q1", "steuernummer": "11/210/81508" }))).await;
     assert_eq!(st_q1, StatusCode::OK, "{q1_raw}");

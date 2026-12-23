@@ -1,7 +1,7 @@
 //! Pure `#![forbid(unsafe_code)]` Omarchy-style Feature Consolidation, Release Train
 //! (`proposal -> rc -> stable -> retired`), and Monotonic Idempotent Migration kernel.
 //!
-//! Mirrors `proof/ConsolidationReleaseSafety.lean` (16 kernel-checked theorems, 0 `sorryAx`) 1-to-1.
+//! Mirrors `proof/ConsolidationReleaseSafety.lean` (24 kernel-checked theorems, 0 `sorryAx`) 1-to-1.
 
 use serde::{Deserialize, Serialize};
 

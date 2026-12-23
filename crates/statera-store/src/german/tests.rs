@@ -46,6 +46,7 @@ fn xrechnung_facturx_zugferd_and_pades_roundtrip() {
     assert!(!ubl_bare.contains("<cbc:EndpointID schemeID=\"EM\"></cbc:EndpointID>"), "must not emit blank EndpointID");
     let mut no_vat_spec = spec.clone();
     no_vat_spec.seller_vat_id.clear();
+    no_vat_spec.buyer_vat_id.clear();
     assert!(!render_xrechnung_ubl_xml(&no_vat_spec).contains("<cbc:CompanyID></cbc:CompanyID>"));
     let cii_bare = render_facturx_cii_xml(&DeInvoiceExtended::from_base(no_vat_spec));
     assert!(!cii_bare.contains("<ram:PostcodeCode></ram:PostcodeCode>"));
@@ -55,7 +56,11 @@ fn xrechnung_facturx_zugferd_and_pades_roundtrip() {
 
     let mut ext = DeInvoiceExtended::from_base(spec.clone());
     ext.seller_contact_email = "billing@alpine-gastro.de".to_owned();
+    ext.seller_contact_phone = "+49 30 5550100".to_owned();
+    ext.seller_postal_code = "10117".to_owned();
     ext.buyer_email = "ap@musterkunde.de".to_owned();
+    ext.buyer_city = "Berlin".to_owned();
+    ext.buyer_postal_code = "10115".to_owned();
     ext.seller_city = "Berlin".to_owned();
     ext.seller_iban = "DE89370400440532013000".to_owned();
     crate::german::validate_xrechnung_br_de(&ext).expect("complete BR-DE fields valid");
@@ -76,10 +81,12 @@ fn xrechnung_facturx_zugferd_and_pades_roundtrip() {
         assert!(pdf.starts_with(b"%PDF-1.7"));
         let txt = String::from_utf8_lossy(&pdf);
         assert!(txt.contains("factur-x.xml"));
+        assert!(txt.contains("pdfaExtension:schemas"));
         assert!(txt.contains("<pdfaid:part>3</pdfaid:part>"));
         assert!(txt.contains("EN 16931"));
         assert!(txt.contains("/AF ["));
         assert!(txt.contains("/OutputIntents ["));
+        assert!(txt.contains("/FontFile2 "));
     }
 
     let pades = render_pades_signed_pdf(&PadesSignSpec {
@@ -96,7 +103,9 @@ fn xrechnung_facturx_zugferd_and_pades_roundtrip() {
         tsa_timestamp_utc: Some("2026-12-09T12:00:01Z".to_owned()),
     });
     assert!(pades.starts_with(b"%PDF-1.7"));
-    assert!(String::from_utf8_lossy(&pades).contains("PAdES ML-DSA-65"));
+    let pades_txt = String::from_utf8_lossy(&pades);
+    assert!(pades_txt.contains("Statera Audit-Trail Certificate"));
+    assert!(pades_txt.contains("Detached FIPS 204"));
 
     let (mut mv, sum) = build_de_invoice_move(1, 1, 202_612, &spec);
     assert_eq!(sum.gross_total, 172_500);
@@ -325,4 +334,70 @@ fn tax_cockpit_bwa_susa_euer_ebilanz_and_two_step_filing_work() {
     let vd_html = db.render_verfahrensdokumentation_html(1).expect("vd html");
     assert!(vd_html.contains("Verfahrensdokumentation"));
     assert!(db.verify_all().expect("verify").ok);
+}
+
+#[test]
+fn sepa_dispatch_xml_and_facturx_br_hybrid_hardening() {
+    use crate::german::{SepaPostalAddress, SepaStructuredTransfer, VopStatus, render_sepa_pain001_v09_structured_xml_checked, validate_sepa_pain001_dispatch_xml};
+    let adr = SepaPostalAddress { street_name: "Musterstr.".into(), building_no: "1".into(), postal_code: "10115".into(), town_name: "Berlin".into(), country: "DE".into() };
+    let ok_xml = render_sepa_pain001_v09_structured_xml_checked(
+        "MSG-1", "2027-08-15", "Nordlicht GmbH", "DE89370400440532013000", &adr,
+        &[SepaStructuredTransfer { msg_id: "E2E-1".into(), creditor_name: "Lieferant GmbH".into(), creditor_iban: "DE44500105175407324931".into(), creditor_address: adr.clone(), amount_minor: 15_000, remittance_info: "INV-1".into(), vop_status: VopStatus::Match }],
+        false,
+    ).expect("valid xml");
+    validate_sepa_pain001_dispatch_xml(&ok_xml, "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).expect("valid dispatch");
+    // Reject wrong debtor IBAN, unstructured AdrLine, missing CtrlSum, mismatched NbOfTxs
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml, "DE44500105175407324931", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<TwnNm>Berlin</TwnNm>", "<AdrLine>Berlin</AdrLine><TwnNm>Berlin</TwnNm>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<CtrlSum>150.00</CtrlSum>", ""), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<NbOfTxs>1</NbOfTxs>", "<NbOfTxs>2</NbOfTxs>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    // Reject CDATA/comment smuggling, wrong root namespace, missing Ccy="EUR", and missing Dbtr address in a second PmtInf
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("150.00", "<![CDATA[150.00]]>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("150.00", "150<!--x-->.00"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("pain.001.001.09", "pain.001.001.03"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace(" Ccy=\"EUR\"", ""), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    // Reject XML smuggling: nested elements inside InstdAmt, prefixed Ccy="USD" x:Ccy="EUR", nested CdtTrfTxInf
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("150.00", "999<x/>150.00"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("Ccy=\"EUR\"", "Ccy=\"USD\" xmlns:x=\"urn:x\" x:Ccy=\"EUR\""), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<CdtTrfTxInf>", "<CdtTrfTxInf><CdtTrfTxInf>").replace("</CdtTrfTxInf>", "</CdtTrfTxInf></CdtTrfTxInf>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    // Factur-X BR-HYBRID-06: XMP DocumentType is ALWAYS INVOICE even for type-381 credit notes, and CII emits DefinedTradeContact & URIUniversalCommunication
+    let xmp_cn = crate::german::pdf_a3_assets::build_xmp_pdfa3b("GS-1", "Nordlicht", "GS-1", "Statera", false, true);
+    assert!(xmp_cn.contains("<fx:DocumentType>INVOICE</fx:DocumentType>") && !xmp_cn.contains("CREDIT_NOTE"));
+    let mut ext = crate::german::DeInvoiceExtended::from_base(DeInvoiceSpec {
+        invoice_number: "GS-1".into(), issue_date: "2027-01-10".into(), seller_name: "Nordlicht GmbH".into(),
+        seller_vat_id: "DE123456789".into(), buyer_name: "Kunde AG".into(), buyer_vat_id: "DE987654321".into(),
+        buyer_reference: "REF-1".into(), lines: vec![InvoiceLine { description: "Storno".into(), net_minor: 1000, rate_bps: 1900 }],
+    });
+    ext.invoice_type_code = 381;
+    ext.seller_contact_email = "ap@nordlicht.de".into();
+    ext.buyer_email = "in@kunde.de".into();
+    let cii = render_facturx_cii_xml(&ext);
+    assert!(cii.contains("<ram:TypeCode>381</ram:TypeCode>") && cii.contains("<ram:DefinedTradeContact>") && cii.contains("<ram:URIUniversalCommunication><ram:URIID schemeID=\"EM\">ap@nordlicht.de</ram:URIID>") && cii.contains("<ram:ID schemeID=\"VA\">DE987654321</ram:ID>"));
+    // Pass 18 SEPA XML smuggling & strict ISO-20022 hardening checks
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<MsgId>MSG-1</MsgId>", "<MsgId>MSG-1</MsgId><MsgId>MSG-2</MsgId>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("<IBAN>DE44500105175407324931</IBAN>", "<IBAN>DE44500105175407324931</IBAN><Othr><Id>EVIL</Id></Othr>"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("150.00", "150,00"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("150.00", "150."), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&ok_xml.replace("Ccy=\"EUR\"", "Ccy=\" EUR \""), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    assert!(validate_sepa_pain001_dispatch_xml(&format!("{ok_xml}{ok_xml}"), "DE89370400440532013000", "DE44500105175407324931", 15_000, VopStatus::Match, false).is_err());
+    // Pass 18 Inbound e-invoice parser: root element routing + doc AllowanceCharge VAT reconciliation
+    let mut ubl_with_cii_text = crate::german::render_xrechnung_ubl_extended(&ext);
+    ubl_with_cii_text = ubl_with_cii_text.replace("Storno", "CrossIndustryInvoice reference item");
+    let parsed_ubl = crate::german::parse_inbound_einvoice_bytes(ubl_with_cii_text.as_bytes()).expect("UBL mentioning CrossIndustryInvoice in item name must parse as UBL");
+    assert_eq!(parsed_ubl.format, "xrechnung_ubl");
+    let tampered_ubl = ubl_with_cii_text
+        .replace("<cbc:TaxExclusiveAmount currencyID=\"EUR\">10.00</cbc:TaxExclusiveAmount>", "<cbc:AllowanceTotalAmount currencyID=\"EUR\">1.00</cbc:AllowanceTotalAmount><cbc:TaxExclusiveAmount currencyID=\"EUR\">9.00</cbc:TaxExclusiveAmount>")
+        .replace("<cbc:TaxAmount currencyID=\"EUR\">1.90</cbc:TaxAmount>", "<cbc:TaxAmount currencyID=\"EUR\">0.00</cbc:TaxAmount>")
+        .replace("<cbc:TaxInclusiveAmount currencyID=\"EUR\">11.90</cbc:TaxInclusiveAmount>", "<cbc:TaxInclusiveAmount currencyID=\"EUR\">9.00</cbc:TaxInclusiveAmount>");
+    assert!(crate::german::parse_inbound_einvoice_bytes(tampered_ubl.as_bytes()).is_err(), "synthetic AllowanceTotalAmount without AllowanceCharge/VAT reconciliation must fail");
+    // Zero-basis VAT line must still emit BG-23 breakdown in UBL & CII
+    let zero_line_spec = DeInvoiceSpec {
+        invoice_number: "RE-ZERO-1".into(), issue_date: "2027-01-10".into(), seller_name: "Nordlicht GmbH".into(),
+        seller_vat_id: "DE123456789".into(), buyer_name: "Kunde AG".into(), buyer_vat_id: "DE987654321".into(),
+        buyer_reference: "REF-Z".into(), lines: vec![InvoiceLine { description: "Gratisprobe".into(), net_minor: 0, rate_bps: 1900 }],
+    };
+    let z_ubl = render_xrechnung_ubl_xml(&zero_line_spec);
+    assert!(z_ubl.contains("<cac:TaxSubtotal>") && z_ubl.contains("<cbc:Percent>19.00</cbc:Percent>"));
+    let z_cii = render_facturx_cii_xml(&DeInvoiceExtended::from_base(zero_line_spec));
+    assert!(z_cii.contains("<ram:BasisAmount>0.00</ram:BasisAmount>") && z_cii.contains("<ram:RateApplicablePercent>19.00</ram:RateApplicablePercent>"));
 }

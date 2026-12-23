@@ -7,6 +7,7 @@
 //!   ARAP/PRAP Deferrals, Declining-Balance `AfA`, and Promotions/Coupons.
 
 pub mod peppol_reports;
+pub mod peppol_xml;
 pub mod reconcile_budgets;
 
 use chrono::Utc;
@@ -116,6 +117,17 @@ impl StateraDb {
                 now,
             ],
         )?;
+        if parent_company_id != child_company_id {
+            let sync_mode = match rel {
+                EntityRelation::ControlledSubsidiary | EntityRelation::Parent => "controlled_full",
+                EntityRelation::AssociateEquityOnly | EntityRelation::Unrelated => "equity_excluded",
+            };
+            let own_i = to_i64(voting_share_bps.min(10_000))?;
+            self.conn.execute(
+                "UPDATE companies SET consolidation_mode = ?2, ownership_bps = ?3 WHERE id = ?1",
+                params![to_i64(child_company_id)?, sync_mode, own_i],
+            )?;
+        }
         let id: i64 = self.conn.query_row(
             "SELECT id FROM entity_consolidation_links WHERE parent_company_id = ?1 AND child_company_id = ?2",
             params![to_i64(parent_company_id)?, to_i64(child_company_id)?],
@@ -129,6 +141,46 @@ impl StateraDb {
             has_control_agreement,
             hgb_relation: rel_str.to_owned(),
         })
+    }
+
+    /// Resolve HGB § 290 full-consolidation company IDs, honoring explicit `entity_consolidation_links`
+    /// (including `Beherrschungsvertrag` control agreements and § 311 associate overrides) over legacy `companies` columns.
+    pub(crate) fn controlled_company_ids_with_links(&self) -> Result<Vec<CompanyId>, StoreError> {
+        let companies = self.list_companies()?;
+        let mode_by_id: std::collections::HashMap<CompanyId, (statera_core::security::ConsolidationMode, u32)> = companies
+            .iter()
+            .map(|c| (c.id, (c.consolidation_mode, c.ownership_bps)))
+            .collect();
+        let mut stmt = self.conn.prepare(
+            "SELECT parent_company_id, child_company_id, voting_share_bps, has_control_agreement
+             FROM entity_consolidation_links WHERE parent_company_id != child_company_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        })?;
+        let mut links_by_child: std::collections::HashMap<CompanyId, Vec<(CompanyId, u64, bool)>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (pid, cid, bps, ctrl) = row?;
+            links_by_child.entry(to_u64(cid)?).or_default().push((to_u64(pid)?, to_u64(bps)?, ctrl != 0));
+        }
+        let mut out = Vec::new();
+        for c in companies {
+            let included = if let Some(links) = links_by_child.get(&c.id) {
+                links.iter().any(|&(pid, bps, ctrl)| {
+                    let parent_ok = mode_by_id.get(&pid).is_some_and(|(pm, _)| {
+                        matches!(pm, statera_core::security::ConsolidationMode::ControlledFull)
+                    });
+                    parent_ok && classify_hgb_relation(false, bps, ctrl) == EntityRelation::ControlledSubsidiary
+                })
+            } else {
+                c.consolidation_mode.included_in_full_consolidation(c.ownership_bps)
+            };
+            if included {
+                out.push(c.id);
+            }
+        }
+        Ok(out)
     }
 
     fn resolve_hgb_relation(&self, parent_id: CompanyId, entity_id: CompanyId) -> Result<EntityRelation, StoreError> {
@@ -170,14 +222,14 @@ impl StateraDb {
                 db.ensure_phase3_account(parent_company_id, ca.ic_rev_elim, "IC Konsolidierung Erloese", "revenue")?;
                 db.ensure_phase3_account(parent_company_id, ca.ic_exp_elim, "IC Konsolidierung Aufwand", "expense")?;
                 let period = current_period_id();
-                let mv = db.post_journal_move(&format!("IC-ELIM-{group_run_ref}-{seller_company_id}-{buyer_company_id}"), &JournalMove {
+                let mv = db.post_journal_move_with_source(&format!("IC-ELIM-{group_run_ref}-{seller_company_id}-{buyer_company_id}"), &JournalMove {
                     id: 0, company_id: parent_company_id, period_id: period, state: MoveState::Draft,
                     reference: format!("IC-ELIM-{group_run_ref}-{seller_company_id}-{buyer_company_id}"),
                     lines: vec![
                         JournalLine { company_id: parent_company_id, account_id: ca.ic_rev_elim, debit: elim, credit: 0, label: format!("IC revenue elimination {seller_company_id}->{buyer_company_id}") },
                         JournalLine { company_id: parent_company_id, account_id: ca.ic_exp_elim, debit: 0, credit: elim, label: format!("IC expense elimination {seller_company_id}->{buyer_company_id}") },
                     ],
-                })?;
+                }, Some("hgb_consolidation"), None)?;
                 db.conn.execute(
                     "INSERT INTO intercompany_eliminations
                         (group_run_ref, parent_company_id, seller_company_id, buyer_company_id, amount_minor, status, move_id, created_at)
@@ -232,15 +284,23 @@ impl StateraDb {
             return Err(StoreError::Integrity(format!("Unsupported German VAT rate {vat_rate_bps} bps (allowed: 0, 700, 1900)")));
         }
         self.run_atomic_tx("cash_basis_invoice", |db| {
+            let comp = db.get_company(company_id)?;
+            if comp.vat_id.trim().is_empty() && comp.steuernummer.trim().is_empty() {
+                return Err(StoreError::Integrity(
+                    "German § 14 Abs. 4 Nr. 2 UStG requires company USt-IdNr. (BT-31) or Steuernummer (BT-32) before posting a cash-basis invoice".to_owned(),
+                ));
+            }
+            let is_ku = db.check_kleinunternehmer_for_sale(company_id, net_minor)?;
+            let eff_vat_bps = if is_ku { 0 } else { vat_rate_bps };
             let ca = db.chart_accounts(company_id)?;
-            let vat_minor = u64::try_from((u128::from(net_minor) * u128::from(vat_rate_bps)) / 10_000).unwrap_or(0);
+            let vat_minor = u64::try_from((u128::from(net_minor) * u128::from(eff_vat_bps) + 5_000) / 10_000).unwrap_or(0);
             let gross_minor = net_minor.saturating_add(vat_minor);
-            let deferred_acct = if vat_rate_bps == 700 { ca.deferred_vat7 } else { ca.deferred_vat19 };
+            let deferred_acct = if eff_vat_bps == 700 { ca.deferred_vat7 } else { ca.deferred_vat19 };
             db.ensure_phase3_account(company_id, deferred_acct, "USt nicht faellig (Ist-Versteuerung)", "liability")?;
-            let rev_acct = match vat_rate_bps { 700 => ca.rev7, 0 => ca.rev0, _ => ca.rev19 };
+            let rev_acct = match eff_vat_bps { 700 => ca.rev7, 0 => ca.rev0, _ => ca.rev19 };
             let mut lines = vec![
                 JournalLine { company_id, account_id: ca.ar, debit: gross_minor, credit: 0, label: format!("AR {invoice_ref}") },
-                JournalLine { company_id, account_id: rev_acct, debit: 0, credit: net_minor, label: format!("Revenue {invoice_ref}") },
+                JournalLine { company_id, account_id: rev_acct, debit: 0, credit: net_minor, label: if is_ku { format!("Revenue § 19 UStG {invoice_ref}") } else { format!("Revenue {invoice_ref}") } },
             ];
             if vat_minor > 0 {
                 lines.push(JournalLine { company_id, account_id: deferred_acct, debit: 0, credit: vat_minor, label: format!("Deferred Ist VAT {invoice_ref}") });
@@ -253,7 +313,7 @@ impl StateraDb {
             db.conn.execute(
                 "INSERT INTO cash_basis_vat_invoices (company_id, invoice_ref, invoice_move_id, vat_rate_bps, gross_minor, total_vat_minor, paid_minor, released_vat_minor, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7)",
-                params![to_i64(company_id)?, invoice_ref, to_i64(mv.move_id.unwrap_or(0))?, to_i64(vat_rate_bps)?, to_i64(gross_minor)?, to_i64(vat_minor)?, now],
+                params![to_i64(company_id)?, invoice_ref, to_i64(mv.move_id.unwrap_or(0))?, to_i64(eff_vat_bps)?, to_i64(gross_minor)?, to_i64(vat_minor)?, now],
             )?;
             let id = to_u64(db.conn.last_insert_rowid())?;
             Ok(CashBasisStatus {
@@ -344,23 +404,25 @@ impl StateraDb {
             let ca = db.chart_accounts(company_id)?;
             db.ensure_phase3_account(company_id, ca.fx_gain, "Ertraege aus Waehrungsumrechnung", "revenue")?;
             db.ensure_phase3_account(company_id, ca.fx_loss, "Aufwendungen aus Waehrungsumrechnung", "expense")?;
-            let reval_move_id = if entry.asset_debit > 0 {
-                Some(db.post_journal_move(&format!("FX-REVAL-{ref_code}"), &JournalMove {
-                    id: 0, company_id, period_id: period, state: MoveState::Draft, reference: format!("FX-REVAL-{ref_code}"),
+            let (reval_move_id, reval_committed) = if entry.asset_debit > 0 {
+                let res = db.post_journal_move(&format!("FX-REVAL-{ref_code}-{period}"), &JournalMove {
+                    id: 0, company_id, period_id: period, state: MoveState::Draft, reference: format!("FX-REVAL-{ref_code}-{period}"),
                     lines: vec![
                         JournalLine { company_id, account_id: ca.ar, debit: entry.asset_debit, credit: 0, label: format!("FX gain {currency} {ref_code}") },
                         JournalLine { company_id, account_id: ca.fx_gain, debit: 0, credit: entry.fx_gain_credit, label: format!("Unrealized FX gain {ref_code}") },
                     ],
-                })?.move_id.unwrap_or(0))
+                })?;
+                (res.move_id, res.outcome == statera_core::idempotency::ApplyOutcome::Committed)
             } else if entry.asset_credit > 0 {
-                Some(db.post_journal_move(&format!("FX-REVAL-{ref_code}"), &JournalMove {
-                    id: 0, company_id, period_id: period, state: MoveState::Draft, reference: format!("FX-REVAL-{ref_code}"),
+                let res = db.post_journal_move(&format!("FX-REVAL-{ref_code}-{period}"), &JournalMove {
+                    id: 0, company_id, period_id: period, state: MoveState::Draft, reference: format!("FX-REVAL-{ref_code}-{period}"),
                     lines: vec![
                         JournalLine { company_id, account_id: ca.fx_loss, debit: entry.fx_loss_debit, credit: 0, label: format!("Unrealized FX loss {ref_code}") },
                         JournalLine { company_id, account_id: ca.ar, debit: 0, credit: entry.asset_credit, label: format!("FX loss {currency} {ref_code}") },
                     ],
-                })?.move_id.unwrap_or(0))
-            } else { None };
+                })?;
+                (res.move_id, res.outcome == statera_core::idempotency::ApplyOutcome::Committed)
+            } else { (None, true) };
             let reversed_move_id = if reverse_next_period && reval_move_id.is_some() {
                 let rev = reverse_fx_reval_entry(entry);
                 let lines = if rev.asset_debit > 0 {
@@ -374,26 +436,28 @@ impl StateraDb {
                         JournalLine { company_id, account_id: ca.ar, debit: 0, credit: rev.asset_credit, label: format!("FX reval reversal {ref_code}") },
                     ]
                 };
-                Some(db.post_journal_move(&format!("FX-REV-{ref_code}"), &JournalMove {
-                    id: 0, company_id, period_id: next_period, state: MoveState::Draft, reference: format!("FX-REV-{ref_code}"), lines,
-                })?.move_id.unwrap_or(0))
+                db.post_journal_move(&format!("FX-REV-{ref_code}-{next_period}"), &JournalMove {
+                    id: 0, company_id, period_id: next_period, state: MoveState::Draft, reference: format!("FX-REV-{ref_code}-{next_period}"), lines,
+                })?.move_id
             } else { None };
 
-            let now = Utc::now().to_rfc3339();
-            db.conn.execute(
-                "INSERT INTO fx_open_items
-                    (company_id, ref_code, currency, foreign_minor, booking_rate_micro, closing_rate_micro,
-                     home_booked_minor, home_closing_minor, last_reval_move_id, reversed_move_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(company_id, ref_code) DO UPDATE SET
-                    closing_rate_micro = excluded.closing_rate_micro, home_closing_minor = excluded.home_closing_minor,
-                    last_reval_move_id = excluded.last_reval_move_id, reversed_move_id = excluded.reversed_move_id",
-                params![
-                    to_i64(company_id)?, ref_code, currency, to_i64(foreign_minor)?, to_i64(booking_rate_micro)?,
-                    to_i64(closing_rate_micro)?, to_i64(old_home)?, to_i64(new_home)?,
-                    reval_move_id.map(to_i64).transpose()?, reversed_move_id.map(to_i64).transpose()?, now,
-                ],
-            )?;
+            if reval_committed {
+                let now = Utc::now().to_rfc3339();
+                db.conn.execute(
+                    "INSERT INTO fx_open_items
+                        (company_id, ref_code, currency, foreign_minor, booking_rate_micro, closing_rate_micro,
+                         home_booked_minor, home_closing_minor, last_reval_move_id, reversed_move_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(company_id, ref_code) DO UPDATE SET
+                        closing_rate_micro = excluded.closing_rate_micro, home_closing_minor = excluded.home_closing_minor,
+                        last_reval_move_id = excluded.last_reval_move_id, reversed_move_id = excluded.reversed_move_id",
+                    params![
+                        to_i64(company_id)?, ref_code, currency, to_i64(foreign_minor)?, to_i64(booking_rate_micro)?,
+                        to_i64(closing_rate_micro)?, to_i64(old_home)?, to_i64(new_home)?,
+                        reval_move_id.map(to_i64).transpose()?, reversed_move_id.map(to_i64).transpose()?, now,
+                    ],
+                )?;
+            }
             Ok(FxRevalResult { ref_code: ref_code.to_owned(), home_booked_minor: old_home, home_closing_minor: new_home, reval_move_id, reversed_move_id })
         })
     }

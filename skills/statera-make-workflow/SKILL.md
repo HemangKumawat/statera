@@ -2,7 +2,7 @@
 name: statera-make-workflow
 description: >
   Create, dry-run, and install an Omarchy-style declarative Statera workflow (`*.toml`)
-  bounded by `proof/OmarchyWorkflows.lean`. Invoked by `statera agent make workflow`.
+  with verified loop and safety bounds. Invoked by `statera agent make workflow`.
 ---
 
 # Make a Statera Omarchy Workflow (`*.toml`)

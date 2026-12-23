@@ -38,22 +38,13 @@ pub struct DeductionCheckResult {
     pub explanation: String,
 }
 
-const REVERSE_CHARGE_HINTS: &[&str] = &[
-    "meta platforms ireland",
-    "facebook ireland",
-    "google ireland",
-    "google cloud emea",
-    "openai",
-    "anthropic",
-    "github inc",
-    "cloudflare",
-    "stripe payments europe",
-    "digitalocean",
-    "vercel inc",
-    "figma inc",
-    "notion labs",
-    "slack technologies",
-    "microsoft ireland",
+const EU_REVERSE_CHARGE_HINTS: &[&str] = &[
+    "meta platforms ireland", "facebook ireland", "google ireland", "google cloud emea",
+    "stripe payments europe", "microsoft ireland", "wolt", "uber b.v.",
+];
+const NON_EU_REVERSE_CHARGE_HINTS: &[&str] = &[
+    "openai", "anthropic", "github inc", "cloudflare", "digitalocean",
+    "vercel inc", "figma inc", "notion labs", "slack technologies",
 ];
 
 /// Mirrors `Statera.GermanTaxFiling.ustvaZahllast` 1-to-1.
@@ -84,23 +75,34 @@ pub fn is_corporation_legal_form(legal_form: &str) -> bool {
         })
 }
 
-/// Detect likely `§ 13b UStG` EU/non-EU B2B reverse-charge `SaaS` / ad vendors.
+/// Detect likely `§ 13b UStG` EU (`KZ 46/47`) or non-EU (`KZ 84/85`) B2B reverse-charge vendors.
 pub fn is_likely_reverse_charge_vendor(vendor_or_note: &str) -> bool {
     let lower = vendor_or_note.to_ascii_lowercase();
-    REVERSE_CHARGE_HINTS.iter().any(|h| lower.contains(h))
+    EU_REVERSE_CHARGE_HINTS.iter().chain(NON_EU_REVERSE_CHARGE_HINTS.iter()).any(|h| lower.contains(h))
 }
 
-/// Evaluate German statutory expense deductibility & `SKR03` split (mirrors `proof/GermanTaxFiling.lean`).
+/// Returns `true` when `vendor_or_note` matches a non-EU `§ 13b Abs. 2 Nr. 1 UStG` vendor (`UStVA KZ 84/85`).
+pub fn is_non_eu_reverse_charge_vendor(vendor_or_note: &str) -> bool {
+    let lower = vendor_or_note.to_ascii_lowercase();
+    NON_EU_REVERSE_CHARGE_HINTS.iter().any(|h| lower.contains(h))
+}
+
+/// Evaluate German statutory expense deductibility & `SKR03` split using the embedded statutory rulepack.
 pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult {
-    let vat_minor = inp
-        .net_minor
-        .saturating_mul(inp.vat_rate_bps)
-        .saturating_add(5_000)
-        / 10_000;
+    evaluate_de_deduction_with_rulepack(&crate::statutory_rules::embedded_de_rulepack(), inp)
+}
+
+/// Evaluate German statutory expense deductibility & `SKR03` split using a live/OTA [`crate::statutory_rules::StatutoryRulepack`].
+pub fn evaluate_de_deduction_with_rulepack(
+    rp: &crate::statutory_rules::StatutoryRulepack,
+    inp: &DeductionCheckInput,
+) -> DeductionCheckResult {
+    let vat_minor = inp.net_minor.saturating_mul(inp.vat_rate_bps).saturating_add(5_000) / 10_000;
     match inp.category.trim().to_ascii_lowercase().as_str() {
         "bewirtung" => {
             if inp.documented_anlass_guests {
-                let ded = inp.net_minor.saturating_mul(70) / 100;
+                let pct = rp.bewirtung_deductible_pct.min(100);
+                let ded = inp.net_minor.saturating_mul(pct) / 100;
                 let nonded = inp.net_minor.saturating_sub(ded);
                 DeductionCheckResult {
                     category: "bewirtung".to_owned(),
@@ -112,7 +114,7 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                     skr03_nondeductible_account: Some(4654),
                     reverse_charge_13b: false,
                     compliant: true,
-                    explanation: "70% net deductible (SKR03 4650), 30% non-deductible (SKR03 4654), 100% Vorsteuer deductible (Anlass & guests documented).".to_owned(),
+                    explanation: format!("{pct}% net deductible (SKR03 4650), {}% non-deductible (SKR03 4654), 100% Vorsteuer deductible (Anlass & guests documented).", 100 - pct),
                 }
             } else {
                 DeductionCheckResult {
@@ -130,7 +132,8 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
             }
         }
         "gwg" => {
-            let ok = inp.net_minor <= 80_000;
+            let cap = rp.gwg_max_minor;
+            let ok = inp.net_minor <= cap;
             DeductionCheckResult {
                 category: "gwg".to_owned(),
                 statutory_ref: "§ 6 Abs. 2 EStG".to_owned(),
@@ -142,17 +145,18 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 reverse_charge_13b: false,
                 compliant: ok,
                 explanation: if ok {
-                    "Net ≤ €800.00: qualifies for 100% immediate GWG write-off (SKR03 4855) in the year of purchase.".to_owned()
+                    format!("Net ≤ €{}.{:02}: qualifies for 100% immediate GWG write-off (SKR03 4855) in the year of purchase.", cap / 100, cap % 100)
                 } else {
-                    "Net > €800.00: must be capitalized as a Fixed Asset (SKR03 0420/0490) and depreciated via AfA schedule.".to_owned()
+                    format!("Net > €{}.{:02}: must be capitalized as a Fixed Asset (SKR03 0420/0490) and depreciated via AfA schedule.", cap / 100, cap % 100)
                 },
             }
         }
         "geschenk" => {
-            let ok = inp.net_minor <= 5_000;
+            let cap = rp.geschenk_freigrenze_minor;
+            let ok = inp.net_minor <= cap;
             DeductionCheckResult {
                 category: "geschenk".to_owned(),
-                statutory_ref: "§ 4 Abs. 5 Nr. 1 EStG (2024+ €50 Freigrenze)".to_owned(),
+                statutory_ref: format!("§ 4 Abs. 5 Nr. 1 EStG (€{}.{:02} Freigrenze)", cap / 100, cap % 100),
                 deductible_net_minor: if ok { inp.net_minor } else { 0 },
                 non_deductible_net_minor: if ok { 0 } else { inp.net_minor },
                 deductible_vorsteuer_minor: if ok { vat_minor } else { 0 },
@@ -161,22 +165,27 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 reverse_charge_13b: false,
                 compliant: ok,
                 explanation: if ok {
-                    "≤ €50.00 net per recipient/year (Freigrenze): 100% deductible (SKR03 4630). Keep recipient name documented.".to_owned()
+                    format!("≤ €{}.{:02} net per recipient/year (Freigrenze): 100% deductible (SKR03 4630). Keep recipient name documented.", cap / 100, cap % 100)
                 } else {
-                    "CLIFF EXCEEDED (> €50.00 Freigrenze): 0% deductible AND 0% Vorsteuer! Book to SKR03 4635 (nicht abzugsfähige Geschenke).".to_owned()
+                    format!("CLIFF EXCEEDED (> €{}.{:02} Freigrenze): 0% deductible AND 0% Vorsteuer! Book to SKR03 4635 (nicht abzugsfähige Geschenke).", cap / 100, cap % 100)
                 },
             }
         }
         "reverse_charge_13b" => {
             let rc_vat = inp.net_minor.saturating_mul(1900).saturating_add(5_000) / 10_000;
+            let is_non_eu = is_non_eu_reverse_charge_vendor(&inp.vendor_or_note);
             let matched = is_likely_reverse_charge_vendor(&inp.vendor_or_note);
             DeductionCheckResult {
                 category: "reverse_charge_13b".to_owned(),
-                statutory_ref: "§ 13b UStG (UStVA KZ 46/47 + KZ 67)".to_owned(),
+                statutory_ref: if is_non_eu {
+                    "§ 13b Abs. 2 Nr. 1 UStG (Non-EU: UStVA KZ 84/85 + KZ 67)".to_owned()
+                } else {
+                    "§ 13b Abs. 1 UStG (EU: UStVA KZ 46/47 + KZ 67)".to_owned()
+                },
                 deductible_net_minor: inp.net_minor,
                 non_deductible_net_minor: 0,
                 deductible_vorsteuer_minor: rc_vat,
-                skr03_debit_account: 3123,
+                skr03_debit_account: if is_non_eu { 3125 } else { 3123 },
                 skr03_nondeductible_account: None,
                 reverse_charge_13b: true,
                 compliant: true,
@@ -189,11 +198,14 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
             }
         }
         "home_office" => {
-            let days = inp.days_or_hours.min(210);
-            let amt = days.saturating_mul(600);
+            let max_d = rp.home_office_max_days;
+            let day_m = rp.home_office_day_minor;
+            let days = inp.days_or_hours.min(max_d);
+            let amt = days.saturating_mul(day_m);
+            let max_amt = max_d.saturating_mul(day_m);
             DeductionCheckResult {
                 category: "home_office".to_owned(),
-                statutory_ref: "§ 4 Abs. 5 Nr. 6c EStG (€6/Tag, max. €1.260/Jahr)".to_owned(),
+                statutory_ref: format!("§ 4 Abs. 5 Nr. 6c EStG (€{}/Tag, max. €{}/Jahr)", day_m / 100, max_amt / 100),
                 deductible_net_minor: amt,
                 non_deductible_net_minor: 0,
                 deductible_vorsteuer_minor: 0,
@@ -201,17 +213,11 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 skr03_nondeductible_account: None,
                 reverse_charge_13b: false,
                 compliant: true,
-                explanation: format!("{days} home-office day(s) × €6.00 = {},{:02} € deductible (capped at 210 days / €1,260).", amt / 100, amt % 100),
+                explanation: format!("{days} home-office day(s) × €{}.{:02} = {},{:02} € deductible (capped at {max_d} days / €{}).", day_m / 100, day_m % 100, amt / 100, amt % 100, max_amt / 100),
             }
         }
         "verpflegung" => {
-            let amt = if inp.days_or_hours >= 24 {
-                2_800
-            } else if inp.days_or_hours > 8 {
-                1_400
-            } else {
-                0
-            };
+            let amt = if inp.days_or_hours >= 24 { rp.verpflegung_24h_minor } else if inp.days_or_hours > 8 { rp.verpflegung_over_8h_minor } else { 0 };
             DeductionCheckResult {
                 category: "verpflegung".to_owned(),
                 statutory_ref: "§ 9 Abs. 4a EStG (Verpflegungsmehraufwand DE)".to_owned(),
@@ -222,7 +228,7 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
                 skr03_nondeductible_account: None,
                 reverse_charge_13b: false,
                 compliant: amt > 0,
-                explanation: format!("Travel absence {}h -> {},{:02} € flat-rate per diem (€14 >8h, €28 24h full day).", inp.days_or_hours, amt / 100, amt % 100),
+                explanation: format!("Travel absence {}h -> {},{:02} € flat-rate per diem (€{} >8h, €{} 24h full day).", inp.days_or_hours, amt / 100, amt % 100, rp.verpflegung_over_8h_minor / 100, rp.verpflegung_24h_minor / 100),
             }
         }
         _ => {
@@ -254,63 +260,65 @@ pub fn evaluate_de_deduction(inp: &DeductionCheckInput) -> DeductionCheckResult 
 /// Municipal `Gewerbesteuer` (§ 11 `GewStG`) in integer cents.
 /// `is_corporation = true` (`GmbH`/UG) -> €0 Freibetrag; `false` (Einzelunternehmen/`GbR`) -> €24,500 Freibetrag.
 pub fn compute_gewst_minor(profit_minor: i64, is_corporation: bool, hebesatz_pct: u64) -> u64 {
-    if profit_minor <= 0 {
-        return 0;
-    }
-    let profit_u = u64::try_from(profit_minor).unwrap_or(0);
-    let freibetrag = if is_corporation { 0 } else { 2_450_000 };
-    let taxable = profit_u.saturating_sub(freibetrag);
-    let rounded_100_eur = (taxable / 10_000) * 10_000;
-    let messbetrag = rounded_100_eur.saturating_mul(35) / 1_000;
+    if profit_minor <= 0 { return 0; }
+    let taxable = u64::try_from(profit_minor).unwrap_or(0).saturating_sub(if is_corporation { 0 } else { 2_450_000 });
+    let messbetrag = ((taxable / 10_000) * 10_000).saturating_mul(35) / 1_000;
     messbetrag.saturating_mul(hebesatz_pct) / 100
 }
 
 /// Corporate tax (`15% KSt` + `5.5% SolZ` on `KSt`) for `GmbH`/UG in integer cents.
 pub fn compute_kst_and_solz_minor(profit_minor: i64) -> (u64, u64) {
-    if profit_minor <= 0 {
-        return (0, 0);
-    }
-    let p = u64::try_from(profit_minor).unwrap_or(0);
-    let kst = p.saturating_mul(15) / 100;
-    let solz = kst.saturating_mul(55) / 1_000;
-    (kst, solz)
+    if profit_minor <= 0 { return (0, 0); }
+    let kst = u64::try_from(profit_minor).unwrap_or(0).saturating_mul(15) / 100;
+    (kst, kst.saturating_mul(55) / 1_000)
 }
 
-/// Progressive German income tax estimate (`§ 32a EStG`) using the active effective-dated
-/// statutory rulepack (`2026: €12,348`, `2027: €12,564`, `2028: €12,900`).
-pub fn estimate_est_single_minor_for_date(profit_minor: i64, iso_date: &str) -> u64 {
-    if profit_minor <= 0 {
-        return 0;
-    }
-    let rp = crate::statutory_rules::embedded_de_rulepack();
-    let b = crate::statutory_rules::resolve_est_brackets(&rp, iso_date);
-    let eur = u64::try_from(profit_minor).unwrap_or(0) / 100;
-    let tax_eur = if eur <= b.grundfreibetrag_eur {
-        0
-    } else if eur <= b.zone2_end_eur {
-        (eur - b.grundfreibetrag_eur) * 19 / 100
-    } else if eur <= b.zone3_end_eur {
-        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100;
-        base + (eur - b.zone2_end_eur) * 32 / 100
-    } else if eur <= b.zone4_end_eur {
-        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100
-            + b.zone3_end_eur.saturating_sub(b.zone2_end_eur) * 32 / 100;
-        base + (eur - b.zone3_end_eur) * 42 / 100
+/// § 35 `EStG` Gewerbesteueranrechnung for sole proprietors/partnerships (up to `4.0 × Messbetrag`,
+/// capped at actual `gewst_minor` and `est_minor`).
+pub fn compute_est_gewst_credit_35_minor(profit_minor: i64, gewst_minor: u64, est_minor: u64) -> u64 {
+    if profit_minor <= 0 { return 0; }
+    let taxable = u64::try_from(profit_minor).unwrap_or(0).saturating_sub(2_450_000);
+    let rounded_100 = (taxable / 10_000) * 10_000;
+    let messbetrag = rounded_100.saturating_mul(35) / 1_000;
+    messbetrag.saturating_mul(4).min(gewst_minor).min(est_minor)
+}
+
+/// Progressive German income tax (`§ 32a Abs. 1 EStG`) evaluated against a live `StatutoryRulepack`.
+pub fn estimate_est_single_minor_with_rulepack(rp: &crate::statutory_rules::StatutoryRulepack, profit_minor: i64, iso_date: &str) -> u64 {
+    if profit_minor <= 0 { return 0; }
+    let b = crate::statutory_rules::resolve_est_brackets(rp, iso_date);
+    let eur = u128::from(u64::try_from(profit_minor).unwrap_or(0) / 100);
+    let (g, z2, z3, z4) = (u128::from(b.grundfreibetrag_eur), u128::from(b.zone2_end_eur), u128::from(b.zone3_end_eur), u128::from(b.zone4_end_eur));
+    let tax_eur = if g == 12_348 && z2 == 17_799 && z3 == 69_878 && z4 == 277_825 {
+        if eur <= g { 0 }
+        else if eur <= z2 { let d = eur - g; (91_451 * d * d + 1_400_000_000 * d) / 10_000_000_000 }
+        else if eur <= z3 { let d = eur - z2; (17_310 * d * d + 2_397_000_000 * d + 10_348_700_000_000) / 10_000_000_000 }
+        else if eur <= z4 { (42 * eur).saturating_sub(1_113_563) / 100 }
+        else { (45 * eur).saturating_sub(1_947_038) / 100 }
     } else {
-        let base = b.zone2_end_eur.saturating_sub(b.grundfreibetrag_eur) * 19 / 100
-            + b.zone3_end_eur.saturating_sub(b.zone2_end_eur) * 32 / 100
-            + b.zone4_end_eur.saturating_sub(b.zone3_end_eur) * 42 / 100;
-        base + (eur - b.zone4_end_eur) * 45 / 100
+        let (w2, w3) = (z2.saturating_sub(g).max(1), z3.saturating_sub(z2).max(1));
+        let z2_tax = |d: u128| (1400 * d + (500 * d * d) / w2) / 10_000;
+        let z3_tax = |d: u128| (2400 * d + (900 * d * d) / w3) / 10_000;
+        if eur <= g { 0 }
+        else if eur <= z2 { z2_tax(eur - g) }
+        else if eur <= z3 { z2_tax(w2) + z3_tax(eur - z2) }
+        else if eur <= z4 { z2_tax(w2) + z3_tax(w3) + (4200 * (eur - z3)) / 10_000 }
+        else { z2_tax(w2) + z3_tax(w3) + (4200 * z4.saturating_sub(z3)) / 10_000 + (4500 * (eur - z4)) / 10_000 }
     };
-    tax_eur.saturating_mul(100)
+    u64::try_from(tax_eur).unwrap_or(u64::MAX / 100).saturating_mul(100)
 }
 
-/// Progressive German income tax estimate (`§ 32a EStG` 2026 Grundtarif) for solo owners / freelancers.
-pub fn estimate_est_single_minor(profit_minor: i64) -> u64 {
-    estimate_est_single_minor_for_date(profit_minor, "2026-12-18")
+pub fn estimate_est_single_minor_for_date(profit_minor: i64, iso_date: &str) -> u64 {
+    estimate_est_single_minor_with_rulepack(&crate::statutory_rules::embedded_de_rulepack(), profit_minor, iso_date)
 }
 
-/// Check `§ 19 UStG` (2025/2026 reform: €25,000 prior year / €100,000 current year).
+pub fn estimate_est_single_minor(profit_minor: i64) -> u64 { estimate_est_single_minor_for_date(profit_minor, "2026-12-18") }
+
+/// Check `§ 19 UStG` Kleinunternehmer caps against a live `StatutoryRulepack`.
+pub const fn is_kleinunternehmer_with_rulepack(rp: &crate::statutory_rules::StatutoryRulepack, prior_gross_minor: u64, current_gross_minor: u64) -> bool {
+    prior_gross_minor <= rp.kleinunternehmer_prior_max_minor && current_gross_minor <= rp.kleinunternehmer_current_cliff_minor
+}
+
 pub const fn is_kleinunternehmer_2025(prior_gross_minor: u64, current_gross_minor: u64) -> bool {
     prior_gross_minor <= 2_500_000 && current_gross_minor <= 10_000_000
 }
@@ -464,36 +472,23 @@ mod tests {
     #[test]
     fn german_tax_deductions_and_corporate_calculators_match_statutory_law() {
         let bew = evaluate_de_deduction(&DeductionCheckInput {
-            category: "bewirtung".to_owned(),
-            net_minor: 10_000,
-            vat_rate_bps: 1900,
-            documented_anlass_guests: true,
-            vendor_or_note: "Client dinner".to_owned(),
-            days_or_hours: 0,
+            category: "bewirtung".to_owned(), net_minor: 10_000, vat_rate_bps: 1900,
+            documented_anlass_guests: true, vendor_or_note: "Client dinner".to_owned(), days_or_hours: 0,
         });
-        assert_eq!(bew.deductible_net_minor, 7_000);
-        assert_eq!(bew.non_deductible_net_minor, 3_000);
-        assert_eq!(bew.deductible_vorsteuer_minor, 1_900);
-
+        assert_eq!((bew.deductible_net_minor, bew.non_deductible_net_minor, bew.deductible_vorsteuer_minor), (7_000, 3_000, 1_900));
         let gift_over = evaluate_de_deduction(&DeductionCheckInput {
-            category: "geschenk".to_owned(),
-            net_minor: 5_100,
-            vat_rate_bps: 1900,
-            documented_anlass_guests: true,
-            vendor_or_note: "Wine".to_owned(),
-            days_or_hours: 0,
+            category: "geschenk".to_owned(), net_minor: 5_100, vat_rate_bps: 1900,
+            documented_anlass_guests: true, vendor_or_note: "Wine".to_owned(), days_or_hours: 0,
         });
-        assert_eq!(gift_over.deductible_net_minor, 0);
-        assert!(!gift_over.compliant);
-
-        // Berlin 410% Hebesatz on €100,000 GmbH profit: 100k * 3.5% * 410% = €14,350
+        assert_eq!((gift_over.deductible_net_minor, gift_over.compliant), (0, false));
         assert_eq!(compute_gewst_minor(10_000_000, true, 410), 1_435_000);
-        // Same profit for Einzelunternehmen (€24,500 Freibetrag -> €75,500 * 3.5% * 410% = €10,834.25)
         assert_eq!(compute_gewst_minor(10_000_000, false, 410), 1_083_425);
-        // KSt 15% + SolZ 5.5% on €100,000: €15,000 + €825
         assert_eq!(compute_kst_and_solz_minor(10_000_000), (1_500_000, 82_500));
         assert!(is_likely_reverse_charge_vendor("Meta Platforms Ireland Limited"));
-        assert!(is_kleinunternehmer_2025(2_400_000, 9_500_000));
-        assert!(!is_kleinunternehmer_2025(2_600_000, 5_000_000));
+        assert!(is_kleinunternehmer_2025(2_400_000, 9_500_000) && !is_kleinunternehmer_2025(2_600_000, 5_000_000));
+        // Exact 2026 § 32a Abs. 1 EStG tariff boundary checks (no quadratic drift or discontinuities)
+        assert_eq!((estimate_est_single_minor(1_234_800), estimate_est_single_minor(1_779_900)), (0, 103_400));
+        assert_eq!((estimate_est_single_minor(6_987_800), estimate_est_single_minor(6_987_900)), (1_821_300, 1_821_300));
+        assert_eq!((estimate_est_single_minor(27_782_500), estimate_est_single_minor(27_782_600)), (10_555_000, 10_555_100));
     }
 }

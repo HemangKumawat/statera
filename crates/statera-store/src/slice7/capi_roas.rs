@@ -127,7 +127,7 @@ impl StateraDb {
             req.event_id.trim(),
             decision.as_str()
         );
-        signer.append_tx(&tx, "crm.capi.outbox", audit.as_bytes())?;
+        signer.append_tx_company(&tx, req.company_id, "crm.capi.outbox", audit.as_bytes())?;
         tx.commit()?;
 
         if decision == CapiDecision::Admitted {
@@ -253,7 +253,7 @@ impl StateraDb {
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let audit = format!("crm.ad_spend|id={id}|platform={}|minor={spend_minor}", platform.trim());
-        signer.append_tx(&tx, "crm.ad_spend", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.ad_spend", audit.as_bytes())?;
         tx.commit()?;
         Ok(id)
     }

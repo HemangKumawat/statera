@@ -346,6 +346,12 @@ export interface CompanyEntity {
   vat_id: string;
   iban: string;
   city: string;
+  street?: string;
+  postal_code?: string;
+  hrb_ref?: string;
+  beraternummer?: string;
+  mandantennummer?: string;
+  steuernummer?: string;
   consolidation_mode?: string;
   ownership_bps?: number;
 }

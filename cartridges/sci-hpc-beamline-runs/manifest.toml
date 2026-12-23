@@ -1,11 +1,11 @@
 id = "sci-hpc-beamline-runs"
 name = "Science OS Physics, Optics, HDF5/NeXus & GPU/HPC Run Provenance"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"
 profile = "university-lab-de"
-summary = "Links synchrotron/optics HDF5/NeXus runs and ROG/HPC GPU compute jobs directly to Git commits, calibration logs & Drittmittel budgets."
+summary = "Links synchrotron/optics HDF5/NeXus runs and Local GPU / HPC GPU compute jobs directly to Git commits, calibration logs & Drittmittel budgets."
 provides_model = "x_sci.hpc_run"
 chart_of_accounts = ["Drittmittel"]
 custom_objects = ["x_sci.hpc_run"]

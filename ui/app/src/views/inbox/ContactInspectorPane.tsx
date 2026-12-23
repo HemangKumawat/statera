@@ -1,16 +1,26 @@
 import { CalendarDays, CheckCircle2, Mail, Phone, Star, Tag } from 'lucide-react';
 import type { AppRoute, BanquetBooking, Contact, Opportunity } from '../../types';
-import { fmtDateTime, fmtEur, postJson } from '../../api';
+import { fmtDateTime, fmtEur, humanizeEnum, postJson } from '../../api';
 
 interface Props {
   contact: Contact | undefined;
   deals: Opportunity[];
   bookings: BanquetBooking[];
+  banquetEnabled?: boolean;
+  marketingEnabled?: boolean;
   onNavigate: (route: AppRoute) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onNotify }: Props) {
+export function ContactInspectorPane({
+  contact,
+  deals,
+  bookings,
+  banquetEnabled = false,
+  marketingEnabled = false,
+  onNavigate,
+  onNotify,
+}: Props) {
   return (
     <div className="inbox-pane" style={{ padding: 16, gap: 16, overflowY: 'auto' }}>
       {contact && (
@@ -62,7 +72,7 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
                 <button
                   key={d.id}
                   type="button"
-                  style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'left', color: 'inherit', background: 'var(--surface-2)', cursor: 'pointer' }}
+                  style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'start', color: 'inherit', background: 'var(--surface-2)', cursor: 'pointer' }}
                   onClick={() => onNavigate('pipeline')}
                 >
                   <div style={{ fontWeight: 600, fontSize: 12.5 }}>{d.title}</div>
@@ -78,49 +88,57 @@ export function ContactInspectorPane({ contact, deals, bookings, onNavigate, onN
             </div>
           </div>
 
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-            <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>
-              Banquet Bookings ({bookings.length})
+          {banquetEnabled && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>
+                Banquet Bookings ({bookings.length})
+              </div>
+              {bookings.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'start', color: 'inherit', background: 'var(--surface-2)', marginBottom: 6, cursor: 'pointer' }}
+                  onClick={() => onNavigate('banquet')}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                    <CalendarDays size={13} />
+                    {b.room_name}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                    {fmtDateTime(b.occ_from)}, {b.guests} guests ({humanizeEnum(b.state)})
+                  </div>
+                </button>
+              ))}
             </div>
-            {bookings.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                style={{ padding: 8, borderRadius: 'var(--radius-sm)', border: 0, width: '100%', textAlign: 'left', color: 'inherit', background: 'var(--surface-2)', marginBottom: 6, cursor: 'pointer' }}
-                onClick={() => onNavigate('banquet')}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
-                  <CalendarDays size={13} />
-                  {b.room_name}
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {fmtDateTime(b.occ_from)}, {b.guests} guests ({b.state})
-                </div>
-              </button>
-            ))}
-          </div>
+          )}
 
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={contact.global_dnd}
-              title={contact.global_dnd ? 'Paused while Do-Not-Disturb is active for this contact' : 'Send a Google review invite'}
-              onClick={async () => {
-                try {
-                  const res = await postJson<{ ok: boolean; result?: { created: boolean; reason: string } }>(
-                    '/api/v2/reviews/request',
-                    { contact_id: contact.id, channel: 'whatsapp', source_doc: `inbox-${contact.id}-${Date.now()}` }
-                  );
-                  onNotify(res.ok ? 'Google Review invite queued!' : `Review blocked: ${res.result?.reason ?? 'denied'}`, !res.ok);
-                } catch (err) {
-                  onNotify(String(err), true);
-                }
-              }}
-            >
-              <Star size={13} /> Send Google Review Invite
-            </button>
-          </div>
+          {marketingEnabled && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={contact.global_dnd}
+                title={contact.global_dnd ? 'Paused while Do-Not-Disturb is active for this contact' : 'Queue a Google review invite'}
+                onClick={async () => {
+                  try {
+                    const res = await postJson<{ ok: boolean; result?: { created: boolean; reason: string } }>(
+                      '/api/v2/reviews/request',
+                      { contact_id: contact.id, channel: 'whatsapp', source_doc: `inbox-${contact.id}-${Date.now()}` }
+                    );
+                    const r = res.result?.reason ?? 'queued';
+                    const msg = r === 'recorded_no_destination' ? 'Review request recorded (add phone/email to dispatch)'
+                      : r === 'queued_safe_draft' ? 'Review request saved as safe draft (transport not live)'
+                      : 'Review request queued for dispatch';
+                    onNotify(res.ok ? msg : `Review blocked: ${humanizeEnum(r)}`, !res.ok);
+                  } catch (err) {
+                    onNotify(String(err), true);
+                  }
+                }}
+              >
+                <Star size={13} /> Queue Google Review Invite
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>

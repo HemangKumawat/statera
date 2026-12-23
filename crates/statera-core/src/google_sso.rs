@@ -138,7 +138,7 @@ pub const fn allow_studio_action(role: Role, action: StudioAction) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SevaRoute {
+pub enum CommunityRoute {
     Overview,
     Prompts,
     Upgrades,
@@ -151,22 +151,22 @@ pub enum SevaRoute {
     AdminSystem,
 }
 
-/// Mirrors `Statera.GoogleWorkspaceSso.allowSevaRoute` 1-to-1.
+/// Mirrors `Statera.GoogleWorkspaceSso.allowCommunityRoute` 1-to-1.
 #[must_use]
-pub const fn allow_seva_route(role: Role, is_seva_profile: bool, route: SevaRoute) -> bool {
-    if matches!(role, Role::Owner) || !is_seva_profile {
+pub const fn allow_community_route(role: Role, is_community_profile: bool, route: CommunityRoute) -> bool {
+    if matches!(role, Role::Owner) || !is_community_profile {
         return true;
     }
     matches!(
         route,
-        SevaRoute::Overview
-            | SevaRoute::Prompts
-            | SevaRoute::Upgrades
-            | SevaRoute::Apps
-            | SevaRoute::Workspace
-            | SevaRoute::Projects
-            | SevaRoute::Decisions
-            | SevaRoute::Meetings
+        CommunityRoute::Overview
+            | CommunityRoute::Prompts
+            | CommunityRoute::Upgrades
+            | CommunityRoute::Apps
+            | CommunityRoute::Workspace
+            | CommunityRoute::Projects
+            | CommunityRoute::Decisions
+            | CommunityRoute::Meetings
     )
 }
 
@@ -270,9 +270,9 @@ mod tests {
         assert!(allow_studio_action(Role::Manager, StudioAction::EnrollSteward));
         assert!(allow_studio_action(Role::Owner, StudioAction::ApproveSteward));
         assert!(!allow_studio_action(Role::TaxAdvisor, StudioAction::EnrollSteward));
-        assert!(!allow_seva_route(Role::Manager, true, SevaRoute::AdminFinance));
-        assert!(!allow_seva_route(Role::Manager, true, SevaRoute::AdminSystem));
-        assert!(allow_seva_route(Role::Manager, true, SevaRoute::Workspace));
-        assert!(allow_seva_route(Role::Owner, true, SevaRoute::AdminFinance));
+        assert!(!allow_community_route(Role::Manager, true, CommunityRoute::AdminFinance));
+        assert!(!allow_community_route(Role::Manager, true, CommunityRoute::AdminSystem));
+        assert!(allow_community_route(Role::Manager, true, CommunityRoute::Workspace));
+        assert!(allow_community_route(Role::Owner, true, CommunityRoute::AdminFinance));
     }
 }

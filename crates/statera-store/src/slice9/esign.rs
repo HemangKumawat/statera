@@ -86,6 +86,14 @@ impl StateraDb {
         signer_email: &str,
         opportunity_id: Option<u64>,
     ) -> Result<SignRequestRow, StoreError> {
+        let tmpl_body: Option<String> = self.conn_ref().query_row(
+            "SELECT body_markdown FROM sign_templates WHERE id = ?1 AND company_id = ?2",
+            params![to_i64(template_id)?, to_i64(company_id)?],
+            |r| r.get(0),
+        ).optional()?;
+        let Some(frozen_body) = tmpl_body else {
+            return Err(StoreError::NotFound(format!("sign template #{template_id}")));
+        };
         let now = Utc::now().to_rfc3339();
         let token = statera_pqc::random_token_hex(16)?;
         let signer = self.audit_signer()?;
@@ -94,8 +102,8 @@ impl StateraDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO sign_requests
-             (company_id, template_id, title, signer_name, signer_email, opportunity_id, token, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8)",
+             (company_id, template_id, title, signer_name, signer_email, opportunity_id, token, status, signed_body_markdown, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9)",
             params![
                 to_i64(company_id)?,
                 to_i64(template_id)?,
@@ -104,12 +112,13 @@ impl StateraDb {
                 signer_email,
                 opportunity_id.map(to_i64).transpose()?,
                 token,
+                frozen_body,
                 now
             ],
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let audit = format!("sign.request.create|id={id}|signer={signer_email}|title={title}");
-        signer.append_tx(&tx, "sign.request.create", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "sign.request.create", audit.as_bytes())?;
         tx.commit()?;
         Ok(SignRequestRow {
             id,
@@ -183,11 +192,12 @@ impl StateraDb {
         &self,
         token: &str,
     ) -> Result<Option<(SignRequestRow, SignTemplateRow)>, StoreError> {
-        let req: Option<SignRequestRow> = self
+        let req_row: Option<(SignRequestRow, String)> = self
             .conn_ref()
             .query_row(
                 "SELECT id, company_id, template_id, title, signer_name, signer_email, opportunity_id,
-                        token, status, signature_text, signed_at, audit_hash_hex, vault_doc_id, created_at
+                        token, status, signature_text, signed_at, audit_hash_hex, vault_doc_id, created_at,
+                        COALESCE(signed_body_markdown, '')
                  FROM sign_requests WHERE token = ?1",
                 params![token],
                 |r| {
@@ -196,7 +206,7 @@ impl StateraDb {
                     let tid: i64 = r.get(2)?;
                     let opp: Option<i64> = r.get(6)?;
                     let vdoc: Option<i64> = r.get(12)?;
-                    Ok(SignRequestRow {
+                    Ok((SignRequestRow {
                         id: u64::try_from(id).unwrap_or(0),
                         company_id: u64::try_from(cid).unwrap_or(1),
                         template_id: u64::try_from(tid).unwrap_or(0),
@@ -211,17 +221,20 @@ impl StateraDb {
                         audit_hash_hex: r.get(11)?,
                         vault_doc_id: vdoc.and_then(|v| u64::try_from(v).ok()),
                         created_at: r.get(13)?,
-                    })
+                    }, r.get::<_, String>(14)?))
                 },
             )
             .optional()?;
-        let Some(req) = req else {
+        let Some((req, snap_body)) = req_row else {
             return Ok(None);
         };
         let tmpls = self.list_sign_templates(req.company_id)?;
-        let Some(tmpl) = tmpls.into_iter().find(|t| t.id == req.template_id) else {
+        let Some(mut tmpl) = tmpls.into_iter().find(|t| t.id == req.template_id) else {
             return Ok(None);
         };
+        if !snap_body.is_empty() {
+            tmpl.body_markdown = snap_body;
+        }
         Ok(Some((req, tmpl)))
     }
 
@@ -232,6 +245,11 @@ impl StateraDb {
         signature_text: &str,
         vault_root: Option<&std::path::Path>,
     ) -> Result<SignRequestRow, StoreError> {
+        if signer_name.trim().is_empty() || signature_text.trim().is_empty() {
+            return Err(StoreError::Integrity(
+                "signer_name and signature_text must not be empty".to_owned(),
+            ));
+        }
         let Some((req, tmpl)) = self.get_sign_request_by_token(token)? else {
             return Err(StoreError::NotFound(format!("sign token {token}")));
         };
@@ -247,6 +265,8 @@ impl StateraDb {
             req.title, tmpl.title, signer_name, req.signer_email, now, signature_text, tmpl.body_markdown
         );
         let audit_hash = sha3_256_hex(signed_doc_text.as_bytes());
+        let real_mldsa_sig = self.sign_export_mldsa65(signed_doc_text.as_bytes())?;
+        let body_snapshot = tmpl.body_markdown.clone();
         let pades_pdf = crate::german::render_pades_signed_pdf(&crate::german::PadesSignSpec {
             title: req.title.clone(),
             company_name: company_label.clone(),
@@ -257,58 +277,69 @@ impl StateraDb {
             signature_text: signature_text.to_owned(),
             countersigner_name: None,
             document_sha3_hex: audit_hash.clone(),
-            ml_dsa_65_sig_hex: audit_hash.clone(),
-            tsa_timestamp_utc: Some(now.clone()),
+            ml_dsa_65_sig_hex: real_mldsa_sig,
+            tsa_timestamp_utc: None,
         });
-        let doc_res = self.ingest_and_autosort_document(
-            req.company_id,
-            vault_root,
-            &DocIngestRequest {
-                original_filename: format!("signed_{}_{}.pdf", req.id, req.token),
-                raw_bytes: pades_pdf,
-                text_override: Some(signed_doc_text),
-                hint: Some(ClassifierHint {
-                    category: Some("contract_lease".to_owned()),
-                    venue: Some(company_label),
-                    counterparty: Some(signer_name.to_owned()),
-                    doc_date: Some(now.chars().take(10).collect()),
-                    doc_ref: Some(format!("SIGN-{}", req.id)),
-                    summary: Some(format!("Signed contract: {} ({})", req.title, signer_name)),
-                }),
-                classifier_source: "esign-ml-dsa-65".to_owned(),
-            },
-        )?;
-        let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE sign_requests
-             SET status = 'signed', signer_name = ?1, signature_text = ?2, signed_at = ?3,
-                 audit_hash_hex = ?4, vault_doc_id = ?5
-             WHERE token = ?6",
-            params![
-                signer_name,
-                signature_text,
-                now,
-                audit_hash,
-                to_i64(doc_res.document.id)?,
-                token
-            ],
-        )?;
-        let audit = format!(
-            "sign.completed|id={}|signer={signer_name}|sha3={}|vault_doc={}",
-            req.id,
-            &audit_hash[..16],
-            doc_res.document.id
-        );
-        signer.append_tx(&tx, "sign.completed", audit.as_bytes())?;
-        tx.commit()?;
-        let updated = self
-            .list_sign_requests(req.company_id)?
-            .into_iter()
-            .find(|r| r.id == req.id)
-            .ok_or_else(|| StoreError::NotFound(format!("sign request {}", req.id)))?;
-        Ok(updated)
+        let mut written_disk_path: Option<String> = None;
+        let res = self.run_atomic_tx("complete_sign_request", |db| {
+            let doc_res = db.ingest_and_autosort_document(
+                req.company_id,
+                vault_root,
+                &DocIngestRequest {
+                    original_filename: format!("signed_{}_{}.pdf", req.id, req.token),
+                    raw_bytes: pades_pdf,
+                    text_override: Some(signed_doc_text),
+                    hint: Some(ClassifierHint {
+                        category: Some("contract_lease".to_owned()),
+                        venue: Some(company_label),
+                        counterparty: Some(signer_name.to_owned()),
+                        doc_date: Some(crate::slice9::rfc3339_to_berlin_date(&now)),
+                        doc_ref: Some(format!("SIGN-{}", req.id)),
+                        summary: Some(format!("Signed contract: {} ({})", req.title, signer_name)),
+                    }),
+                    classifier_source: "esign-ml-dsa-65".to_owned(),
+                },
+            )?;
+            written_disk_path = doc_res.written_disk_path;
+            let signer = db.audit_signer()?;
+            let tx = db.conn_mut().savepoint()?;
+            let updated_rows = tx.execute(
+                "UPDATE sign_requests
+                 SET status = 'signed', signer_name = ?1, signature_text = ?2, signed_at = ?3,
+                     audit_hash_hex = ?4, vault_doc_id = ?5,
+                     signed_body_markdown = CASE WHEN signed_body_markdown = '' THEN ?7 ELSE signed_body_markdown END
+                 WHERE token = ?6 AND status != 'signed'",
+                params![
+                    signer_name,
+                    signature_text,
+                    now,
+                    audit_hash,
+                    to_i64(doc_res.document.id)?,
+                    token,
+                    body_snapshot
+                ],
+            )?;
+            if updated_rows == 0 {
+                return Err(StoreError::Conflict(format!("sign request #{} was already signed", req.id)));
+            }
+            let audit = format!(
+                "sign.completed|id={}|signer={signer_name}|sha3={}|vault_doc={}",
+                req.id,
+                &audit_hash[..16],
+                doc_res.document.id
+            );
+            signer.append_tx_company(&tx, req.company_id, "sign.completed", audit.as_bytes())?;
+            tx.commit()?;
+            let updated = db
+                .list_sign_requests(req.company_id)?
+                .into_iter()
+                .find(|r| r.id == req.id)
+                .ok_or_else(|| StoreError::NotFound(format!("sign request {}", req.id)))?;
+            Ok(updated)
+        });
+        if res.is_err() && let Some(path) = written_disk_path {
+            let _ = std::fs::remove_file(path);
+        }
+        res
     }
 }

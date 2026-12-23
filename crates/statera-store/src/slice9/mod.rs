@@ -1,4 +1,4 @@
-//! Slice S9 Persistence: Unified Odoo 19 Enterprise + `GoHighLevel` v2 Operational Engine.
+//! Slice S9 Persistence: Unified ERP + CRM Operational Engine.
 
 pub(crate) mod chatter_banquet;
 pub use chatter_banquet::banquet_rooms_conflict;
@@ -7,6 +7,22 @@ mod esign;
 mod hr_ledger;
 pub(crate) mod pos_floor;
 pub use pos_floor::berlin_today_and_hhmm;
+
+/// Current wall-clock time in `Europe/Berlin` (`CET` UTC+1 / `CEST` UTC+2).
+pub fn berlin_now() -> chrono::DateTime<chrono::Utc> { pos_floor::utc_to_berlin(chrono::Utc::now()) }
+/// Current `(year, month, day)` in `Europe/Berlin` local time.
+pub fn berlin_today_ymd() -> (i32, u32, u32) { use chrono::Datelike as _; let b = berlin_now(); (b.year(), b.month(), b.day()) }
+/// `Europe/Berlin` local date `YYYY-MM-DD` offset by `days`.
+pub fn berlin_today_plus_days(days: i64) -> String { (berlin_now().date_naive() + chrono::Duration::days(days)).format("%Y-%m-%d").to_string() }
+/// Convert an RFC 3339 timestamp to its `Europe/Berlin` local `YYYY-MM-DD` date (falling back to leading 10 chars).
+pub fn rfc3339_to_berlin_date(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts.trim()).map_or_else(|_| ts.trim().get(..10).unwrap_or("").to_owned(), |dt| pos_floor::utc_to_berlin(dt.with_timezone(&chrono::Utc)).format("%Y-%m-%d").to_string())
+}
+/// Convert an RFC 3339 timestamp to its `Europe/Berlin` local hour (`0..=23`).
+pub fn rfc3339_to_berlin_hour(ts: &str) -> Option<u32> {
+    use chrono::Timelike as _;
+    chrono::DateTime::parse_from_rfc3339(ts.trim()).ok().map(|dt| pos_floor::utc_to_berlin(dt.with_timezone(&chrono::Utc)).hour()).or_else(|| ts.trim().get(11..13).and_then(|h| h.parse().ok()))
+}
 mod pos_reservations;
 mod workflows;
 
@@ -31,6 +47,17 @@ impl FiscalMode {
             "dev_sandbox" | "dev-sandbox" | "sandbox" => Self::DevSandbox,
             _ => Self::DeProd,
         }
+    }
+
+    pub fn from_env() -> Self {
+        Self::parse(&std::env::var("STATERA_FISCAL_MODE").unwrap_or_default())
+    }
+
+    /// True ONLY when `STATERA_FISCAL_MODE` is explicitly set in the process environment
+    /// to a non-sandbox production value (so unset env does not clobber explicit `DevSandbox` mode).
+    pub fn env_explicit_de_prod() -> bool {
+        std::env::var("STATERA_FISCAL_MODE")
+            .is_ok_and(|v| !v.trim().is_empty() && Self::parse(&v) == Self::DeProd)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -323,11 +350,11 @@ mod tests {
     #[test]
     fn slice9_cross_entity_banquet_pos_fiscal_mode_esign_and_dnd_workflows_e2e() {
         let mut db = StateraDb::open_in_memory().expect("open");
-        db.init_company("Seeblick Gastro GmbH", "DE", "hospitality", "DE299112233")
+        db.init_company("Example Gastro GmbH", "DE", "hospitality", "DE299112233")
             .expect("init");
         let co2 = db
             .upsert_company_entity(
-                "Seeblick Events GmbH",
+                "Example Venue Events GmbH",
                 "GmbH",
                 "DE299112244",
                 "DE89370400440532013001",
@@ -342,7 +369,7 @@ mod tests {
             .create_banquet_booking(
                 1,
                 &NewBanquetBooking {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "North Hall".to_owned(),
                     room_name: "Seesaal".to_owned(),
                     title: "Hochzeit Becker".to_owned(),
                     contact_id: None,
@@ -366,7 +393,7 @@ mod tests {
         db.create_banquet_booking(
             co2.id,
             &NewBanquetBooking {
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "North Hall".to_owned(),
                 room_name: "Seesaal".to_owned(),
                 title: "Firmenfeier Abend".to_owned(),
                 contact_id: None,
@@ -389,7 +416,7 @@ mod tests {
             .create_banquet_booking(
                 co2.id,
                 &NewBanquetBooking {
-                    venue_name: "Seeblick Pavillon".to_owned(), room_name: "Seesaal".to_owned(),
+                    venue_name: "North Hall".to_owned(), room_name: "Seesaal".to_owned(),
                     title: "Double Book Attempt".to_owned(), contact_id: None, opportunity_id: None,
                     contact_name: "X".to_owned(), event_type: "Event".to_owned(), guests: 40,
                     occ_from: "2026-12-12T16:00".to_owned(), occ_until: "2026-12-12T20:00".to_owned(),
@@ -401,7 +428,7 @@ mod tests {
         assert!(matches!(cross_err, StoreError::Conflict(_)));
         // Combinable hall conflict guard: "Seesaal + Galerie" conflicts with "Seesaal"
         let combo = NewBanquetBooking {
-            venue_name: "Seeblick Pavillon".to_owned(), room_name: "Seesaal + Galerie".to_owned(),
+            venue_name: "North Hall".to_owned(), room_name: "Seesaal + Galerie".to_owned(),
             title: "Combined Hall Clash".to_owned(), contact_id: None, opportunity_id: None,
             contact_name: "Y".to_owned(), event_type: "Event".to_owned(), guests: 180,
             occ_from: "2026-12-12T15:00".to_owned(), occ_until: "2026-12-12T17:00".to_owned(),
@@ -454,44 +481,18 @@ mod tests {
         assert!(!receipt.certified_bsi);
 
         // 3. E-Sign across non-default company works + GoBD archive
-        let tmpl = db
-            .upsert_sign_template(
-                co2.id,
-                "Bankettvertrag Seeblick",
-                "Banquet",
-                "Vertrag über Raumnutzung & Bewirtung.",
-                r#"[{"label":"Unterschrift Kunde","required":true}]"#,
-            )
-            .expect("tmpl");
-        let req = db
-            .create_sign_request(co2.id, tmpl.id, "Vertrag Hochzeit", "Anna Becker", "becker@example.de", None)
-            .expect("req");
-        let signed = db
-            .complete_sign_request(&req.token, "Anna Becker", "/s/ Anna Becker", None)
-            .expect("signed");
-        assert_eq!(signed.status, "signed");
-        assert!(signed.vault_doc_id.is_some());
+        let tmpl = db.upsert_sign_template(co2.id, "Bankettvertrag Example Venue", "Banquet", "Vertrag über Raumnutzung & Bewirtung.", r#"[{"label":"Unterschrift Kunde","required":true}]"#).expect("tmpl");
+        let req = db.create_sign_request(co2.id, tmpl.id, "Vertrag Hochzeit", "Anna Becker", "becker@example.de", None).expect("req");
+        let signed = db.complete_sign_request(&req.token, "Anna Becker", "/s/ Anna Becker", None).expect("signed");
+        assert!(signed.status == "signed" && signed.vault_doc_id.is_some());
 
-        // 4. Workflow DND / missing consent HALTS with 0 steps executed!
-        let c = db
-            .upsert_crm_contact(1, "No Consent Guest", "noconsent@example.de", "+49170111222", "web", None)
-            .expect("contact");
-        let wf = db
-            .upsert_workflow_rule(
-                1,
-                "Promo Blast",
-                "Send promo",
-                "deal.created",
-                "promo",
-                r#"[{"kind":"email","label":"Send promo email"}]"#,
-                true,
-            )
-            .expect("wf");
-        let run = db
-            .execute_workflow_rule_with_quiet(1, wf.id, Some(c.id), Some(false))
-            .expect("run");
-        assert!(run.outcome.starts_with("blocked:"), "got {}", run.outcome);
-        assert!(!run.trace.iter().any(|l| l.contains("-> OK")));
+        // 4. Workflow requires growth-automation module + DND / missing consent HALTS with 0 steps executed!
+        let c = db.upsert_crm_contact(1, "No Consent Guest", "noconsent@example.de", "+49170111222", "web", None).expect("contact");
+        let wf = db.upsert_workflow_rule(1, "Promo Blast", "Send promo", "deal.created", "promo", r#"[{"kind":"email","label":"Send promo email"}]"#, true).expect("wf");
+        assert!(matches!(db.execute_workflow_rule_with_quiet(1, wf.id, Some(c.id), Some(false)), Err(StoreError::Forbidden(_))));
+        db.set_company_module(1, "growth-automation", true, false).expect("enable growth");
+        let run = db.execute_workflow_rule_with_quiet(1, wf.id, Some(c.id), Some(false)).expect("run");
+        assert!(run.outcome.starts_with("blocked:") && !run.trace.iter().any(|l| l.contains("-> OK")), "got {}", run.outcome);
 
         let rep = db.verify_all().expect("verify");
         assert!(rep.ok, "verify issues: {:?}", rep.issues);

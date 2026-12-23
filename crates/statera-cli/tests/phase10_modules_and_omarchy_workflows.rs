@@ -34,7 +34,7 @@ async fn phase10_modular_separation_and_omarchy_custom_workflows() {
     let owner_ck = passkey_login_cookie(&app, &ws.db_path, "owner@statera.demo", Some(1)).await;
     let owner_hdr = [("cookie", owner_ck.as_str())];
 
-    // 1. Apply `ghost-kitchen-de`: Delivery Hub = 200 OK, Zenchef Reservations = 403 Forbidden!
+    // 1. Apply `ghost-kitchen-de`: Delivery Hub = 200 OK, Reservations Reservations = 403 Forbidden!
     let (status_gk, gk_body, _) = send_req(
         &app,
         Method::POST,
@@ -48,7 +48,7 @@ async fn phase10_modular_separation_and_omarchy_custom_workflows() {
         send_req(&app, Method::GET, "/api/v3/delivery/overview", &owner_hdr, None).await;
     assert_eq!(status_gk_deliv, StatusCode::OK, "Ghost Kitchen MUST have Delivery Hub");
     let (status_gk_resv, _, _) =
-        send_req(&app, Method::GET, "/api/v3/zenchef/overview", &owner_hdr, None).await;
+        send_req(&app, Method::GET, "/api/v3/reservations/overview", &owner_hdr, None).await;
     assert_eq!(status_gk_resv, StatusCode::FORBIDDEN, "Ghost Kitchen MUST block Reservations module");
 
     // 2. Apply `fine-dining-de`: Reservations = 200 OK, Delivery Hub = 403 Forbidden!
@@ -62,7 +62,7 @@ async fn phase10_modular_separation_and_omarchy_custom_workflows() {
     .await;
     assert_eq!(status_fd, StatusCode::OK, "{fd_body}");
     let (status_fd_resv, _, _) =
-        send_req(&app, Method::GET, "/api/v3/zenchef/overview", &owner_hdr, None).await;
+        send_req(&app, Method::GET, "/api/v3/reservations/overview", &owner_hdr, None).await;
     assert_eq!(status_fd_resv, StatusCode::OK, "Fine Dining MUST have Reservations module");
     let (status_fd_deliv, _, _) =
         send_req(&app, Method::GET, "/api/v3/delivery/overview", &owner_hdr, None).await;
@@ -139,7 +139,7 @@ template = "{}"
     let custom_toml = r#"
 slug = "wolt-custom-vip-hook"
 name = "Custom Wolt VIP Bag Note & Webhook"
-author = "Sodhi Gastro Custom"
+author = "Lindenhof Gastro Custom"
 category = "hospitality"
 trigger = "delivery.order.received"
 required_module = "delivery-aggregators"
@@ -157,7 +157,7 @@ template = "CUSTOM OVERLAY: Wolt {{display_code}} for {{customer_name}}"
 
 [[actions]]
 kind = "emit_webhook"
-target = "https://hooks.example.com/sodhi-wolt"
+target = "https://hooks.example.com/venue-wolt"
 template = "{\"code\":\"{{display_code}}\"}"
 "#;
     let (status_save, save_body, _) = send_req(
@@ -191,7 +191,7 @@ template = "{\"code\":\"{{display_code}}\"}"
     let (status_wh, wh_body, _) = send_req(
         &app,
         Method::POST,
-        "/api/v3/webhooks/delivery/wolt/seeblick-wolt-202",
+        "/api/v3/webhooks/delivery/wolt/lindenhof-wolt-202",
         &[("wolt-signature", wolt_sig.as_str())],
         Some(wolt_payload),
     )

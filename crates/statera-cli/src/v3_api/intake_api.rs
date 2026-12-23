@@ -9,7 +9,9 @@ use axum::Router;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, Role};
-use statera_store::intake_store::StageIntakeInput;
+use statera_store::intake_store::{
+    ALLOWED_INTAKE_DOMAINS, StageIntakeInput, intake_domain_required_module,
+};
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
@@ -83,6 +85,20 @@ async fn api_stage_intake(
     let cid = session.active_company_id;
     let actor = session.user_email;
     if b.dry_run {
+        if let Err(e) = st.pool.read(|db| {
+            for inp in &b.items {
+                let dom = inp.target_domain.trim().to_ascii_lowercase();
+                if !ALLOWED_INTAKE_DOMAINS.contains(&dom.as_str()) {
+                    return Err(statera_store::db::StoreError::Integrity(format!("Unsupported intake target_domain '{dom}'")));
+                }
+                if let Some(req_mod) = intake_domain_required_module(&dom) && !db.is_module_enabled(cid, req_mod)? {
+                    return Err(statera_store::db::StoreError::Forbidden(format!("Module '{req_mod}' is disabled; cannot stage intake domain '{dom}'")));
+                }
+            }
+            Ok(())
+        }) {
+            return store_err_response(&e);
+        }
         let preview: Vec<_> = b
             .items
             .iter()
@@ -102,27 +118,30 @@ async fn api_stage_intake(
     let vault_root = vault_dir_for_db(&st.db_path);
     let auto_min = b.auto_commit_min_bps.map(|v| v.clamp(9000, 10_000));
     let res = st.pool.write(|db| {
-        let mut staged = 0_u64;
-        let mut duplicates = 0_u64;
-        let mut auto_committed = 0_u64;
-        let mut ids = Vec::with_capacity(b.items.len());
-        for inp in &b.items {
-            let sr = db.stage_intake_item(cid, inp, &actor)?;
-            if sr.created { staged += 1; } else { duplicates += 1; }
-            ids.push(sr.item.id);
-            if let Some(min_bps) = auto_min
-                && sr.item.status == "staged"
-                && sr.item.confidence_bps >= min_bps
-                && db.commit_intake_item(cid, sr.item.id, Some(&vault_root), &actor).is_ok()
-            {
-                auto_committed += 1;
+        db.run_atomic_tx("stage_intake_batch", |db| {
+            let mut staged = 0_u64;
+            let mut duplicates = 0_u64;
+            let mut auto_committed = 0_u64;
+            let auto_commit_warnings: Vec<String> = Vec::new();
+            let mut ids = Vec::with_capacity(b.items.len());
+            for inp in &b.items {
+                let sr = db.stage_intake_item(cid, inp, &actor)?;
+                if sr.created { staged += 1; } else { duplicates += 1; }
+                ids.push(sr.item.id);
+                if let Some(min_bps) = auto_min
+                    && sr.item.status == "staged"
+                    && sr.item.confidence_bps >= min_bps
+                {
+                    db.commit_intake_item(cid, sr.item.id, Some(&vault_root), &actor)?;
+                    auto_committed += 1;
+                }
             }
-        }
-        let summary = db.intake_summary(cid)?;
-        Ok((staged, duplicates, auto_committed, ids, summary))
+            let summary = db.intake_summary(cid)?;
+            Ok((staged, duplicates, auto_committed, auto_commit_warnings, ids, summary))
+        })
     });
     match res {
-        Ok((staged, duplicates, auto_committed, ids, summary)) => {
+        Ok((staged, duplicates, auto_committed, auto_commit_warnings, ids, summary)) => {
             st.emit_for(cid, "intake", &format!("Staged {staged} raw items ({auto_committed} auto-filed)"));
             (
                 StatusCode::OK,
@@ -131,6 +150,7 @@ async fn api_stage_intake(
                     "staged": staged,
                     "duplicates_skipped": duplicates,
                     "auto_committed": auto_committed,
+                    "auto_commit_warnings": auto_commit_warnings,
                     "ids": ids,
                     "summary": summary,
                 })),
@@ -228,26 +248,38 @@ async fn api_commit_batch(
     let cid = session.active_company_id;
     let vault_root = vault_dir_for_db(&st.db_path);
     let res = st.pool.write(|db| {
-        let target_ids: Vec<u64> = if b.ids.is_empty() {
-            let min_bps = b.min_confidence_bps.unwrap_or(9000);
-            db.list_intake_items(cid, Some("staged"), 200)?
-                .into_iter()
-                .filter(|i| i.confidence_bps >= min_bps)
-                .map(|i| i.id)
-                .collect()
-        } else {
-            b.ids.iter().copied().take(200).collect()
-        };
-        let mut committed = 0_u64;
-        let mut errors = Vec::new();
-        for item_id in target_ids {
-            match db.commit_intake_item(cid, item_id, Some(&vault_root), &session.user_email) {
-                Ok(_) => committed += 1,
-                Err(e) => errors.push(json!({ "id": item_id, "error": e.to_string() })),
+        db.run_atomic_tx("commit_intake_batch", |db| {
+            let target_ids: Vec<u64> = if b.ids.is_empty() {
+                let min_bps = b.min_confidence_bps.unwrap_or(9000);
+                db.list_intake_items(cid, Some("staged"), 200)?
+                    .into_iter()
+                    .filter(|i| i.confidence_bps >= min_bps)
+                    .map(|i| i.id)
+                    .collect()
+            } else {
+                b.ids.iter().copied().take(200).collect()
+            };
+            // Pre-validate every item's existence and Ring-1 module gate before committing any item.
+            for &item_id in &target_ids {
+                let item = db.get_intake_item(cid, item_id)?;
+                if let Some(req_mod) = intake_domain_required_module(&item.target_domain)
+                    && !db.is_module_enabled(cid, req_mod)?
+                {
+                    return Err(statera_store::db::StoreError::Forbidden(format!(
+                        "Module '{req_mod}' is disabled; cannot commit intake item #{item_id} ('{}')",
+                        item.target_domain
+                    )));
+                }
             }
-        }
-        let summary = db.intake_summary(cid)?;
-        Ok((committed, errors, summary))
+            let mut committed = 0_u64;
+            let errors: Vec<serde_json::Value> = Vec::new();
+            for item_id in target_ids {
+                db.commit_intake_item(cid, item_id, Some(&vault_root), &session.user_email)?;
+                committed += 1;
+            }
+            let summary = db.intake_summary(cid)?;
+            Ok((committed, errors, summary))
+        })
     });
     match res {
         Ok((committed, errors, summary)) => {

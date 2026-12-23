@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS prompt_commons_tasks (
     title TEXT NOT NULL,
     prompt_body TEXT NOT NULL,
     expected_output TEXT NOT NULL DEFAULT '',
-    sensitivity TEXT NOT NULL DEFAULT 'public_seva',
+    sensitivity TEXT NOT NULL DEFAULT 'public_community',
     is_heavy INTEGER NOT NULL DEFAULT 1,
     preferred_tools TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '',

@@ -8,11 +8,12 @@ mod attribution;
 mod capi_roas;
 mod inbox;
 
+use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use statera_core::attribution::{AdDestination, AttributionTouch, CapiDecision, SixChannel};
 use statera_core::{CompanyId, MinorUnits};
 
-use crate::db::{StateraDb, StoreError};
+use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttributionRecordRow {
@@ -50,6 +51,8 @@ pub struct InboxMessageRow {
     #[serde(default)]
     pub body_html: String,
     #[serde(default)]
+    pub has_html: bool,
+    #[serde(default)]
     pub cc_addresses: String,
     #[serde(default)]
     pub in_reply_to: String,
@@ -80,6 +83,9 @@ pub struct OutboundReplyMeta {
     pub cc_addresses: String,
     pub in_reply_to: String,
     pub thread_key: String,
+    pub is_forward: bool,
+    pub is_safe_draft: bool,
+    pub forward_to_override: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +168,89 @@ impl StateraDb {
     /// Unified schema is applied once on `StateraDb::open`; retained as a compatibility no-op.
     pub const fn ensure_slice7_tables(&self) -> Result<(), StoreError> {
         Ok(())
+    }
+}
+
+impl StateraDb {
+    /// Indexed O(1) lookup for a single inbox message WITH full `body_html` and `inline_cids`.
+    pub fn get_inbox_message(
+        &self,
+        company_id: CompanyId,
+        message_id: u64,
+    ) -> Result<Option<InboxMessageRow>, StoreError> {
+        let (cid, mid) = (to_i64(company_id)?, to_i64(message_id)?);
+        let row = self
+            .conn_ref()
+            .query_row(
+                "SELECT id, contact_id, channel, direction, message_type, body, external_ref, created_at,
+                        COALESCE(subject, ''), COALESCE(body_html, ''), COALESCE(cc_addresses, ''),
+                        COALESCE(in_reply_to, ''), COALESCE(thread_key, ''), COALESCE(imap_folder, 'INBOX')
+                 FROM crm_inbox_messages WHERE company_id = ?1 AND id = ?2",
+                params![cid, mid],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?, r.get::<_, String>(10)?, r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?, r.get::<_, String>(13)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, ct, ch, dir, mtype, body, eref, created_at, subject, body_html, cc_addresses, in_reply_to, thread_key, imap_folder)) = row else {
+            return Ok(None);
+        };
+        let mut mstmt = self.conn_ref().prepare(
+            "SELECT content_id FROM crm_inbox_inline_media WHERE company_id = ?1 AND message_id = ?2",
+        )?;
+        let inline_cids: Vec<String> = mstmt
+            .query_map(params![cid, id], |r| r.get::<_, String>(0))?
+            .flatten()
+            .collect();
+        Ok(Some(InboxMessageRow {
+            id: to_u64(id)?, company_id, contact_id: to_u64(ct)?, channel: SixChannel::parse(&ch),
+            direction: dir, message_type: mtype, body, external_ref: eref, created_at,
+            has_html: !body_html.trim().is_empty(), subject, body_html, cc_addresses,
+            in_reply_to, thread_key, imap_folder, inline_cids,
+        }))
+    }
+
+    /// Backfills `body_html` / `subject` / `cc` / `in_reply_to` onto an existing legacy inbox row
+    /// when IMAP re-syncs a message ingested before `v0.11.0`, returning its `message_id` if updated.
+    pub fn backfill_inbox_email_html(
+        &mut self,
+        company_id: CompanyId,
+        external_ref: &str,
+        subject: &str,
+        body_html: &str,
+        cc_addresses: &str,
+        in_reply_to: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let eref = external_ref.trim();
+        if eref.is_empty() || body_html.trim().is_empty() { return Ok(None); }
+        let cid = to_i64(company_id)?;
+        let hit: Option<(i64, String)> = self
+            .conn_ref()
+            .query_row(
+                "SELECT id, COALESCE(body_html, '') FROM crm_inbox_messages
+                 WHERE company_id = ?1 AND external_ref = ?2 LIMIT 1",
+                params![cid, eref],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, existing_html)) = hit else { return Ok(None) };
+        if !existing_html.trim().is_empty() { return Ok(None); }
+        self.conn_ref().execute(
+            "UPDATE crm_inbox_messages
+             SET body_html = ?3,
+                 subject = CASE WHEN subject = '' THEN ?4 ELSE subject END,
+                 cc_addresses = CASE WHEN cc_addresses = '' THEN ?5 ELSE cc_addresses END,
+                 in_reply_to = CASE WHEN in_reply_to = '' THEN ?6 ELSE in_reply_to END
+             WHERE company_id = ?1 AND id = ?2",
+            params![cid, id, body_html, subject.trim(), cc_addresses.trim(), in_reply_to.trim()],
+        )?;
+        Ok(Some(to_u64(id)?))
     }
 }
 

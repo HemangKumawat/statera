@@ -39,7 +39,7 @@ pub(crate) fn prompt_commons_tool_definitions() -> Vec<Value> {
                     "title": { "type": "string" },
                     "prompt_body": { "type": "string" },
                     "expected_output": { "type": "string" },
-                    "sensitivity": { "type": "string", "default": "public_seva" },
+                    "sensitivity": { "type": "string", "default": "public_community" },
                     "is_heavy": { "type": "boolean", "default": true },
                     "preferred_tools": { "type": "string" },
                     "tags": { "type": "string" }
@@ -70,7 +70,7 @@ pub(crate) fn prompt_commons_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_prompts_distribute",
-            "description": "Run the Lean-verified T-24h reset-window distributor: requeues expired leases and assigns pending heavy mega-prompts to opted-in donors inside their pre-reset window.",
+            "description": "Run the verified T-24h reset-window distributor: requeues expired leases and assigns pending heavy mega-prompts to opted-in donors inside their pre-reset window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -135,7 +135,7 @@ fn require_prompts_mcp(
 ) -> Result<bool, Value> {
     if write && !cap.allow_live_commit {
         return Err(err_text(
-            "AgentGate: read-only session cannot mutate AI Commons",
+            "Authorization guard: read-only session cannot mutate AI Commons",
         ));
     }
     let resolved = match resolve_http_mcp_role(db, cap, cid) {
@@ -174,21 +174,18 @@ fn require_prompts_mcp(
     }
 }
 
-fn resolve_actor(db: &StateraDb, cap: &AgentCapability, args: &Value) -> (u64, String) {
-    let explicit_id = arg_u64(args, "actor_id");
-    let explicit_email = arg_str(args, "email").trim();
-    if let Some(email) = cap.agent_id.strip_prefix("http-mcp:")
-        && let Ok(Some(user)) = db.get_auth_user_by_email(email)
-    {
-        return (explicit_id.unwrap_or(user.id), user.email);
+fn resolve_actor(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Result<(u64, String), Value> {
+    if let Some(email) = cap.agent_id.strip_prefix("http-mcp:") {
+        return match db.get_auth_user_by_email(email) {
+            Ok(Some(user)) if user.active => Ok((user.id, user.email)),
+            Ok(_) => Err(err_text("Forbidden: authenticated MCP user record missing or inactive")),
+            Err(e) => Err(err_text(e.to_string())),
+        };
     }
-    let id = explicit_id.unwrap_or(1);
-    let email = if explicit_email.is_empty() {
-        format!("mcp-user-{id}@local")
-    } else {
-        explicit_email.to_owned()
-    };
-    (id, email)
+    let id = arg_u64(args, "actor_id").unwrap_or(1);
+    let explicit_email = arg_str(args, "email").trim();
+    let email = if explicit_email.is_empty() { format!("mcp-user-{id}@local") } else { explicit_email.to_owned() };
+    Ok((id, email))
 }
 
 pub(crate) fn handle_prompt_commons_tool_call(
@@ -216,7 +213,10 @@ pub(crate) fn handle_prompt_commons_tool_call(
         Ok(v) => v,
         Err(e) => return Some(e),
     };
-    let (uid, email) = resolve_actor(db, cap, args);
+    let (uid, email) = match resolve_actor(db, cap, args) {
+        Ok(v) => v,
+        Err(e) => return Some(e),
+    };
 
     let res = match name {
         "statera_prompts_list" => db.pc_get_overview(cid, uid, &email),

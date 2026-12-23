@@ -31,8 +31,8 @@ export interface SupportDeflectionMetrics {
   resolved_tickets: number;
   open_unanswered_questions: number;
   kb_docs_count: number;
-  intercom_saved_cents: number;
-  zendesk_saved_cents: number;
+  per_resolution_saved_cents: number;
+  per_seat_saved_cents: number;
 }
 
 export interface SupportKbDoc {

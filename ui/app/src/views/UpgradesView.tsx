@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart3, ExternalLink, GitBranch, GitPullRequest, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { AuthSession, UpgradesOverviewPayload } from '../types';
 import { getJson } from '../api';
@@ -20,21 +20,39 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
   const [data, setData] = useState<UpgradesOverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (externalSignal?: AbortSignal) => {
+    ctrlRef.current?.abort();
+    const localCtrl = externalSignal ? null : new AbortController();
+    ctrlRef.current = localCtrl;
+    const signal = externalSignal ?? localCtrl?.signal;
+    const reqId = ++reqIdRef.current;
     try {
       setErr(null);
-      const res = await getJson<UpgradesOverviewPayload>('/api/v3/upgrades/overview');
-      setData(res);
+      const res = await getJson<UpgradesOverviewPayload>('/api/v3/upgrades/overview', { signal });
+      if (reqId === reqIdRef.current && !signal?.aborted) setData(res);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not load Upgrades');
+      if (reqId === reqIdRef.current && !signal?.aborted) {
+        setErr(e instanceof Error ? e.message : 'Could not load Upgrades');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current && !signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const ac = new AbortController();
+    setData(null);
+    setErr(null);
+    setLoading(true);
+    void load(ac.signal);
+    return () => {
+      reqIdRef.current += 1;
+      ac.abort();
+      ctrlRef.current?.abort();
+    };
   }, [load, session.active_company_id]);
 
   const reloadAll = useCallback(async () => {
@@ -56,7 +74,7 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
 
   if (err && !data) {
     return (
-      <section className="card card-pad calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <section role="alert" className="card card-pad calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <h2 style={{ margin: 0, fontSize: 18, color: 'var(--ink)' }}>Upgrades unavailable</h2>
         <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>{err}</p>
         <div>
@@ -102,6 +120,13 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
         </div>
       </section>
 
+      {err && (
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span>{err}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
+
       {data && (
         <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
           <div className="card card-pad">
@@ -131,12 +156,15 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
         </section>
       )}
 
-      <nav
+      <div
+        role="tablist"
         aria-label="Upgrades sections"
         style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--border)', paddingBottom: 8 }}
       >
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'proposals'}
           className={`btn btn-sm ${tab === 'proposals' ? 'btn-primary' : ''}`}
           onClick={() => setTab('proposals')}
         >
@@ -144,14 +172,18 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'polls'}
           className={`btn btn-sm ${tab === 'polls' ? 'btn-primary' : ''}`}
           onClick={() => setTab('polls')}
         >
           <BarChart3 size={14} /> Feature Polls
-          {data && data.counts.open_polls > 0 ? <span className="badge badge-ok" style={{ marginLeft: 4 }}>{data.counts.open_polls}</span> : null}
+          {data && data.counts.open_polls > 0 ? <span className="badge badge-ok" style={{ marginInlineStart: 4 }}>{data.counts.open_polls}</span> : null}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'github'}
           className={`btn btn-sm ${tab === 'github' ? 'btn-primary' : ''}`}
           onClick={() => setTab('github')}
         >
@@ -159,12 +191,14 @@ export function UpgradesView({ session, onRefresh, onNotify }: Props) {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'train'}
           className={`btn btn-sm ${tab === 'train' ? 'btn-primary' : ''}`}
           onClick={() => setTab('train')}
         >
           <ShieldCheck size={14} /> Migrations, CLI &amp; MCP
         </button>
-      </nav>
+      </div>
 
       {data && tab === 'proposals' && (
         <ProposalsTab

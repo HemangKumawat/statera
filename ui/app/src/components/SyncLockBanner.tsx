@@ -27,7 +27,7 @@ export function SyncLockBanner({ snapshot, onRetryNow, onToggleStrict }: Props) 
 
   if (isOffline && snapshot.strictLock) {
     return (
-      <div className="sync-strict-backdrop" role="alertdialog" aria-modal="true" data-testid="sync-strict-lock-overlay">
+      <div className="sync-strict-backdrop" role="alertdialog" aria-modal="true" aria-label="Workspace Locked: Sync Disconnected" data-testid="sync-strict-lock-overlay">
         <div className="sync-strict-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--danger)' }}>
             <ShieldAlert size={24} />

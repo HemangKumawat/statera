@@ -55,14 +55,14 @@ impl StateraDb {
         }
 
         let sens_raw = if input.sensitivity.trim().is_empty() {
-            "public_seva"
+            "public_community"
         } else {
             input.sensitivity
         };
         let sens = PromptSensitivity::parse_strict(sens_raw);
         if !sensitivity_admissible(sens) {
             return Err(StoreError::Forbidden(
-                "Restricted sensitivity tag cannot be routed through external AI Commons (PromptCommonsSafety.lean)"
+                "Restricted sensitivity tag cannot be routed through external AI Commons"
                     .to_owned(),
             ));
         }

@@ -7,5 +7,5 @@ cli_binary = ""
 endpoint_url = ""
 default_model = ""
 config_fields = ["smtp_host", "smtp_port", "imap_host", "username", "password"]
-notes = "Connect any German mail hoster (Hetzner, IONOS, Strato, All-Inkl, Gmail App Password)."
+notes = "Connect any German mail hoster (IONOS, Strato, All-Inkl, Mailbox.org, Gmail App Password)."
 github_path = "cartridges/services/msg-smtp-imap/service.toml"

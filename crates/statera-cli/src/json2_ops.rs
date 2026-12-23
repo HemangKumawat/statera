@@ -1,5 +1,5 @@
-//! Complete Odoo 19/20 `/json/2/{model}/{method}` Query & Mutation Engine (`Wave 5.1`):
-//! Supports `Domain` filtering (Odoo Polish-notation `[field, op, value]` tuples AND `DomainAst`),
+//! Complete Legacy ERP `/json/2/{model}/{method}` Query & Mutation Engine (`Wave 5.1`):
+//! Supports `Domain` filtering (Polish-notation `[field, op, value]` tuples AND `DomainAst`),
 //! `fields` projection, `limit`/`offset`/`order`, `create`, `write`, `unlink`, and `read_group`
 //! across core models, Ring-2 `fleet.vehicle`/`repair.order`, and custom `x_*` objects.
 
@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 use statera_core::CompanyId;
-use statera_core::ghl_parity::{DomainAst, eval_domain_ast};
+use statera_core::crm_parity::{DomainAst, eval_domain_ast};
 use statera_store::db::{StateraDb, StoreError};
 
-/// Match a single Odoo triple `[field, op, value]` against a JSON record.
-fn match_odoo_triple(triple: &[Value], rec: &Value) -> bool {
+/// Match a single domain triple `[field, op, value]` against a JSON record.
+fn match_erp_triple(triple: &[Value], rec: &Value) -> bool {
     if triple.len() != 3 {
         return true;
     }
@@ -25,8 +25,8 @@ fn match_odoo_triple(triple: &[Value], rec: &Value) -> bool {
     eval_domain_ast(&ast, rec)
 }
 
-/// Evaluate Odoo Polish-notation domain array (`"&"`, `"|"`, `"!"`, `[field, op, val]`).
-fn eval_odoo_polish_domain(arr: &[Value], rec: &Value) -> bool {
+/// Evaluate Polish-notation domain array (`"&"`, `"|"`, `"!"`, `[field, op, val]`).
+fn eval_erp_polish_domain(arr: &[Value], rec: &Value) -> bool {
     let mut stack: Vec<bool> = Vec::new();
     for item in arr.iter().rev() {
         if let Some(op) = item.as_str() {
@@ -48,13 +48,13 @@ fn eval_odoo_polish_domain(arr: &[Value], rec: &Value) -> bool {
                 _ => {}
             }
         } else if let Some(triple) = item.as_array() {
-            stack.push(match_odoo_triple(triple, rec));
+            stack.push(match_erp_triple(triple, rec));
         }
     }
     stack.into_iter().all(|b| b)
 }
 
-/// Apply Odoo `domain`, `order`, `offset`, `limit`, and `fields` projection to JSON records.
+/// Apply `domain`, `order`, `offset`, `limit`, and `fields` projection to JSON records.
 pub fn filter_and_project_records(records: Vec<Value>, body: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = records
         .into_iter()
@@ -64,7 +64,7 @@ pub fn filter_and_project_records(records: Vec<Value>, body: &Value) -> Vec<Valu
                     return eval_domain_ast(&ast, rec);
                 }
                 if let Some(arr) = dom.as_array() {
-                    return eval_odoo_polish_domain(arr, rec);
+                    return eval_erp_polish_domain(arr, rec);
                 }
             }
             true
@@ -129,7 +129,7 @@ pub fn filter_and_project_records(records: Vec<Value>, body: &Value) -> Vec<Valu
     out
 }
 
-/// Odoo 19/20 `read_group` aggregation over filtered records: groups by `groupby[0]` and computes
+/// Legacy ERP `read_group` aggregation over filtered records: groups by `groupby[0]` and computes
 /// `<groupby>_count` plus sums for all integer fields requested in `fields`.
 pub fn execute_read_group(records: Vec<Value>, body: &Value) -> Vec<Value> {
     let filtered = filter_and_project_records(records, &json!({ "domain": body.get("domain") }));
@@ -213,8 +213,8 @@ pub fn load_model_records(
             .into_iter()
             .map(|r| json!(r))
             .collect(),
-        "zenchef.reservation" => db
-            .list_zenchef_reservations(company_id, None, None)?
+        "reservations.booking" => db
+            .list_dining_reservations(company_id, None, None)?
             .into_iter()
             .map(|r| json!(r))
             .collect(),

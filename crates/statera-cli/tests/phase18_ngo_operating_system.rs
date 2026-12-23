@@ -96,7 +96,7 @@ async fn phase18_deep_ngo_operating_system_e2e() {
     assert!(!enabled_ids.iter().any(|m| m == "hospitality-pos"), "ngo-verein-de must disable hospitality-pos");
     assert!(!allowed_routes.iter().any(|r| r == "pos"), "ngo-verein-de must hide pos route");
     assert_eq!(send_req(&app, Method::GET, "/api/v3/delivery/overview", &hdr, None).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(send_req(&app, Method::GET, "/api/v3/zenchef/overview", &hdr, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send_req(&app, Method::GET, "/api/v3/reservations/overview", &hdr, None).await.0, StatusCode::FORBIDDEN);
     for path in [
         "/api/v3/ngo/overview",
         "/api/v3/ngo/donations",
@@ -163,7 +163,7 @@ async fn phase18_deep_ngo_operating_system_e2e() {
     // 5. Members + Ehrenamt § 3 Nr. 26a (€840) & Übungsleiter § 3 Nr. 26 (€3,000) stipend caps
     let _ = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/members", &hdr,
-        Some(json!({ "full_name": "Andreas Förster", "email": "andreas@verein.de", "tier": "supporting", "annual_dues_cents": 12_000, "included_course_credits": 2 })),
+        Some(json!({ "full_name": "Lukas Müller", "email": "lukas@verein.de", "tier": "supporting", "annual_dues_cents": 12_000, "included_course_credits": 2 })),
     ).await;
     let _ = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/stipends", &hdr,
@@ -192,7 +192,7 @@ async fn phase18_deep_ngo_operating_system_e2e() {
     let course = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/courses", &hdr,
         Some(json!({
-            "title": "SKY Stresspraeventionskurs",
+            "title": "Atem- und Stresspraeventionskurs",
             "track_level": "core",
             "zpp_course_id": "KU-ST-998811",
             "zpp_certified": true,
@@ -249,25 +249,25 @@ async fn phase18_deep_ngo_operating_system_e2e() {
     // 7. Umlaut-aware German contact dedupe + chapters & outreach CRM
     let _ = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/chapters", &hdr,
-        Some(json!({ "name": "Berlin Mitte", "city": "Berlin", "chapter_kind": "city", "lead_name": "Andreas Förster", "lead_email": "andreas@verein.de", "active_volunteers": 14 })),
+        Some(json!({ "name": "Berlin Mitte", "city": "Berlin", "chapter_kind": "city", "lead_name": "Lukas Müller", "lead_email": "lukas@verein.de", "active_volunteers": 14 })),
     ).await;
     let _ = assert_json_ok(
         &app, Method::POST, "/api/v3/ngo/outreach", &hdr,
         Some(json!({ "name": "Humboldt Gymnasium", "category": "school", "city": "Berlin", "contact_name": "Dr. Sabine Müller", "dsgvo_opt_in": true, "stage": "pilot" })),
     ).await;
-    let dedupe = assert_json_ok(&app, Method::GET, "/api/v3/ngo/contacts/dedupe?name=Andreas%20Foerster", &hdr, None).await;
-    assert_eq!(dedupe["result"]["normalized_key"], "andreas foerster");
+    let dedupe = assert_json_ok(&app, Method::GET, "/api/v3/ngo/contacts/dedupe?name=Lukas%20Mueller", &hdr, None).await;
+    assert_eq!(dedupe["result"]["normalized_key"], "lukas mueller");
     assert!(
-        dedupe["result"]["existing_matches"].as_array().expect("matches").iter().any(|m| m.as_str().unwrap_or("").contains("Andreas Förster")),
-        "umlaut dedupe must match Andreas Förster: {dedupe}"
+        dedupe["result"]["existing_matches"].as_array().expect("matches").iter().any(|m| m.as_str().unwrap_or("").contains("Lukas Müller")),
+        "umlaut dedupe must match Lukas Müller: {dedupe}"
     );
 
-    // 8. Andreas's Social Event Broadcast, Bilingual Gate, Group Anti-Spam & Banner Watchdog
+    // 8. Chapter Social Event Broadcast, Bilingual Gate, Group Anti-Spam & Banner Watchdog
     for ch in [
-        json!({ "platform": "instagram", "handle": "@aol_berlin", "owner_name": "Andreas", "owner_contact": "wa:+491701", "api_supported": true, "auto_approved": true, "require_bilingual_de_en": true, "active_banner_label": "Winter Retreat 2026", "banner_event_end_day": 20_261_231 }),
-        json!({ "platform": "facebook_page", "handle": "AOLBerlinPage", "owner_name": "Petra", "owner_contact": "wa:+491702", "api_supported": true, "auto_approved": false, "require_bilingual_de_en": true, "active_banner_label": "Jan 2026 New Year Breathwork", "banner_event_end_day": 20_260_120 }),
-        json!({ "platform": "facebook_groups", "handle": "BerlinMindfulnessGroups", "owner_name": "Andreas", "owner_contact": "wa:+491701", "api_supported": false, "auto_approved": true, "require_bilingual_de_en": true }),
-        json!({ "platform": "tiktok", "handle": "@aol_berlin_tt", "owner_name": "Mira", "owner_contact": "tg:@mira_tt", "api_supported": false, "auto_approved": true, "require_bilingual_de_en": true }),
+        json!({ "platform": "instagram", "handle": "@verein_berlin", "owner_name": "Lukas", "owner_contact": "wa:+491701", "api_supported": true, "auto_approved": true, "require_bilingual_de_en": true, "active_banner_label": "Winter Retreat 2026", "banner_event_end_day": 20_261_231 }),
+        json!({ "platform": "facebook_page", "handle": "VereinBerlinPage", "owner_name": "Petra", "owner_contact": "wa:+491702", "api_supported": true, "auto_approved": false, "require_bilingual_de_en": true, "active_banner_label": "Jan 2026 New Year Breathwork", "banner_event_end_day": 20_260_120 }),
+        json!({ "platform": "facebook_groups", "handle": "BerlinMindfulnessGroups", "owner_name": "Lukas", "owner_contact": "wa:+491701", "api_supported": false, "auto_approved": true, "require_bilingual_de_en": true }),
+        json!({ "platform": "tiktok", "handle": "@verein_berlin_tt", "owner_name": "Mira", "owner_contact": "tg:@mira_tt", "api_supported": false, "auto_approved": true, "require_bilingual_de_en": true }),
     ] {
         let _ = assert_json_ok(&app, Method::POST, "/api/v3/ngo/social/channels", &hdr, Some(ch)).await;
     }

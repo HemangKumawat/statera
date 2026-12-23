@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS sign_requests (
     signed_at TEXT,
     audit_hash_hex TEXT NOT NULL DEFAULT '',
     vault_doc_id INTEGER,
+    signed_body_markdown TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -340,6 +341,14 @@ CREATE TABLE IF NOT EXISTS sign_countersign (
     signature_image_b64 TEXT NOT NULL DEFAULT '',
     countersigner_name TEXT NOT NULL DEFAULT '',
     countersigned_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS dsgvo_erasure_pending_links (
+    company_id INTEGER NOT NULL,
+    contact_id INTEGER NOT NULL,
+    table_name TEXT NOT NULL,
+    row_id INTEGER NOT NULL,
+    PRIMARY KEY (company_id, contact_id, table_name, row_id)
 );
 
 CREATE TABLE IF NOT EXISTS staff_employees (

@@ -31,13 +31,26 @@ pub enum ApplyOutcome {
     RejectedUnbalanced,
 }
 
-/// Calls the Lanyon-synthesized verified kernel (`specifications/en16931_vat.toml` ->
+/// Calls the spec-synthesized verified kernel (`specifications/en16931_vat.toml` ->
 /// `proof/generated/En16931Vat.lean` + `verified_kernels::en16931_vat::bucket_vat`).
 pub fn bucket_vat(net: MinorUnits, rate_bps: u64) -> MinorUnits {
     crate::verified_kernels::en16931_vat::bucket_vat(
         &crate::verified_kernels::en16931_vat::Parameters { rate_bps },
         &crate::verified_kernels::en16931_vat::State { net_minor: net },
     )
+}
+
+/// Validated German EN 16931 tax summary rejecting any `rate_bps` outside `0 | 700 | 1900`.
+pub fn try_summarize_de_invoice(lines: &[InvoiceLine]) -> Result<DocumentTaxSummary, String> {
+    for l in lines {
+        if !matches!(l.rate_bps, 0 | 700 | 1900) {
+            return Err(format!(
+                "unsupported German VAT rate {} bps on line '{}' (allowed: 0, 700, 1900)",
+                l.rate_bps, l.description
+            ));
+        }
+    }
+    Ok(summarize_de_invoice(lines))
 }
 
 /// Mirrors `Statera.Idempotency.summarizeDeInvoice` — single source of truth shared by
@@ -51,7 +64,7 @@ pub fn summarize_de_invoice(lines: &[InvoiceLine]) -> DocumentTaxSummary {
             1900 => net_19 = net_19.saturating_add(l.net_minor),
             700 => net_7 = net_7.saturating_add(l.net_minor),
             0 => net_0 = net_0.saturating_add(l.net_minor),
-            _ => {}
+            other => panic!("unsupported German VAT rate {other} bps; validate with try_summarize_de_invoice"),
         }
     }
     let vat_19 = bucket_vat(net_19, 1900);

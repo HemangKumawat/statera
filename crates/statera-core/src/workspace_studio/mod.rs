@@ -26,7 +26,7 @@ pub const BEST_PRACTICE_BASELINE: &[BaselinePillarSpec] = &[
         id: "bp-01-shared-drives",
         order: 1,
         title: "01 · One Team Home (Shared Drives, Never Lost Files)",
-        tagline: "Every city and seva team uses the same 4-folder rhythm with zero hunting through old emails or personal Drives.",
+        tagline: "Every city and community team uses the same 4-folder rhythm with zero hunting through old emails or personal Drives.",
         agreed_practice: "Work inside 5 role-based Shared Drives (01-Course-Kits, 02-Brand-Media, 03-Teacher-Resources, 04-City-Centers, 05-Admin-Grants). Every city folder shares the exact same shape: 01-Courses, 02-Flyers-Media, 03-Venues-Ops, 04-Archive.",
         why_people_love_it: "Walk into Munich's folder from Berlin and instantly know where flyers, checklists, and venue contacts live. Nobody ever loses work when a volunteer takes a break.",
         tools: &["Shared Drives (100 TB included $0)", "Workspace Templates Gallery"],
@@ -72,7 +72,7 @@ pub const BEST_PRACTICE_BASELINE: &[BaselinePillarSpec] = &[
         order: 6,
         title: "06 · Build Once, Empower Every City (Systemic Commons)",
         tagline: "When one tech contributor builds an automation or self-hosts an org tool, every chapter benefits automatically.",
-        agreed_practice: "Host zero-overlap open-source org tools once on free Nonprofit cloud credits (Listmonk, Postiz, Shlink, Pretix, DocuSeal, Umami, Vaultwarden) and publish reusable AI skills so every city improves together.",
+        agreed_practice: "Host zero-overlap open-source org tools once on free Nonprofit cloud credits (Listmonk, Social Autopilot Bridge, Shlink, Pretix, DocuSeal, Umami, Vaultwarden) and publish reusable AI skills so every city improves together.",
         why_people_love_it: "Tech contributors see their work multiply across every chapter and site instead of sitting forgotten on one laptop.",
         tools: &["Statera Agent Hub (MCP)", "GitHub Nonprofit Team", "Azure/AWS $2k Nonprofit Credits"],
     },
@@ -166,7 +166,7 @@ pub fn render_volunteer_drive_guide_markdown(tools: &[ResolvedToolView], privacy
             out.push_str(&t.apply_path);
             out.push('\n');
             if t.stewards.is_empty() {
-                out.push_str("- **Managing steward:** _Open — click Volunteer to Manage / Host in Seva AI Hub_\n\n");
+                out.push_str("- **Managing steward:** _Open — click Volunteer to Manage / Host in Workspace & Tools_\n\n");
             } else {
                 let labels: Vec<String> = t
                     .stewards

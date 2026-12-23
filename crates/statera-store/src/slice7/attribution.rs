@@ -65,7 +65,7 @@ impl StateraDb {
             "crm.attribution.touch|contact={contact_id}|touches={next_count}|utm={}",
             last_touch.utm_source
         );
-        signer.append_tx(&tx, "crm.attribution.touch", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.attribution.touch", audit.as_bytes())?;
         tx.commit()?;
 
         Ok(AttributionRecordRow {
@@ -108,7 +108,7 @@ impl StateraDb {
         fb_dnd: DndStatus,
         gmb_dnd: DndStatus,
     ) -> Result<(), StoreError> {
-        let _ = self.get_crm_contact(contact_id)?;
+        let c = self.get_crm_contact(contact_id)?;
         let signer = self.audit_signer()?;
         let tx = self
             .conn_mut()
@@ -124,7 +124,7 @@ impl StateraDb {
             fb_dnd.as_str(),
             gmb_dnd.as_str()
         );
-        signer.append_tx(&tx, "crm.dnd.ext", audit.as_bytes())?;
+        signer.append_tx_company(&tx, c.company_id, "crm.dnd.ext", audit.as_bytes())?;
         tx.commit()?;
         Ok(())
     }
@@ -190,7 +190,7 @@ impl StateraDb {
             params![to_i64(company_id)?, clean_slug, name.trim(), clean_url, now],
         )?;
         let audit = format!("crm.trigger_link.upsert|slug={clean_slug}");
-        signer.append_tx(&tx, "crm.trigger_link.upsert", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.trigger_link.upsert", audit.as_bytes())?;
         tx.commit()?;
 
         self.get_trigger_link_by_slug(company_id, &clean_slug)?

@@ -10,10 +10,10 @@ pub const CONTEXTUAL_FOLLOWUP_MAX_CHARS: usize = 80;
 pub const DEFAULT_MAX_OTP_ATTEMPTS: u32 = 5;
 /// Default OTP validity window (10 minutes).
 pub const DEFAULT_OTP_TTL_SECS: i64 = 600;
-/// Intercom Fin reference price in EUR cents ($0.99 ≈ 99 cents) per AI resolution.
-pub const INTERCOM_FIN_PER_RESOLUTION_CENTS: u64 = 99;
-/// Zendesk AI reference price in EUR cents ($1.50 ≈ 150 cents) per AI resolution.
-pub const ZENDESK_AI_PER_RESOLUTION_CENTS: u64 = 150;
+/// External helpdesk low reference price in EUR cents (99 cents) per AI resolution.
+pub const EXTERNAL_DESK_TIER1_RESOLUTION_CENTS: u64 = 99;
+/// External helpdesk high reference price in EUR cents (150 cents) per AI resolution.
+pub const EXTERNAL_DESK_TIER2_RESOLUTION_CENTS: u64 = 150;
 
 /// Fixed, cache-friendly security & grounding prefix placed strictly in the `System` layer.
 pub const SUPPORT_SYSTEM_SECURITY_PREFIX: &str = "\

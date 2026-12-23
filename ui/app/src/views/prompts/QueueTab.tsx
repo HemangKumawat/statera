@@ -47,7 +47,7 @@ export function QueueTab({ data, isOwner, onChanged, onNotify }: Props) {
         title: title.trim(),
         prompt_body: promptBody,
         expected_output: expectedOutput.trim(),
-        sensitivity: internalOnly ? 'internal_team' : 'public_seva',
+        sensitivity: internalOnly ? 'internal_team' : 'public_community',
         is_heavy: isHeavy,
         preferred_tools: preferredTools.trim(),
         tags: '',
@@ -255,7 +255,7 @@ export function QueueTab({ data, isOwner, onChanged, onNotify }: Props) {
             <input
               type="text"
               className="input"
-              placeholder="e.g. Autumn Berlin course outreach pack"
+              placeholder="e.g. Quarterly client outreach brief"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required
@@ -304,7 +304,7 @@ export function QueueTab({ data, isOwner, onChanged, onNotify }: Props) {
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input type="checkbox" checked={internalOnly} onChange={(e) => setInternalOnly(e.target.checked)} />
-              Internal volunteer team only
+              Internal team only
             </label>
           </div>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
@@ -327,6 +327,7 @@ export function QueueTab({ data, isOwner, onChanged, onNotify }: Props) {
           <button
             key={k}
             type="button"
+            aria-pressed={filter === k}
             className={`btn btn-sm ${filter === k ? 'btn-primary' : ''}`}
             onClick={() => setFilter(k)}
           >

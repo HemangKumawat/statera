@@ -1,14 +1,15 @@
+# Statera Automation Workflow Recipe (University Lab Safety & Grant Check)
 slug = "uni-hiwi-expiry-alert"
-name = "University Lab -> Instrument Safety & HiWi Check"
-trigger = "reservation.created"
-required_module = "banquet-events"
+name = "University Lab -> Daily Instrument Safety & HiWi Contract Check"
+version = "1.0.0"
+author = "Statera Science"
+category = "science-lab"
+trigger = "schedule.daily"
+required_module = "science-lab-ops"
+enabled = false
+description = "Daily check for lab safety briefings, expiring HiWi contracts, and third-party grant cost centers."
 
 [[actions]]
 kind = "create_task"
 target = "lab-manager"
-template = "Verify lab safety briefing & Drittmittel cost center for {{guest_name}} ({{venue_name}})"
-
-[[actions]]
-kind = "append_chatter"
-target = "booking"
-template = "Lab / room reservation logged for {{guest_name}} — safety & grant check queued"
+template = "Daily lab safety & grant check ({{date}}): verify active instrument briefings and upcoming HiWi contract renewals"

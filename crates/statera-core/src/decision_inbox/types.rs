@@ -38,7 +38,8 @@ pub enum SafetyFloor {
     Financial,
     Destructive,
     Privilege,
-    GurudevT1,
+    #[serde(rename = "tier1_strict")]
+    Tier1Strict,
     Art9,
     Unknown,
 }
@@ -51,7 +52,7 @@ impl SafetyFloor {
             Self::Financial => "financial",
             Self::Destructive => "destructive",
             Self::Privilege => "privilege",
-            Self::GurudevT1 => "gurudev_t1",
+            Self::Tier1Strict => "tier1_strict",
             Self::Art9 => "art9",
             Self::Unknown => "unknown",
         }
@@ -65,7 +66,7 @@ impl SafetyFloor {
             "financial" => Self::Financial,
             "destructive" => Self::Destructive,
             "privilege" => Self::Privilege,
-            "gurudev_t1" | "gurudevt1" => Self::GurudevT1,
+            "tier1_strict" | "tier1" => Self::Tier1Strict,
             "art9" => Self::Art9,
             _ => Self::Unknown,
         }
@@ -76,7 +77,7 @@ impl SafetyFloor {
         match self {
             Self::Unknown => 8,
             Self::Art9 => 7,
-            Self::GurudevT1 => 6,
+            Self::Tier1Strict => 6,
             Self::Financial => 5,
             Self::Privilege => 4,
             Self::Destructive => 3,
@@ -150,7 +151,8 @@ impl RuleBand {
 #[serde(rename_all = "snake_case")]
 pub enum InboxPack {
     Personal,
-    Aol,
+    #[serde(rename = "community")]
+    Community,
     Hospitality,
     Lab,
 }
@@ -158,8 +160,8 @@ pub enum InboxPack {
 impl InboxPack {
     pub fn from_profile_id(profile_id: &str) -> Self {
         let p = profile_id.trim().to_ascii_lowercase();
-        if p.contains("seva") || p.contains("aol") || p.contains("ngo") {
-            Self::Aol
+        if p.contains("community") || p.contains("ngo") {
+            Self::Community
         } else if p.contains("hosp") || p.contains("gastro") || p.contains("hotel") {
             Self::Hospitality
         } else if p.contains("lab") || p.contains("science") || p.contains("uni") {
@@ -172,7 +174,7 @@ impl InboxPack {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Personal => "personal",
-            Self::Aol => "aol",
+            Self::Community => "community",
             Self::Hospitality => "hospitality",
             Self::Lab => "lab",
         }
@@ -185,7 +187,8 @@ pub enum DecisionSource {
     AgentTool,
     StewardEnroll,
     BaselineRefine,
-    SankalpaDue,
+    #[serde(rename = "commitment_due")]
+    CommitmentDue,
     PromiseDue,
     MessageDraft,
     Sepa,
@@ -200,7 +203,7 @@ impl DecisionSource {
             Self::AgentTool => "agent_tool",
             Self::StewardEnroll => "steward_enroll",
             Self::BaselineRefine => "baseline_refine",
-            Self::SankalpaDue => "sankalpa_due",
+            Self::CommitmentDue => "commitment_due",
             Self::PromiseDue => "promise_due",
             Self::MessageDraft => "message_draft",
             Self::Sepa => "sepa",
@@ -215,7 +218,7 @@ impl DecisionSource {
             "agent_tool" | "agent" => Self::AgentTool,
             "steward_enroll" | "steward" => Self::StewardEnroll,
             "baseline_refine" | "baseline" => Self::BaselineRefine,
-            "sankalpa_due" | "sankalpa" => Self::SankalpaDue,
+            "commitment_due" => Self::CommitmentDue,
             "promise_due" | "promise" => Self::PromiseDue,
             "message_draft" | "email_draft" | "whatsapp_draft" => Self::MessageDraft,
             "sepa" | "payment" | "expense" => Self::Sepa,
@@ -235,7 +238,7 @@ impl DecisionSource {
             Self::PromiseDue => 6_000,
             Self::BaselineRefine => 5_000,
             Self::AgentTool | Self::CalendarConflict => 4_000,
-            Self::SankalpaDue => 3_000,
+            Self::CommitmentDue => 3_000,
             Self::UnknownSource => 9_000,
         }
     }

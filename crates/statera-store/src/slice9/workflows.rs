@@ -157,6 +157,11 @@ impl StateraDb {
         contact_id: Option<u64>,
         quiet_override: Option<bool>,
     ) -> Result<WorkflowRunRow, StoreError> {
+        if !self.is_module_enabled(company_id, "growth-automation")? {
+            return Err(StoreError::Forbidden(
+                "Module 'growth-automation' is disabled for this company".to_owned(),
+            ));
+        }
         let rule = self
             .list_workflow_rules(company_id)?
             .into_iter()
@@ -231,13 +236,13 @@ impl StateraDb {
                 worst
             };
             trace.push(format!(
-                "Lean 4 GrowthAndWorkflows DND/DSGVO gate for '{}': {:?}",
+                "DND/DSGVO outreach gate for '{}': {:?}",
                 contact.name, decision
             ));
             if decision != SendDecision::AllowSend {
                 outcome = format!("blocked:{decision:?}");
                 trace.push(
-                    "Workflow halted by Lean 4 consent/DND/quiet-window gate (0 steps executed)"
+                    "Workflow halted by consent/DND/quiet-window gate (0 steps executed)"
                         .to_owned(),
                 );
                 halted = true;
@@ -278,7 +283,7 @@ impl StateraDb {
             params![now, to_i64(rule_id)?],
         )?;
         let audit = format!("workflow.run|rule={rule_id}|outcome={outcome}");
-        signer.append_tx(&tx, "workflow.run", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "workflow.run", audit.as_bytes())?;
         tx.commit()?;
         Ok(WorkflowRunRow {
             id,

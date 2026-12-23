@@ -182,6 +182,16 @@ pub struct CompanyEntityRow {
     pub vat_id: String,
     pub iban: String,
     pub city: String,
+    pub street: String,
+    pub postal_code: String,
+    pub phone: String,
+    pub email: String,
+    pub hrb_ref: String,
+    pub managing_director: String,
+    pub registry_court: String,
+    pub beraternummer: String,
+    pub mandantennummer: String,
+    pub steuernummer: String,
     pub consolidation_mode: ConsolidationMode,
     pub ownership_bps: u32,
 }
@@ -282,7 +292,7 @@ mod tests {
     #[test]
     fn slice10_multiline_invoice_storno_vendor_bill_campaign_consent_ics_and_pdf_e2e() {
         let mut db = StateraDb::open_in_memory().expect("open");
-        db.init_company("Seeblick Gastro GmbH", "DE", "hospitality", "DE299112233")
+        db.init_company("Example Gastro GmbH", "DE", "hospitality", "DE299112233")
             .expect("init");
 
         // 1. Multi-line banquet order (Hall 19% + Takeaway 7% + 10% discount)
@@ -337,7 +347,7 @@ mod tests {
                 &NewVendorBill {
                     reference: "METRO-991".to_owned(),
                     supplier_name: "Metro Berlin".to_owned(),
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "North Hall".to_owned(),
                     bill_date: "2026-12-08".to_owned(),
                     due_date: "2026-12-22".to_owned(),
                     net_minor: 100_000,
@@ -390,7 +400,7 @@ mod tests {
             .create_banquet_booking(
                 1,
                 &crate::slice9::NewBanquetBooking {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "North Hall".to_owned(),
                     room_name: "Seesaal".to_owned(),
                     title: "Gala".to_owned(),
                     contact_id: None,
@@ -415,7 +425,7 @@ mod tests {
         // 5. Pure-Rust PDF 1.4 generator
         let pdf = render_simple_pdf(
             "DIN 5008 Rechnung",
-            &["Seeblick Gastro GmbH".to_owned(), "Summe: 1.420,50 €".to_owned()],
+            &["Example Gastro GmbH".to_owned(), "Summe: 1.420,50 €".to_owned()],
         );
         assert!(pdf.starts_with(b"%PDF-1.4"));
         assert!(pdf.ends_with(b"%%EOF\n"));

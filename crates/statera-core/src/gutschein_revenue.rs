@@ -1,10 +1,10 @@
-//! Pure `#![forbid(unsafe_code)]` kernel for Online Gutschein Shop & Zenchef Revenue Bundle.
+//! Pure `#![forbid(unsafe_code)]` kernel for Online Gutschein Shop & Hospitality Revenue Bundle.
 //!
 //! Mirrors `proof/GutscheinAndGuarantee.lean` 1-to-1 (12 kernel-checked Lean 4 theorems):
 //! - German `§ 195 / § 199 BGB` 3-year calendar-end voucher expiry (`YYYY-12-31`)
 //! - Mixed 7% food / 19% drink *Mehrzweckgutschein* redemption conservation
 //! - Idempotent online checkout fulfillment (prevents duplicate voucher minting on webhook replay)
-//! - Fail-closed Zenchef No-Show card guarantee capture (timely cancellations & double-captures impossible)
+//! - Fail-closed Hospitality No-Show card guarantee capture (timely cancellations & double-captures impossible)
 //! - RFC 5545 `.ics` reservation calendar invite generator (`Europe/Berlin`).
 
 #![forbid(unsafe_code)]
@@ -44,6 +44,8 @@ pub enum NoShowCaptureDecision {
 pub enum VoucherProductKind {
     ValueMehrzweck,
     ExperienceMenu,
+    SinglePurpose19,
+    SinglePurpose7,
 }
 
 impl VoucherProductKind {
@@ -51,6 +53,8 @@ impl VoucherProductKind {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "experience" | "experience_menu" | "erlebnis" | "menu" => Self::ExperienceMenu,
+            "single_purpose" | "single_purpose_19" | "einzweck" | "einzweck_19" => Self::SinglePurpose19,
+            "single_purpose_7" | "einzweck_7" => Self::SinglePurpose7,
             _ => Self::ValueMehrzweck,
         }
     }
@@ -60,6 +64,8 @@ impl VoucherProductKind {
         match self {
             Self::ValueMehrzweck => "value_mehrzweck",
             Self::ExperienceMenu => "experience_menu",
+            Self::SinglePurpose19 => "single_purpose_19",
+            Self::SinglePurpose7 => "single_purpose_7",
         }
     }
 }
@@ -239,8 +245,8 @@ mod tests {
         );
         let ics = render_dining_reservation_ics(&DiningIcsSpec {
             uid: "res-42@statera",
-            company_name: "Seeblick",
-            venue_name: "Pavillon",
+            company_name: "Example Venue",
+            venue_name: "North Hall",
             guest_name: "Anna",
             party_size: 4,
             res_date: "2027-02-14",

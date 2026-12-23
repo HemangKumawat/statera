@@ -4,20 +4,21 @@ pub(super) const COMMERCE_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL,
-    sku TEXT NOT NULL UNIQUE,
+    sku TEXT NOT NULL,
     barcode_gs1 TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     unit_price_minor INTEGER NOT NULL CHECK (unit_price_minor >= 0),
     vat_rate_bps INTEGER NOT NULL DEFAULT 1900,
     standard_cost_minor INTEGER NOT NULL DEFAULT 0,
     source_model TEXT,
-    source_id TEXT
+    source_id TEXT,
+    UNIQUE(company_id, sku)
 );
 
 CREATE TABLE IF NOT EXISTS sales_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL,
-    reference TEXT NOT NULL UNIQUE,
+    reference TEXT NOT NULL,
     buyer_name TEXT NOT NULL,
     buyer_email TEXT NOT NULL DEFAULT '',
     buyer_vat TEXT NOT NULL DEFAULT '',
@@ -32,7 +33,8 @@ CREATE TABLE IF NOT EXISTS sales_orders (
     invoice_move_id INTEGER,
     source_model TEXT,
     source_id TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    UNIQUE(company_id, reference)
 );
 
 CREATE TABLE IF NOT EXISTS order_lines (
@@ -131,6 +133,27 @@ CREATE TABLE IF NOT EXISTS pos_receipts (
     certified_bsi INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_update_pos_receipts
+BEFORE UPDATE ON pos_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD violation: pos_receipts rows are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_pos_receipts
+BEFORE DELETE ON pos_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD violation: pos_receipts rows cannot be deleted');
+END;
+
+CREATE TABLE IF NOT EXISTS pos_receipt_cancellations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    session_id INTEGER NOT NULL REFERENCES pos_sessions(id),
+    orig_receipt_id INTEGER NOT NULL UNIQUE REFERENCES pos_receipts(id),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    method TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS pos_tables (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -223,6 +246,8 @@ CREATE TABLE IF NOT EXISTS gift_vouchers (
     initial_minor INTEGER NOT NULL CHECK (initial_minor > 0),
     balance_minor INTEGER NOT NULL CHECK (balance_minor >= 0),
     issue_move_id INTEGER,
+    voucher_kind TEXT NOT NULL DEFAULT 'multi_purpose',
+    vat_rate_bps INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE(company_id, code)
 );

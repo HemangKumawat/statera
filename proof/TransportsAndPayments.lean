@@ -95,7 +95,7 @@ def decideDagStep (contactDnd threadAnswered : Bool) (stepCount maxSteps : Nat) 
   else
     .executeNode
 
--- 10 Kernel-Checked Theorems
+-- 12 Kernel-Checked Theorems
 
 theorem capture_move_balanced (gross fee : Nat) (h : fee ≤ gross) :
     captureDebitTotal gross fee = captureCreditTotal gross := by

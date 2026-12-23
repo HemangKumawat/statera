@@ -43,16 +43,16 @@ fetch(origin+'/api/v3/support/widget/'+encodeURIComponent(pk)+'/config').then(fu
   var btn=document.createElement('button');
   btn.type='button';
   btn.setAttribute('aria-label','Open support chat');
-  btn.style.cssText='position:fixed;bottom:20px;'+(left?'left:20px;':'right:20px;')+'z-index:2147483000;display:flex;align-items:center;gap:8px;padding:12px 18px;border-radius:999px;border:0;background:'+accent+';color:#fff;font:600 14px/1 system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.22);transition:transform .15s ease';
+  btn.style.cssText='position:fixed;bottom:20px;'+(left?'inset-inline-start:20px;':'inset-inline-end:20px;')+'z-index:2147483000;display:flex;align-items:center;gap:8px;padding:12px 18px;border-radius:999px;border:0;background:'+accent+';color:#fff;font:600 14px/1 system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.22);transition:transform .15s ease';
   var dot=document.createElement('span');dot.style.cssText='width:9px;height:9px;border-radius:50%;background:#34d399;display:inline-block';
   var lbl=document.createElement('span');lbl.textContent=String(cfg.brand_title||'Support');
   btn.appendChild(dot);btn.appendChild(lbl);
   var wrap=document.createElement('div');
-  wrap.style.cssText='display:none;position:fixed;bottom:78px;'+(left?'left:20px;':'right:20px;')+'width:380px;max-width:calc(100vw - 24px);height:580px;max-height:calc(100vh - 104px);z-index:2147483000;border-radius:16px;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.28);border:1px solid rgba(15,23,42,.12);background:#fff';
+  wrap.style.cssText='display:none;position:fixed;bottom:78px;'+(left?'inset-inline-start:20px;':'inset-inline-end:20px;')+'width:380px;max-width:calc(100vw - 24px);height:580px;max-height:calc(100vh - 104px);z-index:2147483000;border-radius:16px;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.28);border:1px solid rgba(15,23,42,.12);background:#fff';
   var ifr=document.createElement('iframe');
   ifr.src=origin+'/widget/'+encodeURIComponent(pk);
   ifr.title=cfg.brand_title||'Support Chat';
-  ifr.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');
+  ifr.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox');
   ifr.style.cssText='width:100%;height:100%;border:0;display:block';
   wrap.appendChild(ifr);
   var ready=false,open=false;
@@ -78,7 +78,10 @@ fn esc_html(s: &str) -> String {
 }
 
 /// Self-contained iframe chat app served at `GET /widget/{public_key}`.
-pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
+pub fn render_widget_iframe_html(
+    cfg: &SupportWidgetConfig,
+    legal: Option<&statera_store::compliance_2027_store::CompanyLegalProfileRow>,
+) -> String {
     let dark = cfg.theme_mode == "obsidian";
     let (bg, surf, ink, muted, border) = if dark {
         ("#0c0e12", "#151921", "#f3f4f6", "#9ca3af", "#262c36")
@@ -98,6 +101,23 @@ pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
     };
     let pk = esc_html(&cfg.public_key);
     let slug = esc_html(&cfg.support_portal_slug);
+    let safe_href = |u: &str| {
+        let t = u.trim();
+        let ok = (t.starts_with("https://") || t.starts_with("http://") || (t.starts_with('/') && !t.starts_with("//")))
+            && !t.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\'));
+        ok.then(|| esc_html(t))
+    };
+    let mut legal_parts = Vec::new();
+    if let Some(lp) = legal {
+        if let Some(u) = safe_href(&lp.impressum_url) { legal_parts.push(format!(r#"<a href="{u}" target="_blank" rel="noopener noreferrer">Impressum (§ 5 DDG)</a>"#)); }
+        if let Some(u) = safe_href(&lp.datenschutz_url) { legal_parts.push(format!(r#"<a href="{u}" target="_blank" rel="noopener noreferrer">Datenschutz (DSGVO)</a>"#)); }
+        if let Some(u) = safe_href(&lp.bfsg_statement_url) { legal_parts.push(format!(r#"<a href="{u}" target="_blank" rel="noopener noreferrer">Barrierefreiheit (BFSG)</a>"#)); }
+    }
+    legal_parts.push(format!(r#"<a href="/widerruf?company_id={}" target="_blank" rel="noopener noreferrer">Vertrag widerrufen (§ 356a BGB)</a>"#, cfg.company_id));
+    let legal_footer = format!(
+        r#"<footer aria-label="Rechtliche Hinweise" style="display:flex;flex-wrap:wrap;gap:8px;padding:6px 12px;font-size:10.5px;color:var(--muted);background:var(--surf);border-top:1px solid var(--bd)">{}</footer>"#,
+        legal_parts.join(" · ")
+    );
 
     format!(
         r##"<!doctype html>
@@ -107,7 +127,8 @@ pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
 :root{{--bg:{bg};--surf:{surf};--ink:{ink};--muted:{muted};--bd:{border};--acc:{accent}}}
 *{{box-sizing:border-box}}body{{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,sans-serif}}
 .hd{{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:var(--acc);color:#fff}}
-.hd-t{{font-weight:700;font-size:14.5px}}.hd-s{{font-size:11px;opacity:.88}}
+.hd-t{{margin:0;font-weight:700;font-size:14.5px}}.hd-s{{font-size:11px;opacity:.88}}
+footer a{{color:var(--muted);text-decoration:underline}}
 .hd-b{{background:rgba(255,255,255,.18);border:0;color:#fff;border-radius:8px;padding:4px 9px;cursor:pointer;font-size:12px}}
 .bar{{display:flex;gap:6px;padding:7px 12px;background:var(--surf);border-bottom:1px solid var(--bd);font-size:11.5px;align-items:center}}
 .pill{{border:1px solid var(--bd);background:transparent;color:var(--ink);border-radius:999px;padding:3px 9px;cursor:pointer;font-size:11.5px}}
@@ -126,30 +147,34 @@ pub fn render_widget_iframe_html(cfg: &SupportWidgetConfig) -> String {
 .skel{{height:42px;border-radius:10px;background:linear-gradient(90deg,var(--bd) 25%,var(--surf) 50%,var(--bd) 75%);background-size:200% 100%;animation:sh 1.2s infinite}}
 @keyframes sh{{0%{{background-position:200% 0}}100%{{background-position:-200% 0}}}}
 </style></head><body>
-<div class="hd"><div><div class="hd-t">{brand}</div><div class="hd-s" id="st">KI-Assistent (EU AI Act Art. 50) · Antwortet automatisch</div></div><button class="hd-b" id="cls" title="Close">✕</button></div>
+<div class="hd"><div><h1 class="hd-t">{brand}</h1><div class="hd-s" id="st">KI-Assistent (EU AI Act Art. 50) · Antwortet automatisch</div></div><button type="button" class="hd-b" id="cls" aria-label="Chat schließen" title="Close">✕</button></div>
 <div class="bar" role="note" aria-label="AI Transparency Notice" style="background:rgba(15,118,110,.08);font-size:11px;color:var(--muted)"><span>Hinweis nach Art. 50 EU AI Act: Sie chatten mit einem KI-System.</span></div>
-<div class="bar"><button class="pill" id="hum">Mit Mensch sprechen</button><button class="pill" id="res">Gelöst ✓</button><a class="pill" href="/support/{slug}" target="_blank" rel="noopener" style="margin-left:auto;text-decoration:none">Portal ↗</a></div>
-<div class="log" id="log"><div class="msg ai">{welcome}</div></div>
+<div class="bar"><button type="button" class="pill" id="hum">Mit Mensch sprechen</button><button type="button" class="pill" id="res">Gelöst ✓</button><a class="pill" href="/support/{slug}" target="_blank" rel="noopener" style="margin-inline-start:auto;text-decoration:none">Portal ↗</a></div>
+<main style="flex:1;display:flex;flex-direction:column;min-height:0">
+<div class="log" id="log" role="log" aria-live="polite" aria-relevant="additions"><div class="msg ai">{welcome}</div></div>
 <div class="card" id="otpCard">
   <strong>🔐 6-stellige OTP-Bestätigung (Buchung / Rechnung)</strong>
-  <div class="row"><input class="inp" id="otpEmail" type="email" placeholder="ihre@email.de"><button class="btn" id="otpSend" type="button">Code senden</button></div>
-  <div class="row" id="otpVerifyRow" style="display:none"><input class="inp" id="otpCode" maxlength="6" placeholder="6-stelliger Code"><button class="btn" id="otpVerify" type="button">Prüfen</button></div>
-  <div id="otpNote" style="font-size:11.5px;color:var(--muted)"></div>
+  <div class="row"><input class="inp" id="otpEmail" type="email" aria-label="E-Mail-Adresse für Bestätigungscode" placeholder="ihre@email.de"><button class="btn" id="otpSend" type="button">Code senden</button></div>
+  <div class="row" id="otpVerifyRow" style="display:none"><input class="inp" id="otpCode" maxlength="6" aria-label="6-stelliger Bestätigungscode" placeholder="6-stelliger Code"><button class="btn" id="otpVerify" type="button">Prüfen</button></div>
+  <div id="otpNote" role="status" aria-live="polite" style="font-size:11.5px;color:var(--muted)"></div>
 </div>
 <div class="card" id="bookCard">
   <strong>📅 Reservierung live umbuchen</strong>
-  <select class="inp" id="bookSel"></select>
-  <div class="row"><input class="inp" id="bookDate" type="date"><input class="inp" id="bookStart" value="20:00" style="max-width:84px"><input class="inp" id="bookEnd" value="22:00" style="max-width:84px"></div>
+  <select class="inp" id="bookSel" aria-label="Reservierung auswählen"></select>
+  <div class="row"><input class="inp" id="bookDate" type="date" aria-label="Neues Datum"><input class="inp" id="bookStart" aria-label="Startzeit" value="20:00" style="max-width:84px"><input class="inp" id="bookEnd" aria-label="Endzeit" value="22:00" style="max-width:84px"></div>
   <button class="btn" id="bookSave" type="button">Umbuchung bestätigen</button>
 </div>
-<form class="comp" id="f"><input class="inp" id="q" placeholder="Frage stellen (z.B. Allergene, Parken, Buchung umbuchen)..." autocomplete="off"><button class="btn" id="snd" type="submit">Senden</button></form>
+<form class="comp" id="f"><input class="inp" id="q" aria-label="Nachricht an den Support-Assistenten" placeholder="Frage stellen (z.B. Allergene, Parken, Buchung umbuchen)..." autocomplete="off"><button class="btn" id="snd" type="submit">Senden</button></form>
+</main>{legal_footer}
 <script>
 (function(){{
-var PK="{pk}",SKEY="statera_sup_tok_"+PK,token=sessionStorage.getItem(SKEY)||"",ctx={{url:"/",title:"",summary:""}},es=null,seenIds={{}};
+function ssGet(k){{try{{return sessionStorage.getItem(k)||"";}}catch(_){{return "";}}}}
+function ssSet(k,v){{try{{sessionStorage.setItem(k,v);}}catch(_){{}}}}
+var PK="{pk}",SKEY="statera_sup_tok_"+PK,token=ssGet(SKEY),ctx={{url:"/",title:"",summary:""}},es=null,seenIds={{}};
 var log=document.getElementById("log"),q=document.getElementById("q"),stEl=document.getElementById("st");
 function addMsg(role,text,cites,id){{
   if(id&&seenIds[id])return;if(id)seenIds[id]=1;
-  var d=document.createElement("div");d.className="msg "+role;d.textContent=text;
+  var d=document.createElement("div");d.className="msg "+role;if(role==="sys")d.setAttribute("role","status");d.textContent=text;
   if(cites&&cites.length){{var c=document.createElement("div");c.className="cites";cites.forEach(function(ci){{var sp=document.createElement("span");sp.className="cite";sp.textContent="✓ "+(ci.title||ci);c.appendChild(sp);}});d.appendChild(c);}}
   log.appendChild(d);log.scrollTop=log.scrollHeight;
 }}
@@ -165,9 +190,9 @@ function showBookings(list){{
   document.getElementById("bookDate").value=list[0].res_date;bc.classList.add("show");
 }}
 window.addEventListener("message",function(ev){{
-  if(!ev.data||ev.data.protocol!=="statera-widget/v1")return;
-  if(ev.data.type==="INIT_WIDGET"||ev.data.type==="PAGE_CONTEXT")ctx=ev.data.payload.context||ev.data.payload||ctx;
-  if(ev.data.type==="SHOW_SKELETON"){{var sk=document.createElement("div");sk.className="skel";log.appendChild(sk);setTimeout(function(){{sk.remove();}},ev.data.payload.durationMs||250);}}
+  if(ev.source!==window.parent||!ev.data||ev.data.protocol!=="statera-widget/v1")return;
+  if(ev.data.type==="INIT_WIDGET"||ev.data.type==="PAGE_CONTEXT"){{var pl=ev.data.payload;if(pl&&typeof pl==="object")ctx=pl.context||pl||ctx;}}
+  if(ev.data.type==="SHOW_SKELETON"){{var pl=ev.data.payload;var sk=document.createElement("div");sk.className="skel";log.appendChild(sk);setTimeout(function(){{sk.remove();}},(pl&&pl.durationMs)||250);}}
 }});
 if(window.parent!==window)window.parent.postMessage({{protocol:"statera-widget/v1",type:"IFRAME_READY"}}, "*");
 document.getElementById("cls").onclick=function(){{if(window.parent!==window)window.parent.postMessage({{protocol:"statera-widget/v1",type:"CLOSE"}}, "*");}};
@@ -176,7 +201,7 @@ document.getElementById("f").onsubmit=function(e){{
   var sk=document.createElement("div");sk.className="skel";log.appendChild(sk);log.scrollTop=log.scrollHeight;
   fetch("/api/v3/support/widget/"+encodeURIComponent(PK)+"/message",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{session_token:token||null,message:m,page_url:ctx.url,page_title:ctx.title,page_summary:ctx.summary}})}})
   .then(function(r){{return r.json();}}).then(function(j){{
-    sk.remove();if(j.session_token){{token=j.session_token;sessionStorage.setItem(SKEY,token);connectSse();}}
+    sk.remove();if(j.session_token){{token=j.session_token;ssSet(SKEY,token);connectSse();}}
     if(j.reply)addMsg(j.escalated?"agent":"ai",j.reply,j.citations||[],j.reply_message_id);
     if(j.needs_otp)document.getElementById("otpCard").classList.add("show");
     if(j.verified_bookings&&j.verified_bookings.length)showBookings(j.verified_bookings);
@@ -187,10 +212,10 @@ document.getElementById("otpSend").onclick=function(){{
   var em=document.getElementById("otpEmail").value.trim();if(!em)return;
   fetch("/api/v3/support/widget/"+encodeURIComponent(PK)+"/otp/request",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{session_token:token||null,email:em,channel:"email"}})}})
   .then(function(r){{return r.json();}}).then(function(j){{
-    if(j.session_token){{token=j.session_token;sessionStorage.setItem(SKEY,token);connectSse();}}
+    if(j.session_token){{token=j.session_token;ssSet(SKEY,token);connectSse();}}
     if(j.ok){{document.getElementById("otpVerifyRow").style.display="flex";document.getElementById("otpNote").textContent=j.dev_code_echo?("Sandbox OTP: "+j.dev_code_echo):"6-stelliger Code wurde an "+em+" gesendet.";}}
     else document.getElementById("otpNote").textContent=j.error||"Fehler";
-  }});
+  }}).catch(function(){{document.getElementById("otpNote").textContent="Verbindungsfehler — bitte erneut versuchen.";}});
 }};
 document.getElementById("otpVerify").onclick=function(){{
   var code=document.getElementById("otpCode").value.trim();if(!code||!token)return;
@@ -198,7 +223,7 @@ document.getElementById("otpVerify").onclick=function(){{
   .then(function(r){{return r.json();}}).then(function(j){{
     if(j.verified){{document.getElementById("otpCard").classList.remove("show");addMsg("sys","✓ Identität bestätigt ("+j.verified_email+")");showBookings(j.bookings||[]);}}
     else document.getElementById("otpNote").textContent="Code ungültig ("+(j.attempts_remaining||0)+" Versuche übrig).";
-  }});
+  }}).catch(function(){{document.getElementById("otpNote").textContent="Prüfung fehlgeschlagen — bitte erneut versuchen.";}});
 }};
 document.getElementById("bookSave").onclick=function(){{
   var id=Number(document.getElementById("bookSel").value),dt=document.getElementById("bookDate").value,s=document.getElementById("bookStart").value,e=document.getElementById("bookEnd").value;
@@ -206,16 +231,18 @@ document.getElementById("bookSave").onclick=function(){{
   .then(function(r){{return r.json();}}).then(function(j){{
     if(j.ok){{document.getElementById("bookCard").classList.remove("show");addMsg("ai","✓ Reservierung #"+j.reservation.id+" erfolgreich auf "+j.reservation.res_date+" "+j.reservation.start_time+"–"+j.reservation.end_time+" umgebucht!");}}
     else addMsg("sys","Umbuchung nicht möglich: "+(j.error||"Konflikt"));
-  }});
+  }}).catch(function(){{addMsg("sys","Verbindungsfehler bei der Umbuchung — bitte erneut versuchen.");}});
 }};
 document.getElementById("hum").onclick=function(){{
   fetch("/api/v3/support/widget/"+encodeURIComponent(PK)+"/escalate",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{session_token:token||null,reason:"Visitor clicked Talk to human"}})}})
-  .then(function(r){{return r.json();}}).then(function(j){{if(j.session_token){{token=j.session_token;sessionStorage.setItem(SKEY,token);connectSse();}}stEl.textContent="Team-Mitarbeiter übernimmt live";addMsg("sys","✓ An unser Team im Unified Inbox übergeben.");}});
+  .then(function(r){{return r.json();}}).then(function(j){{if(j.session_token){{token=j.session_token;ssSet(SKEY,token);connectSse();}}stEl.textContent="Team-Mitarbeiter übernimmt live";addMsg("sys","✓ An unser Team übergeben.");}})
+  .catch(function(){{addMsg("sys","Verbindungsfehler — bitte erneut versuchen.");}});
 }};
 document.getElementById("res").onclick=function(){{
   if(!token)return;
   fetch("/api/v3/support/widget/"+encodeURIComponent(PK)+"/resolve",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{session_token:token}})}})
-  .then(function(){{addMsg("sys","✓ Danke! Als gelöst markiert.");}});
+  .then(function(r){{if(!r.ok)throw new Error();addMsg("sys","✓ Danke! Als gelöst markiert.");}})
+  .catch(function(){{addMsg("sys","Konnte Status nicht speichern — bitte erneut versuchen.");}});
 }};
 if(token)connectSse();
 }})();

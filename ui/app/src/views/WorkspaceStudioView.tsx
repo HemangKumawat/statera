@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Compass, Eye, EyeOff, Shield, Users } from 'lucide-react';
 import type { RoleKey, WorkspaceOverviewPayload } from '../types';
 import { getJson } from '../api';
@@ -23,10 +23,13 @@ export function WorkspaceStudioView({ onRefresh, onNotify, currentRole, actorEma
   const [privacy, setPrivacy] = useState(false);
   const [overview, setOverview] = useState<WorkspaceOverviewPayload | null>(null);
   const [err, setErr] = useState('');
+  const reqIdRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
     try {
-      const res = await getJson<WorkspaceOverviewPayload>(`/api/v3/workspace-studio/overview?privacy=${privacy ? 1 : 0}`);
+      const res = await getJson<WorkspaceOverviewPayload>(`/api/v3/workspace-studio/overview?privacy=${privacy ? 1 : 0}`, { signal });
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
       setOverview({
         ...res,
         pillars: res.pillars ?? [],
@@ -37,11 +40,16 @@ export function WorkspaceStudioView({ onRefresh, onNotify, currentRole, actorEma
       });
       setErr('');
     } catch (e) {
+      if (signal?.aborted || reqId !== reqIdRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
       setErr(e instanceof Error ? e.message : String(e));
     }
   }, [privacy]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const ac = new AbortController();
+    void load(ac.signal);
+    return () => ac.abort();
+  }, [load]);
 
   const changed = async () => {
     await Promise.all([load(), onRefresh()]);
@@ -49,7 +57,7 @@ export function WorkspaceStudioView({ onRefresh, onNotify, currentRole, actorEma
 
   if (err && !overview) {
     return (
-      <div className="card card-pad calm-touch" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+      <div role="alert" className="card card-pad calm-touch" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
         <strong>Workspace Studio unavailable.</strong> {err}
         <div style={{ marginTop: 10 }}><button type="button" className="btn" onClick={() => void load()}>Try again</button></div>
       </div>
@@ -75,6 +83,12 @@ export function WorkspaceStudioView({ onRefresh, onNotify, currentRole, actorEma
 
   return (
     <div className="calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {err && (
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 13 }}>
+          <span>Could not refresh Workspace Studio: {err}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
       <div className="kpi-grid">
         <div className="card kpi-card col-3">
           <div className="kpi-label">Active People</div>
@@ -89,7 +103,7 @@ export function WorkspaceStudioView({ onRefresh, onNotify, currentRole, actorEma
           <div className="kpi-sub">{overview.snapshot_synced_at ? 'Snapshot synced' : 'Snapshot not synced yet'}</div>
         </div>
         <div className="card kpi-card col-3">
-          <div className="kpi-label">Nonprofit & Open-Source Tools</div>
+          <div className="kpi-label">Workspace &amp; Open-Source Tools</div>
           <div className="kpi-value num">{overview.tools.length}</div>
           <div className="kpi-sub">Catalog of 28</div>
         </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bike, CheckCircle2, Minus, Plus, ShieldCheck, ShoppingBag, Store } from 'lucide-react';
-import { fmtEur, postJson } from '../api';
+import { fmtEur, postPublicJson } from '../api';
 import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
 interface PublicMenuItem {
@@ -54,14 +54,25 @@ export function PublicOrderView() {
   const [placed, setPlaced] = useState<{ order: PlacedOrder; saved: number } | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setMenu(null);
+    setCart({});
+    setError('');
     const q = venue ? `?venue=${encodeURIComponent(venue)}` : '';
-    void fetch(`/api/v3/public/order/menu${q}`)
-      .then((r) => r.json())
+    void fetch(`/api/v3/public/order/menu${q}`, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: MenuResponse) => {
+        if (controller.signal.aborted) return;
         setMenu(d);
         if (!venue && d.venues.length > 0) setVenue(d.venues[0]);
       })
-      .catch(() => setError('Could not load restaurant menu'));
+      .catch(() => {
+        if (!controller.signal.aborted) setError('Could not load restaurant menu');
+      });
+    return () => controller.abort();
   }, [venue]);
 
   const grouped = useMemo(() => {
@@ -106,7 +117,7 @@ export function PublicOrderView() {
     setSubmitting(true);
     setError('');
     try {
-      const res = await postJson<{ order: PlacedOrder; commission_saved_minor: number }>(
+      const res = await postPublicJson<{ order: PlacedOrder; commission_saved_minor: number }>(
         '/api/v3/public/order/place',
         {
           venue_name: venue,
@@ -130,7 +141,7 @@ export function PublicOrderView() {
   };
 
   return (
-    <div style={{ minHeight: embed ? 'auto' : '100vh', background: 'var(--bg)', padding: embed ? 12 : '28px 16px' }}>
+    <main style={{ minHeight: embed ? 'auto' : '100vh', background: 'var(--bg)', padding: embed ? 12 : '28px 16px' }}>
       <div style={{ maxWidth: 1040, margin: '0 auto' }}>
         <div className="card card-pad" style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div>
@@ -140,11 +151,11 @@ export function PublicOrderView() {
               <span className="badge badge-ok">0% Commission · Direct to Kitchen</span>
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-              No Lieferando/Wolt/Uber Eats markup: live synced with kitchen Auto-86 &amp; BSI TSE.
+              No third-party delivery markup: live synced with kitchen availability &amp; instant fiscal receipt.
             </div>
           </div>
           {menu && menu.venues.length > 1 && (
-            <select className="input" style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)}>
+            <select className="input" aria-label="Select ordering location" style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)}>
               {menu.venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           )}
@@ -171,6 +182,13 @@ export function PublicOrderView() {
               <button type="button" className="btn btn-primary" onClick={() => setPlaced(null)}>Order Again</button>
             </div>
           </div>
+        ) : !menu && error ? (
+          <div role="alert" className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10, borderColor: 'var(--danger)' }}>
+            <div style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</div>
+            <div>
+              <button type="button" className="btn btn-sm" onClick={() => window.location.reload()}>Retry</button>
+            </div>
+          </div>
         ) : !menu ? (
           <div className="kpi-grid">
             <div className="skeleton col-8" style={{ height: 320 }} />
@@ -190,7 +208,7 @@ export function PublicOrderView() {
                           <div>
                             <div style={{ fontWeight: 600, fontSize: 13.5 }}>
                               {it.name}
-                              {it.sold_out && <span className="badge badge-warn" style={{ marginLeft: 8 }}>Sold Out (86)</span>}
+                              {it.sold_out && <span className="badge badge-warn" style={{ marginInlineStart: 8 }}>Sold Out (86)</span>}
                             </div>
                             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                               <strong className="num">{fmtEur(it.price_minor)}</strong> · {it.vat_bps / 100}% MwSt
@@ -200,10 +218,10 @@ export function PublicOrderView() {
                           {!it.sold_out && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               {q > 0 && (
-                                <button type="button" className="btn btn-sm" onClick={() => setQty(it.id, -1)}><Minus size={12} /></button>
+                                <button type="button" className="btn btn-sm" aria-label={`Decrease quantity for ${it.name}`} onClick={() => setQty(it.id, -1)}><Minus size={12} /></button>
                               )}
                               {q > 0 && <strong className="num" style={{ minWidth: 18, textAlign: 'center' }}>{q}</strong>}
-                              <button type="button" className="btn btn-sm btn-primary" onClick={() => setQty(it.id, 1)}><Plus size={12} /></button>
+                              <button type="button" className="btn btn-sm btn-primary" aria-label={`Add ${it.name} to basket`} onClick={() => setQty(it.id, 1)}><Plus size={12} /></button>
                             </div>
                           )}
                         </div>
@@ -216,11 +234,11 @@ export function PublicOrderView() {
 
             <form className="card card-pad col-5" onSubmit={(e) => void handleOrder(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <h3 className="card-title" style={{ margin: 0 }}>Your Direct Basket</h3>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button type="button" className={`btn btn-sm ${fulfillment === 'pickup' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setFulfillment('pickup')}>
+              <div role="group" aria-label="Fulfillment method" style={{ display: 'flex', gap: 6 }}>
+                <button type="button" aria-pressed={fulfillment === 'pickup'} className={`btn btn-sm ${fulfillment === 'pickup' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setFulfillment('pickup')}>
                   <Store size={13} /> Pickup (€0)
                 </button>
-                <button type="button" className={`btn btn-sm ${fulfillment === 'own_driver' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setFulfillment('own_driver')}>
+                <button type="button" aria-pressed={fulfillment === 'own_driver'} className={`btn btn-sm ${fulfillment === 'own_driver' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setFulfillment('own_driver')}>
                   <Bike size={13} /> Delivery (€2.50)
                 </button>
               </div>
@@ -275,15 +293,15 @@ export function PublicOrderView() {
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                 <input type="checkbox" checked={cutlery} onChange={(e) => setCutlery(e.target.checked)} /> Include cutlery / Besteck
               </label>
-              {error && <div style={{ color: 'var(--err)', fontSize: 12 }}>{error}</div>}
+              {error && <div role="alert" style={{ color: 'var(--danger)', fontSize: 12 }}>{error}</div>}
               <button type="submit" className="btn btn-primary" disabled={submitting || cartLines.length === 0 || menu.paused}>
                 {submitting ? 'Sending to Kitchen…' : `Place Direct Order · ${fmtEur(total)}`}
               </button>
             </form>
           </div>
         )}
-        {!embed && <PublicLegalFooter />}
+        <PublicLegalFooter />
       </div>
-    </div>
+    </main>
   );
 }

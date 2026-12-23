@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
@@ -97,6 +96,9 @@ pub async fn api_v3_order_invoice_pdf(
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return crate::web::auth::json_err(StatusCode::FORBIDDEN, "AI agents cannot export invoice PDFs containing customer/owner PII");
+    }
     if let Err(resp) = deny_venue_scoped(&session, "order invoice PDFs") { return resp; }
     let cid = session.active_company_id;
     match st
@@ -104,6 +106,9 @@ pub async fn api_v3_order_invoice_pdf(
         .read(|db| crate::fiscal_api::build_order_invoice_extended(db, cid, id))
     {
         Ok(Some(ext)) => {
+            if let Err(msg) = statera_store::german::validate_xrechnung_br_de(&ext) {
+                return crate::web::auth::json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
+            }
             let pdf = render_din5008_zugferd_pdfa3(&ext, QuoteDisplayMode::Itemized);
             (
                 StatusCode::OK,
@@ -156,10 +161,8 @@ pub async fn api_v3_create_vendor_bill(
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "vendor bills") { return resp; }
     let cid = session.active_company_id;
-    let today = Utc::now().format("%Y-%m-%d").to_string();
-    let due = (Utc::now() + chrono::Duration::days(14))
-        .format("%Y-%m-%d")
-        .to_string();
+    let today = statera_store::slice9::berlin_today_and_hhmm().0;
+    let due = statera_store::slice9::berlin_today_plus_days(14);
     match st.pool.write(|db| {
         db.create_vendor_bill(
             cid,

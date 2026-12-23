@@ -8,6 +8,7 @@ use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::security::ConsolidationMode;
 use statera_store::cutover::{
     ExpectedEntitySnapshot, sign_cartridges_dir_public_only, verify_signed_cartridges_dir,
+    verify_signed_cartridges_dir_with_pubkey,
 };
 use statera_store::db::StateraDb;
 
@@ -85,14 +86,14 @@ fn phase6_track6a_parallel_diff_and_datev_delta_ledger_rollback_drill() {
             move_count: 1,
         },
     ];
-    let diff_ok = db.diff_odoo_all_entities(&expected_ok).expect("diff ok");
+    let diff_ok = db.diff_erp_all_entities(&expected_ok).expect("diff ok");
     assert!(diff_ok.all_passed);
     assert_eq!(diff_ok.entities_checked, 2);
 
     let mut expected_drift = expected_ok;
     expected_drift[0].total_debit_minor += 1;
-    let diff_bad = db.diff_odoo_all_entities(&expected_drift).expect("diff bad");
-    assert!(!diff_bad.all_passed, "even 1 cent variance must fail diff-odoo");
+    let diff_bad = db.diff_erp_all_entities(&expected_drift).expect("diff bad");
+    assert!(!diff_bad.all_passed, "even 1 cent variance must fail diff-erp");
 
     // 2. Post a post-cutover move on c1, then execute DATEV-Delta + GoBD Z3 Ledger-Safe Rollback Drill
     let _ = db
@@ -161,12 +162,18 @@ fn phase6_track6b_six_signed_starter_cartridges_and_tamper_rejection() {
     assert!(rep.all_valid);
     assert!(t0.elapsed().as_secs() < 10);
 
+    // Ephemeral test key MUST be rejected by pinned-release verifier (anti-self-signing lock)
+    let unpinned_rep = verify_signed_cartridges_dir(&tmp).expect("verify unpinned");
+    assert!(!unpinned_rep.all_valid, "ephemeral self-signed dir must fail pinned release pubkey check");
+    let ephemeral_pk = std::fs::read_to_string(tmp.join("release-pubkey.ml-dsa-65.hex")).expect("pk");
+    assert!(verify_signed_cartridges_dir_with_pubkey(&tmp, ephemeral_pk.trim()).expect("ok").all_valid);
+
     // Tamper 1 byte in hospitality-de/manifest.toml -> ML-DSA-65 verification MUST fail!
     let hosp_m = tmp.join("hospitality-de/manifest.toml");
     let mut txt = std::fs::read_to_string(&hosp_m).expect("read");
     txt.push_str("\n# tampered\n");
     std::fs::write(&hosp_m, txt).expect("write tamper");
-    let bad_rep = verify_signed_cartridges_dir(&tmp).expect("verify tampered");
+    let bad_rep = verify_signed_cartridges_dir_with_pubkey(&tmp, ephemeral_pk.trim()).expect("verify tampered");
     assert!(!bad_rep.all_valid, "tampered cartridge must fail ML-DSA-65 verification");
 
     let _ = std::fs::remove_dir_all(&tmp);

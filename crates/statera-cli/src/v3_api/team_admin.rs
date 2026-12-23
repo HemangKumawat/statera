@@ -45,20 +45,22 @@ pub async fn api_v3_create_product(
     if let Err(resp) = deny_venue_scoped(&session, "company inventory catalog") { return resp; }
     let cid = session.active_company_id;
     let res = st.pool.write(|db| {
-        let prod = db.create_product(&NewProduct {
-            company_id: cid,
-            sku: b.sku.trim(),
-            barcode_gs1: b.barcode_gs1.trim(),
-            name: b.name.trim(),
-            unit_price_minor: b.unit_price_minor,
-            vat_rate_bps: b.vat_rate_bps,
-            standard_cost_minor: b.standard_cost_minor,
-        })?;
-        if b.initial_qty > 0 {
-            let delta = i64::try_from(b.initial_qty).unwrap_or(0);
-            db.adjust_stock_and_fifo(cid, prod.id, delta, b.standard_cost_minor.max(100))?;
-        }
-        Ok(prod)
+        db.run_atomic_tx("create_product_with_stock", |db| {
+            let prod = db.create_product(&NewProduct {
+                company_id: cid,
+                sku: b.sku.trim(),
+                barcode_gs1: b.barcode_gs1.trim(),
+                name: b.name.trim(),
+                unit_price_minor: b.unit_price_minor,
+                vat_rate_bps: b.vat_rate_bps,
+                standard_cost_minor: b.standard_cost_minor,
+            })?;
+            if b.initial_qty > 0 {
+                let delta = i64::try_from(b.initial_qty).unwrap_or(0);
+                db.adjust_stock_and_fifo(cid, prod.id, delta, b.standard_cost_minor.max(100))?;
+            }
+            Ok(prod)
+        })
     });
     match res {
         Ok(prod) => {
@@ -114,6 +116,23 @@ pub struct PoCreateBody {
     pub unit_cost_minor: u64,
 }
 
+pub async fn api_v3_receive_po(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company purchase order receiving") { return resp; }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| db.receive_purchase_order(cid, id)) {
+        Ok(po) => {
+            st.emit_for(cid, "inventory", &format!("Received PO {} (+{} {})", po.reference, po.qty, po.product_sku));
+            (StatusCode::OK, Json(json!({ "ok": true, "po": po }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
 pub async fn api_v3_create_po(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
@@ -150,21 +169,20 @@ pub async fn api_v3_delete_shift(
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may delete HR shifts");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let shifts = match st.pool.read(|db| db.list_staff_shifts(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(sh) = shifts.into_iter().find(|s| s.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name) {
-            return resp;
+    match st.pool.write(|db| {
+        let shifts = db.list_staff_shifts(cid)?;
+        let sh = shifts
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("shift #{id}")))?;
+        if !session.allowed_venues.is_empty() {
+            crate::web::auth::check_venue_store(&session, &sh.venue_name)?;
         }
-    }
-    match st.pool.write(|db| db.delete_staff_shift(cid, id)) {
-        Ok(()) => {
-            st.emit_for(cid, "team", &format!("Deleted shift #{id}"));
+        db.delete_staff_shift(cid, id)?;
+        Ok(sh.venue_name)
+    }) {
+        Ok(vname) => {
+            st.emit_for_venue(cid, &vname, "team", &format!("Deleted shift #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -186,31 +204,22 @@ pub async fn api_v3_claim_shift(
         return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may assign or claim HR shifts");
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let shifts = match st.pool.read(|db| db.list_staff_shifts(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(sh) = shifts.into_iter().find(|s| s.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &sh.venue_name) {
-            return resp;
+    match st.pool.write(|db| {
+        let shifts = db.list_staff_shifts(cid)?;
+        let sh = shifts
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("shift #{id}")))?;
+        if !session.allowed_venues.is_empty() {
+            crate::web::auth::check_venue_store(&session, &sh.venue_name)?;
+            let emp_venue = db.get_staff_employee_venue(cid, b.employee_id)?;
+            crate::web::auth::check_venue_store(&session, &emp_venue)?;
         }
-        let emp_venue = match st.pool.read(|db| db.get_staff_employee_venue(cid, b.employee_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &emp_venue) {
-            return resp;
-        }
-    }
-    match st
-        .pool
-        .write(|db| db.claim_open_shift(cid, id, b.employee_id))
-    {
-        Ok(()) => {
-            st.emit_for(cid, "team", &format!("Employee #{} claimed shift #{id}", b.employee_id));
+        db.claim_open_shift(cid, id, b.employee_id)?;
+        Ok(sh.venue_name)
+    }) {
+        Ok(vname) => {
+            st.emit_for_venue(cid, &vname, "team", &format!("Employee #{} claimed shift #{id}", b.employee_id));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -324,10 +333,8 @@ pub async fn api_v3_upsert_user(
     }
     match st.pool.write(|db| {
         if let Some(existing) = db.get_auth_user_by_email(&b.email)?
-            && !existing
-                .allowed_companies
-                .iter()
-                .all(|c| session.allowed_companies.contains(c))
+            && (existing.allowed_companies.is_empty()
+                || !existing.allowed_companies.iter().all(|c| session.allowed_companies.contains(c)))
         {
             return Err(statera_store::db::StoreError::Forbidden(
                 "cannot modify user belonging to another tenant scope".to_owned(),
@@ -345,7 +352,7 @@ pub async fn api_v3_upsert_user(
             st.emit_for(
                 session.active_company_id,
                 "security",
-                &format!("Upserted user {} ({})", u.email, u.role.as_str()),
+                &format!("Upserted user #{} ({})", u.id, u.role.as_str()),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "user": u }))).into_response()
         }
@@ -394,39 +401,36 @@ pub async fn api_v3_upsert_company(
             "Only unscoped Owner role may add or modify legal entities",
         );
     }
+    let clean_name = b.name.trim();
+    if clean_name.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Company name is required");
+    }
     let mode = ConsolidationMode::parse(&b.consolidation_mode);
     let allowed = session.allowed_companies;
     match st.pool.write(|db| {
-        if let Some(existing) = db
-            .list_company_entities()?
-            .into_iter()
-            .find(|c| c.name.eq_ignore_ascii_case(b.name.trim()))
-            && !allowed.contains(&existing.id)
+        let all_companies = db.list_company_entities()?;
+        let target_name = if let Some(existing) = all_companies
+            .iter()
+            .find(|c| c.name.trim().eq_ignore_ascii_case(clean_name))
         {
-            return Err(statera_store::db::StoreError::Forbidden(
-                "cannot modify a legal entity outside your company scope".to_owned(),
-            ));
-        }
-        db.upsert_company_entity(
-            &b.name,
-            &b.legal_form,
-            &b.vat_id,
-            &b.iban,
-            &b.city,
-            mode,
-            b.ownership_bps,
-        )
+            if !allowed.contains(&existing.id) {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "cannot modify a legal entity outside your company scope".to_owned(),
+                ));
+            }
+            existing.name.clone()
+        } else {
+            if !all_companies.iter().all(|c| allowed.contains(&c.id)) {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "Only a full-instance Owner may create new legal entities".to_owned(),
+                ));
+            }
+            clean_name.to_owned()
+        };
+        db.upsert_company_entity(&target_name, &b.legal_form, &b.vat_id, &b.iban, &b.city, mode, b.ownership_bps)
     }) {
         Ok(comp) => {
-            st.emit_for(
-                comp.id,
-                "security",
-                &format!(
-                    "Updated legal entity {} ({})",
-                    comp.name,
-                    comp.consolidation_mode.as_str()
-                ),
-            );
+            st.emit_for(comp.id, "security", &format!("Updated legal entity {} ({})", comp.name, comp.consolidation_mode.as_str()));
             (StatusCode::OK, Json(json!({ "ok": true, "company": comp }))).into_response()
         }
         Err(e) => store_err_response(&e),

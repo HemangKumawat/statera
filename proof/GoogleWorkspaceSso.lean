@@ -134,40 +134,40 @@ theorem drive_guide_privacy_always_scrubs_emails (hasEmail : Bool) :
     guideExposesStewardEmail true hasEmail = false := by
   cases hasEmail <;> rfl
 
-inductive SevaRoute where
+inductive CommunityRoute where
   | overview | prompts | upgrades | apps | workspace | projects | decisions | meetings
   | adminFinance | adminSystem
   deriving DecidableEq, Repr
 
-/-- Pure volunteer-UI surface filter for SevaHub profiles: non-admins get the 8 populated
+/-- Pure volunteer-UI surface filter for community chapter profiles: non-admins get the 8 populated
     volunteer routes (incl. read/browse Plugin Store) and never land on blank ERP finance or admin-only system screens. -/
-def allowSevaRoute (isAdmin isSevaProfile : Bool) (r : SevaRoute) : Bool :=
+def allowCommunityRoute (isAdmin isCommunityProfile : Bool) (r : CommunityRoute) : Bool :=
   if isAdmin then true
-  else if !isSevaProfile then true
+  else if !isCommunityProfile then true
   else
     match r with
     | .overview | .prompts | .upgrades | .apps | .workspace | .projects | .decisions | .meetings => true
     | .adminFinance | .adminSystem => false
 
 theorem volunteer_never_sees_blank_admin_finance :
-    allowSevaRoute false true .adminFinance = false := rfl
+    allowCommunityRoute false true .adminFinance = false := rfl
 
 theorem volunteer_never_sees_admin_system :
-    allowSevaRoute false true .adminSystem = false := rfl
+    allowCommunityRoute false true .adminSystem = false := rfl
 
-theorem volunteer_always_has_core_seva_routes :
-    allowSevaRoute false true .overview = true ∧
-    allowSevaRoute false true .prompts = true ∧
-    allowSevaRoute false true .upgrades = true ∧
-    allowSevaRoute false true .apps = true ∧
-    allowSevaRoute false true .workspace = true ∧
-    allowSevaRoute false true .projects = true ∧
-    allowSevaRoute false true .decisions = true ∧
-    allowSevaRoute false true .meetings = true := by
+theorem volunteer_always_has_core_community_routes :
+    allowCommunityRoute false true .overview = true ∧
+    allowCommunityRoute false true .prompts = true ∧
+    allowCommunityRoute false true .upgrades = true ∧
+    allowCommunityRoute false true .apps = true ∧
+    allowCommunityRoute false true .workspace = true ∧
+    allowCommunityRoute false true .projects = true ∧
+    allowCommunityRoute false true .decisions = true ∧
+    allowCommunityRoute false true .meetings = true := by
   decide
 
-theorem admin_sees_all_seva_routes (isSeva : Bool) (r : SevaRoute) :
-    allowSevaRoute true isSeva r = true := by
+theorem admin_sees_all_community_routes (isCommunity : Bool) (r : CommunityRoute) :
+    allowCommunityRoute true isCommunity r = true := by
   rfl
 
 #print axioms sso_unconfigured_always_denies
@@ -184,7 +184,7 @@ theorem admin_sees_all_seva_routes (isSeva : Bool) (r : SevaRoute) :
 #print axioms drive_guide_privacy_always_scrubs_emails
 #print axioms volunteer_never_sees_blank_admin_finance
 #print axioms volunteer_never_sees_admin_system
-#print axioms volunteer_always_has_core_seva_routes
-#print axioms admin_sees_all_seva_routes
+#print axioms volunteer_always_has_core_community_routes
+#print axioms admin_sees_all_community_routes
 
 end Statera.GoogleWorkspaceSso

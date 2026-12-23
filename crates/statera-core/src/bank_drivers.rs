@@ -58,14 +58,39 @@ pub struct IbanBankMatch {
     pub recommended_rail: String,
 }
 
-/// Validate IBAN checksum using ISO 7064 Mod-97-10 (`IBAN mod 97 == 1`).
+/// Expected IBAN length for SEPA & European countries (ISO 13616).
+fn expected_iban_len(cc: &str) -> Option<usize> {
+    Some(match cc {
+        "NO" => 15, "BE" => 16, "DK" | "FI" | "FO" | "GL" | "NL" => 18, "SI" => 19,
+        "AT" | "BA" | "EE" | "KZ" | "LT" | "LU" | "XK" => 20, "CH" | "HR" | "LI" | "LV" => 21,
+        "BG" | "CR" | "DE" | "GB" | "GE" | "IE" | "ME" | "RS" => 22, "GI" | "IL" => 23,
+        "AD" | "CZ" | "ES" | "MD" | "PK" | "RO" | "SA" | "SE" | "SK" | "TN" | "VG" => 24,
+        "PT" => 25, "IS" | "TR" => 26, "FR" | "GR" | "IT" | "MC" | "MR" | "SM" => 27,
+        "AL" | "AZ" | "BH" | "CY" | "DO" | "GT" | "HU" | "IQ" | "LB" | "PL" | "SV" => 28,
+        "BR" | "EG" | "PS" | "QA" | "UA" => 29, "JO" | "KW" | "MU" => 30, "MT" => 31,
+        _ => return None,
+    })
+}
+
+/// Validate IBAN syntax (ISO 13616 `[A-Z]{2}[0-9]{2}` + country length) and ISO 7064 Mod-97-10 checksum.
 pub fn validate_iban_checksum(raw: &str) -> bool {
     let clean: String = raw
         .chars()
         .filter(|c| !c.is_whitespace())
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if clean.len() < 15 || clean.len() > 34 || !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
+    let bytes = clean.as_bytes();
+    if bytes.len() < 15
+        || bytes.len() > 34
+        || !bytes[0].is_ascii_uppercase()
+        || !bytes[1].is_ascii_uppercase()
+        || !bytes[2].is_ascii_digit()
+        || !bytes[3].is_ascii_digit()
+        || !clean.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    if let Some(exp) = expected_iban_len(&clean[..2]) && bytes.len() != exp {
         return false;
     }
     let rearranged = format!("{}{}", &clean[4..], &clean[..4]);
@@ -105,37 +130,24 @@ pub fn validate_bank_driver_manifest(m: &BankDriverManifest) -> Result<(), Strin
         }
         let is_loopback_bridge = m.primary_rail == "aqbanking_bridge"
             && label == "fints_url"
-            && (u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"));
+            && u.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            && {
+                let auth = u[7..].split(['/', '?', '#']).next().unwrap_or("");
+                !auth.is_empty() && !auth.contains('@') && (
+                    auth.strip_prefix("127.0.0.1:").is_some_and(|p| p.parse::<u16>().is_ok())
+                    || auth.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("localhost:"))
+                        && auth[10..].parse::<u16>().is_ok()
+                    || auth.strip_prefix("[::1]:").is_some_and(|p| p.parse::<u16>().is_ok())
+                )
+            };
         if is_loopback_bridge {
-            if u.contains('@') {
-                return Err(format!("{label} must not contain userinfo '@'"));
-            }
             continue;
         }
-        if !u.starts_with("https://") {
+        if !u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
             return Err(format!("{label} must use strict https:// transport"));
         }
-        let after_scheme = u.trim_start_matches("https://");
-        if after_scheme.contains('@') {
-            return Err(format!("{label} must not contain userinfo '@'"));
-        }
-        let host = after_scheme
-            .split(['/', ':'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if host.is_empty()
-            || host == "localhost"
-            || host.starts_with("127.")
-            || host.starts_with("10.")
-            || host.starts_with("192.168.")
-            || host.starts_with("169.254.")
-            || host.starts_with("0.")
-            || host.starts_with("100.64.")
-            || host.starts_with('[')
-        {
-            return Err(format!("{label} points to forbidden private/loopback host '{host}'"));
-        }
+        crate::delivery::validate_custom_delivery_endpoint(u)
+            .map_err(|e| format!("{label} failed SSRF validation: {e}"))?;
     }
     Ok(())
 }
@@ -234,7 +246,7 @@ fn drv(
     }
 }
 
-/// Built-in catalog of 13 German bank mini-modules (matching `cartridges/banks/*/bank.toml`).
+/// Built-in catalog of 15 German bank mini-modules (matching `cartridges/banks/*/bank.toml`).
 pub fn builtin_german_bank_drivers() -> Vec<BankDriverManifest> {
     vec![
         drv(
@@ -435,7 +447,7 @@ pub fn builtin_german_bank_drivers() -> Vec<BankDriverManifest> {
         ),
         drv(
             "de-aqbanking-hibiscus-bridge",
-            "AqBanking / Hibiscus Ring-3 FinTS Bridge (All German Banks)",
+            "AqBanking / Hibiscus Local FinTS Bridge (All German Banks)",
             "tier1_verified",
             "ALL-DE",
             &["10040000", "10050000", "37040044", "12030000"],
@@ -445,7 +457,7 @@ pub fn builtin_german_bank_drivers() -> Vec<BankDriverManifest> {
             "",
             "",
             &["photoTAN", "pushTAN", "chipTAN", "BestSign"],
-            "Ring-3 local sidecar (deploy/bridges/aqbanking_bridge.py) wrapping AqBanking/Hibiscus over HMAC-signed JSON.",
+            "Local sidecar bridge (deploy/bridges/aqbanking_bridge.py) wrapping AqBanking/Hibiscus over HMAC-signed JSON.",
         ),
     ]
 }

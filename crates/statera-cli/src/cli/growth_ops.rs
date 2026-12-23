@@ -315,6 +315,9 @@ pub fn handle_hospitality(
             amount_minor,
             period,
         } => {
+            if db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd {
+                return Err("German KassenSichV de_prod forbids unsigned CLI cash voucher issuance; use /api/v2/pos/vouchers or /api/v3/gutschein/orders".into());
+            }
             let r = db.issue_gift_voucher(1, period, &code, &recipient, amount_minor)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
@@ -324,6 +327,9 @@ pub fn handle_hospitality(
             venue,
             period,
         } => {
+            if db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd {
+                return Err("Database is in German de_prod mode: POS voucher redemptions require live certified BSI TSE signing via /api/v3/gutschein/redeem-split".into());
+            }
             let r = db.redeem_gift_voucher(1, period, &code, amount_minor, &venue)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }

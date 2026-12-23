@@ -68,7 +68,10 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     assert!(tools.len() >= 28, "expected >= 28 MCP tools, got {}", tools.len());
     assert!(tools.iter().any(|t| t["name"] == "statera_query"));
     assert!(tools.iter().any(|t| t["name"] == "statera_modules"));
-    assert!(tools.iter().any(|t| t["name"] == "statera_ngo"));
+    assert!(
+        !tools.iter().any(|t| t["name"] == "statera_ngo"),
+        "statera_ngo must be filtered out when NGO modules are disabled"
+    );
 
     let (res_list_status, res_list_body, _) = send_req(
         &app, Method::POST, "/api/v3/mcp", &owner_hdr,
@@ -76,10 +79,10 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     ).await;
     assert_eq!(res_list_status, StatusCode::OK);
     let resources = serde_json::from_str::<Value>(&res_list_body).expect("res")["result"]["resources"].as_array().cloned().expect("arr");
-    assert_eq!(resources.len(), 8);
+    assert_eq!(resources.len(), 7);
     assert!(resources.iter().any(|r| r["uri"] == "statera://notes"));
     assert!(resources.iter().any(|r| r["uri"] == "statera://skills/raw-data-intake"));
-    assert!(resources.iter().any(|r| r["uri"] == "statera://skills/meeting-crm"));
+    assert!(!resources.iter().any(|r| r["uri"] == "statera://skills/meeting-crm"), "disabled meeting-crm skill must be hidden from resources/list");
     assert!(resources.iter().any(|r| r["uri"] == "statera://skills/agent-build-guide"));
 
     // Read embedded runtime skill directly from MCP resource (works with zero repo checkout!)
@@ -91,13 +94,13 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     let skill_txt = serde_json::from_str::<Value>(&skill_body).expect("skill")["result"]["contents"][0]["text"].as_str().unwrap_or("").to_owned();
     assert!(skill_txt.contains("name: statera") && skill_txt.contains("accounting-tax.md"));
 
-    // 3. Install StarLight Hotel PMS extra cartridge via MCP `statera_modules`, mutate via `statera_mutate_custom`,
+    // 3. Install Hotel PMS extra cartridge via MCP `statera_modules`, mutate via `statera_mutate_custom`,
     //    query back via `statera_query`, AND confirm `/api/v1/agent/manifest.json` exposes its live `fields`!
     let (pms_install_st, pms_install_b, _) = send_req(
         &app, Method::POST, "/api/v3/mcp", &owner_hdr,
         Some(json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "statera_modules", "arguments": { "company_id": 1, "action": "install", "slug": "extra-starlight-hotel-pms" } }
+            "params": { "name": "statera_modules", "arguments": { "company_id": 1, "action": "install", "slug": "addon-hotel-pms" } }
         })),
     ).await;
     assert_eq!(pms_install_st, StatusCode::OK, "{pms_install_b}");
@@ -140,12 +143,12 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     assert_eq!(pos_st, StatusCode::OK);
     assert!(!serde_json::from_str::<Value>(&pos_b).expect("pos")["result"]["isError"].as_bool().unwrap_or(false));
 
-    // Live manifest MUST include installed `extra-starlight-hotel-pms` with `room_no` field!
+    // Live manifest MUST include installed `addon-hotel-pms` with `room_no` field!
     let (man_st, man_b, _) = send_req(&app, Method::GET, "/api/v1/agent/manifest.json", &owner_hdr, None).await;
     assert_eq!(man_st, StatusCode::OK, "{man_b}");
     let man_j: Value = serde_json::from_str(&man_b).expect("man json");
     let carts = man_j["installed_cartridges"].as_array().expect("installed_cartridges");
-    let pms = carts.iter().find(|c| c["slug"] == "extra-starlight-hotel-pms").expect("pms in manifest");
+    let pms = carts.iter().find(|c| c["slug"] == "addon-hotel-pms").expect("pms in manifest");
     assert!(pms["fields"].as_array().expect("fields").iter().any(|f| f == "room_no"));
 
     // 4. WaiterPos MUST be denied access to `/api/v3/mcp` (Cedar RBAC!)

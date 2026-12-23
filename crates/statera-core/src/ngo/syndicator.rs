@@ -1,4 +1,4 @@
-//! Cross-industry Krishi-derived moats & Andreas's Social Syndicator (`#![forbid(unsafe_code)]`):
+//! Cross-industry community & venue social syndicator (`#![forbid(unsafe_code)]`):
 //! - Multi-channel event/venue promo broadcast, bilingual DE/EN gate, community group anti-spam relay
 //!   & cover banner freshness (mirrors `proof/NgoOperations.lean` 1-to-1)
 //! - Umlaut-aware German contact deduplication (`ä→ae, ö→oe, ü→ue, ß→ss`)
@@ -194,7 +194,7 @@ pub enum FieldDeviceHealth {
     OutageAlert,
 }
 
-/// Outage-only heartbeat evaluator for venue/center devices (routers, TSE, Arti/Naada, dining air monitors).
+/// Outage-only heartbeat evaluator for venue/center devices (routers, TSE, facility audio, dining air monitors).
 #[must_use]
 pub const fn eval_field_device_health(
     last_heartbeat_epoch_secs: u64,
@@ -294,8 +294,8 @@ mod tests {
             BannerFreshnessOutcome::StaleNeedsSwap
         );
         assert_eq!(
-            normalize_german_name("Andreas Förster-Weiß"),
-            "andreas foerster weiss"
+            normalize_german_name("Lukas Müller-Weiß"),
+            "lukas mueller weiss"
         );
         assert!(detect_clinical_mental_health_trigger(
             "Hilfe bei Depression und Panikattacke"

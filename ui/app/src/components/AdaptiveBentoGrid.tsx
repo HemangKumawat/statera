@@ -6,6 +6,7 @@ import {
   type Layout,
   type ResponsiveLayouts,
 } from 'react-grid-layout';
+import { absoluteStrategy } from 'react-grid-layout/core';
 import { ArrowDown, ArrowUp, GripVertical, Lock, Monitor, RotateCcw, Unlock, Users } from 'lucide-react';
 import {
   ADAPTIVE_BREAKPOINTS,
@@ -13,7 +14,9 @@ import {
   type ViewportProfile,
   type ViewportTier,
 } from '../layout/useViewportProfile';
-import { isSyncWriteLocked, verifyConnectionOrLock } from '../sync/syncGuard';
+import { deleteJson, getJson, putJson, UnauthorizedError } from '../api';
+import { hashStorageTag } from '../views/inbox/inboxDrafts';
+import { isSyncWriteLocked } from '../sync/syncGuard';
 
 export interface BentoTileSpec {
   id: string;
@@ -129,9 +132,24 @@ export function AdaptiveBentoGrid({
   const [locked, setLocked] = useState(false);
   const effectiveLocked = !reorganiseMode || locked || syncLocked;
   const [scope, setScope] = useState<'user' | 'company'>('user');
-  const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default'>('default');
+  const [syncState, setSyncState] = useState<'synced' | 'saving' | 'default' | 'offline_cache' | 'save_error'>('default');
+  const syncStateRef = useRef(syncState);
+  syncStateRef.current = syncState;
   const saveTimerRef = useRef<number | null>(null);
   const hydratingRef = useRef(true);
+  const loadReqRef = useRef(0);
+  const [isRtl, setIsRtl] = useState(
+    () => typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncDir = () => setIsRtl(document.documentElement.dir === 'rtl');
+    syncDir();
+    const obs = new MutationObserver(syncDir);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['dir'] });
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     if (reorganiseMode) setLocked(false);
@@ -147,62 +165,60 @@ export function AdaptiveBentoGrid({
   }, [safeWidth]);
   const activeCols = ADAPTIVE_COLS[activeTier];
 
-  const localKey = `statera_bento_v1:${companyId}:${userEmail}:${scope}:${route}`;
+  const localKey = `statera_bento_v1:${companyId}:${hashStorageTag(userEmail)}:${scope}:${route}`;
 
-  const loadRemoteSurface = useCallback(async () => {
+  const loadRemoteSurface = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++loadReqRef.current;
     hydratingRef.current = true;
     try {
-      const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
-        credentials: 'same-origin',
-      });
-      if (res.ok) {
-        const body = (await res.json()) as {
-          ok?: boolean;
-          surface?: { surface?: StoredSurfacePayload } | null;
-        };
-        const payload = body.surface?.surface;
-        if (payload && (payload.layouts || Array.isArray(payload.blocks))) {
-          setLayouts(payload.layouts ? { ...defaultLayouts, ...payload.layouts } : defaultLayouts);
-          setGeneratedBlocks(Array.isArray(payload.blocks) ? payload.blocks : []);
-          setSyncState('synced');
-          window.setTimeout(() => {
-            hydratingRef.current = false;
-          }, 120);
-          return;
-        }
-        // Server explicitly confirmed no saved surface (e.g. another computer ran Reset): clear stale local cache
-        try { localStorage.removeItem(localKey); } catch { /* ignore */ }
-        setLayouts(defaultLayouts);
-        setGeneratedBlocks([]);
-        setSyncState('default');
-        window.setTimeout(() => { hydratingRef.current = false; }, 120);
+      const body = await getJson<{
+        ok?: boolean;
+        surface?: { surface?: StoredSurfacePayload } | null;
+      }>(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, { signal });
+      if (signal?.aborted || reqId !== loadReqRef.current) return;
+      const payload = body.surface?.surface;
+      if (payload && (payload.layouts || Array.isArray(payload.blocks))) {
+        setLayouts(payload.layouts ? { ...defaultLayouts, ...payload.layouts } : defaultLayouts);
+        setGeneratedBlocks(Array.isArray(payload.blocks) ? payload.blocks : []);
+        setSyncState('synced');
+        window.setTimeout(() => {
+          if (reqId === loadReqRef.current) hydratingRef.current = false;
+        }, 120);
         return;
       }
-    } catch {
-      // Fall back to local cache / built-in adaptive default
+      try { localStorage.removeItem(localKey); } catch { /* ignore */ }
+      setLayouts(defaultLayouts);
+      setGeneratedBlocks([]);
+      setSyncState('default');
+      window.setTimeout(() => { if (reqId === loadReqRef.current) hydratingRef.current = false; }, 120);
+      return;
+    } catch (e) {
+      if (e instanceof UnauthorizedError || signal?.aborted || reqId !== loadReqRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
     }
+    if (signal?.aborted || reqId !== loadReqRef.current) return;
     try {
       const cached = localStorage.getItem(localKey);
       if (cached) {
         const parsed = JSON.parse(cached) as ResponsiveLayouts<ViewportTier>;
         setLayouts({ ...defaultLayouts, ...parsed });
-        setSyncState('synced');
       } else {
         setLayouts(defaultLayouts);
-        setSyncState('default');
       }
+      setSyncState('offline_cache');
     } catch {
       setLayouts(defaultLayouts);
-      setSyncState('default');
+      setSyncState('offline_cache');
     }
     setGeneratedBlocks([]);
     window.setTimeout(() => {
-      hydratingRef.current = false;
+      if (reqId === loadReqRef.current) hydratingRef.current = false;
     }, 120);
   }, [defaultLayouts, localKey, route, scope]);
 
   useEffect(() => {
-    void loadRemoteSurface();
+    const ac = new AbortController();
+    void loadRemoteSurface(ac.signal);
+    return () => ac.abort();
   }, [loadRemoteSurface, syncTick]);
 
   useEffect(() => {
@@ -214,6 +230,10 @@ export function AdaptiveBentoGrid({
   const persistLayouts = useCallback(
     (nextLayouts: ResponsiveLayouts<ViewportTier>) => {
       if (isSyncWriteLocked()) return;
+      if (syncStateRef.current === 'offline_cache') {
+        onNotify?.('Layout sync is offline — click Retry Sync before saving layout changes.', true);
+        return;
+      }
       try {
         localStorage.setItem(localKey, JSON.stringify(nextLayouts));
       } catch {
@@ -222,35 +242,30 @@ export function AdaptiveBentoGrid({
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       setSyncState('saving');
       saveTimerRef.current = window.setTimeout(() => {
-        if (isSyncWriteLocked()) {
-          setSyncState('default');
+        if (isSyncWriteLocked() || syncStateRef.current === 'offline_cache') {
+          setSyncState('offline_cache');
           return;
         }
         void (async () => {
           try {
-            const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}`, {
-              method: 'PUT',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                scope,
-                surface: {
-                  schema_version: 'statera.adaptive.v1',
-                  layouts: nextLayouts,
-                  blocks: generatedBlocks,
-                },
-              }),
+            await putJson(`/api/v3/ui/surfaces/${encodeURIComponent(route)}`, {
+              scope,
+              surface: {
+                schema_version: 'statera.adaptive.v1',
+                layouts: nextLayouts,
+                blocks: generatedBlocks,
+              },
             });
-            setSyncState(res.ok ? 'synced' : 'default');
-            if (!res.ok && res.status >= 500) void verifyConnectionOrLock();
-          } catch {
-            setSyncState('default');
-            void verifyConnectionOrLock();
+            setSyncState('synced');
+          } catch (err) {
+            if (err instanceof UnauthorizedError) return;
+            setSyncState('save_error');
+            onNotify?.(err instanceof Error ? err.message : 'Could not save synced layout', true);
           }
         })();
       }, 450);
     },
-    [generatedBlocks, localKey, route, scope]
+    [generatedBlocks, localKey, onNotify, route, scope]
   );
 
   const handleLayoutChange = (_current: Layout, allLayouts: ResponsiveLayouts<string>) => {
@@ -267,18 +282,15 @@ export function AdaptiveBentoGrid({
       return;
     }
     hydratingRef.current = true;
-    localStorage.removeItem(localKey);
+    try { localStorage.removeItem(localKey); } catch { /* restricted storage */ }
     setLayouts(defaultLayouts);
     setGeneratedBlocks([]);
     setSyncState('default');
     try {
-      const res = await fetch(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-      });
-      if (!res.ok) throw new Error(`Reset failed (${res.status})`);
+      await deleteJson(`/api/v3/ui/surfaces/${encodeURIComponent(route)}?scope=${scope}`);
       onNotify?.('Layout snapped back to adaptive default and synced');
     } catch (err) {
+      if (err instanceof UnauthorizedError) return;
       onNotify?.(err instanceof Error ? err.message : 'Layout reset failed to sync', true);
     } finally {
       window.setTimeout(() => {
@@ -336,6 +348,16 @@ export function AdaptiveBentoGrid({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {(syncState === 'offline_cache' || syncState === 'save_error') && (
+        <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5 }}>
+          <span>
+            {syncState === 'offline_cache'
+              ? 'Showing locally cached layout because server sync is unavailable. Layout edits will not overwrite server state until reconnected.'
+              : 'Layout changes could not be saved to the server.'}
+          </span>
+          <button type="button" className="btn btn-sm" onClick={() => void loadRemoteSurface()}>Retry Sync</button>
+        </div>
+      )}
       {reorganiseMode && (
       <div className="bento-toolbar" data-testid="adaptive-bento-toolbar">
         <div className="bento-toolbar-group">
@@ -349,9 +371,10 @@ export function AdaptiveBentoGrid({
         </div>
         <div className="bento-toolbar-group">
           {canSaveCompanyLayout && (
-            <div className="seg-toggle" title="Sync layout for yourself across computers or for the whole team">
+            <div className="seg-toggle" role="group" aria-label="Layout sync scope" title="Sync layout for yourself across computers or for the whole team">
               <button
                 type="button"
+                aria-pressed={scope === 'user'}
                 className={`seg-btn ${scope === 'user' ? 'active' : ''}`}
                 onClick={() => setScope('user')}
               >
@@ -359,17 +382,23 @@ export function AdaptiveBentoGrid({
               </button>
               <button
                 type="button"
+                aria-pressed={scope === 'company'}
                 className={`seg-btn ${scope === 'company' ? 'active' : ''}`}
                 onClick={() => setScope('company')}
               >
-                <Users size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                <Users size={11} style={{ marginInlineEnd: 4, verticalAlign: '-1px' }} />
                 Team
               </button>
             </div>
           )}
-          <span className={`badge ${syncState === 'synced' ? 'badge-ok' : syncState === 'saving' ? 'badge-warn' : ''}`}>
-            {syncState === 'synced' ? 'Synced across computers' : syncState === 'saving' ? 'Syncing…' : 'Auto-Snap'}
+          <span className={`badge ${syncState === 'synced' ? 'badge-ok' : syncState === 'save_error' ? 'badge-danger' : syncState === 'saving' || syncState === 'offline_cache' ? 'badge-warn' : ''}`}>
+            {syncState === 'synced' ? 'Synced across computers' : syncState === 'saving' ? 'Syncing…' : syncState === 'offline_cache' ? 'Local cache (sync retry)' : syncState === 'save_error' ? 'Save failed — retry' : 'Auto-Snap'}
           </span>
+          {(syncState === 'offline_cache' || syncState === 'save_error') && (
+            <button type="button" className="btn btn-sm" onClick={() => void loadRemoteSurface()}>
+              Retry Sync
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -399,6 +428,7 @@ export function AdaptiveBentoGrid({
             margin={[14, 14]}
             containerPadding={[0, 0]}
             compactor={verticalCompactor}
+            positionStrategy={absoluteStrategy}
             dragConfig={{
               enabled: !effectiveLocked,
               bounded: false,
@@ -407,7 +437,7 @@ export function AdaptiveBentoGrid({
             }}
             resizeConfig={{
               enabled: !effectiveLocked,
-              handles: ['se'],
+              handles: [isRtl ? 'sw' : 'se'],
             }}
             onLayoutChange={handleLayoutChange}
           >

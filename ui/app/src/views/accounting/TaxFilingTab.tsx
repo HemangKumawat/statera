@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarDays, CheckCircle2, Download, FileCheck2, Landmark, Send, ShieldCheck } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
-import { downloadWithRole, fmtEur, postJson } from '../../api';
+import { downloadWithRole, fmtEur, getJson, postJson } from '../../api';
+import { requestPasskeyStepupToken } from '../../webauthn';
 import { TaxAuditReadinessCard } from './TaxAuditReadinessCard';
 import { TaxDeductionCard } from './TaxDeductionCard';
 
@@ -76,35 +77,43 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
   const canFiscalExport = data.session?.role !== 'ai_agent';
   const canAuditReadiness = data.session?.role !== 'betriebspruefer' && data.session?.role !== 'ai_agent';
   const [hebesatz, setHebesatz] = useState(410);
-  const [steuernummer, setSteuernummer] = useState('11/222/33333');
-  const [fiscalYear, setFiscalYear] = useState(new Date().getFullYear());
+  const [steuernummer, setSteuernummer] = useState(data.company.steuernummer ?? '');
+  useEffect(() => {
+    setSteuernummer(data.company.steuernummer ?? '');
+  }, [data.company.id, data.company.steuernummer]);
+  const currentYear = new Date().getFullYear();
+  const fiscalYearOptions = [currentYear - 2, currentYear - 1, currentYear, currentYear + 1, currentYear + 2];
+  const [fiscalYear, setFiscalYear] = useState(currentYear);
+  useEffect(() => {
+    if (!fiscalYearOptions.includes(fiscalYear)) setFiscalYear(currentYear);
+  }, [currentYear, fiscalYear]);
   const [periodLabel, setPeriodLabel] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
   const [dauerfrist, setDauerfrist] = useState(false);
   const [cockpit, setCockpit] = useState<TaxCockpit | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [stmtView, setStmtView] = useState<'ustva' | 'bwa' | 'euer' | 'bilanz' | 'susa'>('ustva');
   const [busy, setBusy] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const loadCockpit = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
+    setLoadErr('');
     try {
-      const r = await fetch(`/api/v3/tax/cockpit?year=${fiscalYear}&hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, {
-        credentials: 'same-origin',
-        signal,
-      });
-      if (r.ok) {
-        const j = (await r.json()) as { cockpit?: TaxCockpit };
-        if (j.cockpit) setCockpit(j.cockpit);
-      }
+      const j = await getJson<{ cockpit?: TaxCockpit }>(`/api/v3/tax/cockpit?year=${fiscalYear}&hebesatz=${hebesatz}&dauerfrist=${dauerfrist}`, { signal });
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
+      if (j.cockpit) setCockpit(j.cockpit);
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        onNotify(String(err), true);
-      }
+      if (signal?.aborted || reqId !== reqIdRef.current || (err as { name?: string })?.name === 'AbortError') return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setLoadErr(msg); onNotify(msg, true);
     }
   }, [fiscalYear, hebesatz, dauerfrist, onNotify]);
 
   useEffect(() => {
+    setCockpit(null);
     const ctrl = new AbortController();
     void loadCockpit(ctrl.signal);
     return () => ctrl.abort();
@@ -113,15 +122,17 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
   const downloadTaxExport = async (url: string, filename: string, label: string) => {
     try {
       const meta = await downloadWithRole(url, filename);
-      const shaBit = meta.sha3 ? ` · SHA3 ${meta.sha3.slice(0, 12)}…` : '';
-      const sigBit = meta.mlDsaSig ? ' · ML-DSA-65 signed' : '';
+      const shaBit = meta.sha3 ? ` · Checksum ${meta.sha3.slice(0, 12)}…` : '';
+      const sigBit = meta.signature ? ' · Signed' : '';
       onNotify(`Exported ${label}${shaBit}${sigBit}`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), true);
-    }
+    } catch (err) { onNotify(err instanceof Error ? err.message : String(err), true); }
   };
 
   const stageFiling = async (kind: 'ustva' | 'euer' | 'ebilanz') => {
+    if (kind === 'ustva' && data.fiscal_mode === 'de_prod' && !steuernummer.trim()) {
+      onNotify('Enter your real Finanzamt Steuernummer above (or save it under Settings → Letterhead) before staging UStVA.', true);
+      return;
+    }
     setBusy(`stage:${kind}`);
     try {
       const res = await postJson<{ filing: TaxFilingRow }>('/api/v3/tax/filings/prepare', {
@@ -142,8 +153,10 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
   const confirmSubmit = async (id: number) => {
     setBusy(`submit:${id}`);
     try {
+      const stepupToken = await requestPasskeyStepupToken({ action: 'elster_submit', filing_id: id });
       const res = await postJson<{ filing: TaxFilingRow }>(`/api/v3/tax/filings/${id}/submit`, {
         confirm: true,
+        stepup_token: stepupToken,
       });
       onNotify(`Sealed & confirmed filing #${id} (Ticket: ${res.filing.transfer_ticket})`);
       await loadCockpit();
@@ -168,12 +181,12 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
               German Tax Filing &amp; Live Reserve Autopilot (ELSTER, ERiC, HGB, GoBD)
             </h3>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
-              100% derived from your balanced SKR03/04 ledger · 10 Lean 4 tax theorems (<code>proof/GermanTaxFiling.lean</code>) · Zero SaaS markup
+              Derived directly from your balanced SKR03/SKR04/SKR42 ledger · Ready for ELSTER &amp; Steuerberater review
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <select className="select" style={{ width: 88, minHeight: 30, fontSize: 12 }} aria-label="Fiscal Year" value={fiscalYear} onChange={(e) => setFiscalYear(Number(e.target.value))}>
-              {[2024, 2025, 2026, 2027].map((y) => <option key={y} value={y}>{y}</option>)}
+              {fiscalYearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
             <input className="input mono" style={{ width: 92, minHeight: 30, fontSize: 12 }} aria-label="UStVA Period" placeholder="YYYY-MM" value={periodLabel} onChange={(e) => setPeriodLabel(e.target.value)} />
             {canMutate && (
@@ -188,6 +201,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
             )}
             <select
               className="select"
+              aria-label="Municipality trade tax multiplier (Hebesatz)"
               style={{ width: 165, minHeight: 30, fontSize: 12 }}
               value={hebesatz}
               onChange={(e) => setHebesatz(Number(e.target.value))}
@@ -203,6 +217,12 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
           </div>
         </div>
 
+        {loadErr && (
+          <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 10px', marginBottom: 10, borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5 }}>
+            <span>Could not load tax cockpit: {loadErr}</span>
+            <button type="button" className="btn btn-sm" onClick={() => void loadCockpit()}>Retry</button>
+          </div>
+        )}
         {cockpit && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: 10 }}>
             <div style={{ padding: 12, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
@@ -264,6 +284,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
                 <button
                   key={t.id}
                   type="button"
+                  aria-pressed={stmtView === t.id}
                   className={`btn btn-sm ${stmtView === t.id ? 'btn-primary' : ''}`}
                   onClick={() => setStmtView(t.id as typeof stmtView)}
                 >
@@ -293,8 +314,13 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
                     onClick={() => {
                       const periodNum = periodLabel.replace('-', '').slice(0, 6);
                       const isTest = data.fiscal_mode !== 'de_prod';
+                      const stnr = steuernummer.trim();
+                      if (!isTest && !stnr) {
+                        onNotify('Enter your real Finanzamt Steuernummer above (or save it under Settings → Letterhead) before exporting production UStVA XML.', true);
+                        return;
+                      }
                       const qs = new URLSearchParams({
-                        steuernummer: steuernummer.trim() || '11/222/33333',
+                        ...(stnr ? { steuernummer: stnr } : {}),
                         test: String(isTest),
                         ...(periodNum.length === 6 && /^\d{6}$/.test(periodNum) ? { period: periodNum } : {}),
                       });
@@ -417,7 +443,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
                     <div>
                       <strong style={{ fontSize: 12.5 }}>{f.filing_kind.toUpperCase()} · {f.period_label}</strong>
                       <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                        {finalized ? `✓ ${f.transfer_ticket}` : `SHA3 ${f.xml_sha3_hex.slice(0, 14)}…`}
+                        {finalized ? `✓ ${f.transfer_ticket}` : `Checksum ${f.xml_sha3_hex.slice(0, 14)}…`}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -464,7 +490,7 @@ export function TaxFilingTab({ data, onRefresh, onNotify }: Props) {
       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
         <ShieldCheck size={13} />
         <span>
-          Statutory note (§ 2 StBerG): Statera prepares, validates, and exports your own company&apos;s returns from verified books (direct ERiC via <code>STATERA_ERIC_SIDECAR_URL</code> / <code>eric-rs</code> Apache-2.0 or 1-click Mein ELSTER XML). Always review before Step-2 submission.
+          Statutory note (§ 2 StBerG): Statera prepares, validates, and exports your own company&apos;s returns from verified books (direct ELSTER ERiC bridge or 1-click Mein ELSTER XML). Always review before Step-2 submission.
         </span>
       </div>
     </div>

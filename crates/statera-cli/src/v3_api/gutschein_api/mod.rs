@@ -1,6 +1,6 @@
 //! REST v3 API for Online Gutschein Shop (`/gutschein` + `/gutschein.js`),
 //! Branded Printable PDF Vouchers with Vector QR, Prepaid Direct Ordering,
-//! Zenchef No-Show Card Guarantees, `.ics` Invites & Automatic Lifecycle Sweeps.
+//! Hospitality No-Show Card Guarantees, `.ics` Invites & Automatic Lifecycle Sweeps.
 
 
 mod admin;
@@ -28,31 +28,37 @@ use crate::web::auth::{json_err, store_err_response};
 pub(crate) fn on_public_booking_created(
     db: &mut statera_store::db::StateraDb,
     cid: u64,
-    booking: &statera_store::zenchef_store::ZenchefReservationRow,
+    fiscal_mode: statera_store::slice9::FiscalMode,
+    booking: &statera_store::reservations_store::DiningReservationRow,
 ) {
     if let Err(e) = db.enqueue_reservation_confirm_message(cid, booking.id) {
-        eprintln!("[statera][zenchef] reservation #{} confirm email queue failed: {e}", booking.id);
+        eprintln!("[statera][reservations] reservation #{} confirm email queue failed: {e}", booking.id);
     }
     if booking.deposit_minor > 0 {
         let sid = format!("guar_res_{}", booking.id);
         let url = format!("/booking/{}", booking.manage_token);
+        let provider = if fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+            "stripe_pending"
+        } else {
+            "sandbox"
+        };
         if let Err(e) = db.upsert_reservation_guarantee(
             cid,
             booking.id,
-            "sandbox",
+            provider,
             &sid,
             &url,
             booking.deposit_minor,
             2,
         ) {
-            eprintln!("[statera][zenchef] reservation #{} guarantee init failed: {e}", booking.id);
+            eprintln!("[statera][reservations] reservation #{} guarantee init failed: {e}", booking.id);
         }
     }
 }
 
 pub fn attach_gutschein_public_routes(router: Router<AppState>) -> Router<AppState> {
     router
-        .route("/gutschein", get(crate::v2_api::serve_spa_index))
+        .route("/gutschein", get(crate::v2_api::serve_embeddable_spa_index))
         .route("/gutschein.js", get(api_gutschein_embed_js))
         .route("/api/v3/public/gutschein/catalog", get(api_public_gutschein_catalog))
         .route("/api/v3/public/gutschein/checkout", post(api_public_gutschein_checkout))
@@ -84,6 +90,10 @@ pub fn gutschein_protected_routes() -> Router<AppState> {
         .route("/api/v3/gutschein/products", post(admin::api_gutschein_upsert_product))
         .route("/api/v3/gutschein/redeem-split", post(admin::api_gutschein_redeem_split))
         .route(
+            "/api/v3/reservations/{id}/guarantee/checkout",
+            post(admin::api_create_reservation_guarantee_checkout),
+        )
+        .route(
             "/api/v3/reservations/{id}/guarantee/capture",
             post(admin::api_capture_no_show_guarantee),
         )
@@ -93,16 +103,9 @@ pub fn gutschein_protected_routes() -> Router<AppState> {
         )
 }
 
-pub(super) fn origin_from_headers(headers: &HeaderMap) -> String {
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("https");
-        format!("{proto}://{host}")
-    } else {
-        "https://localhost".to_owned()
-    }
+pub(super) fn origin_from_headers(st: &AppState, headers: &HeaderMap) -> Result<String, axum::response::Response> {
+    crate::web::origin_security::resolve_public_base_url(headers, st.tls_enabled, st.fiscal_mode, true)
+        .map_err(|msg| json_err(StatusCode::FAILED_DEPENDENCY, msg))
 }
 
 /// 1-line zero-commission embeddable Online Gutschein Shop widget (`GET /gutschein.js`).
@@ -123,12 +126,19 @@ async fn api_gutschein_embed_js() -> impl IntoResponse {
 })();";
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::HeaderName::from_static("cross-origin-resource-policy"), "cross-origin"),
+        ],
         js,
     )
 }
 
 async fn api_public_gutschein_catalog(State(st): State<AppState>) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+        return r;
+    }
     match st.pool.write(|db| {
         db.ensure_default_voucher_products(1)?;
         let products = db.list_voucher_products(1, true)?;
@@ -174,14 +184,24 @@ async fn api_public_gutschein_checkout(
     headers: HeaderMap,
     Json(b): Json<PublicGutscheinCheckoutBody>,
 ) -> impl IntoResponse {
-    let origin = origin_from_headers(&headers);
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+        return r;
+    }
+    let origin = match origin_from_headers(&st, &headers) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     let order = match st.pool.write(|db| {
         db.ensure_default_voucher_products(1)?;
         let prods = db.list_voucher_products(1, true)?;
-        let chosen = b
-            .product_id
-            .and_then(|pid| prods.iter().find(|p| p.id == pid))
-            .or_else(|| prods.first());
+        let chosen = if let Some(pid) = b.product_id {
+            let found = prods.iter().find(|p| p.id == pid).ok_or_else(|| {
+                statera_store::db::StoreError::NotFound(format!("voucher product #{pid}"))
+            })?;
+            Some(found)
+        } else {
+            prods.first()
+        };
         let (title, kind, amt) = if let Some(p) = chosen {
             let amount = if p.allow_custom_amount {
                 let raw = b.custom_amount_minor.unwrap_or(p.price_minor);
@@ -221,11 +241,13 @@ async fn api_public_gutschein_checkout(
     let success_url = format!("{origin}/gutschein?paid={}", order.order_ref);
     let cancel_url = format!("{origin}/gutschein?cancelled={}", order.order_ref);
     let webhook_url = format!("{origin}/webhooks/mollie");
-    let creds = st
+    let creds = match st
         .pool
-        .read(|db| Ok(select_psp_credentials(db, 1, b.preferred_provider.as_deref())))
-        .ok()
-        .flatten();
+        .read(|db| select_psp_credentials(db, 1, b.preferred_provider.as_deref()))
+    {
+        Ok(c) => c,
+        Err(e) => return store_err_response(&e),
+    };
     let checkout_res = create_outbound_checkout(
         creds.as_ref().map(|(p, k)| (p.as_str(), k.as_str())),
         st.fiscal_mode,
@@ -279,6 +301,9 @@ async fn api_public_gutschein_sandbox_complete(
     State(st): State<AppState>,
     Json(b): Json<SandboxCompleteBody>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+        return r;
+    }
     if st.fiscal_mode != FiscalMode::DevSandbox {
         return json_err(
             StatusCode::FORBIDDEN,
@@ -287,14 +312,14 @@ async fn api_public_gutschein_sandbox_complete(
     }
     match st
         .pool
-        .write(|db| db.fulfill_voucher_order_paid(&b.order_ref, true))
+        .write(|db| db.fulfill_voucher_order_paid(1, &b.order_ref, true))
     {
         Ok((order, dec)) => {
             if dec == CheckoutFulfillDecision::FulfillAndIssue {
                 st.emit_for(
                     order.company_id,
                     "pos",
-                    &format!("Online Gutschein {} issued (€{:.2})", order.voucher_code, f64::from(u32::try_from(order.amount_minor).unwrap_or(0)) / 100.0),
+                    &format!("Online Gutschein order #{} fulfilled", order.id),
                 );
             }
             (
@@ -316,6 +341,9 @@ async fn api_public_gutschein_check(
     State(st): State<AppState>,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+        return r;
+    }
     match st.pool.read(|db| db.lookup_public_voucher_balance(1, &code)) {
         Ok(Some(v)) => (StatusCode::OK, Json(json!({ "ok": true, "voucher": v }))).into_response(),
         Ok(None) => json_err(StatusCode::NOT_FOUND, "Voucher code not found"),
@@ -328,7 +356,13 @@ async fn api_public_gutschein_pdf(
     headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
-    let origin = origin_from_headers(&headers);
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+        return r;
+    }
+    let origin = match origin_from_headers(&st, &headers) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     match st
         .pool
         .read(|db| db.render_voucher_pdf_by_code(1, &code, &origin))
@@ -337,7 +371,7 @@ async fn api_public_gutschein_pdf(
             let safe_code: String = code
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .take(32)
+                .take(40)
                 .collect();
             let disp = format!("inline; filename=\"gutschein-{safe_code}.pdf\"");
             (

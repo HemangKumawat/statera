@@ -8,6 +8,7 @@ import { TasteRulesPane } from './decisions/TasteRulesPane';
 import { batchable, berlinStamp, surpriseLine } from './decisions/labels';
 
 interface Props {
+  fiscalMode?: string;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   isOwner?: boolean;
@@ -41,7 +42,7 @@ function typingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
-export function DecisionInboxView({ onRefresh, onNotify }: Props) {
+export function DecisionInboxView({ fiscalMode, onRefresh, onNotify }: Props) {
   const [inbox, setInbox] = useState<DecisionInboxPayload | null>(null);
   const [err, setErr] = useState('');
   const [glanceOpen, setGlanceOpen] = useState(false);
@@ -52,18 +53,26 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
   const [dwellReady, setDwellReady] = useState(false);
   const openedAt = useRef(Date.now());
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const reqIdRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
     try {
-      const res = await getJson<DecisionInboxPayload>('/api/v3/decisions/inbox');
+      const res = await getJson<DecisionInboxPayload>('/api/v3/decisions/inbox', { signal });
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
       setInbox(normalize(res));
       setErr('');
     } catch (e) {
+      if (signal?.aborted || reqId !== reqIdRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
       setErr(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const ac = new AbortController();
+    void load(ac.signal);
+    return () => ac.abort();
+  }, [load]);
 
   const cards = useMemo(() => {
     if (!inbox) return [] as DecisionCardItem[];
@@ -103,9 +112,9 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
     detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [selectedId]);
 
-  const reload = async () => {
+  const reload = useCallback(async () => {
     await Promise.all([load(), onRefresh()]);
-  };
+  }, [load, onRefresh]);
 
   const decide = useCallback(async (verdict: DecisionVerdict, extra?: Extra) => {
     if (!selected) return;
@@ -134,7 +143,7 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [selected, onNotify]);
+  }, [selected, onNotify, reload]);
 
   const batch = async () => {
     if (!inbox) return;
@@ -210,7 +219,7 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
 
   if (err && !inbox) {
     return (
-      <div className="card card-pad calm-touch" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+      <div role="alert" className="card card-pad calm-touch" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
         <strong>Decision Inbox unavailable.</strong> {err}
         <div style={{ marginTop: 10 }}><button type="button" className="btn" onClick={() => void load()}>Try again</button></div>
       </div>
@@ -233,6 +242,12 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
 
   return (
     <div className="calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {err && (
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 13 }}>
+          <span>Could not refresh Decision Inbox: {err}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
       <div className="kpi-grid">
         <div className="card kpi-card col-3"><div className="kpi-label">Now</div><div className="kpi-value num">{inbox.counts.now}</div></div>
         <div className="card kpi-card col-3"><div className="kpi-label">Glance</div><div className="kpi-value num">{inbox.counts.glance}</div></div>
@@ -245,11 +260,13 @@ export function DecisionInboxView({ onRefresh, onNotify }: Props) {
       </div>
       <div className="card card-pad" style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <span className="badge badge-ok"><ShieldCheck size={12} /> Safety Kernel: {inbox.lean_theorems} Lean proofs active</span>
-          <span className="badge badge-neutral">{inbox.pack}</span>
+          <span className="badge badge-ok"><ShieldCheck size={12} /> Safety Guardrails Active</span>
+          <span className="badge badge-neutral">
+            {inbox.pack === 'community' ? 'Community' : inbox.pack === 'hospitality' ? 'Hospitality' : inbox.pack === 'lab' ? 'Science Lab' : 'Personal'}
+          </span>
           {sendUntil && <span className="badge badge-info">External send until {sendUntil}</span>}
         </div>
-        {empty && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void seed()}>Load Starter Examples</button>}
+        {empty && fiscalMode === 'dev_sandbox' && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void seed()}>Load Starter Examples</button>}
       </div>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', color: 'var(--ink-secondary)', fontSize: 12.5 }}>
         <span><kbd>J</kbd>/<kbd>K</kbd> move</span>

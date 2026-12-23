@@ -181,7 +181,7 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
                 "Tochter Event GmbH",
                 "GmbH",
                 "DE222333444",
-                "DE89370400440532013009",
+                "DE40370400440532013009",
                 "Berlin",
                 ConsolidationMode::ControlledFull,
                 10_000,
@@ -195,26 +195,24 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
     // Strict German DeProd mode!
     let mut state = AppState::open(ws.db_path.clone(), secret.to_owned(), FiscalMode::DeProd, false).expect("state");
     state.eric_sidecar_url = Some(std::sync::Arc::new(mock_base.clone()));
+    state.mock_bank_loopback_port = reqwest::Url::parse(&mock_base).ok().and_then(|u| u.port());
     let app = build_router(state.clone());
     let cookie = passkey_login_cookie(&app, &ws.db_path, "owner@demo.local", Some(1)).await;
 
-    // 1. Multi-TSE: Fiskaly Cloud v2 + Swissbit USB Local pass in DeProd; dev_sandbox REFUSED (403)!
+    // 1. Multi-TSE: Fiskaly Cloud v2 + Swissbit USB Local pass in DeProd; dev_sandbox REFUSED (403) at registration!
     let mut reg_ids = Vec::new();
     for reg in [
         json!({
             "register_code": "KASSE-MAIN-01", "venue_name": "Haupthaus",
             "adapter_kind": "fiskaly_cloud_v2", "tss_id": "tss-uuid-01",
             "client_id": "client-kasse-01", "endpoint": format!("{mock_base}/fiskaly"),
-            "config_json": r#"{"api_key":"k","api_secret":"s"}"#
+            "config_json": r#"{"api_key":"k","api_secret":"s","bsi_cert_id":"BSI-K-TR-0403-2021"}"#
         }),
         json!({
-            "register_code": "KASSE-BAR-02", "venue_name": "Seeterrasse",
+            "register_code": "KASSE-BAR-02", "venue_name": "Sonnenterrasse",
             "adapter_kind": "swissbit_usb_local", "tss_id": "usb-tse-02",
-            "client_id": "client-kasse-02", "endpoint": format!("{mock_base}/swissbit")
-        }),
-        json!({
-            "register_code": "KASSE-DEV-03", "venue_name": "Test",
-            "adapter_kind": "dev_sandbox", "client_id": "client-kasse-03"
+            "client_id": "client-kasse-02", "endpoint": format!("{mock_base}/swissbit"),
+            "config_json": r#"{"bsi_cert_id":"BSI-K-TR-0374-2020"}"#
         }),
     ] {
         let (s, b, _) = send_req(&app, Method::POST, "/api/v3/pos/registers", &[("cookie", &cookie)], Some(reg)).await;
@@ -222,6 +220,18 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
         let v: Value = serde_json::from_str(&b).expect("reg json");
         reg_ids.push(v["register"]["id"].as_u64().expect("reg id"));
     }
+    let (s_dev_reg, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v3/pos/registers",
+        &[("cookie", &cookie)],
+        Some(json!({
+            "register_code": "KASSE-DEV-03", "venue_name": "Test",
+            "adapter_kind": "dev_sandbox", "client_id": "client-kasse-03"
+        })),
+    )
+    .await;
+    assert_eq!(s_dev_reg, StatusCode::FORBIDDEN, "dev_sandbox registration must be forbidden in DeProd");
 
     let sign_body = json!({
         "process_type": "Kassenbeleg-V1", "process_data": "Beleg^Bar^50.00",
@@ -249,16 +259,6 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
     assert_eq!(s_sw, StatusCode::OK, "swissbit sign: {b_sw}");
     assert_eq!(serde_json::from_str::<Value>(&b_sw).expect("j")["result"]["stamp"]["certified_bsi"], true);
 
-    let (s_dev, _, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/api/v3/pos/registers/{}/sign", reg_ids[2]),
-        &[("cookie", &cookie)],
-        Some(sign_body),
-    )
-    .await;
-    assert_eq!(s_dev, StatusCode::FORBIDDEN, "dev_sandbox must be forbidden in DeProd");
-
     // Download DSFinV-K ZIP & 1-Click § 146b AO Kassennachschau Pack
     let (s_dsf, dsf_zip, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/pos/dsfinvk.zip", &[("cookie", &cookie)], vec![]).await;
     assert_eq!(s_dsf, StatusCode::OK);
@@ -267,35 +267,78 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
         assert!(z_dsf.by_name(f).is_ok(), "missing {f} in DSFinV-K ZIP");
     }
 
-    let (s_kn, kn_zip, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/pos/kassennachschau.zip", &[("cookie", &cookie)], vec![]).await;
+    // Fail-closed in DeProd when Steuernummer OR registered 5-digit ELSTER HerstellerID is unset;
+    // succeeds once both Steuernummer and a non-test HerstellerID are configured.
+    let (s_kn_missing, _, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/pos/kassennachschau.zip", &[("cookie", &cookie)], vec![]).await;
+    assert_eq!(s_kn_missing, StatusCode::UNPROCESSABLE_ENTITY, "DeProd kassennachschau.zip must fail closed without Steuernummer");
+    let (s_kn_no_hid, _, _) = send_raw_req_with_cookies(&app, Method::GET, "/api/v3/pos/kassennachschau.zip?steuernummer=11%2F210%2F81508", &[("cookie", &cookie)], vec![]).await;
+    assert_eq!(s_kn_no_hid, StatusCode::CONFLICT, "DeProd kassennachschau.zip must fail closed without non-test ELSTER HerstellerID");
+    let mut state_hid = state.clone();
+    state_hid.elster_hersteller_id = Some(std::sync::Arc::new("54321".to_owned()));
+    let app_hid = build_router(state_hid);
+    let (s_kn_short, _, _) = send_raw_req_with_cookies(&app_hid, Method::GET, "/api/v3/pos/kassennachschau.zip?steuernummer=11%2F210%2F81508", &[("cookie", &cookie)], vec![]).await;
+    assert_eq!(s_kn_short, StatusCode::CONFLICT, "DeProd kassennachschau.zip must reject non-13-digit Bundesschema Steuernummer");
+    let (s_kn, kn_zip, _) = send_raw_req_with_cookies(&app_hid, Method::GET, "/api/v3/pos/kassennachschau.zip?steuernummer=1121081508150", &[("cookie", &cookie)], vec![]).await;
     assert_eq!(s_kn, StatusCode::OK);
     let mut z_kn = ZipArchive::new(Cursor::new(kn_zip)).expect("kassennachschau zip");
     assert!(z_kn.by_name("dsfinvk-export.zip").is_ok());
     assert!(z_kn.by_name("kassennachschau-manifest.md").is_ok());
-    assert!(z_kn.by_name("elster-kassenmeldung-KASSE_MAIN_01.xml").is_ok());
+    let mut km_xml = String::new();
+    std::io::Read::read_to_string(&mut z_kn.by_name("elster-kassenmeldung-KASSE_MAIN_01.xml").expect("kasse xml"), &mut km_xml).expect("read xml");
+    assert!(km_xml.contains("<HerstellerID>54321</HerstellerID>") && !km_xml.contains("74931"), "DeProd Kassenmeldung must emit configured HerstellerID: {km_xml}");
 
-    // 2. Multi-Rail Banking (FinTS 3.0 + EBICS 3.0 + PSD2 + MT940)
-    let mut rail_ids = Vec::new();
-    for rail in [
-        json!({ "account_label": "Sparkasse FinTS", "iban": "DE89370400440532013001", "bic": "BELADEBEXXX", "rail_kind": "fints_3_hbci", "endpoint": format!("{mock_base}/fints"), "bank_code": "10050000", "user_id": "u1" }),
-        json!({ "account_label": "Commerzbank EBICS", "iban": "DE89370400440532013002", "bic": "COBADEFFXXX", "rail_kind": "ebics_3", "endpoint": format!("{mock_base}/ebics"), "bank_code": "HOSTDE", "customer_id": "P1", "user_id": "U1" }),
-        json!({ "account_label": "PSD2 OpenBanking", "iban": "DE89370400440532013003", "bic": "N26BDEFFXXX", "rail_kind": "psd2_open_banking", "endpoint": format!("{mock_base}/psd2/transactions") }),
+    // 2. Multi-Rail Banking (FinTS 3.0 + EBICS 3.0 + PSD2 + MT940) + strict PublicHttps SSRF rejection
+    for bad_ep in ["http://127.0.0.1:9/fints", "http://100.64.0.1/fints", "https://169.254.169.254/latest"] {
+        let (sb, _, _) = send_req(
+            &app, Method::POST, "/api/v3/banking/rails", &[("cookie", &cookie)],
+            Some(json!({ "account_label": "Blocked", "iban": "DE62370400440532013001", "bic": "BELADEBEXXX", "rail_kind": "fints_3_hbci", "endpoint": bad_ep })),
+        ).await;
+        assert_eq!(sb, StatusCode::BAD_REQUEST, "must reject private/non-HTTPS bank endpoint {bad_ep}");
+    }
+    // Direct FinTS 3.0 & EBICS 3.0 MUST fail closed in DeProd at creation (requiring AqBanking/Hibiscus bridge or PSD2/CAMT.053)
+    for blocked_rail in [
+        json!({ "account_label": "Sparkasse FinTS", "iban": "DE62370400440532013001", "bic": "BELADEBEXXX", "rail_kind": "fints_3_hbci", "endpoint": format!("{mock_base}/fints"), "bank_code": "10050000", "user_id": "u1" }),
+        json!({ "account_label": "Commerzbank EBICS", "iban": "DE35370400440532013002", "bic": "COBADEFFXXX", "rail_kind": "ebics_3", "endpoint": format!("{mock_base}/ebics"), "bank_code": "HOSTDE", "customer_id": "P1", "user_id": "U1" }),
     ] {
-        let (s, b, _) = send_req(&app, Method::POST, "/api/v3/banking/rails", &[("cookie", &cookie)], Some(rail)).await;
-        assert_eq!(s, StatusCode::OK, "rail: {b}");
-        rail_ids.push(serde_json::from_str::<Value>(&b).expect("j")["rail"]["id"].as_u64().expect("rid"));
+        let (s, b, _) = send_req(&app, Method::POST, "/api/v3/banking/rails", &[("cookie", &cookie)], Some(blocked_rail)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "direct FinTS/EBICS rail must fail closed in DeProd: {b}");
+        assert!(b.contains("aqbanking_bridge"), "expected bridge guidance: {b}");
     }
-
-    for rid in &rail_ids {
-        let (s, b, _) = send_req(&app, Method::POST, &format!("/api/v3/banking/rails/{rid}/sync"), &[("cookie", &cookie)], Some(json!({}))).await;
-        assert_eq!(s, StatusCode::OK, "sync rail {rid}: {b}");
-        let v: Value = serde_json::from_str(&b).expect("sync json");
-        // Strictly 1 BOOK entry imported (PDNG skipped on FinTS/EBICS!)
-        assert_eq!(v["report"]["imported"], 1);
-    }
-    // Replay FinTS sync -> idempotent DuplicateNoop!
-    let (_, b_rep, _) = send_req(&app, Method::POST, &format!("/api/v3/banking/rails/{}/sync", rail_ids[0]), &[("cookie", &cookie)], Some(json!({}))).await;
+    // PSD2 OpenBanking works live in DeProd and deduplicates on replay
+    let (s_p_mk, b_p_mk, _) = send_req(
+        &app, Method::POST, "/api/v3/banking/rails", &[("cookie", &cookie)],
+        Some(json!({ "account_label": "PSD2 OpenBanking", "iban": "DE08370400440532013003", "bic": "N26BDEFFXXX", "rail_kind": "psd2_open_banking", "endpoint": format!("{mock_base}/psd2/transactions") })),
+    ).await;
+    assert_eq!(s_p_mk, StatusCode::OK, "psd2 rail: {b_p_mk}");
+    let psd2_rid = serde_json::from_str::<Value>(&b_p_mk).expect("j")["rail"]["id"].as_u64().expect("psd2 rid");
+    let (s_psd2, b_psd2, _) = send_req(&app, Method::POST, &format!("/api/v3/banking/rails/{psd2_rid}/sync"), &[("cookie", &cookie)], Some(json!({}))).await;
+    assert_eq!(s_psd2, StatusCode::OK, "sync PSD2 rail: {b_psd2}");
+    assert_eq!(serde_json::from_str::<Value>(&b_psd2).expect("sync json")["report"]["imported"], 1);
+    let (_, b_rep, _) = send_req(&app, Method::POST, &format!("/api/v3/banking/rails/{psd2_rid}/sync"), &[("cookie", &cookie)], Some(json!({}))).await;
     assert_eq!(serde_json::from_str::<Value>(&b_rep).expect("j")["report"]["duplicates"], 1);
+
+    // Separate DevSandbox DB exercises FinTS 3.0 & EBICS 3.0 wire parsers (strictly 1 BOOK entry; PDNG skipped)
+    let ws_sb = TempWorkspace::new("p1-gate2-sb");
+    {
+        let mut sdb = StateraDb::open(&ws_sb.db_path).expect("open sb db");
+        sdb.seed_hospitality_demo(&ws_sb.vault_dir).expect("seed sb");
+        sdb.upsert_auth_user("owner@demo.local", "Owner", Role::Owner, Some("OwnerPass!2026"), &[1]).expect("owner sb");
+    }
+    let mut sb_state = AppState::open(ws_sb.db_path.clone(), secret.to_owned(), FiscalMode::DevSandbox, false).expect("sb state");
+    sb_state.mock_bank_loopback_port = state.mock_bank_loopback_port;
+    let sb_app = build_router(sb_state);
+    let sb_cookie = passkey_login_cookie(&sb_app, &ws_sb.db_path, "owner@demo.local", Some(1)).await;
+    for rail in [
+        json!({ "account_label": "Sparkasse FinTS", "iban": "DE62370400440532013001", "bic": "BELADEBEXXX", "rail_kind": "fints_3_hbci", "endpoint": format!("{mock_base}/fints"), "bank_code": "10050000", "user_id": "u1" }),
+        json!({ "account_label": "Commerzbank EBICS", "iban": "DE35370400440532013002", "bic": "COBADEFFXXX", "rail_kind": "ebics_3", "endpoint": format!("{mock_base}/ebics"), "bank_code": "HOSTDE", "customer_id": "P1", "user_id": "U1" }),
+    ] {
+        let (sr, br, _) = send_req(&sb_app, Method::POST, "/api/v3/banking/rails", &[("cookie", &sb_cookie)], Some(rail)).await;
+        assert_eq!(sr, StatusCode::OK, "sb rail: {br}");
+        let rid = serde_json::from_str::<Value>(&br).expect("j")["rail"]["id"].as_u64().expect("rid");
+        let (s, b, _) = send_req(&sb_app, Method::POST, &format!("/api/v3/banking/rails/{rid}/sync"), &[("cookie", &sb_cookie)], Some(json!({}))).await;
+        assert_eq!(s, StatusCode::OK, "sandbox sync rail {rid}: {b}");
+        assert_eq!(serde_json::from_str::<Value>(&b).expect("sync json")["report"]["imported"], 1);
+    }
 
     // Direct SWIFT MT940 import
     let (s_mt, b_mt, _) = send_req(
@@ -304,7 +347,7 @@ async fn phase1_gate1_and_gate2_multi_tse_multi_rail_banking_and_fiscal_standard
         "/api/v3/banking/import-mt940",
         &[("cookie", &cookie)],
         Some(json!({
-            "bank_account": "DE89370400440532013004",
+            "bank_account": "DE78370400440532013004",
             "mt940_text": ":20:MT1\r\n:61:2612091209C300,00NTRFNONREF//MT940-TX-1\r\n:86:Kundenzahlung\r\n:62F:C261209EUR300,00\r\n"
         })),
     )

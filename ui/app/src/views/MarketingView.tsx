@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { FileInput, GitBranch, Globe, Link2, Mail, Send, Star, TrendingUp } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { fmtDateTime, fmtEur, parseEurToMinor, postJson } from '../api';
+import { humanizeEnum } from '../humanize';
 import { WorkflowsTab } from './marketing/WorkflowsTab';
 import { CampaignsFormsTab } from './marketing/CampaignsFormsTab';
 import { SentimentRadarPanel } from './marketing/SentimentRadarPanel';
@@ -24,7 +25,9 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
   const growthEnabled = !enabledIds || enabledIds.includes('growth-automation');
   const omarchyEnabled = !enabledIds || enabledIds.includes('omarchy-workflows');
   const reputationReachEnabled = Boolean(enabledIds?.includes('reputation-reach'));
-  const socialAutopilotEnabled = Boolean(enabledIds?.includes('postiz-social-autopilot'));
+  const socialAutopilotEnabled = Boolean(enabledIds?.includes('social-autopilot'));
+  const isHospitality = Boolean(enabledIds?.includes('hospitality-pos') || enabledIds?.includes('banquet-events'));
+  const hasReservations = Boolean(enabledIds?.includes('reservations-host'));
   const isTabAllowed = (t: MktTab): boolean => {
     if (t === 'social') return socialAutopilotEnabled;
     if (t === 'presence') return reputationReachEnabled;
@@ -55,10 +58,15 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
   const [linkTarget, setLinkTarget] = useState('https://example.com/events');
 
   const [spendPlatform, setSpendPlatform] = useState('meta_ads');
-  const [spendCampaign, setSpendCampaign] = useState('Spring Events 2027');
+  const [spendCampaign, setSpendCampaign] = useState(`Spring Outreach ${new Date().getFullYear()}`);
   const [spendEur, setSpendEur] = useState('350.00');
 
-  const [reviewContactId, setReviewContactId] = useState<number>(data.contacts[0]?.id ?? 1);
+  const [reviewContactId, setReviewContactId] = useState<number>(data.contacts[0]?.id ?? 0);
+  useEffect(() => {
+    if (data.contacts.length > 0 && !data.contacts.some((c) => c.id === reviewContactId)) {
+      setReviewContactId(data.contacts[0].id);
+    }
+  }, [data.contacts, reviewContactId]);
   const [reviewReplyDrafts, setReviewReplyDrafts] = useState<Record<number, string>>({});
   const [showLegacyRules, setShowLegacyRules] = useState(false);
 
@@ -76,42 +84,42 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
 
   return (
     <div>
-      <div className="tabs" style={{ flexWrap: 'wrap' }}>
+      <div className="tabs" role="tablist" aria-label="Marketing and growth sections" style={{ flexWrap: 'wrap' }}>
         {(growthEnabled || omarchyEnabled) && (
-          <button className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
-            <GitBranch size={14} /> Automations &amp; Omarchy
+          <button type="button" role="tab" aria-selected={tab === 'workflows'} className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => setTab('workflows')}>
+            <GitBranch size={14} /> Automations &amp; Workflows
           </button>
         )}
         {growthEnabled && (
-          <button className={`tab-btn ${tab === 'campaigns' ? 'active' : ''}`} onClick={() => setTab('campaigns')}>
+          <button type="button" role="tab" aria-selected={tab === 'campaigns'} className={`tab-btn ${tab === 'campaigns' ? 'active' : ''}`} onClick={() => setTab('campaigns')}>
             <Mail size={14} /> Broadcast Campaigns ({(data.campaigns ?? []).length})
           </button>
         )}
         {growthEnabled && (
-          <button className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
-            <FileInput size={14} /> Form Builder &amp; /book ({(data.custom_forms ?? []).length})
+          <button type="button" role="tab" aria-selected={tab === 'forms'} className={`tab-btn ${tab === 'forms' ? 'active' : ''}`} onClick={() => setTab('forms')}>
+            <FileInput size={14} /> {hasReservations ? 'Form Builder & /book' : 'Form Builder'} ({(data.custom_forms ?? []).length})
           </button>
         )}
         {socialAutopilotEnabled && (
-          <button className={`tab-btn ${tab === 'social' ? 'active' : ''}`} onClick={() => setTab('social')} data-testid="tab-social-autopilot">
+          <button type="button" role="tab" aria-selected={tab === 'social'} className={`tab-btn ${tab === 'social' ? 'active' : ''}`} onClick={() => setTab('social')} data-testid="tab-social-autopilot">
             <Send size={14} /> Social Autopilot
           </button>
         )}
         {reputationReachEnabled && (
-          <button className={`tab-btn ${tab === 'presence' ? 'active' : ''}`} onClick={() => setTab('presence')} data-testid="tab-web-presence">
+          <button type="button" role="tab" aria-selected={tab === 'presence'} className={`tab-btn ${tab === 'presence' ? 'active' : ''}`} onClick={() => setTab('presence')} data-testid="tab-web-presence">
             <Globe size={14} /> Web Presence &amp; Reach
           </button>
         )}
-        <button className={`tab-btn ${tab === 'reputation' ? 'active' : ''}`} onClick={() => setTab('reputation')} data-testid="tab-sentiment-reviews">
+        <button type="button" role="tab" aria-selected={tab === 'reputation'} className={`tab-btn ${tab === 'reputation' ? 'active' : ''}`} onClick={() => setTab('reputation')} data-testid="tab-sentiment-reviews">
           <Star size={14} /> Sentiment &amp; Reviews ({reviews.length})
         </button>
         {growthEnabled && (
-          <button className={`tab-btn ${tab === 'roas' ? 'active' : ''}`} onClick={() => setTab('roas')}>
+          <button type="button" role="tab" aria-selected={tab === 'roas'} className={`tab-btn ${tab === 'roas' ? 'active' : ''}`} onClick={() => setTab('roas')}>
             <TrendingUp size={14} /> Cash ROAS &amp; CAPI
           </button>
         )}
         {growthEnabled && (
-          <button className={`tab-btn ${tab === 'links' ? 'active' : ''}`} onClick={() => setTab('links')}>
+          <button type="button" role="tab" aria-selected={tab === 'links'} className={`tab-btn ${tab === 'links' ? 'active' : ''}`} onClick={() => setTab('links')}>
             <Link2 size={14} /> Trigger Links ({data.trigger_links.length})
           </button>
         )}
@@ -134,20 +142,35 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
       )}
 
       {(tab === 'campaigns' || tab === 'forms') && growthEnabled && (
-        <CampaignsFormsTab mode={tab} data={data} onRefresh={onRefresh} onNotify={onNotify} />
+        <CampaignsFormsTab mode={tab} data={data} hasReservations={hasReservations} onRefresh={onRefresh} onNotify={onNotify} />
       )}
 
       {tab === 'social' && socialAutopilotEnabled && (
-        <SocialAutopilotPanel venues={venueNames} reorganiseMode={reorganiseMode} onNotify={onNotify} />
+        <SocialAutopilotPanel venues={venueNames} isHospitality={isHospitality} reorganiseMode={reorganiseMode} onNotify={onNotify} />
       )}
 
       {tab === 'presence' && reputationReachEnabled && (
-        <WebPresenceReachPanel venues={venueNames} onNotify={onNotify} />
+        <WebPresenceReachPanel venues={venueNames} isHospitality={isHospitality} onNotify={onNotify} />
       )}
 
       {tab === 'reputation' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {reputationReachEnabled && <SentimentRadarPanel venues={venueNames} onNotify={onNotify} />}
+          {reputationReachEnabled && (
+            <SentimentRadarPanel
+              venues={venueNames}
+              enabledModules={enabledIds}
+              defaultPreset={
+                isHospitality
+                  ? 'hospitality'
+                  : enabledIds?.includes('ngo-funds-grants')
+                    ? 'ngo'
+                    : enabledIds?.includes('science-lab-ops')
+                      ? 'university'
+                      : 'general'
+              }
+              onNotify={onNotify}
+            />
+          )}
           <div className="kpi-grid">
           <div className="card card-pad col-4" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div>
@@ -164,6 +187,7 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
               <label className="field-label">Send Review Request</label>
               <select
                 className="select"
+                aria-label="Contact for review request"
                 style={{ marginBottom: 8 }}
                 value={reviewContactId}
                 onChange={(e) => setReviewContactId(Number(e.target.value))}
@@ -172,23 +196,29 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
-              <button
+              <button type="button"
                 className="btn btn-primary btn-sm"
                 style={{ width: '100%' }}
                 onClick={async () => {
                   try {
-                    const res = await postJson<{ ok: boolean; result?: { reason: string } }>('/api/v2/reviews/request', {
+                    const res = await postJson<{ ok: boolean; result?: { created?: boolean; reason: string } }>('/api/v2/reviews/request', {
                       contact_id: reviewContactId,
                       channel: 'whatsapp',
                       source_doc: `reputation-${reviewContactId}-${Date.now()}`,
                     });
-                    onNotify(res.ok ? 'Google Review invite sent!' : `Blocked: ${res.result?.reason ?? 'denied'}`, !res.ok);
+                    const reason = res.result?.reason ?? 'queued';
+                    const okMsg = reason === 'recorded_no_destination'
+                      ? 'Review request recorded (no phone/email on contact)'
+                      : reason === 'queued_safe_draft'
+                        ? 'Review request saved as safe draft (transport not live)'
+                        : 'Review request queued for dispatch';
+                    onNotify(res.ok ? okMsg : `Blocked: ${humanizeEnum(reason)}`, !res.ok);
                   } catch (err) {
                     onNotify(String(err), true);
                   }
                 }}
               >
-                Send Review Invite
+                Queue Review Invite
               </button>
             </div>
           </div>
@@ -198,7 +228,7 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
             {reviews.map((rev) => (
               <div key={rev.id} style={{ padding: 14, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <strong>{data.contacts.find((c) => c.id === rev.contact_id)?.name ?? `Guest #${rev.contact_id}`}</strong>
+                  <strong>{data.contacts.find((c) => c.id === rev.contact_id)?.name ?? `Contact #${rev.contact_id}`}</strong>
                   <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{fmtDateTime(rev.created_at)}</span>
                 </div>
                 <div style={{ fontSize: 13.5, marginBottom: 10 }}>{rev.body}</div>
@@ -206,11 +236,12 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input
                       className="input"
+                      aria-label="Owner reply to review"
                       placeholder="Write thoughtful owner reply…"
                       value={reviewReplyDrafts[rev.id] ?? ''}
                       onChange={(e) => setReviewReplyDrafts((d) => ({ ...d, [rev.id]: e.target.value }))}
                     />
-                    <button
+                    <button type="button"
                       className="btn btn-sm btn-primary"
                       onClick={async () => {
                         const body = (reviewReplyDrafts[rev.id] ?? '').trim();
@@ -261,13 +292,13 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
               }}
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
-              <select className="select" value={spendPlatform} onChange={(e) => setSpendPlatform(e.target.value)}>
+              <select className="select" aria-label="Ad platform" value={spendPlatform} onChange={(e) => setSpendPlatform(e.target.value)}>
                 <option value="meta_ads">Meta Ads (FB / Instagram)</option>
                 <option value="google_ads">Google Search / Maps Ads</option>
                 <option value="tiktok_ads">TikTok Ads</option>
               </select>
-              <input className="input" required value={spendCampaign} onChange={(e) => setSpendCampaign(e.target.value)} />
-              <input className="input num" required value={spendEur} onChange={(e) => setSpendEur(e.target.value)} />
+              <input className="input" aria-label="Campaign name" required value={spendCampaign} onChange={(e) => setSpendCampaign(e.target.value)} />
+              <input className="input num" aria-label="Ad spend in EUR" required value={spendEur} onChange={(e) => setSpendEur(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Add Spend</button>
             </form>
           </div>
@@ -275,7 +306,7 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
           <div className="card col-7">
             <div className="card-head">
               <h3 className="card-title">DSGVO-Proved Server-Side CAPI Outbox ({data.capi_outbox.length})</h3>
-              <span className="badge badge-ok">SHA-256 PII · Consent Verified</span>
+              <span className="badge badge-ok">Hashed PII · Consent Verified</span>
             </div>
             <div className="table-wrap">
               <table className="data-table">
@@ -288,18 +319,22 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
                   </tr>
                 </thead>
                 <tbody>
-                  {data.capi_outbox.map((c) => (
-                    <tr key={c.id}>
-                      <td><span className="badge badge-info">{c.destination}</span></td>
-                      <td className="mono">{c.event_name} ({c.source_doc})</td>
-                      <td className="num">{fmtEur(c.revenue_minor)}</td>
-                      <td>
-                        <span className={`badge ${c.decision.includes('allow') || c.decision.includes('Allow') ? 'badge-ok' : 'badge-danger'}`}>
-                          {c.decision}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {data.capi_outbox.map((c) => {
+                    const decLow = c.decision.toLowerCase();
+                    const isAllowed = decLow === 'admitted' || decLow.includes('allow');
+                    return (
+                      <tr key={c.id}>
+                        <td><span className="badge badge-info">{humanizeEnum(c.destination)}</span></td>
+                        <td className="mono">{humanizeEnum(c.event_name)} ({c.source_doc})</td>
+                        <td className="num">{fmtEur(c.revenue_minor)}</td>
+                        <td>
+                          <span className={`badge ${isAllowed ? 'badge-ok' : 'badge-danger'}`}>
+                            {humanizeEnum(c.decision)}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -326,9 +361,9 @@ export function MarketingView({ data, initialTab, reorganiseMode = false, onRefr
               }}
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
-              <input className="input mono" required aria-label="slug (e.g. events-2027)" placeholder="slug (e.g. events-2027)" value={linkSlug} onChange={(e) => setLinkSlug(e.target.value)} />
+              <input className="input mono" required aria-label="Trigger link slug" placeholder="slug (e.g. spring-events)" value={linkSlug} onChange={(e) => setLinkSlug(e.target.value)} />
               <input className="input" required aria-label="Campaign name" placeholder="Campaign name" value={linkName} onChange={(e) => setLinkName(e.target.value)} />
-              <input className="input" required value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)} />
+              <input className="input" aria-label="Target URL" required value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)} />
               <button type="submit" className="btn btn-primary btn-sm">Create Trigger Link</button>
             </form>
           </div>

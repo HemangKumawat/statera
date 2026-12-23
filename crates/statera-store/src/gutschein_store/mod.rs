@@ -1,11 +1,12 @@
 //! Persistence layer for Online Gutschein Shop, Branded Printable PDF Vouchers,
-//! Zenchef No-Show Card Guarantees, and Automatic Reservation Lifecycle Messages.
+//! Hospitality No-Show Card Guarantees, and Automatic Reservation Lifecycle Messages.
 //!
 //! Mirrors `proof/GutscheinAndGuarantee.lean` (12 kernel-checked Lean 4 theorems).
 
 
 mod fulfill_pdf;
 mod guarantee_lifecycle;
+pub use fulfill_pdf::{VoucherCaptureMeta, VoucherRefundReq};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -310,9 +311,9 @@ impl StateraDb {
             ));
         }
         let now = Utc::now();
-        let today = now.format("%Y-%m-%d").to_string();
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
         let expires_on = bgb_three_year_expiry_iso(&today);
-        let order_ref = format!("GUT-{}", random_token_hex(4)?.to_ascii_uppercase());
+        let order_ref = format!("GUT-{}", random_token_hex(12)?.to_ascii_uppercase());
         let now_str = now.to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO voucher_orders
@@ -367,6 +368,29 @@ impl StateraDb {
             )
             .optional()
             .map_err(StoreError::from)
+    }
+
+    pub fn find_voucher_order_ref_by_stripe_ids(
+        &self,
+        company_id: CompanyId,
+        pi_ref: Option<&str>,
+        ch_ref: Option<&str>,
+        ref_hint: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        let cid_i = to_i64(company_id)?;
+        for cand in [pi_ref, ch_ref, ref_hint].into_iter().flatten() {
+            let t = cand.trim();
+            if t.is_empty() { continue; }
+            let hit: Option<String> = self.conn_ref().query_row(
+                "SELECT order_ref FROM voucher_orders
+                 WHERE company_id = ?1
+                   AND (stripe_payment_intent_id = ?2 OR stripe_charge_id = ?2 OR provider_session_id = ?2 OR order_ref = ?2)
+                 ORDER BY id DESC LIMIT 1",
+                params![cid_i, t], |r| r.get(0),
+            ).optional()?;
+            if hit.is_some() { return Ok(hit); }
+        }
+        Ok(None)
     }
 
     pub fn list_voucher_orders(&self, company_id: CompanyId) -> Result<Vec<VoucherOrderRow>, StoreError> {

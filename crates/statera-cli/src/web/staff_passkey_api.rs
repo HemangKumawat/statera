@@ -2,26 +2,22 @@
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 use statera_core::CompanyId;
-use statera_core::banking::{Role, render_qr_svg};
+use statera_core::banking::{Role, render_qr_svg_with_label};
 
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, json_err, store_err_response};
 
-pub(crate) fn build_base_url(headers: &HeaderMap, tls_enabled: bool) -> String {
-    if let Some(orig) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        return orig.trim_end_matches('/').to_owned();
-    }
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost:8080");
-    let scheme = if tls_enabled { "https" } else { "http" };
-    format!("{scheme}://{host}")
+pub(crate) fn build_base_url(
+    headers: &HeaderMap,
+    tls_enabled: bool,
+    fiscal_mode: statera_store::slice9::FiscalMode,
+) -> Result<String, String> {
+    crate::web::origin_security::resolve_public_base_url(headers, tls_enabled, fiscal_mode, true)
 }
 
 pub async fn api_staff_list(
@@ -44,7 +40,14 @@ pub async fn api_staff_list(
                     && u.allowed_venues.iter().all(|v| allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(v)))
             });
         }
-        let policy = db.get_auth_policy(cid)?;
+        let mut policy = db.get_auth_policy(cid)?;
+        let is_prod = st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd;
+        let master_pks = db.count_any_master_passkeys()?;
+        policy.passkey_only = statera_core::passkey_hospitality::effective_passkey_only(
+            is_prod,
+            is_prod || policy.passkey_only,
+            master_pks,
+        );
         Ok((staff, policy))
     }) {
         Ok((staff, policy)) => (
@@ -84,13 +87,21 @@ pub async fn api_staff_create_invite(
     };
     let can_invite = match session.role {
         Role::Owner => true,
-        Role::Manager => role.is_hospitality_floor_role(),
+        Role::Manager => matches!(
+            role,
+            Role::WaiterPos
+                | Role::OrderTaker
+                | Role::KitchenKds
+                | Role::HostDesk
+                | Role::Cleaner
+                | Role::TempWorker
+        ),
         _ => false,
     };
     if !can_invite {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Owner can invite any role; Manager may invite Waiter POS, Order Taker, Kitchen KDS, or Host Desk",
+            "Owner can invite any role; Manager may invite floor/temp staff only (Waiter POS, Order Taker, Kitchen KDS, Host Desk, Cleaner, Temp Worker)",
         );
     }
     let companies = if b.allowed_companies.is_empty() {
@@ -113,6 +124,10 @@ pub async fn api_staff_create_invite(
     } else {
         return json_err(StatusCode::FORBIDDEN, "cannot grant venue access outside your scope");
     };
+    let base = match build_base_url(&headers, st.tls_enabled, st.fiscal_mode) {
+        Ok(u) => u,
+        Err(msg) => return json_err(StatusCode::PRECONDITION_REQUIRED, msg),
+    };
     let cid = session.active_company_id;
     let actor = session.user_email;
     let caller_role = session.role;
@@ -133,18 +148,9 @@ pub async fn api_staff_create_invite(
     }) {
         Ok((raw_token, invite)) => {
             let enroll_path = format!("/enroll/{raw_token}");
-            let base = build_base_url(&headers, st.tls_enabled);
             let enroll_url = format!("{base}{enroll_path}");
-            let qr_svg = render_qr_svg(&enroll_url, 220).unwrap_or_default();
-            st.emit_for(
-                cid,
-                "security",
-                &format!(
-                    "Issued passkey QR invite for {} ({})",
-                    invite.user_email,
-                    invite.role.as_str()
-                ),
-            );
+            let qr_svg = render_qr_svg_with_label(&enroll_url, 220, "Staff Passkey Enrollment QR").unwrap_or_default();
+            st.emit_for(cid, "security", &format!("Issued passkey QR invite ({})", invite.role.as_str()));
             (
                 StatusCode::OK,
                 Json(json!({
@@ -183,11 +189,7 @@ pub async fn api_revoke_passkey(
         .write(|db| db.revoke_passkey_credential_scoped(cid, id, &actor, caller_role, &caller_companies, &caller_venues))
     {
         Ok(revoked_email) => {
-            st.emit_for(
-                cid,
-                "security",
-                &format!("Revoked passkey #{id} for {revoked_email}"),
-            );
+            st.emit_for(cid, "security", &format!("Revoked passkey #{id}"));
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "revoked_email": revoked_email })),
@@ -205,6 +207,8 @@ pub struct UpdatePolicyBody {
     pub allow_synced_passkeys: bool,
     #[serde(default)]
     pub rp_name: String,
+    #[serde(default)]
+    pub stepup_token: String,
 }
 
 const fn default_true() -> bool {
@@ -221,7 +225,13 @@ pub async fn api_update_auth_policy(
     }
     let cid = session.active_company_id;
     let actor = session.user_email;
+    let ph = statera_pqc::sha3_256_hex(format!("auth_policy|{cid}|{}|{}", b.passkey_only, b.allow_synced_passkeys).as_bytes());
     match st.pool.write(|db| {
+        if !db.consume_stepup_token_strict(&b.stepup_token, &actor, "auth_policy", &ph)? {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Valid step-up verification token required to update auth policy".to_owned(),
+            ));
+        }
         db.set_auth_policy(
             cid,
             b.passkey_only,
@@ -230,7 +240,10 @@ pub async fn api_update_auth_policy(
             &actor,
         )
     }) {
-        Ok(policy) => (StatusCode::OK, Json(json!({ "ok": true, "policy": policy }))).into_response(),
+        Ok(policy) => {
+            st.emit_for(cid, "security", &format!("Updated auth policy (passkey_only={})", policy.passkey_only));
+            (StatusCode::OK, Json(json!({ "ok": true, "policy": policy }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }

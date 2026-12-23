@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Clock, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { MeetingListItem, MeetingPromiseRow } from '../../types';
-import { postJson } from '../../api';
+import { humanizeEnum, postJson } from '../../api';
 
 interface Props {
   promises: MeetingPromiseRow[];
@@ -99,7 +99,7 @@ export function MeetingPromisesTab({ promises, meetings, onOpenMeeting, onReload
                 </div>
               </div>
               <span className={`badge ${p.status === 'done' ? 'badge-ok' : p.days_overdue > 0 ? 'badge-warn' : ''}`}>
-                {p.status}
+                {humanizeEnum(p.status)}
               </span>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>

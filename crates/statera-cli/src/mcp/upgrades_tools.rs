@@ -62,7 +62,7 @@ pub(crate) fn upgrades_tool_definitions() -> Vec<Value> {
                     "branch_or_pr": { "type": "string", "default": "main" },
                     "commit_sha": { "type": "string" },
                     "visibility": { "type": "string", "default": "private_collaborator" },
-                    "private_share_ready": { "type": "boolean", "default": true },
+                    "private_share_ready": { "type": "boolean", "default": false },
                     "artifact_url": { "type": "string" },
                     "migration_ts": { "type": "integer", "default": 0 },
                     "project_task_id": { "type": "integer", "default": 0 },
@@ -73,7 +73,7 @@ pub(crate) fn upgrades_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_upgrades_promote",
-            "description": "Admin-only Omarchy release-train transition (proposal -> rc -> stable -> retired), strictly bounded by ConsolidationReleaseSafety.lean.",
+            "description": "Admin-only Omarchy release-train transition (proposal -> rc -> stable -> retired), strictly bounded by verified release-train safety checks.",
             "inputSchema": {
                 "type": "object",
                 "required": ["proposal_id", "target_stage"],
@@ -82,11 +82,11 @@ pub(crate) fn upgrades_tool_definitions() -> Vec<Value> {
                     "proposal_id": { "type": "integer" },
                     "target_stage": { "type": "string" },
                     "ci_passed": { "type": "boolean", "default": false },
-                    "lean_passed": { "type": "boolean", "default": false },
+                    "proofs_passed": { "type": "boolean", "default": false },
                     "visual_passed": { "type": "boolean", "default": false },
                     "rc_soak_passed": { "type": "boolean", "default": false },
-                    "pq_signature_valid": { "type": "boolean", "default": false },
-                    "migration_idempotent": { "type": "boolean", "default": true },
+                    "signature_valid": { "type": "boolean", "default": false },
+                    "migration_idempotent": { "type": "boolean", "default": false },
                     "rollback_snapshot_ready": { "type": "boolean", "default": false },
                     "review_note": { "type": "string" }
                 }
@@ -177,7 +177,7 @@ fn require_upgrades_mcp(
 ) -> Result<bool, Value> {
     if write && !cap.allow_live_commit {
         return Err(err_text(
-            "AgentGate: read-only session cannot mutate Upgrade Consolidation",
+            "Authorization guard: read-only session cannot mutate Upgrade Consolidation",
         ));
     }
     let resolved = match resolve_http_mcp_role(db, cap, cid) {
@@ -218,21 +218,18 @@ fn require_upgrades_mcp(
     }
 }
 
-fn resolve_actor(db: &StateraDb, cap: &AgentCapability, args: &Value) -> (u64, String) {
-    let explicit_id = arg_u64(args, "actor_id");
-    let explicit_email = arg_str(args, "email").trim();
-    if let Some(email) = cap.agent_id.strip_prefix("http-mcp:")
-        && let Ok(Some(user)) = db.get_auth_user_by_email(email)
-    {
-        return (explicit_id.unwrap_or(user.id), user.email);
+fn resolve_actor(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Result<(u64, String), Value> {
+    if let Some(email) = cap.agent_id.strip_prefix("http-mcp:") {
+        return match db.get_auth_user_by_email(email) {
+            Ok(Some(user)) if user.active => Ok((user.id, user.email)),
+            Ok(_) => Err(err_text("Forbidden: authenticated MCP user record missing or inactive")),
+            Err(e) => Err(err_text(e.to_string())),
+        };
     }
-    let id = explicit_id.unwrap_or(1);
-    let email = if explicit_email.is_empty() {
-        format!("mcp-user-{id}@local")
-    } else {
-        explicit_email.to_owned()
-    };
-    (id, email)
+    let id = arg_u64(args, "actor_id").unwrap_or(1);
+    let explicit_email = arg_str(args, "email").trim();
+    let email = if explicit_email.is_empty() { format!("mcp-user-{id}@local") } else { explicit_email.to_owned() };
+    Ok((id, email))
 }
 
 pub(crate) fn handle_upgrades_tool_call(
@@ -262,7 +259,10 @@ pub(crate) fn handle_upgrades_tool_call(
         Ok(v) => v,
         Err(e) => return Some(e),
     };
-    let (uid, email) = resolve_actor(db, cap, args);
+    let (uid, email) = match resolve_actor(db, cap, args) {
+        Ok(v) => v,
+        Err(e) => return Some(e),
+    };
 
     let res = match name {
         "statera_upgrades_list" => db.uc_get_overview(cid, uid, &email, is_owner),
@@ -284,7 +284,7 @@ pub(crate) fn handle_upgrades_tool_call(
                 branch_or_pr: arg_str(args, "branch_or_pr"),
                 commit_sha: arg_str(args, "commit_sha"),
                 visibility: arg_str(args, "visibility"),
-                private_share_ready: arg_bool(args, "private_share_ready", true),
+                private_share_ready: arg_bool(args, "private_share_ready", false),
                 artifact_url: arg_str(args, "artifact_url"),
                 migration_ts: arg_u64(args, "migration_ts").unwrap_or(0),
                 project_task_id: arg_i64(args, "project_task_id").unwrap_or(0),
@@ -299,11 +299,11 @@ pub(crate) fn handle_upgrades_tool_call(
             };
             let ev = GateEvidence {
                 ci_passed: arg_bool(args, "ci_passed", false),
-                lean_passed: arg_bool(args, "lean_passed", false),
+                lean_passed: arg_bool(args, "proofs_passed", false) || arg_bool(args, "lean_passed", false),
                 visual_passed: arg_bool(args, "visual_passed", false),
                 rc_soak_passed: arg_bool(args, "rc_soak_passed", false),
-                pq_signature_valid: arg_bool(args, "pq_signature_valid", false),
-                migration_idempotent: arg_bool(args, "migration_idempotent", true),
+                pq_signature_valid: arg_bool(args, "signature_valid", false) || arg_bool(args, "pq_signature_valid", false),
+                migration_idempotent: arg_bool(args, "migration_idempotent", false),
                 rollback_snapshot_ready: arg_bool(args, "rollback_snapshot_ready", false),
             };
             db.uc_promote_upgrade(

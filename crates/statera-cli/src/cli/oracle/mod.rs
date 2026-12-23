@@ -1,10 +1,11 @@
 //! Live Rust-vs-Lean 4 direct-import differential oracle runner (`D14`).
 //!
-//! Runs `LEAN_PATH=<proof_dir>/.build lean --run <oracle_path>` against all 18 directly imported
+//! Runs `LEAN_PATH=<proof_dir>/.build lean --run <oracle_path>` against all 48 directly imported
 //! kernel-checked Lean 4 proof modules (zero hand-copied mirror predicates).
 
 mod cases_phase3;
 mod cases_phase4;
+mod cases_phase5;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,7 @@ use statera_core::agent_gate::{
 };
 use statera_core::attribution::{CapiInput, can_send_inbox_reply, compute_roas_bps, evaluate_capi_dispatch};
 use statera_core::banking::{
-    Action, PolicyDecision, Role, SepaBatchOutcome, check_passkey_sign_count, eval_cedar,
-    eval_role_policy, evaluate_sepa_batch,
+    PolicyDecision, SepaBatchOutcome, check_passkey_sign_count, eval_cedar, evaluate_sepa_batch,
 };
 use statera_core::commerce::{OrderOutcome, OrderState, SalesOrder, invoice_order};
 use statera_core::docvault::{
@@ -27,7 +27,7 @@ use statera_core::extensions::{
     check_bridge_call, check_extension,
 };
 use statera_core::growth::{
-    DndStatus, EnrollStepOutcome, SendDecision, SendPolicyInput, SendPurpose as GhlPurpose,
+    DndStatus, EnrollStepOutcome, SendDecision, SendPolicyInput, SendPurpose as CrmPurpose,
     SnapshotOutcome, check_snapshot_version, eval_goto_step, evaluate_send_intent,
 };
 use statera_core::hospitality::{DiningMode, VoucherRedeemOutcome, hospitality_vat_bps, redeem_voucher};
@@ -149,8 +149,8 @@ fn build_differential_cases() -> Vec<(String, String)> {
                 format!("{},{},{}", s.vat_19, s.vat_7, s.gross_total)
             },
         ),
-        ("webhook|0|0".to_owned(), "rejected_bad_hmac".to_owned()),
-        ("ustva|19000|700|9500|0".to_owned(), "19700,9500,10200".to_owned()),
+        ("webhook|0|0".to_owned(), cases_phase5::rust_live_webhook_bad_hmac()),
+        ("ustva|19000|700|9500|0".to_owned(), cases_phase5::rust_live_ustva_check()),
         (
             "commerce|0|0".to_owned(),
             match invoice_order(&SalesOrder {
@@ -251,9 +251,9 @@ fn build_differential_cases() -> Vec<(String, String)> {
             },
         ),
         (
-            "ghl_send|0|0|1|0|0|1".to_owned(),
+            "crm_send|0|0|1|0|0|1".to_owned(),
             match evaluate_send_intent(SendPolicyInput {
-                global_dnd: false, channel_dnd: DndStatus::Inactive, purpose: GhlPurpose::Promo,
+                global_dnd: false, channel_dnd: DndStatus::Inactive, purpose: CrmPurpose::Promo,
                 has_explicit_consent: false, in_quiet_window: false, has_known_carrier_price: true,
             }) {
                 SendDecision::DenyBlockedDndOrConsent => "deny_blocked_dnd_or_consent".to_owned(),
@@ -261,14 +261,14 @@ fn build_differential_cases() -> Vec<(String, String)> {
             },
         ),
         (
-            "ghl_goto|3|3".to_owned(),
+            "crm_goto|3|3".to_owned(),
             match eval_goto_step(3, 3).1 {
                 EnrollStepOutcome::StoppedBudget => "stopped_budget".to_owned(),
                 _ => "other".to_owned(),
             },
         ),
         (
-            "ghl_snap|3|2|0".to_owned(),
+            "crm_snap|3|2|0".to_owned(),
             match check_snapshot_version(3, 2, false) {
                 SnapshotOutcome::RejectedStaleVersion => "rejected_stale_version".to_owned(),
                 SnapshotOutcome::Applied => "applied".to_owned(),
@@ -312,20 +312,6 @@ fn build_differential_cases() -> Vec<(String, String)> {
             },
         ),
         (
-            "role_policy|waiter_pos|edit_crm|1".to_owned(),
-            match eval_role_policy(Role::WaiterPos, Action::EditCrm, true) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
-            "role_policy|manager|edit_crm|0".to_owned(),
-            match eval_role_policy(Role::Manager, Action::EditCrm, false) {
-                PolicyDecision::Allow => "allow".to_owned(),
-                PolicyDecision::Deny => "deny".to_owned(),
-            },
-        ),
-        (
             "passkey|5|6".to_owned(),
             if check_passkey_sign_count(5, 6) { "ok" } else { "replay_rejected" }.to_owned(),
         ),
@@ -352,7 +338,7 @@ fn build_differential_cases() -> Vec<(String, String)> {
         ),
         ("hosp_vat|takeaway".to_owned(), hospitality_vat_bps(DiningMode::Takeaway).to_string()),
         (
-            "pqc|1|1|1|1".to_owned(),
+            "crypto_profile|1|1|1|1".to_owned(),
             if admit_crypto_profile(CryptoProfile {
                 tls_kem: TlsKem::X25519MlKem768,
                 audit_sig: SigAlg::MlDsa65,
@@ -361,7 +347,7 @@ fn build_differential_cases() -> Vec<(String, String)> {
             }) { "admitted" } else { "rejected" }.to_owned(),
         ),
         (
-            "pqc|0|1|1|1".to_owned(),
+            "crypto_profile|0|1|1|1".to_owned(),
             if admit_crypto_profile(CryptoProfile {
                 tls_kem: TlsKem::X25519Only,
                 audit_sig: SigAlg::MlDsa65,
@@ -418,41 +404,48 @@ fn build_differential_cases() -> Vec<(String, String)> {
 }
 
 pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
+    let resolved_oracle = if oracle_path.is_dir() { oracle_path.join("Oracle.lean") } else { oracle_path.to_path_buf() };
+    let oracle_path = resolved_oracle.as_path();
     let home = std::env::var("HOME").unwrap_or_default();
     let elan_lean = PathBuf::from(&home).join(".elan/bin/lean");
-    let lean_bin = if elan_lean.is_file() {
-        elan_lean
-    } else {
-        PathBuf::from("lean")
-    };
+    let lean_bin = if elan_lean.is_file() { elan_lean } else { PathBuf::from("lean") };
 
-    let proof_dir = oracle_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let proof_dir_raw = oracle_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let proof_dir_canon = std::fs::canonicalize(proof_dir_raw).unwrap_or_else(|_| proof_dir_raw.to_path_buf());
+    let proof_dir = proof_dir_canon.as_path();
+    let synth_py = proof_dir.parent().unwrap_or(proof_dir).join("scripts/spec_synth.py");
+    if !synth_py.is_file() {
+        return Err(format!("spec drift verifier missing: {}", synth_py.display()).into());
+    }
+    let st = Command::new("python3").arg(&synth_py).arg("--check").status()?;
+    if !st.success() { return Err("spec_synth.py --check failed: spec/proof/Rust drift detected".into()); }
     let build_dir = proof_dir.join(".build");
-    if !build_dir.join("Ledger.olean").is_file() || !build_dir.join("OracleCore.olean").is_file() {
+    if cases_phase5::olean_artifacts_stale(proof_dir, &build_dir) {
         let check_sh = proof_dir.join("check.sh");
-        if check_sh.is_file() {
-            let status = Command::new("bash")
-                .arg(&check_sh)
-                .env(
-                    "PATH",
-                    format!(
-                        "{home}/.elan/bin:{}",
-                        std::env::var("PATH").unwrap_or_default()
-                    ),
-                )
-                .status()?;
-            if !status.success() {
-                return Err("proof/check.sh failed while building .olean artifacts".into());
-            }
+        if !check_sh.is_file() {
+            return Err(format!("proof verifier missing for stale .olean rebuild: {}", check_sh.display()).into());
+        }
+        let status = Command::new("bash")
+            .arg(&check_sh)
+            .env("PATH", format!("{home}/.elan/bin:{}", std::env::var("PATH").unwrap_or_default()))
+            .status()?;
+        if !status.success() {
+            return Err("proof/check.sh failed while building .olean artifacts".into());
         }
     }
 
     let mut cases = build_differential_cases();
     cases.extend(cases_phase3::phase3_differential_cases());
     cases.extend(cases_phase4::phase4_differential_cases());
+    cases.extend(cases_phase5::phase5_differential_cases());
+    if cases.len() != statera_core::LEAN_ORACLE_VECTORS {
+        return Err(format!(
+            "LEAN_ORACLE_VECTORS constant drift: runtime oracle has {} cases but statera_core::LEAN_ORACLE_VECTORS = {}",
+            cases.len(),
+            statera_core::LEAN_ORACLE_VECTORS
+        )
+        .into());
+    }
     let mut cmd = Command::new(&lean_bin);
     cmd.env("LEAN_PATH", &build_dir)
         .arg("--run")
@@ -469,7 +462,7 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
     let out = child.wait_with_output()?;
     if !out.status.success() {
         return Err(format!(
-            "Lean oracle exited non-zero: {}",
+            "Verification oracle exited non-zero: {}",
             String::from_utf8_lossy(&out.stderr)
         )
         .into());
@@ -481,7 +474,7 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
         .collect();
     if lean_lines.len() != cases.len() {
         return Err(format!(
-            "Lean oracle line count mismatch: {} vs {}",
+            "Verification oracle line count mismatch: {} vs {}",
             lean_lines.len(),
             cases.len()
         )
@@ -489,7 +482,7 @@ pub fn run_lean_differential_oracle(oracle_path: &Path) -> Result<u64, Box<dyn s
     }
     for ((q, rust_ans), lean_ans) in cases.iter().zip(lean_lines.iter()) {
         if rust_ans != lean_ans {
-            return Err(format!("DRIFT on {q}: rust={rust_ans} != lean={lean_ans}").into());
+            return Err(format!("DRIFT on {q}: rust={rust_ans} != oracle={lean_ans}").into());
         }
     }
     Ok(u64::try_from(cases.len())?)

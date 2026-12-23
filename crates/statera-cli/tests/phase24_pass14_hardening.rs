@@ -87,13 +87,13 @@ fn pass14_skr04_vat_currency_atomicity_verify_scope_and_outbox_terminal_guard() 
         EdgePosReceipt {
             kasse_client_id: "K1".to_owned(), local_receipt_uid: "R-1".to_owned(), tse_counter: 1,
             net_19_minor: 1000, vat_19_minor: 190, net_7_minor: 0, vat_7_minor: 0, tip_minor: 0,
-            cash_paid_minor: 1190, card_paid_minor: 0, voucher_redeemed_minor: 0,
+            cash_paid_minor: 1190, card_paid_minor: 0, voucher_redeemed_minor: 0, voucher_code: String::new(),
             change_minor: 0, promo_discount_minor: 0,
         },
         EdgePosReceipt {
             kasse_client_id: "K1".to_owned(), local_receipt_uid: "R-2".to_owned(), tse_counter: 2,
             net_19_minor: 1000, vat_19_minor: 190, net_7_minor: 0, vat_7_minor: 0, tip_minor: 0,
-            cash_paid_minor: 999, card_paid_minor: 0, voucher_redeemed_minor: 0,
+            cash_paid_minor: 999, card_paid_minor: 0, voucher_redeemed_minor: 0, voucher_code: String::new(),
             change_minor: 0, promo_discount_minor: 0,
         },
     ];
@@ -141,8 +141,8 @@ async fn pass14_http_ai_agent_growth_v4_waiter_bootstrap_and_eric_gates() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
-        db.create_passkey_invite(1, "vmgr-p14@statera.demo", "Venue Mgr", Role::Manager, &[1], &["Seeblick Pavillon".to_owned()], "owner@statera.demo", 24).expect("vmgr");
-        db.create_passkey_invite(1, "waiter-p14@statera.demo", "Venue Waiter", Role::WaiterPos, &[1], &["Seeblick Pavillon".to_owned()], "owner@statera.demo", 24).expect("waiter");
+        db.create_passkey_invite(1, "vmgr-p14@statera.demo", "Venue Mgr", Role::Manager, &[1], &["Lindenhof Gartenhaus".to_owned()], "owner@statera.demo", 24).expect("vmgr");
+        db.create_passkey_invite(1, "waiter-p14@statera.demo", "Venue Waiter", Role::WaiterPos, &[1], &["Lindenhof Gartenhaus".to_owned()], "owner@statera.demo", 24).expect("waiter");
         db.upsert_auth_user("ai-p14@statera.demo", "AI Agent", Role::AiAgent, None, &[1]).expect("ai");
         db.upsert_auth_user("tax-p14@statera.demo", "Tax", Role::TaxAdvisor, None, &[1]).expect("tax");
     }
@@ -163,19 +163,19 @@ async fn pass14_http_ai_agent_growth_v4_waiter_bootstrap_and_eric_gates() {
         (Method::POST, "/api/v2/pos/reservations/1/seat", Some(json!({}))),
         (Method::POST, "/api/v2/pos/reservations/1/cancel", None),
         (Method::POST, "/api/v2/banquet/bookings", Some(json!({
-            "venue_name": "Seeblick Pavillon", "room_name": "Saal", "title": "Hack",
+            "venue_name": "Lindenhof Gartenhaus", "room_name": "Saal", "title": "Hack",
             "contact_name": "X", "event_type": "gala", "guests": 10,
             "occ_from": "2026-12-20T18:00:00Z", "occ_until": "2026-12-20T22:00:00Z"
         }))),
         (Method::POST, "/api/v2/banquet/bookings/1/state", Some(json!({ "state": "confirmed" }))),
         (Method::POST, "/api/v2/banquet/bookings/1/edit", Some(json!({
-            "venue_name": "Seeblick Pavillon", "room_name": "Saal", "title": "Hack",
+            "venue_name": "Lindenhof Gartenhaus", "room_name": "Saal", "title": "Hack",
             "contact_name": "X", "event_type": "gala", "guests": 10,
             "occ_from": "2026-12-20T18:00:00Z", "occ_until": "2026-12-20T22:00:00Z",
             "event_start": "2026-12-20T18:00:00Z", "event_end": "2026-12-20T22:00:00Z",
             "state": "confirmed", "notes": ""
         }))),
-        (Method::POST, "/api/v2/projects/tasks", Some(json!({ "project_name": "Ops", "venue_name": "Seeblick Pavillon", "title": "Hack" }))),
+        (Method::POST, "/api/v2/projects/tasks", Some(json!({ "project_name": "Ops", "venue_name": "Lindenhof Gartenhaus", "title": "Hack" }))),
         (Method::POST, "/api/v2/projects/tasks/1/stage", Some(json!({ "stage": "done" }))),
     ] {
         let (st, raw, _) = send_req(&app, m.clone(), p, &ai_h, b).await;
@@ -186,7 +186,7 @@ async fn pass14_http_ai_agent_growth_v4_waiter_bootstrap_and_eric_gates() {
     for (m, p, b) in [
         (Method::POST, "/api/v3/crm/smart-lists/eval", Some(json!({ "name": "Probe", "domain": { "op": "leaf", "field": "email", "cmp": "=", "value": "x" } }))),
         (Method::POST, "/api/v3/workflows/registry/dispatch", Some(json!({ "contact_id": 1, "trigger_id": "t", "action_id": "a" }))),
-        (Method::POST, "/api/v3/ghl/import-adversarial", Some(json!([]))),
+        (Method::POST, "/api/v3/crm/import-contacts", Some(json!([]))),
         (Method::POST, "/api/v3/ai/kb/index", Some(json!({ "source_url": "https://x", "title": "T", "body_text": "B" }))),
         (Method::POST, "/api/v3/ai/kb/search", Some(json!({ "query": "test" }))),
         (Method::POST, "/api/v3/ai/assist", Some(json!({ "task": "draft", "prompt": "status" }))),
@@ -245,7 +245,7 @@ async fn pass14_http_ai_agent_growth_v4_waiter_bootstrap_and_eric_gates() {
         }
     }
     // Venue-scoped Manager blocked from writing SOP for empty or cross-venue target; AiAgent blocked from SOPs
-    let (st_sop_ai, _, _) = send_req(&app, Method::POST, "/api/v3/sops", &ai_h, Some(json!({ "venue_name": "Seeblick Pavillon", "title": "SOP" }))).await;
+    let (st_sop_ai, _, _) = send_req(&app, Method::POST, "/api/v3/sops", &ai_h, Some(json!({ "venue_name": "Lindenhof Gartenhaus", "title": "SOP" }))).await;
     assert_eq!(st_sop_ai, StatusCode::FORBIDDEN);
     let (st_sop_empty, _, _) = send_req(&app, Method::POST, "/api/v3/sops", &vmgr_h, Some(json!({ "venue_name": "", "title": "Global SOP" }))).await;
     assert_eq!(st_sop_empty, StatusCode::FORBIDDEN);

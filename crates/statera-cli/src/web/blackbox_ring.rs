@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +22,8 @@ pub const RING_WINDOW_SECS: i64 = 3_600;
 const MAX_RING_ENTRIES: usize = 5_000;
 const MAX_POST_WATCHERS: usize = 32;
 const MAX_WATCHER_ENTRIES: usize = 1_500;
+const MAX_CONNECTED_PEERS: usize = 512;
+static NEXT_PEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerRingEntry {
@@ -303,8 +306,9 @@ impl BlackboxRing {
         role: String,
         device_label: String,
     ) -> PeerRegistrationGuard {
+        let seq = NEXT_PEER_SEQ.fetch_add(1, Ordering::Relaxed);
         let peer_id = format!(
-            "peer-{}-{}",
+            "peer-{}-{}-{seq}",
             now_epoch_secs(),
             Utc::now().timestamp_subsec_nanos()
         );
@@ -317,6 +321,15 @@ impl BlackboxRing {
             connected_at: Utc::now().to_rfc3339(),
         };
         if let Ok(mut g) = self.inner.lock() {
+            if g.peers.len() >= MAX_CONNECTED_PEERS
+                && let Some(oldest_k) = g
+                    .peers
+                    .iter()
+                    .min_by(|a, b| a.1.connected_at.cmp(&b.1.connected_at))
+                    .map(|(k, _)| k.clone())
+            {
+                g.peers.remove(&oldest_k);
+            }
             g.peers.insert(peer_id.clone(), peer);
         }
         PeerRegistrationGuard { ring: self.clone(), peer_id }
@@ -362,9 +375,10 @@ pub async fn blackbox_ring_layer(
     };
     let start = Instant::now();
     let resp = next.run(req).await;
-    if !skip {
+    if !skip && company_id.is_some() {
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        st.blackbox_ring.record(company_id, user_email.as_deref(), &method, &path, resp.status().as_u16(), ms);
+        let safe_method: String = method.chars().take(16).collect();
+        st.blackbox_ring.record(company_id, user_email.as_deref(), &safe_method, &path, resp.status().as_u16(), ms);
     }
     resp
 }

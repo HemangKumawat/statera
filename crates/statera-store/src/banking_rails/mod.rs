@@ -100,51 +100,12 @@ fn default_json_obj() -> String {
     "{}".to_owned()
 }
 
-fn redact_rail_value(val: &mut serde_json::Value) {
-    match val {
-        serde_json::Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                let kl = k.to_ascii_lowercase();
-                if kl.contains("pin")
-                    || kl.contains("token")
-                    || kl.contains("secret")
-                    || kl.contains("pass")
-                    || kl.contains("key")
-                    || kl.contains("bearer")
-                    || kl.contains("auth")
-                    || kl.contains("cert")
-                    || kl.contains("cred")
-                {
-                    let has_val = match v {
-                        serde_json::Value::String(s) => !s.trim().is_empty(),
-                        serde_json::Value::Null => false,
-                        _ => true,
-                    };
-                    *v = serde_json::Value::String(if has_val {
-                        "***REDACTED***".to_owned()
-                    } else {
-                        String::new()
-                    });
-                } else {
-                    redact_rail_value(v);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                redact_rail_value(item);
-            }
-        }
-        _ => {}
-    }
+fn config_has_redacted_marker(raw: &str) -> bool {
+    crate::vault_pq::config_json_contains_redacted_marker(raw)
 }
 
 fn redact_rail_config_json(raw: &str) -> String {
-    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return "{}".to_owned();
-    };
-    redact_rail_value(&mut val);
-    serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned())
+    crate::vault_pq::redact_config_json_secrets(raw)
 }
 
 impl StateraDb {
@@ -155,10 +116,31 @@ impl StateraDb {
         spec: &NewBankRailConfig,
     ) -> Result<BankRailConfigRow, StoreError> {
         let iban = spec.iban.replace(' ', "").to_ascii_uppercase();
-        if iban.len() < 15 {
-            return Err(StoreError::Integrity("valid IBAN (>= 15 chars) required".to_owned()));
+        if !statera_core::bank_drivers::validate_iban_checksum(&iban) {
+            return Err(StoreError::Integrity(format!("invalid IBAN Mod-97 checksum: '{iban}'")));
         }
         let kind = BankRailKind::parse(&spec.rail_kind);
+        let existing: Option<(String, String)> = self.conn_ref().query_row(
+            "SELECT endpoint, rail_kind FROM bank_rail_configs WHERE company_id = ?1 AND iban = ?2",
+            params![to_i64(company_id)?, iban],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let norm_ep = spec.endpoint.trim().trim_end_matches('/');
+        let same_target = existing.as_ref().is_some_and(|(ep, rk)| {
+            rk == kind.as_str() && ep.trim().trim_end_matches('/') == norm_ep
+        });
+        let has_marker = config_has_redacted_marker(&spec.config_json);
+        if !same_target && has_marker {
+            return Err(StoreError::Forbidden(
+                "Bank rail credentials cannot be preserved with [REDACTED]/[VAULT] when changing or initializing endpoint or rail_kind".to_owned(),
+            ));
+        }
+        let stored_cfg = if let Some(vdir) = self.default_vault_dir() {
+            let slot = format!("bank_rail:{iban}");
+            crate::vault_pq::seal_config_json_secrets_to_vault_reset(&vdir, company_id, &slot, &spec.config_json, !same_target)?
+        } else {
+            spec.config_json.clone()
+        };
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
             "INSERT INTO bank_rail_configs
@@ -184,7 +166,7 @@ impl StateraDb {
                 spec.bank_code.trim(),
                 spec.user_id.trim(),
                 spec.customer_id.trim(),
-                spec.config_json,
+                stored_cfg,
                 now
             ],
         )?;
@@ -205,7 +187,7 @@ impl StateraDb {
         company_id: CompanyId,
         rail_id: u64,
     ) -> Result<Option<BankRailConfigRow>, StoreError> {
-        self.conn_ref()
+        let row = self.conn_ref()
             .query_row(
                 "SELECT id, account_label, iban, bic, rail_kind, endpoint, bank_code,
                         user_id, customer_id, config_json, last_sync_at, active, created_at
@@ -232,8 +214,14 @@ impl StateraDb {
                     })
                 },
             )
-            .optional()
-            .map_err(StoreError::from)
+            .optional()?;
+        match (row, self.default_vault_dir()) {
+            (Some(mut cfg), Some(vdir)) => {
+                cfg.config_json = crate::vault_pq::rehydrate_config_json_secrets_from_vault(&vdir, company_id, &format!("bank_rail:{}", cfg.iban), &cfg.config_json)?;
+                Ok(Some(cfg))
+            }
+            (r, _) => Ok(r),
+        }
     }
 
     pub fn list_bank_rail_configs(

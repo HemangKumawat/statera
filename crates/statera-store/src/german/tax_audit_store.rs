@@ -4,13 +4,13 @@
 //! `statera_core::tax_audit` pure float-free functions mirrored in `proof/TaxAuditCompliance.lean`.
 //! Output is strictly **private owner work product** — never bundled into Z3 auditor exports.
 
-use chrono::{Datelike as _, Utc};
+use chrono::Utc;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
 use statera_core::tax_audit::{
     AuditCheckCard, AuditFindingSeverity, BenfordReport, BenfordStatus, LastDigitReport,
-    benford_first_digit_check, closing_spike_check, gastro_drink_vat_bps, gastro_food_vat_bps,
+    benford_first_digit_check, closing_spike_check,
     is_sammelbegriff_label, kassenminus_check, last_digit_uniform_check, sequence_gaps_check,
 };
 
@@ -57,19 +57,21 @@ impl StateraDb {
         let mut cash_deltas: Vec<(String, i64)> = Vec::new();
         {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT m.id, m.reference, l.debit_minor - l.credit_minor
+                "SELECT m.id, l.id, m.reference, l.debit_minor - l.credit_minor, m.booking_date, m.created_at
                  FROM journal_lines l
                  JOIN journal_moves m ON m.id = l.move_id
-                 WHERE m.company_id = ?1 AND m.state = 'posted' AND l.account_id = ?2
-                 ORDER BY m.id ASC, l.id ASC",
+                 WHERE m.company_id = ?1 AND m.state = 'posted' AND COALESCE(m.source_model, '') != 'hgb_consolidation' AND l.account_id = ?2",
             )?;
-            let rows = stmt.query_map(params![cid_i, cash_account], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })?;
-            for row in rows {
-                let (mid, ref_s, delta) = row?;
-                cash_deltas.push((format!("Move #{mid} ({ref_s})"), delta));
+            let mut raw_rows: Vec<(String, i64, i64, String, i64)> = Vec::new();
+            for row in stmt.query_map(params![cid_i, cash_account], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))
+            })? {
+                let (mid, lid, ref_s, delta, bd, ca) = row?;
+                let eff_d = if bd.trim().is_empty() { crate::slice9::rfc3339_to_berlin_date(&ca) } else { bd };
+                raw_rows.push((eff_d, mid, lid, ref_s, delta));
             }
+            raw_rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            for (_, mid, _, ref_s, delta) in raw_rows { cash_deltas.push((format!("Move #{mid} ({ref_s})"), delta)); }
         }
         if let Some((idx, label, bal)) = kassenminus_check(0, &cash_deltas) {
             checks.push(AuditCheckCard {
@@ -96,26 +98,36 @@ impl StateraDb {
             });
         }
 
-        // 2. Lückenprüfung (TSE tx numbers + audit_chain seq + POS receipt IDs)
-        let mut tse_nums = Vec::new();
+        // 2. Lückenprüfung (per-register TSE tx numbers + tenant-scoped audit_chain seq)
+        let mut tse_by_reg: std::collections::BTreeMap<(i64, String), Vec<u64>> = std::collections::BTreeMap::new();
+        let mut tse_total = 0_usize;
         {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT tx_number FROM tse_transactions WHERE company_id = ?1 ORDER BY tx_number ASC",
+                "SELECT register_id, serial_number, tx_number FROM tse_transactions WHERE company_id = ?1 ORDER BY register_id ASC, tx_number ASC",
             )?;
-            for row in stmt.query_map(params![cid_i], |r| r.get::<_, i64>(0))? {
-                if let Ok(n) = to_u64(row?) { tse_nums.push(n); }
+            for row in stmt.query_map(params![cid_i], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
+                let (reg_id, serial, n_raw) = row?;
+                if let Ok(n) = to_u64(n_raw) {
+                    tse_by_reg.entry((reg_id, serial)).or_default().push(n);
+                    tse_total += 1;
+                }
             }
         }
         let mut audit_seqs = Vec::new();
         {
-            let mut stmt = self.conn_ref().prepare("SELECT seq FROM audit_chain ORDER BY seq ASC")?;
-            for row in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+            let mut stmt = self.conn_ref().prepare("SELECT seq FROM audit_chain WHERE company_id = ?1 ORDER BY seq ASC")?;
+            for row in stmt.query_map(params![cid_i], |r| r.get::<_, i64>(0))? {
                 if let Ok(n) = to_u64(row?) { audit_seqs.push(n); }
             }
         }
-        let (tse_gaps, tse_dups) = sequence_gaps_check(&tse_nums);
-        let (audit_gaps, audit_dups) = sequence_gaps_check(&audit_seqs);
-        let gap_total = tse_gaps.len() + tse_dups.len() + audit_gaps.len() + audit_dups.len();
+        let (mut tse_gaps, mut tse_dups) = (Vec::new(), Vec::new());
+        for nums in tse_by_reg.values() {
+            let (g, d) = sequence_gaps_check(nums);
+            tse_gaps.extend(g);
+            tse_dups.extend(d);
+        }
+        let audit_dups: Vec<u64> = audit_seqs.windows(2).filter(|w| w[0] == w[1]).map(|w| w[1]).collect();
+        let gap_total = tse_gaps.len() + tse_dups.len() + audit_dups.len();
         checks.push(AuditCheckCard {
             id: "lueckenpruefung".to_owned(),
             title: "Lückenprüfung (Beleg-, TSE- & Audit-Folgen)".to_owned(),
@@ -125,16 +137,17 @@ impl StateraDb {
             } else {
                 AuditFindingSeverity::Critical
             },
-            metric_label: format!("{} TSE-Tx · {} Audit-Links · {} Lücken", tse_nums.len(), audit_seqs.len(), gap_total),
+            metric_label: format!("{tse_total} TSE-Tx · {} Audit-Links · {gap_total} Lücken", audit_seqs.len()),
             summary: if gap_total == 0 {
-                "Zero sequence gaps or duplicate counters in TSE transactions and ML-DSA-65 audit chain.".to_owned()
+                "Zero sequence gaps or duplicate counters in TSE transactions and signed audit chain.".to_owned()
             } else {
                 format!("Detected {gap_total} sequence gap(s)/duplicate(s) that a Prüfer will flag in IDEA.")
             },
             evidence: tse_gaps
                 .iter()
                 .map(|(a, b)| format!("Missing TSE tx_number range {a}..={b}"))
-                .chain(audit_gaps.iter().map(|(a, b)| format!("Missing audit_chain seq {a}..={b}")))
+                .chain(tse_dups.iter().map(|s| format!("Duplicate TSE tx_number {s}")))
+                .chain(audit_dups.iter().map(|s| format!("Duplicate audit_chain seq {s}")))
                 .take(8)
                 .collect(),
             remediation: "Investigate missing TSE/audit sequence numbers and attach documented explanation to Verfahrensdokumentation.".to_owned(),
@@ -173,7 +186,7 @@ impl StateraDb {
                 "SELECT MAX(l.debit_minor, l.credit_minor)
                  FROM journal_lines l
                  JOIN journal_moves m ON m.id = l.move_id
-                 WHERE m.company_id = ?1 AND m.state = 'posted'",
+                 WHERE m.company_id = ?1 AND m.state = 'posted' AND COALESCE(m.source_model, '') != 'hgb_consolidation'",
             )?;
             for row in stmt.query_map(params![cid_i], |r| r.get::<_, i64>(0))? {
                 if let Ok(amt) = to_u64(row?) && amt > 0 { all_amounts.push(amt); }
@@ -191,7 +204,7 @@ impl StateraDb {
                 _ => format!("N = {} · χ² = {}.{:03}", benford.sample_size, benford.chi2_milli / 1000, benford.chi2_milli % 1000),
             },
             summary: match benford.status {
-                BenfordStatus::InsufficientSample => "Sample size below 30 — Benford χ² honestly suppressed (Lean-proved N ≥ 30 gate).".to_owned(),
+                BenfordStatus::InsufficientSample => "Sample size below 30 — Benford χ² honestly suppressed (N ≥ 30 statistical threshold).".to_owned(),
                 BenfordStatus::LowDynamicRange => "Dynamic range < 100× (typical for fixed-price menus) — Benford first-digit test is not applicable.".to_owned(),
                 BenfordStatus::Ok => "Leading-digit distribution matches Benford's Law within 95% confidence (χ² < 15.507).".to_owned(),
                 BenfordStatus::Warning | BenfordStatus::Elevated => "Elevated χ² deviation detected — review fixed-price clusters or round-number manual entries (advisory lead only).".to_owned(),
@@ -241,7 +254,7 @@ impl StateraDb {
             for row in rows {
                 let (item, amt, actor, ts) = row?;
                 stornos_total = stornos_total.saturating_add(1);
-                let hr: u32 = ts.get(11..13).and_then(|h| h.parse().ok()).unwrap_or(12);
+                let hr: u32 = crate::slice9::rfc3339_to_berlin_hour(&ts).unwrap_or(12);
                 if !(4..21).contains(&hr) { stornos_closing = stornos_closing.saturating_add(1); }
                 if void_samples.len() < 5 {
                     void_samples.push(format!("{ts}: {item} ({}) by {actor}", fmt_eur_i64(amt)));
@@ -253,7 +266,7 @@ impl StateraDb {
             pos_receipt_hours
                 .iter()
                 .filter(|ts| {
-                    let hr: u32 = ts.get(11..13).and_then(|h| h.parse().ok()).unwrap_or(12);
+                    let hr: u32 = crate::slice9::rfc3339_to_berlin_hour(ts).unwrap_or(12);
                     !(4..21).contains(&hr)
                 })
                 .count(),
@@ -282,17 +295,19 @@ impl StateraDb {
             remediation: "Require manager PIN/reason code for post-kitchen voids and review daily void audit trail.".to_owned(),
         });
 
-        // 6. Dated Gastro VAT Rate Mix (§ 12 Abs. 2 Nr. 15 UStG: 2026 food 7% / drinks 19%; 2024–2025 takeaway 7% / dine-in 19%)
-        let expected_food_bps = gastro_food_vat_bps(audit_year, true);
-        let drink_bps = gastro_drink_vat_bps();
+        // 6. Dated Gastro VAT Rate Mix (§ 12 Abs. 2 Nr. 15 UStG via live/OTA StatutoryRulepack)
+        let (rp, _) = self.active_statutory_rulepack(company_id)?;
+        let food_entry = statera_core::statutory_rules::resolve_gastro_food_vat(&rp, &format!("{audit_year:04}-06-15"));
+        let expected_food_bps = food_entry.dine_in_bps;
+        let drink_bps = rp.gastro_drink_vat_bps;
         let year_prefix = format!("{audit_year:04}-");
         let year_receipts: Vec<_> = pos_vat_rates
             .iter()
-            .filter(|(_, _, ts)| ts.starts_with(&year_prefix))
+            .filter(|(_, _, ts)| crate::slice9::rfc3339_to_berlin_date(ts).starts_with(&year_prefix))
             .collect();
         let bad_vat_count = year_receipts
             .iter()
-            .filter(|(_, bps, _)| !matches!(*bps, 0 | 700 | 1900))
+            .filter(|(_, bps, _)| u64::try_from(*bps).map_or(true, |b| ![0, food_entry.dine_in_bps, food_entry.takeaway_bps, drink_bps].contains(&b)))
             .count();
         checks.push(AuditCheckCard {
             id: "gastro_vat_mix".to_owned(),
@@ -322,7 +337,7 @@ impl StateraDb {
         let mut sammel_hits = Vec::new();
         {
             let mut stmt = self.conn_ref().prepare(
-                "SELECT label FROM journal_lines WHERE company_id = ?1",
+                "SELECT l.label FROM journal_lines l JOIN journal_moves m ON m.id = l.move_id WHERE l.company_id = ?1 AND COALESCE(m.source_model, '') != 'hgb_consolidation'",
             )?;
             let rows = stmt.query_map(params![cid_i], |r| r.get::<_, String>(0))?;
             for row in rows {
@@ -377,34 +392,29 @@ impl StateraDb {
             remediation: "Match open bank lines in Banking / Accounting and attach supplier PDFs/XRechnung XMLs for Vorsteuer.".to_owned(),
         });
 
-        // 9. Kassenmeldepflicht (§ 146a Abs. 4 AO) & Certified TSE Readiness
-        let mut reg_total = 0_usize;
-        let mut reg_unreported = 0_usize;
-        let mut reg_sandbox = 0_usize;
+        // 9. Kassenmeldepflicht (§ 146a Abs. 4 AO) & Certified TSE Readiness (authoritative kassenmeldung_filings source)
+        let km = self.build_kassenmeldung_report(company_id)?;
+        let (mut reg_total, mut reg_unreported, mut reg_overdue, mut reg_sandbox) = (0_usize, 0_usize, 0_usize, 0_usize);
         let mut reg_evidence = Vec::new();
-        {
-            let mut stmt = self.conn_ref().prepare(
-                "SELECT register_code, adapter_kind, tss_id, registered_elster
-                 FROM fiscal_registers WHERE company_id = ?1 AND active = 1",
-            )?;
-            let rows = stmt.query_map(params![cid_i], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
-            })?;
-            for row in rows {
-                let (code, adapter, tss, reg_elster) = row?;
-                reg_total += 1;
-                if reg_elster == 0 {
-                    reg_unreported += 1;
-                    reg_evidence.push(format!("Kasse '{code}': noch nicht per § 146a Abs. 4 AO an ELSTER gemeldet"));
-                }
-                if adapter.contains("sandbox") || tss.trim().is_empty() {
-                    reg_sandbox += 1;
-                    reg_evidence.push(format!("Kasse '{code}': Adapter '{adapter}' (kein produktives BSI-TSE-Zertifikat)"));
-                }
+        for reg in km.registers.iter().filter(|r| r.active) {
+            reg_total += 1;
+            if reg.deadline_status == statera_core::statutory_rules::KassenmeldungStatus::OverdueAlert {
+                reg_unreported += 1;
+                reg_overdue += 1;
+                reg_evidence.push(format!("Kasse '{}': § 146a Abs. 4 AO Meldefrist (>30 Tage) UEBERFAELLIG", reg.label));
+            } else if reg.deadline_status != statera_core::statutory_rules::KassenmeldungStatus::Reported {
+                reg_unreported += 1;
+                reg_evidence.push(format!("Kasse '{}': noch nicht per § 146a Abs. 4 AO an ELSTER gemeldet", reg.label));
+            }
+            if reg.adapter_kind.contains("sandbox") || reg.adapter_kind == "non_fiscal" || reg.tse_serial.trim().is_empty() {
+                reg_sandbox += 1;
+                reg_evidence.push(format!("Kasse '{}': Adapter '{}' (kein produktives BSI-TSE-Zertifikat)", reg.label, reg.adapter_kind));
             }
         }
         let kassen_sev = if reg_total == 0 {
             AuditFindingSeverity::Info
+        } else if reg_overdue > 0 {
+            AuditFindingSeverity::Critical
         } else if reg_unreported > 0 || reg_sandbox > 0 {
             AuditFindingSeverity::Warn
         } else {
@@ -430,8 +440,8 @@ impl StateraDb {
         // 10. Unveränderbarkeit, Aufbewahrung (§ 147 AO) & ML-DSA-65 Cryptographic Seal
         checks.push(AuditCheckCard {
             id: "gobd_integrity_retention".to_owned(),
-            title: "Unveränderbarkeit, Aufbewahrung (§ 147 AO) & ML-DSA-65".to_owned(),
-            statutory_ref: "§ 147 AO (10/8/6 J. BEG IV) · FIPS 204 ML-DSA-65".to_owned(),
+            title: "Unveränderbarkeit, Aufbewahrung (§ 147 AO) & Audit-Siegel".to_owned(),
+            statutory_ref: "§ 147 AO (10/8/6 J. BEG IV) · FIPS 204 Audit-Signatur".to_owned(),
             severity: if ver.ok {
                 AuditFindingSeverity::Pass
             } else {
@@ -444,12 +454,12 @@ impl StateraDb {
                 if ver.audit_private_key_external { "0600" } else { "INLINE" }
             ),
             summary: if ver.ok {
-                "All journal moves balance to €0.00 and the FIPS 204 ML-DSA-65 SHA3-256 hash chain verified cleanly.".to_owned()
+                "All journal moves balance to €0.00 and the FIPS 204 SHA3-256 audit hash chain verified cleanly.".to_owned()
             } else {
                 format!("Integrity verification FAILED: {}", ver.issues.join("; "))
             },
             evidence: ver.issues.clone(),
-            remediation: "Ensure daily PQ-sealed backups (.statera.pqenc) and keep 10-year books / 8-year Belege retention intact.".to_owned(),
+            remediation: "Ensure daily encrypted recovery backups and keep 10-year books / 8-year Belege retention intact.".to_owned(),
         });
 
         let critical_count = checks.iter().filter(|c| c.severity == AuditFindingSeverity::Critical).count();
@@ -460,7 +470,7 @@ impl StateraDb {
         let score_0_100 = 100_u32.saturating_sub(penalty);
         let overall_status = if critical_count > 0 { "critical_gaps" } else if warn_count > 0 { "attention_needed" } else { "audit_ready" };
         let nachschau_ready = ver.ok && critical_count == 0;
-        let effective_year = if audit_year == 0 { u32::try_from(Utc::now().year()).unwrap_or(2026) } else { audit_year };
+        let effective_year = if audit_year == 0 { u32::try_from(crate::slice9::berlin_today_ymd().0).unwrap_or(2026) } else { audit_year };
 
         Ok(TaxAuditReadinessReport {
             company_name: comp.name,

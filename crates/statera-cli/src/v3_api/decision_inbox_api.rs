@@ -43,6 +43,7 @@ fn require_inbox(
     write: bool,
 ) -> Result<(u64, u64), Response> {
     deny_external_fiscal(session, "Decision Inbox")?;
+    crate::web::auth::deny_venue_scoped(session, "Decision Inbox")?;
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
@@ -307,6 +308,9 @@ async fn api_restore(
 }
 
 async fn api_seed(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> Response {
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        return json_err(StatusCode::FORBIDDEN, "Starter example seeding is disabled in production mode");
+    }
     let (cid, actor) = match require_inbox(&st, &session, true) {
         Ok(v) => v,
         Err(r) => return r,

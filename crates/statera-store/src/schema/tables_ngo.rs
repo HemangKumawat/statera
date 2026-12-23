@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS ngo_target_groups (
     language TEXT NOT NULL DEFAULT 'de',
     url TEXT NOT NULL DEFAULT '',
     min_cooldown_days INTEGER NOT NULL DEFAULT 7,
-    posting_permitted INTEGER NOT NULL DEFAULT 1,
+    posting_permitted INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     UNIQUE(company_id, platform, name)
@@ -228,7 +228,7 @@ CREATE TABLE IF NOT EXISTS ngo_ad_grants (
     day_of_month INTEGER NOT NULL DEFAULT 1,
     days_in_month INTEGER NOT NULL DEFAULT 30,
     campaign_age_days INTEGER NOT NULL DEFAULT 0,
-    dsgvo_consent_ok INTEGER NOT NULL DEFAULT 1,
+    dsgvo_consent_ok INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE(company_id, name)
 );

@@ -1,5 +1,5 @@
 //! Lean-4-mirrored Passkey-Only Login Policy, Single-Use QR Invite Validation,
-//! W3C `WebAuthn` L3 Synced vs Hardware Sign-Count Verification, and Zenchef-Grade
+//! W3C `WebAuthn` L3 Synced vs Hardware Sign-Count Verification, and Hospitality-Grade
 //! Service Pacing, Waitlist Promotion & Smart Table-Combination Assignment.
 //!
 //! Mirrors `proof/PasskeyAndHospitality.lean` 1-to-1. `#![forbid(unsafe_code)]`.
@@ -223,7 +223,7 @@ pub const fn decide_waitlist_promotion(
     }
 }
 
-/// Minimal table descriptor for Zenchef-style best-fit and same-floor table combination selection.
+/// Minimal table descriptor for hospitality-style best-fit and same-floor table combination selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableCandidate {
     pub id: u64,
@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn passkey_and_zenchef_invariants() {
+    fn passkey_and_reservations_invariants() {
         assert_eq!(
             eval_login_policy(true, true, true, true, LoginMethod::Password),
             LoginOutcome::DenyPasskeyOnly

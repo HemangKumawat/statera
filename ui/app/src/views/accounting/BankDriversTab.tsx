@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Building2, CheckCircle2, CloudDownload, Landmark, Plug, ShieldCheck, Trash2 } from 'lucide-react';
 import type { BankDriverStatusRow, BootstrapPayload } from '../../types';
-import { postJson } from '../../api';
+import { getJson, postJson } from '../../api';
+import { humanizeEnum } from '../../humanize';
 
 interface Props {
   data: BootstrapPayload;
@@ -24,15 +25,16 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
   const drivers = data.bank_drivers ?? [];
   const connected = data.bank_rails ?? [];
 
+  const isDeProd = data.fiscal_mode === 'de_prod';
   const [iban, setIban] = useState('DE02 1005 0000 0000 0000 01');
-  const [label, setLabel] = useState('Berliner Sparkasse Tageskasse');
+  const [label, setLabel] = useState('Main Operating Account');
   const [driverSlug, setDriverSlug] = useState('');
-  const [railKind, setRailKind] = useState('fints_3_hbci');
+  const [railKind, setRailKind] = useState('aqbanking_bridge');
   const [endpointOverride, setEndpointOverride] = useState('');
   const [userId, setUserId] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [preferGithub, setPreferGithub] = useState(false);
-  const [githubRepo, setGithubRepo] = useState('HemangKumawat/statera');
+  const [githubRepo, setGithubRepo] = useState('');
   const [customSlug, setCustomSlug] = useState('');
   const [mt940Text, setMt940Text] = useState('');
   const [showMt940, setShowMt940] = useState(false);
@@ -45,23 +47,31 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
       setDetected(null);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      fetch(`/api/v3/banks/detect-iban?iban=${encodeURIComponent(iban)}`, { credentials: 'same-origin' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { match?: IbanDetectResult } | null) => {
-          if (active && d?.match) {
+      void getJson<{ match?: IbanDetectResult }>(`/api/v3/banks/detect-iban?iban=${encodeURIComponent(iban)}`, { signal: controller.signal })
+        .then((d) => {
+          if (!controller.signal.aborted && d?.match) {
             setDetected(d.match);
-            if (!driverSlug) setRailKind(d.match.recommended_rail);
+            if (!driverSlug) {
+              const rec = d.match.recommended_rail;
+              setRailKind(isDeProd && (rec === 'fints_3_hbci' || rec === 'ebics_3') ? 'aqbanking_bridge' : rec);
+            }
           }
         })
         .catch(() => {});
     }, 220);
     return () => {
-      active = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [iban, driverSlug]);
+  }, [iban, driverSlug, isDeProd]);
+
+  useEffect(() => {
+    if (isDeProd && (railKind === 'fints_3_hbci' || railKind === 'ebics_3')) {
+      setRailKind('aqbanking_bridge');
+    }
+  }, [isDeProd, railKind]);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +81,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
         driver?: BankDriverStatusRow;
         account?: { account_label: string; bank_code: string; rail_kind: string };
         github_note?: string | null;
+        live_bank_contacted?: boolean;
       }>('/api/v3/banks/connect', {
         iban: iban.trim(),
         account_label: label.trim(),
@@ -82,9 +93,12 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
         prefer_github: preferGithub,
         github_repo: githubRepo.trim() || undefined,
       });
-      const src = res.driver?.source_kind ?? 'bundled';
+      const src = humanizeEnum(res.driver?.source_kind ?? 'bundled');
+      const syncNote = res.live_bank_contacted
+        ? 'live bank verified'
+        : 'rail configured (use AqBanking bridge or CAMT.053/MT940 import to sync statements)';
       onNotify(
-        `Connected ${res.account?.account_label ?? 'bank'} (BLZ ${res.account?.bank_code ?? ''}) via ${res.driver?.manifest.slug ?? ''} [${src}]`
+        `Saved ${res.account?.account_label ?? 'bank'} (BLZ ${res.account?.bank_code ?? ''}) via ${res.driver?.manifest.slug ?? ''} [${src} · ${syncNote}]`
       );
       await onRefresh();
     } catch (err) {
@@ -102,7 +116,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
         prefer_github: fromGithub,
         github_repo: githubRepo.trim() || undefined,
       });
-      onNotify(`Installed bank mini-module "${slug}" (${res.driver?.source_kind ?? 'bundled'})`);
+      onNotify(`Installed bank mini-module "${slug}" (${humanizeEnum(res.driver?.source_kind ?? 'bundled')})`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -172,7 +186,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
               <Plug size={16} style={{ color: 'var(--brand)' }} />
               <h3 className="card-title">Add Any German Bank (IBAN Auto-Detect)</h3>
             </div>
-            <span className="badge badge-ok"><ShieldCheck size={12} /> HTTPS + ML-DSA-65</span>
+            <span className="badge badge-ok"><ShieldCheck size={12} /> Verified HTTPS</span>
           </div>
 
           <form onSubmit={(e) => void handleConnect(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -184,7 +198,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   required
                   value={iban}
                   onChange={(e) => setIban(e.target.value)}
-                  aria-label="DE02 1005 0000" placeholder="DE02 1005 0000 ..."
+                  aria-label="German IBAN" placeholder="DE02 1005 0000 ..."
                 />
               </div>
               <div>
@@ -193,7 +207,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   className="input"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  aria-label="e.g. Commerzbank Hauptkonto" placeholder="e.g. Commerzbank Hauptkonto"
+                  aria-label="Bank account label" placeholder="e.g. Commerzbank Hauptkonto"
                 />
               </div>
             </div>
@@ -202,7 +216,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
               <div style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                 <div>
                   <strong>Detected: {String(detected.bank_name)}</strong>
-                  <span className="mono" style={{ marginLeft: 8, color: 'var(--ink-muted)' }}>
+                  <span className="mono" style={{ marginInlineStart: 8, color: 'var(--ink-muted)' }}>
                     BLZ {detected.blz || '—'} · {detected.bic_hint || 'universal'}
                   </span>
                 </div>
@@ -215,7 +229,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div>
                 <label className="field-label">Bank Mini-Module (optional override)</label>
-                <select className="select" value={driverSlug} onChange={(e) => setDriverSlug(e.target.value)}>
+                <select className="select" aria-label="Bank mini-module driver" value={driverSlug} onChange={(e) => setDriverSlug(e.target.value)}>
                   <option value="">Auto-detected ({detected?.matched_slug ?? 'de-sparkasse-berlin'})</option>
                   {drivers.map((d) => (
                     <option key={d.manifest.slug} value={d.manifest.slug}>
@@ -226,37 +240,48 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
               </div>
               <div>
                 <label className="field-label">Banking Rail</label>
-                <select className="select" value={railKind} onChange={(e) => setRailKind(e.target.value)}>
-                  <option value="fints_3_hbci">FinTS 3.0 / HBCI (PIN/TAN)</option>
-                  <option value="aqbanking_bridge">AqBanking / Hibiscus Local Bridge (3,000+ DE Banks)</option>
-                  <option value="ebics_3">EBICS 3.0 H005 (Corporate Treasury)</option>
+                <select className="select" aria-label="Banking rail protocol" value={railKind} onChange={(e) => setRailKind(e.target.value)}>
+                  <option value="aqbanking_bridge">AqBanking / Hibiscus Local Bridge (Recommended · 3,000+ DE Banks)</option>
+                  <option value="file_import">CAMT.053 / MT940 File Import (All DE Banks)</option>
                   <option value="psd2_open_banking">PSD2 Open Banking (OAuth2)</option>
-                  <option value="file_import">CAMT.053 / MT940 File Import</option>
+                  {!isDeProd && <option value="fints_3_hbci">FinTS 3.0 / HBCI (Sandbox only — use AqBanking in Production)</option>}
+                  {!isDeProd && <option value="ebics_3">EBICS 3.0 H005 (Sandbox only — use AqBanking in Production)</option>}
                 </select>
               </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div>
-                <label className="field-label">FinTS User-ID / EBICS Participant</label>
-                <input className="input mono" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Anmeldename / Legitimations-ID" placeholder="Anmeldename / Legitimations-ID" />
+                <label className="field-label">{railKind === 'aqbanking_bridge' ? 'Bridge Account / User-ID (optional)' : 'Account Login / Participant ID'}</label>
+                <input className="input mono" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Account login or user ID" placeholder="Anmeldename / Legitimations-ID" />
               </div>
               <div>
                 <label className="field-label">Customer / Host-ID (optional)</label>
-                <input className="input mono" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Field input" placeholder={selectedDriver?.manifest.ebics_host_id || 'CBKEBIX1 / Bankparameterblatt'} />
+                <input className="input mono" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Customer or host ID" placeholder={railKind === 'ebics_3' ? (selectedDriver?.manifest.ebics_host_id || 'Host-ID') : 'Customer-ID (optional)'} />
               </div>
             </div>
 
             <div>
-              <label className="field-label">Endpoint Override (leave blank to use driver&rsquo;s verified HTTPS URL)</label>
+              <label className="field-label">
+                {railKind === 'aqbanking_bridge'
+                  ? 'Local AqBanking / Hibiscus Bridge URL (optional, loopback only)'
+                  : railKind === 'file_import'
+                    ? 'Endpoint (not required for CAMT.053 / MT940 file import)'
+                    : 'Endpoint Override (optional)'}
+              </label>
               <input
                 className="input mono"
                 value={endpointOverride}
                 onChange={(e) => setEndpointOverride(e.target.value)}
-                aria-label="Field input" placeholder={
-                  railKind === 'ebics_3'
-                    ? selectedDriver?.manifest.ebics_url || 'https://.../ebicsweb/ebicsweb'
-                    : selectedDriver?.manifest.fints_url || 'https://.../fints30'
+                aria-label="Banking endpoint override"
+                placeholder={
+                  railKind === 'aqbanking_bridge'
+                    ? 'http://127.0.0.1:8090/aqbanking (or leave blank)'
+                    : railKind === 'file_import'
+                      ? 'Not used for file import'
+                      : railKind === 'ebics_3'
+                        ? selectedDriver?.manifest.ebics_url || 'https://.../ebicsweb/ebicsweb'
+                        : selectedDriver?.manifest.fints_url || 'https://.../fints30'
                 }
               />
             </div>
@@ -271,12 +296,12 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                 style={{ flex: 1, minWidth: 160, fontSize: 11.5 }}
                 value={githubRepo}
                 onChange={(e) => setGithubRepo(e.target.value)}
-                aria-label="owner/repo" placeholder="owner/repo"
+                aria-label="GitHub bank driver repository" placeholder="owner/repo"
               />
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={busy !== null}>
-              <CloudDownload size={15} /> Install Driver &amp; Connect Bank Account
+              <CloudDownload size={15} /> Install Driver &amp; Configure Bank Account
             </button>
           </form>
         </div>
@@ -285,7 +310,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
           <div className="card-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Landmark size={16} style={{ color: 'var(--brand)' }} />
-              <h3 className="card-title">Connected Bank Accounts ({connected.length})</h3>
+              <h3 className="card-title">Configured Bank Accounts ({connected.length})</h3>
             </div>
             <button type="button" className="btn btn-sm" onClick={() => setShowMt940((v) => !v)}>
               {showMt940 ? 'Close MT940' : 'Import MT940'}
@@ -294,7 +319,17 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {showMt940 && (
               <form onSubmit={(e) => void importMt940(e)} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface-2)' }}>
-                <textarea className="input mono" rows={4} required aria-label="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)" placeholder="Paste SWIFT MT940 statement (:20:, :60F:C...EUR..., :61:, :86:)..." value={mt940Text} onChange={(e) => setMt940Text(e.target.value)} />
+                <input
+                  type="file"
+                  accept=".sta,.mt940,.txt"
+                  className="input"
+                  aria-label="Upload MT940 file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void f.text().then((txt) => setMt940Text(txt));
+                  }}
+                />
+                <textarea className="input mono" rows={4} required aria-label="Paste or upload SWIFT MT940 statement" placeholder="Upload a .sta/.mt940 file above or paste SWIFT MT940 statement (:20:, :60F:, :61:, :86:)..." value={mt940Text} onChange={(e) => setMt940Text(e.target.value)} />
                 <button type="submit" className="btn btn-sm btn-primary" disabled={busy !== null}>Import MT940 into Ledger</button>
               </form>
             )}
@@ -303,7 +338,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <strong style={{ fontSize: 13.5 }}>{acc.account_label}</strong>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <span className="badge badge-ok mono">{acc.rail_kind}</span>
+                    <span className="badge badge-ok">{humanizeEnum(acc.rail_kind)}</span>
                     <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void syncRailNow(acc.id, acc.account_label)}>
                       {busy === `sync:${acc.id}` ? 'Syncing…' : 'Sync Now'}
                     </button>
@@ -328,7 +363,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
         </div>
       </div>
 
-      {/* Bottom: Swappable German Bank Mini-Module Store (14 Drivers) */}
+      {/* Bottom: Swappable German Bank Mini-Module Store (15 Drivers) */}
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -368,12 +403,12 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                     <strong style={{ fontSize: 13 }}>{m.name}</strong>
                     <span className={`badge ${d.installed ? 'badge-ok' : isTier1 ? 'badge-brand' : 'badge-neutral'}`}>
-                      {d.installed ? `Installed (${d.source_kind})` : isTier1 ? 'Tier-1 DE' : m.primary_rail}
+                      {d.installed ? `Installed (${humanizeEnum(d.source_kind)})` : isTier1 ? 'Tier-1 DE' : humanizeEnum(m.primary_rail)}
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>{m.notes}</div>
                   <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 6, wordBreak: 'break-all' }}>
-                    {m.fints_url || m.ebics_url || m.supported_rails.join(' · ')}
+                    {m.fints_url || m.ebics_url || m.supported_rails.map((r) => humanizeEnum(r)).join(' · ')}
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -392,6 +427,7 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
                       <button
                         type="button"
                         className="btn btn-sm"
+                        aria-label={`Remove ${m.slug} bank driver`}
                         disabled={busy !== null}
                         onClick={() => void removeDriver(m.slug)}
                         title="Remove bank mini-module"

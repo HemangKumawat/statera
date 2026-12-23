@@ -1,5 +1,5 @@
 /** Typed REST client (`credentials: 'same-origin'`) for Statera Deep NGO OS (`/api/v3/ngo/*`). */
-import { handle401 } from './api';
+import { broadcastChange, handle401 } from './api';
 import {
   SyncOfflineError,
   assertSyncWritable,
@@ -185,12 +185,10 @@ async function ngoReq<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, { credentials: 'same-origin', ...init });
-  } catch {
-    if (isWrite) {
-      void verifyConnectionOrLock();
-      throw new SyncOfflineError();
-    }
-    throw new Error('Network error reaching NGO API');
+  } catch (err) {
+    if (init?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
   if (res.status < 500) markSyncAlive();
@@ -199,6 +197,7 @@ async function ngoReq<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? data.reason ?? `NGO API error (${res.status})`));
   }
+  if (isWrite) broadcastChange();
   return data as T;
 }
 
@@ -232,13 +231,13 @@ export const listSocialChannels = () => ngoList<NgoSocialChannel>('/api/v3/ngo/s
 export const createSocialChannel = (b: { platform: string; handle: string; owner_name: string; owner_contact?: string; api_supported: boolean; auto_approved: boolean; require_bilingual_de_en: boolean }) => ngoPost<{ ok: boolean; item: NgoSocialChannel }>('/api/v3/ngo/social/channels', b);
 export const listSocialDrops = () => ngoList<NgoPromoDrop>('/api/v3/ngo/social/drops');
 export const createSocialDrop = (b: { event_title: string; event_date: string; visual_url: string; registration_url: string; copy_de: string; copy_en: string }) => ngoPost<{ ok: boolean; item: NgoPromoDrop }>('/api/v3/ngo/social/drops', b);
-export const fanoutSocialDrop = (id: number) => ngoPost<{ ok: boolean; result: PromoFanoutResult }>(`/api/v3/ngo/social/drops/${id}/fanout`, {}).then((r) => r.result);
+export const fanoutSocialDrop = (id: number) => ngoPost<{ ok: boolean; result: PromoFanoutResult; posted_externally?: boolean; external_bridge_required?: boolean; notice?: string }>(`/api/v3/ngo/social/drops/${id}/fanout`, {});
 export const listSocialGroups = () => ngoList<NgoTargetGroup>('/api/v3/ngo/social/groups');
 export const createSocialGroup = (b: { name: string; platform: string; city?: string; min_cooldown_days: number; posting_permitted: boolean; active: boolean }) => ngoPost<{ ok: boolean; item: NgoTargetGroup }>('/api/v3/ngo/social/groups', b);
 export const shareSocialGroup = (b: { drop_id: number; group_id: number; days_since_last_share?: number }) => ngoPost<{ ok: boolean; item?: Record<string, unknown>; outcome?: string }>('/api/v3/ngo/social/groups/share', b);
 export const auditSocialBanners = (currentDay = todayYmdInt()) => ngoList<BannerAuditRow>(`/api/v3/ngo/social/banners/audit?current_day=${currentDay}`);
 export const listAdGrants = () => ngoList<NgoAdGrant>('/api/v3/ngo/ad-grants');
-export const createAdGrant = (b: { name: string; tier: string; monthly_budget_cents: number; spent_cents: number; day_of_month?: number; days_in_month?: number; campaign_age_days: number }) => ngoPost<{ ok: boolean; item: NgoAdGrant }>('/api/v3/ngo/ad-grants', b);
+export const createAdGrant = (b: { name: string; tier: string; monthly_budget_cents: number; spent_cents: number; day_of_month?: number; days_in_month?: number; campaign_age_days: number; dsgvo_consent_ok?: boolean }) => ngoPost<{ ok: boolean; item: NgoAdGrant }>('/api/v3/ngo/ad-grants', b);
 export const listMediaApprovals = () => ngoList<NgoMediaApproval>('/api/v3/ngo/media-approvals');
 export const createMediaApproval = (b: { channel: string; title: string; payload_text: string; quoted_cost_cents: number; budget_cap_cents: number; language?: string }) => ngoPost<{ ok: boolean; item: NgoMediaApproval }>('/api/v3/ngo/media-approvals', b);
 export const approveMedia = (id: number, expectedHash: string) => ngoPost<{ ok: boolean; item?: NgoMediaApproval }>(`/api/v3/ngo/media-approvals/${id}/approve`, { expected_hash: expectedHash });
@@ -254,5 +253,9 @@ export const listLegalReviews = () => ngoList<NgoLegalReview>('/api/v3/ngo/legal
 export const createLegalReview = (b: { title: string; jurisdiction?: string; risk_findings?: string; compliance_status?: string }) => ngoPost<{ ok: boolean; item: NgoLegalReview }>('/api/v3/ngo/legal-reviews', b);
 export const listFieldDevices = () => ngoList<NgoFieldDevice>('/api/v3/ngo/field-devices');
 export const createFieldDevice = (b: { device_name: string; device_kind: string; location: string; last_heartbeat_epoch_secs: number; now_epoch_secs: number; stale_threshold_secs: number }) => ngoPost<{ ok: boolean; item: NgoFieldDevice }>('/api/v3/ngo/field-devices', b);
-export const generateBoardReport = (periodLabel = 'Q4 2026') => ngoPost<{ ok: boolean; report: NgoBoardReport }>('/api/v3/ngo/board-report', { period_label: periodLabel }).then((r) => r.report);
+const defaultQuarterLabel = () => {
+  const now = new Date();
+  return `Q${Math.floor(now.getMonth() / 3) + 1} ${now.getFullYear()}`;
+};
+export const generateBoardReport = (periodLabel = defaultQuarterLabel()) => ngoPost<{ ok: boolean; report: NgoBoardReport }>('/api/v3/ngo/board-report', { period_label: periodLabel }).then((r) => r.report);
 export const seedNgoDemo = () => ngoPost<{ ok: boolean; seeded: boolean }>('/api/v3/ngo/seed-demo', {});

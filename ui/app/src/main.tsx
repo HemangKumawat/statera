@@ -5,7 +5,6 @@ import './styles/tokens.css';
 import './styles/components.css';
 import './styles/views.css';
 import './styles/adaptive.css';
-import './styles/quickdock.css';
 import './styles/organic.css';
 import { App } from './App';
 

@@ -23,6 +23,7 @@ const MAX_REPLY_LINES: usize = 8192;
 pub struct ImapSyncOptions {
     pub folder: String,
     pub since_uid: Option<u64>,
+    pub older_before_uid: Option<u64>,
     pub prev_uid_validity: u64,
     pub backfill_days: Option<u32>,
     pub unseen_only: bool,
@@ -35,6 +36,7 @@ impl Default for ImapSyncOptions {
         Self {
             folder: "INBOX".to_owned(),
             since_uid: None,
+            older_before_uid: None,
             prev_uid_validity: 0,
             backfill_days: Some(30),
             unseen_only: false,
@@ -50,6 +52,8 @@ pub struct ImapSyncBatch {
     pub uid_validity: u64,
     pub highest_uid: u64,
     pub messages: Vec<InboundImapMessage>,
+    pub skipped_oversized_uids: Vec<u64>,
+    pub unparseable_uids: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +267,8 @@ async fn run_imap_batch<S: AsyncRead + AsyncWrite + Unpin>(
 
     let search_criteria = if opts.unseen_only {
         "UNSEEN".to_owned()
+    } else if let Some(before_uid) = opts.older_before_uid.filter(|&u| u > 1) {
+        format!("UID 1:{}", before_uid - 1)
     } else if let Some(last_uid) = effective_since_uid {
         format!("UID {}:*", last_uid.saturating_add(1))
     } else if let Some(days) = opts.backfill_days {
@@ -281,75 +287,68 @@ async fn run_imap_batch<S: AsyncRead + AsyncWrite + Unpin>(
         // Fallback ONLY when server rejects UID SEARCH or omits the RFC 3501 `* SEARCH` reply
         // (never when a compliant server returns `* SEARCH` empty + OK!).
         let fallback_crit = if opts.unseen_only { "UNSEEN" } else { "ALL" };
-        if let Ok(resp) = imap_cmd(&mut io, "A3B", &format!("SEARCH {fallback_crit}"), "SEARCH").await {
-            use_uid_mode = false;
-            parse_search_ids(&resp.lines)
-        } else {
-            Vec::new()
-        }
+        let resp = imap_cmd(&mut io, "A3B", &format!("SEARCH {fallback_crit}"), "SEARCH")
+            .await
+            .map_err(|e| format!("IMAP UID SEARCH and fallback SEARCH failed in '{esc_folder}': {e}"))?;
+        use_uid_mode = false;
+        parse_search_ids(&resp.lines)
     };
 
-    if let Some(last_uid) = effective_since_uid
+    if let Some(before_uid) = opts.older_before_uid.filter(|&u| u > 1)
+        && use_uid_mode
+    {
+        ids.retain(|&u| u < before_uid);
+    } else if let Some(last_uid) = effective_since_uid
         && use_uid_mode
     {
         ids.retain(|&u| u > last_uid);
     }
     ids.sort_unstable();
-    let max_n = opts.limit.clamp(1, 200);
+    let max_n = opts.limit.clamp(1, 500);
     if ids.len() > max_n {
-        let start = ids.len() - max_n;
-        ids = ids[start..].to_vec();
+        if effective_since_uid.is_some() && opts.older_before_uid.is_none() {
+            // Contiguous forward cursor: process oldest unread batch first so last_uid never skips messages.
+            ids.truncate(max_n);
+        } else {
+            let start = ids.len() - max_n;
+            ids = ids[start..].to_vec();
+        }
     }
 
     let mut highest_uid = effective_since_uid.unwrap_or(0);
     let mut batch_bytes = 0_usize;
     let mut messages = Vec::new();
+    let mut skipped_oversized_uids = Vec::new();
+    let mut unparseable_uids = Vec::new();
     for (idx, id) in ids.into_iter().enumerate() {
-        if batch_bytes >= MAX_BATCH_BYTES {
-            break;
-        }
+        if batch_bytes >= MAX_BATCH_BYTES { break; }
         let tag = format!("F{}", idx + 1);
-        let cmd = if use_uid_mode {
-            format!("UID FETCH {id} (BODY.PEEK[])")
-        } else {
-            format!("FETCH {id} (BODY.PEEK[])")
-        };
+        let cmd = if use_uid_mode { format!("UID FETCH {id} (BODY.PEEK[])") } else { format!("FETCH {id} (BODY.PEEK[])") };
         let fetched = match imap_cmd(&mut io, &tag, &cmd, "FETCH").await {
             Ok(f) => f,
             Err(e) if e.contains("safety cap") => {
-                if use_uid_mode && id > highest_uid {
-                    highest_uid = id;
-                }
-                break; // Stream position desynced on giant literal; resume after this UID next poll.
+                if use_uid_mode && id > highest_uid { highest_uid = id; }
+                skipped_oversized_uids.push(id);
+                eprintln!("[imap_client] folder '{esc_folder}' UID {id} skipped (exceeds 10 MiB safety cap): {e}");
+                break;
             }
             Err(e) => return Err(e),
         };
-        let raw_bytes: Vec<u8> = if let Some(lit) = fetched.literals.into_iter().max_by_key(Vec::len) {
-            lit
-        } else {
-            fetched
-                .lines
-                .into_iter()
-                .filter(|l| !l.starts_with("* ") && l != ")")
-                .collect::<Vec<_>>()
-                .join("\r\n")
-                .into_bytes()
+        let raw_bytes: Vec<u8> = if let Some(lit) = fetched.literals.into_iter().max_by_key(Vec::len) { lit } else {
+            fetched.lines.into_iter().filter(|l| !l.starts_with("* ") && l != ")").collect::<Vec<_>>().join("\r\n").into_bytes()
         };
         batch_bytes = batch_bytes.saturating_add(raw_bytes.len());
-        if use_uid_mode && id > highest_uid {
-            highest_uid = id;
-        }
-        if let Some(msg) = parse_raw_rfc5322(id.to_string(), &raw_bytes) {
+        if use_uid_mode && id > highest_uid { highest_uid = id; }
+        let msg_uid = if use_uid_mode { id.to_string() } else { format!("seq:{id}") };
+        if let Some(msg) = parse_raw_rfc5322(msg_uid, &raw_bytes) {
             messages.push(msg);
+        } else {
+            unparseable_uids.push(id);
+            eprintln!("[imap_client] folder '{esc_folder}' UID {id} failed RFC 5322 parsing ({} bytes)", raw_bytes.len());
         }
     }
     let _ = imap_cmd(&mut io, "A9", "LOGOUT", "LOGOUT").await;
-    Ok(ImapSyncBatch {
-        folder: esc_folder,
-        uid_validity,
-        highest_uid,
-        messages,
-    })
+    Ok(ImapSyncBatch { folder: esc_folder, uid_validity, highest_uid, messages, skipped_oversized_uids, unparseable_uids })
 }
 
 async fn run_imap_probe<S: AsyncRead + AsyncWrite + Unpin>(
@@ -422,7 +421,8 @@ pub async fn imap_sync_folder(
             .map_err(|e| format!("IMAP connect failed: {e}"))?;
         if use_tls {
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let server_name = ServerName::try_from(host_owned.clone())
+            let tls_host = host_owned.trim_matches(['[', ']']).to_owned();
+            let server_name = ServerName::try_from(tls_host)
                 .map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
             let tls_stream = TlsConnector::from(tls_cfg)
                 .connect(server_name, tcp)
@@ -469,22 +469,15 @@ pub async fn imap_test_connection(
         } else {
             crate::egress::EgressPolicy::LoopbackOnly
         };
-        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy)
-            .await
-            .map_err(|e| format!("IMAP connect failed: {e}"))?;
+        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy).await.map_err(|e| format!("IMAP connect failed: {e}"))?;
         if use_tls {
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let server_name = ServerName::try_from(host_owned.clone())
-                .map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
-            let tls_stream = TlsConnector::from(tls_cfg)
-                .connect(server_name, tcp)
-                .await
-                .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
+            let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
+            let server_name = ServerName::try_from(sni_host).map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
+            let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, tcp).await.map_err(|e| format!("IMAPS handshake failed: {e}"))?;
             run_imap_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, &folder_owned).await
         } else {
-            if !plaintext_peer_allowed(&tcp) {
-                return Err("refusing plaintext IMAP LOGIN to public host (enable TLS)".to_owned());
-            }
+            if !plaintext_peer_allowed(&tcp) { return Err("refusing plaintext IMAP LOGIN to public host (enable TLS)".to_owned()); }
             run_imap_probe(BufReader::new(tcp), &user_owned, &pass_owned, &folder_owned).await
         }
     })

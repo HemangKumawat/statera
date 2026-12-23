@@ -1,0 +1,13 @@
+id = "addon-affiliate-referrals"
+name = "Affiliate & Referral Payout Ledger"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Growth & Marketing"
+profile = "agency-crm"
+summary = "Optional referral attribution, commission tiers & SEPA payout tracking tied to posted revenue."
+provides_model = "x_aff.referral"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_aff.referral"]
+fields = ["affiliate_name", "campaign", "referred_contact", "deal_value_eur", "commission_pct", "payout_eur", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

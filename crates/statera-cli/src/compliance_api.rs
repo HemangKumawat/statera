@@ -29,7 +29,9 @@ pub async fn api_v3_compliance_radar(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
+    if !matches!(session.role, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Compliance radar requires Owner or Manager role");
+    }
     if let Err(resp) = deny_venue_scoped(&session, "compliance radar") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.evaluate_compliance_radar(cid)) {

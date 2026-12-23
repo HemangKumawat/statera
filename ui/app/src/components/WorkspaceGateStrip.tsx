@@ -9,8 +9,9 @@ interface Props {
 
 export function WorkspaceGateStrip({ data, mode, onNavigate }: Props) {
   const isOwner = data.session?.role === 'owner' && (data.session?.allowed_venues?.length ?? 0) === 0;
+  const hasInboxCrm = Boolean(data.modules?.enabled_ids?.includes('inbox-crm')) && data.transports?.module_enabled !== false;
   const staged = data.intake_summary?.staged ?? 0;
-  const mailConnected = Boolean(data.transports?.imap_configured);
+  const mailConnected = hasInboxCrm && Boolean(data.transports?.imap_configured);
   const openMailSetup = () => window.dispatchEvent(new Event('statera:open-mail-setup'));
 
   if (mode === 'overview' && staged > 0 && onNavigate) {
@@ -32,7 +33,7 @@ export function WorkspaceGateStrip({ data, mode, onNavigate }: Props) {
     );
   }
 
-  if (!mailConnected && isOwner) {
+  if (hasInboxCrm && !mailConnected && isOwner) {
     return (
       <div
         className="gate-card"
@@ -44,7 +45,7 @@ export function WorkspaceGateStrip({ data, mode, onNavigate }: Props) {
           <div>
             <strong style={{ fontSize: 13.5 }}>Connect your business mailbox in 30 seconds</strong>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              Pull guest enquiries into Inbox and auto-file PDF invoices into Documents. Starts in Safe Read &amp; Draft mode so nothing sends until you choose.
+              Pull incoming emails into Inbox and auto-file PDF invoices into Documents. Starts in Safe Read &amp; Draft mode so nothing sends until you choose.
             </div>
           </div>
         </div>

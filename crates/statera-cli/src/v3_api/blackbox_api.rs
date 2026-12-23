@@ -71,7 +71,7 @@ async fn api_blackbox_status(
             "ok": true,
             "module_id": "voice-blackbox",
             "module_enabled": enabled,
-            "ring": st.blackbox_ring.stats(cid),
+            "ring": if enabled { serde_json::to_value(st.blackbox_ring.stats(cid)).ok() } else { None },
         })),
     )
         .into_response()
@@ -86,10 +86,10 @@ struct ListQuery {
 fn deny_external_fiscal_blackbox(
     session: &statera_store::auth::AuthenticatedSession,
 ) -> Result<(), axum::response::Response> {
-    if matches!(session.role, Role::Betriebspruefer | Role::TaxAdvisor) {
+    if matches!(session.role, Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
-            "External fiscal roles cannot access Voice Blackbox recordings or logs",
+            "External fiscal and AI agent roles cannot access Voice Blackbox recordings or logs",
         ));
     }
     Ok(())

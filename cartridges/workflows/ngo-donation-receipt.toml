@@ -1,14 +1,15 @@
+# Statera Automation Workflow Recipe (NGO Donation Receipt)
 slug = "ngo-donation-receipt"
 name = "NGO Donation -> § 10b EStG Receipt & Donor Thank-You"
-trigger = "invoice.posted"
-required_module = "omarchy-workflows"
-
-[[actions]]
-kind = "tag_contact"
-target = "Spender-SKR42"
-template = "Donor"
+version = "1.0.0"
+author = "Statera NGO"
+category = "ngo"
+trigger = "ngo.donation.recorded"
+required_module = "ngo-funds-grants"
+enabled = true
+description = "Queues a treasurer verification and § 10b EStG receipt archive task whenever a donation is recorded."
 
 [[actions]]
 kind = "create_task"
 target = "treasurer"
-template = "Issue § 10b EStG Zuwendungsbestaetigung for {{guest_name}} and vault in GoBD"
+template = "Issue § 10b EStG receipt {{receipt_number}} for {{donor}} ({{amount_cents}} ct, sphere={{sphere}}) and verify GoBD vault copy"

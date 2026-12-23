@@ -31,7 +31,12 @@ impl StateraDb {
         let is_admin = matches!(actor_role, Role::Owner | Role::Manager);
         let is_tech_role = matches!(actor_role, Role::Technician | Role::LabTechnician);
         let lease = if is_tech_role {
-            self.find_tech_break_glass_lease(company_id, actor_email)?
+            let required_scope = if action.is_out_of_band() {
+                "diag_ip_kvm_power"
+            } else {
+                "diag_remote_desk"
+            };
+            self.find_tech_break_glass_lease(company_id, actor_email, required_scope)?
         } else {
             None
         };
@@ -87,40 +92,44 @@ impl StateraDb {
             .and_then(|p| serde_json::to_string(p).ok())
             .unwrap_or_else(|| "{}".to_owned());
         let now_str = Utc::now().to_rfc3339();
-        let init_status = if action.is_out_of_band() { "executed" } else { "active" };
+        // Never claim hardware OOB power/KVM execution when no hardware bridge executed; record audit authorization only.
+        let init_status = if action.is_out_of_band() { "authorized_audit_only" } else { "session_authorized" };
         let ended_at = if action.is_out_of_band() { &now_str } else { "" };
 
-        self.conn_ref().execute(
-            "INSERT INTO remote_desk_sessions
-                (company_id, host_id, actor_email, actor_role, action_kind, passkey_verified,
-                 break_glass_grant_id, requested_profile_json, launch_token_sha3, status,
-                 reason, started_at, ended_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![
-                to_i64(company_id)?,
-                to_i64(host_id)?,
-                actor_email.trim(),
-                actor_role.as_str(),
-                action.as_str(),
-                i64::from(passkey_verified),
-                grant_id.map(to_i64).transpose()?,
-                profile_json,
-                tok_hash,
-                init_status,
-                reason.trim(),
-                now_str,
-                ended_at
-            ],
-        )?;
-        let sid = to_u64(self.conn_ref().last_insert_rowid())?;
-        self.seal_remote_audit(
-            "edge.remote.session.launch",
-            &format!(
-                "c={company_id}|sid={sid}|host={host_id}|adapter={}|action={}|actor={actor_email}",
-                host.adapter_kind,
-                action.as_str()
-            ),
-        )?;
+        let sid = self.run_atomic_tx("remote_desk_launch", |db| {
+            db.conn_ref().execute(
+                "INSERT INTO remote_desk_sessions
+                    (company_id, host_id, actor_email, actor_role, action_kind, passkey_verified,
+                     break_glass_grant_id, requested_profile_json, launch_token_sha3, status,
+                     reason, started_at, ended_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![
+                    to_i64(company_id)?,
+                    to_i64(host_id)?,
+                    actor_email.trim(),
+                    actor_role.as_str(),
+                    action.as_str(),
+                    i64::from(passkey_verified),
+                    grant_id.map(to_i64).transpose()?,
+                    profile_json,
+                    tok_hash,
+                    init_status,
+                    reason.trim(),
+                    now_str,
+                    ended_at
+                ],
+            )?;
+            let sid = to_u64(db.conn_ref().last_insert_rowid())?;
+            db.seal_remote_audit(
+                "edge.remote.session.launch",
+                &format!(
+                    "c={company_id}|sid={sid}|host={host_id}|adapter={}|action={}|actor={actor_email}",
+                    host.adapter_kind,
+                    action.as_str()
+                ),
+            )?;
+            Ok(sid)
+        })?;
         let row = self
             .conn_ref()
             .query_row(
@@ -140,6 +149,38 @@ impl StateraDb {
         })
     }
 
+    pub fn get_remote_desk_session(
+        &self,
+        company_id: CompanyId,
+        session_id: u64,
+    ) -> Result<RemoteDeskSessionRow, StoreError> {
+        self.conn_ref()
+            .query_row(
+                "SELECT id, company_id, host_id, actor_email, actor_role, action_kind, passkey_verified,
+                        break_glass_grant_id, requested_profile_json, launch_token_sha3, status, reason,
+                        started_at, ended_at
+                 FROM remote_desk_sessions WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(session_id)?],
+                map_session_row,
+            )
+            .map_err(|_| StoreError::NotFound(format!("remote session #{session_id}")))
+    }
+
+    pub fn has_any_remote_break_glass_lease(
+        &self,
+        company_id: CompanyId,
+        actor_email: &str,
+    ) -> Result<bool, StoreError> {
+        let now_u = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+        let desk_ok = self
+            .find_tech_break_glass_lease(company_id, actor_email, "diag_remote_desk")?
+            .is_some_and(|(_, exp)| exp > now_u);
+        let kvm_ok = self
+            .find_tech_break_glass_lease(company_id, actor_email, "diag_ip_kvm_power")?
+            .is_some_and(|(_, exp)| exp > now_u);
+        Ok(desk_ok || kvm_ok)
+    }
+
     pub fn end_remote_desk_session(
         &mut self,
         company_id: CompanyId,
@@ -147,18 +188,21 @@ impl StateraDb {
         actor_email: &str,
     ) -> Result<RemoteDeskSessionRow, StoreError> {
         let now_str = Utc::now().to_rfc3339();
-        let n = self.conn_ref().execute(
-            "UPDATE remote_desk_sessions SET status = 'ended', ended_at = ?1
-             WHERE company_id = ?2 AND id = ?3",
-            params![now_str, to_i64(company_id)?, to_i64(session_id)?],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound(format!("remote session #{session_id}")));
-        }
-        self.seal_remote_audit(
-            "edge.remote.session.end",
-            &format!("c={company_id}|sid={session_id}|actor={actor_email}"),
-        )?;
+        self.run_atomic_tx("remote_desk_end", |db| {
+            let n = db.conn_ref().execute(
+                "UPDATE remote_desk_sessions SET status = 'ended', ended_at = ?1
+                 WHERE company_id = ?2 AND id = ?3",
+                params![now_str, to_i64(company_id)?, to_i64(session_id)?],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound(format!("remote session #{session_id}")));
+            }
+            db.seal_remote_audit(
+                "edge.remote.session.end",
+                &format!("c={company_id}|sid={session_id}|actor={actor_email}"),
+            )?;
+            Ok(())
+        })?;
         self.conn_ref()
             .query_row(
                 "SELECT id, company_id, host_id, actor_email, actor_role, action_kind, passkey_verified,

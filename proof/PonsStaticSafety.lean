@@ -1,6 +1,6 @@
 /-!
   Statera.PonsStaticSafety — Formal Verification of Slice S5 Pons Inspector & `/json/2/` Gate
-  Derived from clean-room Odoo 19.0/20.0 ORM & Pons RE (docs/re/04-pons-orm-views-transpiler.md):
+  Formal static-safety invariants for bridged external sidecar plugins:
     Enforces the clean-room license firewall (OEEL-1/OPL-1 always refused),
     sound Tier 1/2/3 addon classification, bounded coverage math, and `/json/2/` read-only bearer gate.
 

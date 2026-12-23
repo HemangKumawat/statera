@@ -56,34 +56,30 @@ pub struct MenuSyncItemInput {
     pub allergens: String,
 }
 
-fn is_beverage_or_non_food(name: &str, category: &str) -> bool {
-    let hay = format!("{name} {category}").to_ascii_lowercase();
-    [
-        "getränk", "getraenk", "drink", "bier", "beer", "pils", "weizen", "wein", "wine",
-        "riesling", "schorle", "cola", "fanta", "sprite", "spezi", "limo", "wasser", "water",
-        "pellegrino", "saft", "juice", "spritz", "cocktail", "kaffee", "coffee", "espresso",
-        "cappuccino", "latte", "tee", "tea", "lassi", "chai", "alcohol", "alkohol", "prosecco",
-        "gin",
-    ]
-    .iter()
-    .any(|kw| hay.contains(kw))
-}
-
 fn is_deposit_pfand(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    low.contains("pfand") || low.contains("deposit") || low.contains("mehrweg")
+    crate::hospitality::is_pfand_deposit_text(name)
 }
 
-fn infer_vat_bps(name: &str, category: &str, explicit_bps: Option<u32>) -> (u32, bool) {
+fn infer_vat_bps(name: &str, category: &str, explicit_bps: Option<u32>) -> Result<(u32, bool), String> {
     if is_deposit_pfand(name) {
-        return (0, true);
+        if let Some(bps) = explicit_bps && bps != 0 {
+            return Err(format!("Deposit/Pfand item '{name}' must have 0% VAT (got {bps} bps)"));
+        }
+        return Ok((0, true));
     }
-    if let Some(bps) = explicit_bps
-        && (bps == 0 || bps == 700 || bps == 1900)
-    {
-        return (bps, false);
+    if let Some(bps) = explicit_bps {
+        return match bps {
+            0 | 700 | 1900 => Ok((bps, false)),
+            other => Err(format!("Unsupported German VAT rate {other} bps on delivery item '{name}' (allowed: 0, 700, 1900)")),
+        };
     }
-    (delivery_line_vat_bps(!is_beverage_or_non_food(name, category), false), false)
+    match crate::hospitality::MenuItemTaxKind::parse_from_category(&format!("{name} {category}")) {
+        crate::hospitality::MenuItemTaxKind::TaxExempt => Ok((0, false)),
+        crate::hospitality::MenuItemTaxKind::Drink | crate::hospitality::MenuItemTaxKind::ComboBuffet => {
+            Ok((delivery_line_vat_bps(false, false), false))
+        }
+        crate::hospitality::MenuItemTaxKind::Food => Ok((delivery_line_vat_bps(true, false), false)),
+    }
 }
 
 fn sum_buckets(
@@ -91,11 +87,13 @@ fn sum_buckets(
     delivery_fee_minor: MinorUnits,
     tip_minor: MinorUnits,
 ) -> (MinorUnits, MinorUnits, MinorUnits, MinorUnits) {
-    let (mut food_7, mut drinks_19, mut pfand_0) = (0_u64, 0_u64, 0_u64);
+    let (mut food_7, mut drinks_19, mut pfand_0, mut rev_0) = (0_u64, 0_u64, 0_u64, 0_u64);
     for it in items {
         let line = it.unit_minor.saturating_mul(it.qty);
-        if it.is_deposit || it.vat_bps == 0 {
+        if it.is_deposit {
             pfand_0 = pfand_0.saturating_add(line);
+        } else if it.vat_bps == 0 {
+            rev_0 = rev_0.saturating_add(line);
         } else if it.vat_bps == 700 {
             food_7 = food_7.saturating_add(line);
         } else {
@@ -105,6 +103,7 @@ fn sum_buckets(
     let gross = food_7
         .saturating_add(drinks_19)
         .saturating_add(pfand_0)
+        .saturating_add(rev_0)
         .saturating_add(delivery_fee_minor)
         .saturating_add(tip_minor);
     (food_7, drinks_19, pfand_0, gross)
@@ -171,7 +170,7 @@ fn parse_lieferando(v: &Value) -> Result<NormalizedDeliveryOrder, String> {
             let qty = u64_at(it, &["quantity"]).max(u64_at(it, &["qty"])).max(1);
             let unit_minor = u64_at(it, &["price"]).max(u64_at(it, &["unit_minor"]));
             let explicit_vat = it.get("vatBps").or_else(|| it.get("vat_bps")).and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok());
-            let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), explicit_vat);
+            let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), explicit_vat)?;
             let modifiers = it
                 .get("children")
                 .and_then(Value::as_array)
@@ -241,7 +240,7 @@ fn parse_wolt(raw: &Value) -> Result<NormalizedDeliveryOrder, String> {
             let sku = first_non_empty(&[str_at(it, &["sku"]), str_at(it, &["pos_id"]), str_at(it, &["id"]), &name]).to_owned();
             let qty = u64_at(it, &["count"]).max(u64_at(it, &["qty"])).max(1);
             let unit_minor = u64_at(it, &["unit_price", "amount"]).max(u64_at(it, &["unit_minor"]));
-            let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category", "name"]), None);
+            let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category", "name"]), None)?;
             let modifiers = it
                 .get("options")
                 .and_then(Value::as_array)
@@ -314,7 +313,7 @@ fn parse_ubereats(raw: &Value) -> Result<NormalizedDeliveryOrder, String> {
         let sku = first_non_empty(&[str_at(it, &["external_data"]), str_at(it, &["id"]), &name]).to_owned();
         let qty = u64_at(it, &["quantity"]).max(u64_at(it, &["qty"])).max(1);
         let unit_minor = u64_at(it, &["price", "unit_price", "amount"]).max(u64_at(it, &["unit_minor"]));
-        let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), None);
+        let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), None)?;
         let mut modifiers = Vec::new();
         if let Some(groups) = it.get("selected_modifier_groups").and_then(Value::as_array) {
             for g in groups {
@@ -400,7 +399,7 @@ fn parse_canonical(platform: DeliveryPlatform, v: &Value) -> Result<NormalizedDe
         let qty = u64_at(it, &["qty"]).max(u64_at(it, &["quantity"])).max(1);
         let unit_minor = u64_at(it, &["unit_minor"]).max(u64_at(it, &["price"]));
         let explicit = it.get("vat_bps").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok());
-        let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), explicit);
+        let (vat_bps, is_deposit) = infer_vat_bps(&name, str_at(it, &["category"]), explicit)?;
         items.push(NormalizedDeliveryItem {
             external_sku: sku,
             name,

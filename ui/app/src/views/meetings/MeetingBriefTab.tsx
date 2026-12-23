@@ -186,7 +186,7 @@ export function MeetingBriefTab({ overview, onOpenMeeting, onReload, onNotify }:
                 key={m.id}
                 type="button"
                 className="btn"
-                style={{ justifyContent: 'space-between', textAlign: 'left', padding: '10px 12px', height: 'auto' }}
+                style={{ justifyContent: 'space-between', textAlign: 'start', padding: '10px 12px', height: 'auto' }}
                 onClick={() => onOpenMeeting(m.id)}
               >
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -225,7 +225,7 @@ export function MeetingBriefTab({ overview, onOpenMeeting, onReload, onNotify }:
               Decisions extracted from non-private calls appear here automatically.
             </p>
           ) : (
-            <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+            <ul style={{ margin: 0, paddingInlineStart: 18, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
               {digest.recent_decisions.map((d, idx) => (
                 <li key={idx}>{d}</li>
               ))}
@@ -239,7 +239,7 @@ export function MeetingBriefTab({ overview, onOpenMeeting, onReload, onNotify }:
           <div>
             <h2 style={{ margin: 0, fontSize: 15 }}>Call Recap Email Safety Controls</h2>
             <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              Review Mode stays ON and Client Sending stays OFF by default. Private calls and Do-Not-Disturb contacts are blocked in Lean 4.
+              Review Mode stays ON and Client Sending stays OFF by default. Private calls and Do-Not-Disturb contacts are automatically excluded.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>

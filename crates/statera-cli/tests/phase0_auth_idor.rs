@@ -207,7 +207,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
     assert_eq!(st_ch, StatusCode::OK, "{first_challenge_json}");
     let ch_val: Value = serde_json::from_str(&first_challenge_json).expect("challenge json");
     let ch1 = ch_val["challenge_b64url"].as_str().expect("challenge").to_owned();
-    let (ad1, cd1, sig1) = sign_ed25519_assertion(&keypair, &ch1, "https://statera.local", "statera.local", 1);
+    let (ad1, cd1, sig1) = sign_ed25519_assertion(&keypair, &ch1, "http://localhost", "localhost", 1);
     let (st_ver, ver_body, _) = send_req(
         &app,
         Method::POST,
@@ -216,8 +216,8 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
         Some(json!({
             "challenge_b64url": ch1,
             "credential_id": "cred-owner-1",
-            "origin": "https://statera.local",
-            "rp_id": "statera.local",
+            "origin": "http://localhost",
+            "rp_id": "localhost",
             "authenticator_data_hex": ad1,
             "client_data_json_utf8": cd1,
             "signature_hex": sig1
@@ -228,7 +228,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
     let ver_val: Value = serde_json::from_str(&ver_body).expect("verify json");
     let stepup_tok = ver_val["stepup_token"].as_str().expect("stepup_token").to_owned();
 
-    // Replaying sign_count = 1 on a fresh challenge MUST fail with 401
+    // Replaying sign_count = 1 on a fresh challenge MUST fail with 403 (keeping authenticated session intact)
     let (_, replay_challenge_json, _) = send_req(
         &app,
         Method::POST,
@@ -241,7 +241,7 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
         .as_str()
         .expect("ch2 str")
         .to_owned();
-    let (ad_rep, cd_rep, sig_rep) = sign_ed25519_assertion(&keypair, &ch_replay, "https://statera.local", "statera.local", 1);
+    let (ad_rep, cd_rep, sig_rep) = sign_ed25519_assertion(&keypair, &ch_replay, "http://localhost", "localhost", 1);
     let (st_rep, _, _) = send_req(
         &app,
         Method::POST,
@@ -250,22 +250,24 @@ async fn gate1_auth_idor_webauthn_stepup_and_mcp_cosign() {
         Some(json!({
             "challenge_b64url": ch_replay,
             "credential_id": "cred-owner-1",
-            "origin": "https://statera.local",
-            "rp_id": "statera.local",
+            "origin": "http://localhost",
+            "rp_id": "localhost",
             "authenticator_data_hex": ad_rep,
             "client_data_json_utf8": cd_rep,
             "signature_hex": sig_rep
         })),
     )
     .await;
-    assert_eq!(st_rep, StatusCode::UNAUTHORIZED);
+    assert_eq!(st_rep, StatusCode::FORBIDDEN);
 
-    // Submit valid one-time stepup_token => 200 OK; reuse => 403 Forbidden
+    // Submit valid one-time stepup_token with explicit VoP Match + EPC structured <PstlAdr> => 200 OK; reuse => 403 Forbidden
     let sepa_body = json!({
         "msg_id": msg_id,
         "creditor_name": "Supplier GmbH",
         "creditor_iban": iban,
+        "creditor_address": { "town_name": "Berlin", "country": "DE" },
         "amount_minor": amount,
+        "vop_status": "match",
         "stepup_token": stepup_tok
     });
     let (st_ok, ok_body, _) = send_req(&app, Method::POST, "/api/v2/bank/sepa-batch", &owner_hdr, Some(sepa_body.clone())).await;
@@ -394,6 +396,9 @@ async fn gate2_multi_entity_hgb_consolidation_and_shared_room_conflict() {
             )
             .expect("post move");
         }
+        db.set_company_module(1, "compliance-estate", true, true).expect("enable compliance-estate on co1");
+        db.set_company_module(1, "banquet-events", true, true).expect("enable banquet on co1");
+        db.set_company_module(co2.id, "banquet-events", true, true).expect("enable banquet on co2");
         db.upsert_auth_user("ceo@group.local", "CEO", Role::Owner, Some("GroupPass!2026"), &[1, co2.id, co3.id])
             .expect("ceo");
         (co2.id, co3.id)
@@ -420,7 +425,7 @@ async fn gate2_multi_entity_hgb_consolidation_and_shared_room_conflict() {
         "/api/v2/banquet/bookings",
         &[("cookie", ck_a.as_str())],
         Some(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "room_name": "Seesaal",
             "title": "OpCo-A Wedding",
             "contact_name": "Anna",
@@ -441,7 +446,7 @@ async fn gate2_multi_entity_hgb_consolidation_and_shared_room_conflict() {
         "/api/v2/banquet/bookings",
         &[("cookie", ck_b.as_str())],
         Some(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "room_name": "Seesaal",
             "title": "Banquet-B Overlap",
             "contact_name": "Bernd",

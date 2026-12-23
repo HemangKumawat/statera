@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::IpAddr;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -17,11 +17,12 @@ use statera_core::banking::Action;
 use statera_core::mail_sanitize::{sanitize_email_html, url_encode_component};
 use statera_pqc::sha3_256_hex;
 
-use crate::transports::dispatcher::build_pqc_http_client;
+use crate::egress::{EgressPolicy, pqc_client_for_url};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 const MAX_PROXY_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const PROXY_TOTAL_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub fn mail_media_routes() -> Router<AppState> {
     Router::new()
@@ -49,27 +50,6 @@ fn verify_proxy_sig(secret: &str, company_id: u64, url: &str, sig_hex: &str) -> 
     diff == 0
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !v4.is_private()
-                && !v4.is_loopback()
-                && !v4.is_link_local()
-                && !v4.is_broadcast()
-                && !v4.is_documentation()
-                && !v4.is_unspecified()
-                && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (v6.segments()[0] & 0xfe00) != 0xfc00
-                && (v6.segments()[0] & 0xffc0) != 0xfe80
-        }
-    }
-}
-
 #[derive(Debug, Default, Deserialize)]
 struct RenderQuery {
     #[serde(default)]
@@ -90,14 +70,11 @@ async fn api_v3_inbox_render_html(
     }
     let cid = session.active_company_id;
     let load_res = st.pool.read(|db| {
-        let msgs = db.list_inbox_messages(cid, 500)?;
-        let Some(msg) = msgs.into_iter().find(|m| m.id == id) else {
+        let Some(msg) = db.get_inbox_message(cid, id)? else {
             return Ok(None);
         };
         let allowed_senders = db.list_calm_mail_image_allowed_senders(cid)?;
-        let summary = db.calm_mail_summary_readonly(cid)?;
-        let state_row = summary
-            .and_then(|s| s.states.into_iter().find(|r| r.message_id == id));
+        let state_row = db.get_calm_mail_state(cid, id)?;
         Ok(Some((msg, allowed_senders, state_row)))
     });
 
@@ -171,20 +148,19 @@ async fn api_v3_inbox_inline_cid(
         .read(|db| db.get_inbox_inline_media(company_id, id, &cid_param))
     {
         Ok(Some(media)) => {
-            let ct = HeaderValue::from_str(&media.content_type)
-                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            let ct_low = media.content_type.trim().to_ascii_lowercase();
+            if !ct_low.starts_with("image/") || ct_low.contains("svg") {
+                return json_err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "non-raster inline media blocked");
+            }
+            let ct = HeaderValue::from_str(&ct_low)
+                .unwrap_or_else(|_| HeaderValue::from_static("image/png"));
             (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, ct),
-                    (
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_static("private, max-age=86400"),
-                    ),
-                    (
-                        header::X_CONTENT_TYPE_OPTIONS,
-                        HeaderValue::from_static("nosniff"),
-                    ),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                    (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+                    (header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox")),
                 ],
                 media.bytes,
             )
@@ -217,77 +193,74 @@ async fn api_v3_inbox_image_proxy(
     if !verify_proxy_sig(&st.webhook_secret, cid, url_str, &q.sig) {
         return json_err(StatusCode::FORBIDDEN, "invalid image proxy signature");
     }
-    let Ok(parsed) = reqwest::Url::parse(url_str) else {
-        return json_err(StatusCode::BAD_REQUEST, "invalid image URL");
+    // DNS-pinned SSRF enforcement via crate::egress (blocks IPv6-mapped IPv4, NAT64, 6to4,
+    // cloud metadata, loopback, RFC1918, CGNAT, DNS rebinding, and redirects).
+    let (client, parsed) = match pqc_client_for_url(url_str, EgressPolicy::PublicHttpOrHttps, PROXY_TOTAL_TIMEOUT).await {
+        Ok(pair) => pair,
+        Err(msg) if msg.contains("blocked by") => {
+            return json_err(StatusCode::FORBIDDEN, "refusing private/local image proxy target");
+        }
+        Err(_) => return json_err(StatusCode::BAD_GATEWAY, "image host resolution failed"),
     };
-    if !matches!(parsed.scheme(), "https" | "http") {
-        return json_err(StatusCode::BAD_REQUEST, "only http/https images are allowed");
-    }
-    let Some(host) = parsed.host_str() else {
-        return json_err(StatusCode::BAD_REQUEST, "missing image host");
-    };
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    // Strict SSRF check: resolve DNS and refuse all private/loopback/link-local/CGNAT targets.
-    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else {
-        return json_err(StatusCode::BAD_GATEWAY, "image host resolution failed");
-    };
-    let resolved: Vec<std::net::SocketAddr> = addrs.collect();
-    if resolved.is_empty() || !resolved.iter().all(|a| is_public_ip(a.ip())) {
-        return json_err(StatusCode::FORBIDDEN, "refusing private/local image proxy target");
-    }
-    let Ok(client) = build_pqc_http_client() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "HTTP client init failed");
-    };
-    let Ok(Ok(resp)) = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        client
+    let fetch_res = tokio::time::timeout(PROXY_TOTAL_TIMEOUT, async move {
+        let mut resp = client
             .get(parsed)
             .header(header::USER_AGENT, "Statera-Privacy-Image-Proxy/1.0")
             .header(header::ACCEPT, "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1")
-            .send(),
-    )
-    .await else {
-        return json_err(StatusCode::BAD_GATEWAY, "upstream image fetch failed");
+            .send()
+            .await
+            .map_err(|_| (StatusCode::BAD_GATEWAY, "upstream image fetch failed"))?;
+        if !resp.status().is_success() {
+            return Err((StatusCode::BAD_GATEWAY, "upstream image rejected"));
+        }
+        let ct_raw = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !ct_raw.starts_with("image/") || ct_raw.contains("svg") {
+            return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "non-raster image blocked"));
+        }
+        if resp.content_length().is_some_and(|n| n > u64::try_from(MAX_PROXY_IMAGE_BYTES).unwrap_or(u64::MAX)) {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 5 MiB limit"));
+        }
+        // Bounded incremental streaming prevents chunked-encoding OOM DoS.
+        let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| (StatusCode::BAD_GATEWAY, "image body read failed"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_PROXY_IMAGE_BYTES {
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 5 MiB limit"));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if buf.is_empty() {
+            return Err((StatusCode::BAD_GATEWAY, "upstream image body was empty"));
+        }
+        Ok((ct_raw, buf))
+    })
+    .await;
+    let (ct_raw, bytes) = match fetch_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err((code, msg))) => return json_err(code, msg),
+        Err(_) => return json_err(StatusCode::GATEWAY_TIMEOUT, "upstream image fetch timed out"),
     };
-    if !resp.status().is_success() {
-        return json_err(StatusCode::BAD_GATEWAY, "upstream image rejected");
-    }
-    let ct_raw = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !ct_raw.starts_with("image/") || ct_raw.contains("svg") {
-        return json_err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "non-raster image blocked");
-    }
-    if resp.content_length().is_some_and(|n| n > u64::try_from(MAX_PROXY_IMAGE_BYTES).unwrap_or(u64::MAX)) {
-        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 5 MiB limit");
-    }
-    let Ok(bytes) = resp.bytes().await else {
-        return json_err(StatusCode::BAD_GATEWAY, "image body read failed");
-    };
-    if bytes.is_empty() || bytes.len() > MAX_PROXY_IMAGE_BYTES {
-        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "image size out of bounds");
-    }
     let ct_hdr = HeaderValue::from_str(&ct_raw)
         .unwrap_or_else(|_| HeaderValue::from_static("image/png"));
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, ct_hdr),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            ),
-            (
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+            (header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox")),
         ],
         bytes,
     )

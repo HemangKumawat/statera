@@ -59,7 +59,7 @@ pub async fn api_v3_upload_cartridge_toml(
     Json(b): Json<UploadCartridgeBody>,
 ) -> impl IntoResponse {
     if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may upload Ring-2 cartridges");
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may upload extension packs");
     }
     if b.manifest_toml.trim().is_empty() || b.manifest_toml.len() > MAX_MANIFEST_BYTES {
         return json_err(
@@ -75,8 +75,8 @@ pub async fn api_v3_upload_cartridge_toml(
         Some(sig) => {
             if !verify_pinned_release(b.manifest_toml.as_bytes(), sig).unwrap_or(false) {
                 return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "Supplied ML-DSA-65 signature.hex did not verify against release pubkey",
+                    StatusCode::FORBIDDEN,
+                    "Supplied signature.hex did not verify against release pubkey",
                 );
             }
             true
@@ -86,8 +86,31 @@ pub async fn api_v3_upload_cartridge_toml(
     if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd && !sig_ok {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Production DeProd cartridge uploads require a valid pinned ML-DSA-65 signature_hex",
+            "Production uploads require a valid pinned signature_hex",
         );
+    }
+    if b.apply_profile && !sig_ok {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "apply_profile requires a valid pinned signature_hex",
+        );
+    }
+    if !sig_ok {
+        let clean_slug = parsed.slug.trim().to_ascii_lowercase();
+        let reg_all = statera_core::cartridge_registry::parse_registry_toml(
+            statera_core::cartridge_registry::BUNDLED_REGISTRY_TOML,
+        );
+        let shadows_slug = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
+            || statera_core::cartridge_registry::find_registry_entry(&reg_all, &clean_slug).is_some();
+        let shadows_model = std::iter::once(parsed.provides_model.as_str())
+            .chain(parsed.custom_objects.iter().map(String::as_str))
+            .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
+        if shadows_slug || shadows_model {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                format!("Unsigned cartridge upload cannot shadow official cartridge slug or model ('{clean_slug}')"),
+            );
+        }
     }
     let cid = session.active_company_id;
     let prof_opt = b.apply_profile.then_some(parsed.profile.as_deref()).flatten();
@@ -107,7 +130,7 @@ pub async fn api_v3_upload_cartridge_toml(
             st.emit_for(
                 cid,
                 "security",
-                &format!("Uploaded Ring-2 cartridge '{}' (sig={sig_ok})", cartridge.slug),
+                &format!("Uploaded extension pack '{}' (sig={sig_ok})", cartridge.slug),
             );
             (
                 StatusCode::OK,
@@ -134,8 +157,8 @@ pub async fn api_v3_download_cartridge_toml(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
-    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge x_* records") { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge x_* records") { return resp; }
+    if let Err(resp) = deny_external_fiscal(&session, "extension pack custom records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "extension pack custom records") { return resp; }
     let clean = slug.trim().to_ascii_lowercase();
     let bundled = parse_registry_toml(BUNDLED_REGISTRY_TOML);
     let toml_body = if let Some(entry) = find_registry_entry(&bundled, &clean) {
@@ -154,7 +177,7 @@ pub async fn api_v3_download_cartridge_toml(
                 &clean,
                 &name,
                 "Custom Upload",
-                "Portable Ring-2 Statera cartridge manifest",
+                "Portable Statera extension pack manifest",
                 &model,
                 &fields,
             ),
@@ -182,11 +205,12 @@ pub async fn api_v3_list_cartridge_records(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
         return resp;
     }
-    if let Err(resp) = deny_external_fiscal(&session, "Ring-2 cartridge x_* records") { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge x_* records") { return resp; }
+    if let Err(resp) = deny_external_fiscal(&session, "extension pack custom records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "extension pack custom records") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| {
         let (name, model, fields) = db.cartridge_workspace_schema(cid, &slug)?;
+        db.check_x_model_access(cid, &model)?;
         let records = db.list_custom_records(cid, &model)?;
         Ok((name, model, fields, records))
     }) {
@@ -214,19 +238,20 @@ pub async fn api_v3_create_cartridge_record(
     Json(payload): Json<Value>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "extension pack records") { return resp; }
     if !payload.is_object() {
         return json_err(StatusCode::BAD_REQUEST, "Cartridge record body must be a JSON object");
     }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         let (name, model, fields) = db.cartridge_workspace_schema(cid, &slug)?;
+        db.check_x_model_access(cid, &model)?;
         let id = db.create_custom_record(cid, &model, &payload)?;
         let records = db.list_custom_records(cid, &model)?;
         Ok((name, model, fields, id, records))
     }) {
         Ok((name, model, fields, id, records)) => {
-            st.emit_for(cid, "security", &format!("Created record #{id} in Ring-2 cartridge '{slug}' ({model})"));
+            st.emit_for(cid, "security", &format!("Created record #{id} in extension pack '{slug}' ({model})"));
             (
                 StatusCode::CREATED,
                 Json(json!({
@@ -251,10 +276,11 @@ pub async fn api_v3_delete_cartridge_record(
     AxumPath((slug, id)): AxumPath<(String, u64)>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "Ring-2 cartridge records") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "extension pack records") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
         let (_, model, _) = db.cartridge_workspace_schema(cid, &slug)?;
+        db.check_x_model_access(cid, &model)?;
         let deleted = db.delete_custom_record(cid, &model, id)?;
         let records = db.list_custom_records(cid, &model)?;
         Ok((deleted, records))

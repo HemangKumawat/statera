@@ -102,7 +102,7 @@ pub struct UpsertTargetGroupInput {
     pub url: String,
     #[serde(default = "default_cooldown_days")]
     pub min_cooldown_days: u64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub posting_permitted: bool,
     #[serde(default = "default_true")]
     pub active: bool,
@@ -236,11 +236,11 @@ impl StateraDb {
     /// Evaluate and persist multi-channel event promo broadcast dispatches and owner pings.
     pub fn ngo_fanout_promo_drop(&mut self, cid: CompanyId, drop_id: u64) -> Result<PromoFanoutResult, StoreError> {
         let (company_i64, drop_i64) = (to_i64(cid)?, to_i64(drop_id)?);
-        let drop_meta: Option<(String, String, String, String, String)> = self.conn_ref().query_row(
-            "SELECT event_title, visual_url, registration_url, copy_de, copy_en FROM ngo_promo_drops WHERE id = ?1 AND company_id = ?2",
-            params![drop_i64, company_i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        let drop_meta: Option<(String, String, String, String, String, String)> = self.conn_ref().query_row(
+            "SELECT event_title, event_date, visual_url, registration_url, copy_de, copy_en FROM ngo_promo_drops WHERE id = ?1 AND company_id = ?2",
+            params![drop_i64, company_i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         ).optional()?;
-        let Some((event_title, visual_url, registration_url, copy_de, copy_en)) = drop_meta else {
+        let Some((event_title, event_date, visual_url, registration_url, copy_de, copy_en)) = drop_meta else {
             return Err(StoreError::NotFound(format!("NGO promo drop #{drop_id}")));
         };
         let channels = self.ngo_list_social_channels(cid)?;
@@ -252,7 +252,7 @@ impl StateraDb {
         for ch in channels {
             let outcome = eval_social_channel_dispatch(ch.auto_approved, ch.require_bilingual_de_en, bilingual, has_asset, ch.api_supported);
             let action_message = match outcome {
-                SocialDispatchOutcome::AutoPublishApi => format!("Auto-queued API publish for '{event_title}' on {} ({})", ch.platform, ch.handle),
+                SocialDispatchOutcome::AutoPublishApi => format!("Prepared local share kit for '{event_title}' on {} ({}) — external bridge/relay required", ch.platform, ch.handle),
                 SocialDispatchOutcome::PingOwnerWithReadyKit => format!("Ping {} ({}) with ready-to-post kit for '{event_title}' on {} ({}): {registration_url}", ch.owner_name, ch.owner_contact, ch.platform, ch.handle),
                 SocialDispatchOutcome::PingOwnerForManualPost => format!("Ping {} ({}) for manual review and post of '{event_title}' on {} ({})", ch.owner_name, ch.owner_contact, ch.platform, ch.handle),
                 SocialDispatchOutcome::DenyMissingAssetOrLink => format!("Blocked dispatch to {} ({}): missing visual_url or registration_url", ch.platform, ch.handle),
@@ -269,6 +269,17 @@ impl StateraDb {
             });
         }
         tx.commit()?;
+        let manual_owner_count = dispatches.iter().filter(|d| matches!(d.outcome, SocialDispatchOutcome::PingOwnerWithReadyKit | SocialDispatchOutcome::PingOwnerForManualPost)).count();
+        let today_ymd: u64 = Utc::now().format("%Y%m%d").to_string().parse().unwrap_or(20_261_220);
+        let stale_banner_count = self.ngo_audit_social_banners(cid, today_ymd).map_or(0, |b| b.into_iter().filter(|r| r.freshness == BannerFreshnessOutcome::StaleNeedsSwap).count());
+        let ev = serde_json::json!({
+            "drop_id": drop_id, "event_title": event_title, "event_date": event_date,
+            "bilingual_ready": if bilingual { "true" } else { "false" },
+            "registration_url": registration_url, "manual_owner_count": manual_owner_count,
+            "stale_banner_count": stale_banner_count, "channel_count": dispatches.len(), "dispatches": dispatches.len(),
+        });
+        let _ = self.fire_omarchy_workflows_for_event(cid, "ngo.social.drop_fanout", &ev);
+        let _ = self.fire_omarchy_workflows_for_event(cid, "ngo.promo.created", &ev);
         Ok(PromoFanoutResult { drop_id, dispatches })
     }
 
@@ -328,7 +339,7 @@ impl StateraDb {
             GroupShareOutcome::DenyDuplicateEvent => return Err(StoreError::Integrity(format!("anti-spam block: promo drop #{} was already shared to '{group_name}'", input.drop_id))),
             GroupShareOutcome::DenyCooldownActive => return Err(StoreError::Integrity(format!("anti-spam cooldown active for '{group_name}': {effective_days}d < {min_cooldown_days}d minimum"))),
         }
-        let relay_mode = if matches!(platform.as_str(), "telegram" | "discord" | "slack") { "api_relay" } else { "manual_kit_relay" };
+        let relay_mode = "manual_kit_relay";
         let now = now_rfc3339();
         tx.execute("INSERT INTO ngo_group_shares (company_id, drop_id, group_id, group_name, platform, relay_mode, shared_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![company_i64, drop_i64, group_i64, group_name, platform, relay_mode, now])?;
         let id = to_u64(tx.last_insert_rowid())?;

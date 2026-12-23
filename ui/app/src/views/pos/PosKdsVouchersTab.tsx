@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Award, CheckCircle2, Gift, Plus } from 'lucide-react';
 import type { BootstrapPayload, PosCheckItem } from '../../types';
-import { fmtEur, parseEurToMinor, postJson } from '../../api';
+import { fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 
 interface Props {
   mode: 'kds' | 'sessions' | 'vouchers';
@@ -103,7 +103,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                             <div style={{ fontSize: 11, fontWeight: 700, color: seatLabel === 'Table / Shared' ? 'var(--ink-muted)' : 'var(--brand)', marginBottom: 2 }}>
                               {seatLabel}
                             </div>
-                            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12.5 }}>
+                            <ul style={{ margin: 0, paddingInlineStart: 16, fontSize: 12.5 }}>
                               {group.map((it, i) => (
                                 <li key={i}><strong>{it.qty}×</strong> {it.name}</li>
                               ))}
@@ -117,7 +117,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                         </div>
                       )}
                       {col.next && (
-                        <button
+                        <button type="button"
                           className="btn btn-sm btn-primary"
                           style={{ width: '100%' }}
                           onClick={async () => {
@@ -154,7 +154,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
       <div className="card">
         <div className="card-head">
           <h3 className="card-title">Cash Register Sessions (KassenSichV Z-Reports)</h3>
-          <button
+          <button type="button"
             className="btn btn-primary btn-sm"
             onClick={async () => {
               try {
@@ -185,13 +185,13 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
               {data.pos_sessions.map((s) => (
                 <tr key={s.id}>
                   <td className="mono" style={{ fontWeight: 700 }}>POS-{s.id}</td>
-                  <td><span className={`badge ${s.state === 'opened' ? 'badge-ok' : 'badge-neutral'}`}>{s.state}</span></td>
+                  <td><span className={`badge ${s.state === 'opened' ? 'badge-ok' : s.state === 'opening_control' ? 'badge-warn' : 'badge-neutral'}`}>{humanizeEnum(s.state)}</span></td>
                   <td className="num">{fmtEur(s.opening_cash_minor)}</td>
                   <td className="num">{fmtEur(s.cash_sales_minor)}</td>
                   <td className="num">{fmtEur(s.card_sales_minor)}</td>
                   <td>
                     {s.state === 'opened' && (
-                      <button
+                      <button type="button"
                         className="btn btn-sm"
                         onClick={async () => {
                           try {
@@ -244,16 +244,16 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
           <h3 className="card-title" style={{ marginBottom: 12 }}>Issue Gift Voucher (SKR03 1718)</h3>
           <form onSubmit={issueVoucher} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div>
-              <label className="field-label">Voucher code</label>
-              <input className="input mono" required value={vCode} onChange={(e) => setVCode(e.target.value)} />
+              <label htmlFor="voucher-code" className="field-label">Voucher code</label>
+              <input id="voucher-code" className="input mono" required value={vCode} onChange={(e) => setVCode(e.target.value)} />
             </div>
             <div>
               <label className="field-label">Recipient name</label>
               <input className="input" required aria-label="Guest name" placeholder="Guest name" value={vRecipient} onChange={(e) => setVRecipient(e.target.value)} />
             </div>
             <div>
-              <label className="field-label">Amount (EUR)</label>
-              <input className="input num" required value={vEur} onChange={(e) => setVEur(e.target.value)} />
+              <label htmlFor="voucher-amount" className="field-label">Amount (EUR)</label>
+              <input id="voucher-amount" className="input num" required value={vEur} onChange={(e) => setVEur(e.target.value)} />
             </div>
             <button type="submit" className="btn btn-primary">
               <Gift size={14} /> Issue &amp; Post Liability
@@ -341,7 +341,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                     <td><span className="badge badge-warn"><Award size={11} /> {acc.stamps} stamps</span></td>
                     <td className="num" style={{ fontWeight: 700 }}>{acc.points} pts</td>
                     <td>
-                      <button
+                      <button type="button"
                         className="btn btn-sm"
                         onClick={async () => {
                           try {

@@ -4,12 +4,16 @@ import { clientBlackboxLog } from '../blackbox/blackboxLog';
 import { RamDashcamRecorder, blobToDataUrl } from '../blackbox/blackboxRecorder';
 import { BlackboxReplayModal } from './BlackboxReplayModal';
 import { calc480pDimensions, type ViewportProfile } from '../layout/useViewportProfile';
+import { type LocaleCode, localeDir } from '../i18n';
+import { postJson } from '../api';
 import { assertSyncWritable } from '../sync/syncGuard';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
   enabled: boolean;
   canTriage?: boolean;
   route: string;
+  locale?: LocaleCode;
   viewport: ViewportProfile;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -25,7 +29,7 @@ interface SpeechRecognitionLike {
 
 const POST_RECORD_SECONDS = 30;
 
-export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewport, onNotify }: Props) {
+export function FloatingMicBlackbox({ enabled, canTriage = false, route, locale, viewport, onNotify }: Props) {
   const recorderRef = useRef<RamDashcamRecorder | null>(null);
   const micRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
@@ -260,34 +264,25 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
       if (micChunksRef.current.length > 0) {
         audioDataUrl = await blobToDataUrl(new Blob(micChunksRef.current, { type: 'audio/webm' }));
       }
-      const cleanTitle =
-        title.trim() ||
-        transcript.trim().slice(0, 72) ||
-        `${category.toUpperCase()} capture on /${route}`;
+      const cleanTitle = title.trim() || transcript.trim().slice(0, 72) || `${category.toUpperCase()} capture on /${route}`;
       const preClientLogs = clientBlackboxLog.snapshotPreHour();
       const dim480 = calc480pDimensions(viewport.width, viewport.height);
-      const res = await fetch('/api/v3/blackbox/reports', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category,
-          title: cleanTitle,
-          transcript: transcript.trim(),
-          route,
-          viewport: { ...viewport, replay480p: dim480, fps: 10 },
-          replay_mode: captured.mode,
-          replay_json: captured.payload,
-          audio_data_url: audioDataUrl,
-          pre_client_logs: preClientLogs,
-        }),
+      const body = await postJson<{ ok?: boolean; id?: number; error?: string }>('/api/v3/blackbox/reports', {
+        category,
+        title: cleanTitle,
+        transcript: transcript.trim(),
+        route,
+        viewport: { ...viewport, replay480p: dim480, fps: 10 },
+        replay_mode: captured.mode,
+        replay_json: captured.payload,
+        audio_data_url: audioDataUrl,
+        pre_client_logs: preClientLogs,
       });
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: number; error?: string };
-      if (!res.ok || !body.ok || !body.id) {
-        throw new Error(body.error ?? `Save failed (${res.status})`);
+      if (!body.id) {
+        throw new Error(body.error ?? 'Save failed');
       }
       clientBlackboxLog.registerPostHourWatcher(body.id);
-      onNotify(`Saved Blackbox #${body.id} (30s pre+${postElapsed}s post · ±1h RAM logs active)`);
+      onNotify(`Issue Report #${body.id} saved with replay and diagnostic timeline`);
       setTitle('');
       setTranscript('');
       setPostElapsed(0);
@@ -299,13 +294,15 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
     }
   };
 
-  const cancelCapture = () => {
-    stopMicAndSpeech();
+  const cancelCapture = useCallback(() => {
+    void stopMicAndSpeech();
     recorderRef.current?.cancelCapture();
     setRecording(false);
     setPostElapsed(0);
     setHudOpen(false);
-  };
+  }, [stopMicAndSpeech]);
+
+  useEscapeKey(hudOpen, cancelCapture);
 
   const toggle480pVideo = async () => {
     const rec = recorderRef.current;
@@ -313,69 +310,70 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
     if (videoMode) {
       rec.stopVideoRing();
       setVideoMode(false);
-      onNotify('Switched back to zero-prompt RAM DOM dashcam');
+      onNotify('Switched back to lightweight page replay');
     } else {
       const ok = await rec.enable480pVideoRing(viewport.width, viewport.height);
       setVideoMode(ok);
-      onNotify(
-        ok
-          ? `480p @ 10fps RAM video ring armed (${calc480pDimensions(viewport.width, viewport.height).width}×${calc480pDimensions(viewport.width, viewport.height).height})`
-          : 'Screen capture cancelled — staying on zero-prompt RAM DOM dashcam'
-      );
+      onNotify(ok ? 'Screen capture active for issue reports' : 'Screen capture cancelled — staying on lightweight page replay');
     }
   };
 
+  const suppressClickRef = useRef(false);
   const onPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    suppressClickRef.current = false;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragOriginRef.current = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y, moved: false };
     setDragging(true);
   };
-
   const onPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
     const orig = dragOriginRef.current;
     if (!orig) return;
     const dx = e.clientX - orig.px;
     const dy = e.clientY - orig.py;
     if (Math.abs(dx) > 5 || Math.abs(dy) > 5) orig.moved = true;
-    if (orig.moved) {
-      setPos({
-        x: Math.min(Math.max(12, orig.x + dx), window.innerWidth - 160),
-        y: Math.min(Math.max(64, orig.y + dy), window.innerHeight - 62),
-      });
-    }
+    if (orig.moved) setPos({ x: Math.min(Math.max(12, orig.x + dx), window.innerWidth - 160), y: Math.min(Math.max(64, orig.y + dy), window.innerHeight - 62) });
   };
 
   const onPointerUp = () => {
     const orig = dragOriginRef.current;
     dragOriginRef.current = null;
     setDragging(false);
-    if (!orig) return;
-    if (orig.moved) {
-      // Auto-snap cleanly to nearest left/right viewport edge
-      const snapX = pos.x + 80 > window.innerWidth / 2 ? Math.max(16, window.innerWidth - 172) : 16;
-      setPos((p) => ({ x: snapX, y: p.y }));
-      return;
-    }
-    if (!hudOpen) {
-      void startCapture();
-    } else {
-      setHudOpen(false);
-    }
+    if (!orig || !orig.moved) return;
+    suppressClickRef.current = true;
+    window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+    const snapX = pos.x + 80 > window.innerWidth / 2 ? Math.max(16, window.innerWidth - 172) : 16;
+    setPos((p) => ({ x: snapX, y: p.y }));
+  };
+
+  const onPointerCancel = () => {
+    dragOriginRef.current = null;
+    suppressClickRef.current = false;
+    setDragging(false);
+  };
+
+  const onFabClick = () => {
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
+    if (!hudOpen) void startCapture(); else setHudOpen(false);
   };
 
   if (!enabled) return null;
 
   const dim480 = calc480pDimensions(viewport.width, viewport.height);
+  const isRtl = locale ? localeDir(locale) === 'rtl' : (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
+  const fabX = Math.max(8, pos.x - 42);
+  const fabInlineStart = isRtl ? Math.max(8, viewport.width - fabX - 180) : fabX;
+  const hudNearEnd = isRtl ? pos.x <= viewport.width / 2 : pos.x > viewport.width / 2;
 
   return (
     <>
-      <div className="statera-no-record" style={{ position: 'fixed', left: Math.max(8, pos.x - 42), top: pos.y, zIndex: 82, display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div className="statera-no-record" style={{ position: 'fixed', insetInlineStart: fabInlineStart, top: pos.y, zIndex: 82, display: 'flex', alignItems: 'center', gap: 6 }}>
         <button
           type="button"
           className="btn btn-sm"
           style={{ borderRadius: 999, padding: '6px 9px', boxShadow: 'var(--shadow-md)' }}
           onClick={() => setInboxOpen(true)}
-          title="View saved Voice Blackbox reports & ±1h logs (without starting a new recording)"
+          title="View saved issue reports"
+          aria-label="View saved issue reports"
           data-testid="blackbox-reports-btn"
         >
           <Inbox size={13} />
@@ -387,30 +385,35 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          title="Voice Blackbox (Alt+M), RAM-only 30s pre/post 480p@10fps dashcam + ±1h logs, 0 B SSD idle, Drag to snap edge"
+          onPointerCancel={onPointerCancel}
+          onClick={onFabClick}
+          title="Report an issue or idea (Alt+M) · Captures last 30s of screen and diagnostics on demand · Drag to reposition"
           data-testid="floating-mic-blackbox"
         >
           <span className="blackbox-pulse" />
           {recording ? <MicOff size={15} /> : <Mic size={15} />}
-          <span>{recording ? `REC +${postElapsed}s / 30s` : `Voice · ${preRollSecs}s RAM`}</span>
+          <span>{recording ? `Recording +${postElapsed}s / 30s` : 'Report Issue'}</span>
         </button>
       </div>
 
       {hudOpen && (
         <div
           className="blackbox-hud statera-no-record"
+          role="dialog"
+          aria-modal="false"
+          aria-label="Issue and feedback capture"
           style={{
-            right: pos.x > viewport.width / 2 ? 16 : undefined,
-            left: pos.x <= viewport.width / 2 ? 16 : undefined,
+            insetInlineEnd: hudNearEnd ? 16 : undefined,
+            insetInlineStart: !hudNearEnd ? 16 : undefined,
             bottom: 78,
           }}
           data-testid="blackbox-hud"
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
-              <strong style={{ fontSize: 13.5 }}>Voice Blackbox Capture</strong>
-              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                {ramKb} KB RAM, 0 B SSD idle, {dim480.width}×{dim480.height} @ 10fps, ±1h logs
+              <strong style={{ fontSize: 13.5 }}>Issue &amp; Feedback Capture</strong>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                Captures the last {preRollSecs}s of screen &amp; recent diagnostics on demand ({ramKb} KB in memory · {dim480.width}×{dim480.height})
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -428,6 +431,7 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
               <button
                 key={cat}
                 type="button"
+                aria-pressed={category === cat}
                 className={`btn btn-sm ${category === cat ? 'btn-primary' : ''}`}
                 onClick={() => setCategory(cat)}
               >
@@ -436,18 +440,19 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
             ))}
             <button
               type="button"
+              aria-pressed={videoMode}
               className="btn btn-sm"
-              style={{ marginLeft: 'auto' }}
+              style={{ marginInlineStart: 'auto' }}
               onClick={() => void toggle480pVideo()}
-              title="Switch between zero-prompt DOM dashcam and 480p 10fps raster screen video"
+              title="Switch between lightweight page snapshots and screen video recording"
             >
               {videoMode ? <Video size={12} /> : <Film size={12} />}
-              {videoMode ? '480p Video ON' : 'DOM 10fps RAM'}
+              {videoMode ? 'Screen Video ON' : 'Page Replay'}
             </button>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, padding: '6px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
-            <span>30s pre-roll locked · Post-click: <strong>+{postElapsed}s / {POST_RECORD_SECONDS}s</strong></span>
+            <span>Last 30s saved · Recording: <strong>+{postElapsed}s / {POST_RECORD_SECONDS}s</strong></span>
             {recording && (
               <button
                 type="button"
@@ -463,31 +468,14 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, viewpor
             )}
           </div>
 
-          <input
-            className="input"
-            aria-label="Short title (optional: auto-filled from voice transcript)" placeholder="Short title (optional: auto-filled from voice transcript)"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-          <textarea
-            className="input"
-            rows={3}
-            aria-label="Speak naturally or type the bug / feature request here" placeholder="Speak naturally or type the bug / feature request here…"
-            value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
-          />
+          <input className="input" aria-label="Short title (optional: auto-filled from voice transcript)" placeholder="Short title (optional: auto-filled from voice transcript)" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea className="input" rows={3} aria-label="Speak naturally or type the bug / feature request here" placeholder="Speak naturally or type the bug / feature request here…" value={transcript} onChange={(e) => setTranscript(e.target.value)} />
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-              Client -1h ({clientBlackboxLog.count()}) + Server ±1h RAM logs auto-attached
+              Recent browser ({clientBlackboxLog.count()}) and server diagnostic logs attached automatically
             </span>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={saving}
-              onClick={() => void submitCapture()}
-              data-testid="blackbox-save-btn"
-            >
+            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submitCapture()} data-testid="blackbox-save-btn">
               <Check size={14} /> {saving ? 'Saving…' : 'Save Capture'}
             </button>
           </div>

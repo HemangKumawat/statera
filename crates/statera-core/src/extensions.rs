@@ -1,4 +1,4 @@
-//! Extension safety & `Pons` Odoo-plugin containment mirroring
+//! Extension safety & `Pons` external-plugin containment mirroring
 //! `proof/ExtensionSafety.lean` and `proof/BridgeSafety.lean` 1-to-1.
 
 use serde::{Deserialize, Serialize};

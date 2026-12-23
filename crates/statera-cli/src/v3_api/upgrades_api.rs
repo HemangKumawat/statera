@@ -46,6 +46,7 @@ fn require_upgrades(
     write: bool,
 ) -> Result<(u64, u64, String, bool), Response> {
     deny_external_fiscal(session, "Upgrade Consolidation")?;
+    crate::web::auth::deny_venue_scoped(session, "Upgrade Consolidation")?;
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return Err(json_err(
             StatusCode::FORBIDDEN,
@@ -165,7 +166,7 @@ struct ProposeBody {
     commit_sha: String,
     #[serde(default)]
     visibility: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     private_share_ready: bool,
     #[serde(default)]
     artifact_url: String,
@@ -177,10 +178,6 @@ struct ProposeBody {
     share_scope: String,
     #[serde(default)]
     changelog_md: String,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 async fn api_propose(
@@ -227,7 +224,7 @@ struct PromoteBody {
     rc_soak_passed: bool,
     #[serde(default)]
     pq_signature_valid: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     migration_idempotent: bool,
     #[serde(default)]
     rollback_snapshot_ready: bool,

@@ -1,6 +1,6 @@
 name = "agent_spend_gate"
 pascal_name = "AgentSpendGate"
-doc = "AgentGate Post-Quantum Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel."
+doc = "Agent Delegation, Spend-Ceiling & Human Co-Sign Safety Kernel."
 parameter_assumptions = []
 state_assumptions = []
 

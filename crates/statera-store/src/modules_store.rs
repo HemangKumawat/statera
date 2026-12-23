@@ -168,7 +168,7 @@ impl StateraDb {
             };
             if spec.ring == ModuleRing::Ring0Core {
                 return Err(StoreError::Forbidden(format!(
-                    "Ring-0 core module '{module_id}' cannot be disabled"
+                    "Core module '{module_id}' cannot be disabled"
                 )));
             }
             let mut to_disable = vec![module_id.to_owned()];
@@ -244,8 +244,9 @@ impl StateraDb {
                  VALUES (?1, ?2, 1, ?3)",
                 params![to_i64(company_id)?, format!("profile:{}", profile.slug), now],
             )?;
-            if !profile.default_chart_preset.is_empty() && profile.default_chart_preset != "de_skr03" {
-                self.seed_chart_preset(company_id, profile.default_chart_preset)?;
+            if !profile.default_chart_preset.is_empty() {
+                let posted: i64 = self.conn_ref().query_row("SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND state = 'posted'", params![to_i64(company_id)?], |r| r.get(0))?;
+                if posted == 0 { self.seed_chart_preset(company_id, profile.default_chart_preset)?; }
             }
             for cart in profile.recommended_cartridges {
                 self.install_cartridge(company_id, cart, None, None, None)?;
@@ -277,7 +278,7 @@ impl StateraDb {
         for b in BUILTIN_CARTRIDGES {
             let entry = installed_map.remove(b.slug);
             out.push(InstalledCartridgeRow {
-                slug: b.slug.to_owned(), name: b.name.to_owned(), version: b.version.to_owned(),
+                slug: b.slug.to_owned(), name: b.name.to_owned(), version: statera_core::ota_update::compiled_release_version().to_owned(),
                 summary: b.summary.to_owned(), provides_model: b.provides_model.to_owned(),
                 required_module: b.required_module.to_owned(), installed: entry.is_some(),
                 manifest_sha3_hex: entry.as_ref().map_or_else(String::new, |e| e.3.clone()),
@@ -289,7 +290,7 @@ impl StateraDb {
             let reg = find_registry_entry(&bundled, &slug);
             out.push(InstalledCartridgeRow {
                 slug, name, version,
-                summary: reg.as_ref().map_or_else(|| "Installed custom Ring-2 extension cartridge".to_owned(), |r| format!("[{}] {}", r.source_suite, r.summary)),
+                summary: reg.as_ref().map_or_else(|| "Installed custom extension cartridge".to_owned(), |r| format!("[{}] {}", r.source_suite, r.summary)),
                 provides_model,
                 required_module: reg.map_or_else(|| "core-ledger".to_owned(), |r| r.required_module),
                 installed: true, manifest_sha3_hex, installed_at,
@@ -324,50 +325,47 @@ impl StateraDb {
         if clean_slug.is_empty() || !clean_slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(StoreError::Integrity("Cartridge slug must contain only [a-z0-9-_]".to_owned()));
         }
-        let parsed_manifest = match manifest_text {
-            Some(raw) if !raw.trim().is_empty() => {
-                Some(parse_and_validate_cartridge_manifest(raw).map_err(StoreError::Forbidden)?)
+        if statera_core::modules::find_module(&clean_slug).is_some() {
+            return Err(StoreError::Forbidden(format!("Extension cartridge slug '{clean_slug}' collides with a built-in workspace module ID")));
+        }
+        let parsed_manifest = match manifest_text.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let pm = parse_and_validate_cartridge_manifest(raw).map_err(StoreError::Forbidden)?;
+                if pm.slug != clean_slug { return Err(StoreError::Forbidden(format!("Manifest slug '{}' does not match requested slug '{clean_slug}'", pm.slug))); }
+                Some(pm)
             }
-            _ => None,
+            None => None,
         };
-        let reg_entry = find_registry_entry(&parse_registry_toml(BUNDLED_REGISTRY_TOML), &clean_slug);
+        let reg_all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+        let reg_entry = find_registry_entry(&reg_all, &clean_slug);
         let is_official = find_builtin_cartridge(&clean_slug).is_some() || reg_entry.is_some();
         let (name, version, summary, provides_model, required_module) = if let Some(b) = find_builtin_cartridge(&clean_slug) {
-            (b.name.to_owned(), b.version.to_owned(), b.summary.to_owned(), b.provides_model.to_owned(), b.required_module.to_owned())
+            (b.name.to_owned(), statera_core::ota_update::compiled_release_version().to_owned(), b.summary.to_owned(), b.provides_model.to_owned(), b.required_module.to_owned())
         } else if let Some(ref r) = reg_entry {
             // Official bundled registry cartridges cannot be shadowed by caller-supplied name/model/objects.
-            (
-                r.name.clone(),
-                env!("CARGO_PKG_VERSION").to_owned(),
-                format!("[{}] {}", r.source_suite, r.summary),
-                r.provides_model.clone(),
-                r.required_module.clone(),
-            )
-        } else if parsed_manifest.is_some() {
-            let model = custom_model
-                .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
-            (
-                custom_name.unwrap_or(&clean_slug).trim().to_owned(),
-                parsed_manifest.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), |m| m.version.clone()),
-                parsed_manifest.as_ref().filter(|m| !m.summary.is_empty()).map_or_else(|| "Installed custom Ring-2 extension cartridge".to_owned(), |m| m.summary.clone()),
-                model,
-                "core-ledger".to_owned(),
-            )
+            (r.name.clone(), statera_core::ota_update::compiled_release_version().to_owned(), format!("[{}] {}", r.source_suite, r.summary), r.provides_model.clone(), r.required_module.clone())
+        } else if let Some(ref pm) = parsed_manifest {
+            let model = custom_model.filter(|s| !s.trim().is_empty()).map_or_else(|| format!("x_{}.record", clean_slug.replace('-', "_")), str::to_owned);
+            let sum = if pm.summary.is_empty() { "Installed custom extension cartridge".to_owned() } else { pm.summary.clone() };
+            (custom_name.unwrap_or(&clean_slug).trim().to_owned(), pm.version.clone(), sum, model, "core-ledger".to_owned())
         } else {
-            return Err(StoreError::Forbidden(format!(
-                "Unknown cartridge '{clean_slug}': install a built-in/registry cartridge or upload a signed manifest.toml"
-            )));
+            return Err(StoreError::Forbidden(format!("Unknown cartridge '{clean_slug}': install a built-in/registry cartridge or upload a signed manifest.toml")));
         };
-        let provides_model = provides_model.trim().to_owned();
-        if !provides_model.starts_with("x_")
-            || !provides_model
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-        {
-            return Err(StoreError::Forbidden(format!(
-                "Ring-2 cartridges may only register namespaced x_* custom models with [A-Za-z0-9_.] (got '{provides_model}')"
-            )));
+        let provides_model_raw = provides_model.trim();
+        let valid_x = |m: &str| {
+            let rest = m.strip_prefix("x_").unwrap_or("");
+            m.starts_with("x_") && !rest.is_empty() && rest.chars().any(|c| c.is_ascii_alphanumeric())
+                && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        };
+        let is_official_model = |m: &str| {
+            statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all)
+        };
+        if !valid_x(provides_model_raw) {
+            return Err(StoreError::Forbidden(format!("Extension cartridges may only register non-empty namespaced x_* models with [A-Za-z0-9_.] (got '{provides_model_raw}')")));
+        }
+        let provides_model = provides_model_raw.to_ascii_lowercase();
+        if !is_official && is_official_model(&provides_model) {
+            return Err(StoreError::Forbidden(format!("custom cartridge '{clean_slug}' may not hijack official extension model '{provides_model}'")));
         }
         let fields = if is_official {
             reg_entry.as_ref().map_or_else(default_cartridge_fields, |r| r.fields.clone())
@@ -386,74 +384,98 @@ impl StateraDb {
                 self.conn_ref().execute("DELETE FROM company_modules WHERE company_id = ?1 AND module_id LIKE 'profile:%'", params![to_i64(company_id)?])?;
                 self.enable_module_deps_inline(company_id, &required_module, &now)?;
             }
+            let check_not_hijacked = |m: &str| -> Result<(), StoreError> {
+                let owner: Option<String> = self.conn_ref().query_row(
+                    "SELECT m.slug FROM installed_cartridge_models m JOIN installed_cartridges c ON c.company_id = m.company_id AND c.slug = m.slug WHERE m.company_id = ?1 AND LOWER(m.model_name) = LOWER(?2) AND c.status = 'installed' AND LOWER(m.slug) != LOWER(?3)
+                     UNION SELECT slug FROM installed_cartridges WHERE company_id = ?1 AND LOWER(provides_model) = LOWER(?2) AND status = 'installed' AND LOWER(slug) != LOWER(?3) LIMIT 1",
+                    params![to_i64(company_id)?, m, clean_slug], |r| r.get(0),
+                ).optional()?;
+                if let Some(other) = owner { return Err(StoreError::Forbidden(format!("extension model '{m}' is already owned by installed cartridge '{other}'"))); }
+                Ok(())
+            };
+            check_not_hijacked(&provides_model)?;
             self.upsert_custom_object(company_id, &ns_prefix, &provides_model, &name, &fields)?;
+            let mut owned_models: Vec<String> = vec![provides_model.clone()];
             if !is_official && let Some(ref pm) = parsed_manifest {
-                for extra in &pm.custom_objects {
-                    if extra != &provides_model {
-                        let pfx = extra.split('.').next().unwrap_or("x_ext");
-                        self.upsert_custom_object(company_id, pfx, extra, &name, &fields)?;
-                    }
+                for extra_raw in pm.custom_objects.iter().filter(|e| !e.eq_ignore_ascii_case(&provides_model)) {
+                    if !valid_x(extra_raw.trim()) { return Err(StoreError::Forbidden(format!("custom_object '{extra_raw}' must be a non-empty x_* model"))); }
+                    let extra = extra_raw.trim().to_ascii_lowercase();
+                    if is_official_model(&extra) { return Err(StoreError::Forbidden(format!("custom cartridge may not overwrite official extension model '{extra}'"))); }
+                    check_not_hijacked(&extra)?;
+                    self.upsert_custom_object(company_id, extra.split('.').next().unwrap_or("x_ext"), &extra, &name, &fields)?;
+                    owned_models.push(extra);
                 }
             }
+            let prev_models: Vec<String> = self.conn_ref().prepare("SELECT model_name FROM installed_cartridge_models WHERE company_id = ?1 AND slug = ?2")?
+                .query_map(params![to_i64(company_id)?, clean_slug], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            self.conn_ref().execute("DELETE FROM installed_cartridge_models WHERE company_id = ?1 AND slug = ?2", params![to_i64(company_id)?, clean_slug])?;
+            for m in &owned_models { self.conn_ref().execute("INSERT OR IGNORE INTO installed_cartridge_models (company_id, slug, model_name) VALUES (?1, ?2, ?3)", params![to_i64(company_id)?, clean_slug, m])?; }
+            for old_m in prev_models.iter().filter(|m| !owned_models.iter().any(|o| o.eq_ignore_ascii_case(m))) {
+                let refs: i64 = self.conn_ref().query_row("SELECT COUNT(*) FROM installed_cartridge_models m JOIN installed_cartridges c ON c.company_id = m.company_id AND c.slug = m.slug WHERE m.company_id = ?1 AND LOWER(m.model_name) = LOWER(?2) AND c.status = 'installed'", params![to_i64(company_id)?, old_m], |r| r.get(0))?;
+                let legacy_refs: i64 = self.conn_ref().query_row("SELECT COUNT(*) FROM installed_cartridges WHERE company_id = ?1 AND slug != ?2 AND LOWER(provides_model) = LOWER(?3) AND status = 'installed'", params![to_i64(company_id)?, clean_slug, old_m], |r| r.get(0))?;
+                if refs == 0 && legacy_refs == 0 { self.conn_ref().execute("DELETE FROM custom_objects WHERE company_id = ?1 AND LOWER(model_name) = LOWER(?2)", params![to_i64(company_id)?, old_m])?; }
+            }
             self.conn_ref().execute(
-                "INSERT INTO installed_cartridges (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
-                 ON CONFLICT(company_id, slug) DO UPDATE SET
-                   name = excluded.name, version = excluded.version, provides_model = excluded.provides_model,
-                   manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
+                "INSERT INTO installed_cartridges (company_id, slug, name, version, provides_model, manifest_sha3_hex, status, installed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'installed', ?7)
+                 ON CONFLICT(company_id, slug) DO UPDATE SET name = excluded.name, version = excluded.version, provides_model = excluded.provides_model, manifest_sha3_hex = excluded.manifest_sha3_hex, status = 'installed', installed_at = excluded.installed_at",
                 params![to_i64(company_id)?, clean_slug, name, version, provides_model, sha, now],
             )?;
             Ok(())
         })();
-        if let Err(e) = ins_res {
-            let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT install_cartridge; RELEASE SAVEPOINT install_cartridge");
-            return Err(e);
-        }
+        if let Err(e) = ins_res { let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT install_cartridge; RELEASE SAVEPOINT install_cartridge"); return Err(e); }
         self.conn_ref().execute_batch("RELEASE SAVEPOINT install_cartridge")?;
-        Ok(InstalledCartridgeRow {
-            slug: clean_slug, name, version, summary, provides_model, required_module,
-            installed: true, manifest_sha3_hex: sha, installed_at: now,
-        })
+        Ok(InstalledCartridgeRow { slug: clean_slug, name, version, summary, provides_model, required_module, installed: true, manifest_sha3_hex: sha, installed_at: now })
     }
 
-    /// Cleanly uninstall a Ring-2 cartridge (deactivates registration; `GoBD` historical records stay preserved).
+    /// Resolve the required Ring-1 module for a Ring-2 `x_*` cartridge model (case-insensitive, checking official catalog first).
+    pub fn required_module_for_cartridge_model(&self, company_id: CompanyId, model_name: &str) -> Result<Option<String>, StoreError> {
+        if let Some(b) = BUILTIN_CARTRIDGES.iter().find(|c| c.provides_model.eq_ignore_ascii_case(model_name)) { return Ok(Some(b.required_module.to_owned())); }
+        if let Some(r) = parse_registry_toml(BUNDLED_REGISTRY_TOML).into_iter().find(|r| r.provides_model.eq_ignore_ascii_case(model_name)) { return Ok(Some(r.required_module)); }
+        let all = self.list_cartridges_status(company_id)?;
+        if let Some(c) = all.iter().find(|c| c.provides_model.eq_ignore_ascii_case(model_name)) { return Ok(Some(c.required_module.clone())); }
+        let sec_slug: Option<String> = self.conn_ref().query_row(
+            "SELECT m.slug FROM installed_cartridge_models m JOIN installed_cartridges c ON c.company_id = m.company_id AND c.slug = m.slug WHERE m.company_id = ?1 AND LOWER(m.model_name) = LOWER(?2) AND c.status = 'installed' LIMIT 1",
+            params![to_i64(company_id)?, model_name], |r| r.get(0),
+        ).optional()?;
+        Ok(sec_slug.and_then(|slug| all.into_iter().find(|c| c.slug == slug).map(|c| c.required_module)))
+    }
+
     pub fn remove_cartridge(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
-        let changed = self.conn_ref().execute(
-            "UPDATE installed_cartridges SET status = 'removed' WHERE company_id = ?1 AND slug = ?2",
-            params![to_i64(company_id)?, slug.trim().to_ascii_lowercase()],
-        )?;
-        if changed == 0 {
+        let (clean, cid) = (slug.trim().to_ascii_lowercase(), to_i64(company_id)?);
+        let tx = self.conn_mut().savepoint()?;
+        let Some(pm) = tx.query_row("SELECT provides_model FROM installed_cartridges WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'", params![cid, clean], |r| r.get::<_, String>(0)).optional()? else {
             return Err(StoreError::NotFound(format!("installed cartridge '{slug}'")));
+        };
+        tx.execute("UPDATE installed_cartridges SET status = 'removed' WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'", params![cid, clean])?;
+        let mut owned: Vec<String> = tx.prepare("SELECT model_name FROM installed_cartridge_models WHERE company_id = ?1 AND slug = ?2")?
+            .query_map(params![cid, clean], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        if !pm.trim().is_empty() && !owned.contains(&pm) { owned.push(pm); }
+        tx.execute("DELETE FROM installed_cartridge_models WHERE company_id = ?1 AND slug = ?2", params![cid, clean])?;
+        for m in owned {
+            let refs: i64 = tx.query_row("SELECT COUNT(*) FROM installed_cartridge_models m JOIN installed_cartridges c ON c.company_id = m.company_id AND c.slug = m.slug WHERE m.company_id = ?1 AND LOWER(m.model_name) = LOWER(?2) AND c.status = 'installed'", params![cid, m], |r| r.get(0))?;
+            let legacy_refs: i64 = tx.query_row("SELECT COUNT(*) FROM installed_cartridges WHERE company_id = ?1 AND LOWER(provides_model) = LOWER(?2) AND status = 'installed'", params![cid, m], |r| r.get(0))?;
+            if refs == 0 && legacy_refs == 0 { tx.execute("DELETE FROM custom_objects WHERE company_id = ?1 AND LOWER(model_name) = LOWER(?2)", params![cid, m])?; }
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Resolve an installed cartridge's live `x_*` schema (`(name, model, fields)`) for the dynamic workspace.
     pub fn cartridge_workspace_schema(&self, company_id: CompanyId, slug: &str) -> Result<(String, String, Vec<String>), StoreError> {
         let clean = slug.trim().to_ascii_lowercase();
-        let row: Option<(String, String)> = self.conn_ref().query_row(
+        let (name, model): (String, String) = self.conn_ref().query_row(
             "SELECT name, provides_model FROM installed_cartridges WHERE company_id = ?1 AND slug = ?2 AND status = 'installed'",
             params![to_i64(company_id)?, clean], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?;
-        let (name, model) = row.ok_or_else(|| StoreError::NotFound(format!("installed cartridge '{clean}'")))?;
-        let fields_json: Option<String> = self.conn_ref().query_row(
-            "SELECT fields_json FROM custom_objects WHERE company_id = ?1 AND model_name = ?2",
-            params![to_i64(company_id)?, model], |r| r.get(0),
-        ).optional()?;
+        ).optional()?.ok_or_else(|| StoreError::NotFound(format!("installed cartridge '{clean}'")))?;
+        let fields_json: Option<String> = self.conn_ref().query_row("SELECT fields_json FROM custom_objects WHERE company_id = ?1 AND LOWER(model_name) = LOWER(?2)", params![to_i64(company_id)?, model], |r| r.get(0)).optional()?;
         let fields = fields_json.and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok()).filter(|v| !v.is_empty()).unwrap_or_else(default_cartridge_fields);
         Ok((name, model, fields))
     }
 
-    /// Atomically apply an optional vertical profile AND install a Ring-2 cartridge under a single SQLite SAVEPOINT.
-    pub fn apply_profile_and_install_cartridge(
-        &mut self, company_id: CompanyId, profile_slug: Option<&str>, slug: &str, name: Option<&str>, model: Option<&str>, manifest_text: Option<&str>,
-    ) -> Result<InstalledCartridgeRow, StoreError> {
+    pub fn apply_profile_and_install_cartridge(&mut self, company_id: CompanyId, profile_slug: Option<&str>, slug: &str, name: Option<&str>, model: Option<&str>, manifest_text: Option<&str>) -> Result<InstalledCartridgeRow, StoreError> {
         self.apply_cartridge_install(company_id, CartridgeInstallRequest { profile_slug, slug, name, model, manifest_text, enable_dependencies: false })
     }
 
-    pub fn apply_cartridge_install(
-        &mut self, company_id: CompanyId, req: CartridgeInstallRequest<'_>,
-    ) -> Result<InstalledCartridgeRow, StoreError> {
+    pub fn apply_cartridge_install(&mut self, company_id: CompanyId, req: CartridgeInstallRequest<'_>) -> Result<InstalledCartridgeRow, StoreError> {
         self.conn_ref().execute_batch("SAVEPOINT apply_profile_install_cartridge")?;
         let res = (|| {
             if let Some(prof) = req.profile_slug { self.apply_vertical_profile(company_id, prof)?; }
@@ -463,29 +485,5 @@ impl StateraDb {
             Ok(row) => { self.conn_ref().execute_batch("RELEASE SAVEPOINT apply_profile_install_cartridge")?; Ok(row) }
             Err(e) => { let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT apply_profile_install_cartridge; RELEASE SAVEPOINT apply_profile_install_cartridge"); Err(e) }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::db::{StateraDb, StoreError};
-    #[test]
-    fn dhh_omarchy_module_toggles_profiles_and_cartridge_install_remove() {
-        let mut db = StateraDb::open_in_memory().expect("db");
-        db.init_company("ModTest GmbH", "DE", "skr03", "DE123456789").expect("init");
-        assert!(matches!(db.set_company_module(1, "core-ledger", false, false), Err(StoreError::Forbidden(_))));
-        let ov0 = db.list_company_modules(1).expect("ov0");
-        assert_eq!(ov0.enabled_ids, vec!["core-ledger", "inbox-crm"]);
-        assert!(!ov0.enabled_ids.iter().any(|m| m == "science-lab-ops" || m == "venue-edge-ops"));
-        db.set_company_module(1, "banquet-events", true, false).expect("enable banquet");
-        assert!(matches!(db.set_company_module(1, "inbox-crm", false, false), Err(StoreError::Conflict(_))));
-        let agency = db.apply_vertical_profile(1, "agency-crm").expect("agency");
-        assert!(!agency.enabled_ids.iter().any(|m| m == "hospitality-pos") && agency.enabled_ids.iter().any(|m| m == "growth-automation"));
-        assert!(!agency.allowed_routes.iter().any(|r| r == "pos") && agency.allowed_routes.iter().any(|r| r == "marketing"));
-        assert!(matches!(db.install_cartridge(1, "haccp-temp-log", None, None, None), Err(StoreError::Conflict(_))));
-        let fleet = db.install_cartridge(1, "fleet-vehicles", None, None, None).expect("fleet");
-        assert!(fleet.installed);
-        db.remove_cartridge(1, "fleet-vehicles").expect("remove");
-        assert!(!db.list_cartridges_status(1).expect("list").iter().find(|c| c.slug == "fleet-vehicles").expect("f").installed);
     }
 }

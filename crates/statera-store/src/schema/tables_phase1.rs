@@ -180,4 +180,24 @@ CREATE TABLE IF NOT EXISTS tse_transactions (
     serial_number TEXT NOT NULL,
     consumed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TRIGGER IF NOT EXISTS trg_gobd_no_delete_tse_transactions
+BEFORE DELETE ON tse_transactions
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD/KassenSichV violation: tse_transactions rows cannot be deleted');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_gobd_immutable_tse_transactions
+BEFORE UPDATE ON tse_transactions
+WHEN OLD.consumed != 0 OR NEW.consumed != 1
+  OR NEW.company_id != OLD.company_id OR NEW.register_id != OLD.register_id
+  OR NEW.client_id != OLD.client_id OR NEW.tx_id != OLD.tx_id
+  OR NEW.tx_number != OLD.tx_number OR NEW.adapter_kind != OLD.adapter_kind
+  OR NEW.certified_bsi != OLD.certified_bsi OR NEW.process_type != OLD.process_type
+  OR NEW.process_data != OLD.process_data OR NEW.gross_minor != OLD.gross_minor
+  OR NEW.vat19_minor != OLD.vat19_minor OR NEW.vat7_minor != OLD.vat7_minor
+  OR NEW.vat0_minor != OLD.vat0_minor OR NEW.signature_b64 != OLD.signature_b64
+  OR NEW.signature_counter != OLD.signature_counter OR NEW.log_time_start != OLD.log_time_start
+  OR NEW.log_time_end != OLD.log_time_end OR NEW.serial_number != OLD.serial_number
+BEGIN
+    SELECT RAISE(ABORT, 'GoBD/KassenSichV violation: tse_transactions fields are immutable except consumed 0 -> 1');
+END;
 ";

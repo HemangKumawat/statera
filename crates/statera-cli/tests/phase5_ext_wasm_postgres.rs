@@ -4,7 +4,7 @@
 //!    Pons Tier-2 transpiler & Tier-3 sidecar registration; Declarative Views; Fleet/Repairs cartridges).
 //! 2. 50-Worker Concurrent Write-Skew & `SERIALIZABLE` Retry Suite (`0` write-skew anomalies across
 //!    journal posts, stock moves, and overlapping bookings; `statera verify = ok`; Postgres `40001` retry).
-//! 3. Complete Odoo 19/20 `/json/2/` Parity Suite (`create`, `write`, `unlink`, `search_read` with
+//! 3. Complete Legacy ERP `/json/2/` Parity Suite (`create`, `write`, `unlink`, `search_read` with
 //!    `domain`/`fields`/`order`/`limit`/`offset`, and `read_group` aggregation).
 
 use std::sync::{Arc, Barrier};
@@ -236,6 +236,7 @@ async fn phase5_exit_gate_3_json2_crud_domain_and_read_group_parity() {
     let token = {
         let mut db = StateraDb::open(&db_path).expect("open");
         let (cid, _) = db.init_company("JSON2 Parity GmbH", "DE", "de_skr03", "DE700000003").expect("init");
+        let _ = db.set_company_module(cid, "projects-field", true, true).expect("projects-field");
         let _ = db.upsert_custom_object(cid, "x_ext", "x_catering_pack", "Catering Pack", &["tier".to_owned(), "price".to_owned()]).expect("obj");
         let raw_tok = "statera-json2-test-token-2026";
         let _ = db.mint_bearer_token("api@json2.test", "owner", cid, raw_tok).expect("tok");

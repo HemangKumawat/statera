@@ -51,7 +51,7 @@ async fn phase16_sentiment_radar_and_consolidated_web_presence_reach() {
         Some(json!({
             "reviews": [
                 {
-                    "venue_name": "Seeblick Pavillon",
+                    "venue_name": "Lindenhof Gartenhaus",
                     "platform": "google_maps",
                     "external_id": "gmaps-p16-unique",
                     "author_name": "Anna Schmidt",
@@ -61,7 +61,7 @@ async fn phase16_sentiment_radar_and_consolidated_web_presence_reach() {
                     "scraped_by": "test-agent"
                 },
                 {
-                    "venue_name": "Seeblick Pavillon",
+                    "venue_name": "Lindenhof Gartenhaus",
                     "platform": "google_maps",
                     "external_id": "gmaps-p16-unique",
                     "author_name": "Anna Schmidt",
@@ -99,11 +99,11 @@ async fn phase16_sentiment_radar_and_consolidated_web_presence_reach() {
         &hdr,
         Some(json!({
             "listing": {
-                "venue_name": "Seeblick Pavillon",
+                "venue_name": "Lindenhof Gartenhaus",
                 "kind": "event_posting",
                 "platform": "eventbrite",
                 "title": "Summer Lakefront Jazz Dinner",
-                "url": "https://eventbrite.de/e/seeblick-jazz",
+                "url": "https://eventbrite.de/e/lindenhof-jazz",
                 "reach_30d": 12400,
                 "impressions_30d": 22000,
                 "clicks_30d": 640,
@@ -121,7 +121,7 @@ async fn phase16_sentiment_radar_and_consolidated_web_presence_reach() {
         Method::POST,
         "/api/v3/reputation/presence/request-scrape",
         &hdr,
-        Some(json!({ "venue_name": "Seeblick Pavillon" })),
+        Some(json!({ "venue_name": "Lindenhof Gartenhaus" })),
     )
     .await;
     assert_eq!(scr_st, StatusCode::CREATED, "{scr_body}");

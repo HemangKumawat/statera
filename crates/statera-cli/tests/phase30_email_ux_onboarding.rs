@@ -8,11 +8,13 @@ mod common;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
+use statera_cli::egress::{EgressPolicy, validate_egress_url};
 use statera_cli::mcp::{default_agent_capability, handle_mcp_jsonrpc};
 use statera_cli::web::{AppState, build_router};
 use statera_core::attribution::SixChannel;
 use statera_core::banking::Role;
 use statera_core::calm_mail::{MailBucket, is_same_org_colleague};
+use statera_core::growth::DndStatus;
 use statera_store::db::StateraDb;
 use statera_store::slice7::InboundEmailMeta;
 use statera_store::slice9::FiscalMode;
@@ -24,10 +26,10 @@ fn parse_j(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|e| panic!("invalid JSON ({e}): {raw}"))
 }
 
-fn mcp_call(db: &mut StateraDb, name: &str, args: &Value) -> Value {
-    let mut cap = default_agent_capability(500_000, true);
+fn mcp_call_raw(db: &mut StateraDb, name: &str, args: &Value, allow_commit: bool) -> Value {
+    let mut cap = default_agent_capability(500_000, allow_commit);
     cap.effective_role = Some(Role::Owner);
-    let resp = handle_mcp_jsonrpc(
+    handle_mcp_jsonrpc(
         db,
         &cap,
         &json!({
@@ -36,7 +38,11 @@ fn mcp_call(db: &mut StateraDb, name: &str, args: &Value) -> Value {
             "method": "tools/call",
             "params": { "name": name, "arguments": args }
         }),
-    );
+    )
+}
+
+fn mcp_call(db: &mut StateraDb, name: &str, args: &Value) -> Value {
+    let resp = mcp_call_raw(db, name, args, true);
     let txt = resp
         .pointer("/result/content/0/text")
         .and_then(Value::as_str)
@@ -47,7 +53,7 @@ fn mcp_call(db: &mut StateraDb, name: &str, args: &Value) -> Value {
 #[tokio::test]
 async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
     let ws = TempWorkspace::new("p30-mail");
-    let html_msg_id = {
+    let (html_msg_id, dnd_stranger_id) = {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
         // Configure business mailbox on a real custom domain
@@ -84,10 +90,23 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
             )
             .expect("colleague msg");
 
-        // 2. Active Re: guest reply with HTML, inline cid: image, 1x1 tracker & remote image -> Imbox!
+        // 2. Corroborated Re: guest reply (after outbound history) -> Imbox!
         let (guest, _) = db
             .find_or_create_public_crm_contact(1, "Annika Guest", "annika@guest-mail.example", "", "imap")
             .expect("guest");
+        let _ = db
+            .send_inbox_reply_rich(
+                1,
+                guest.id,
+                SixChannel::Email,
+                "email_reply",
+                "Angebot für Ihre Privatfeier im Anhang.",
+                &statera_store::slice7::OutboundReplyMeta {
+                    subject: "Privatfeier 40 Personen".to_owned(),
+                    ..statera_store::slice7::OutboundReplyMeta::default()
+                },
+            )
+            .expect("outbound seed");
         let row = db
             .ingest_inbox_email_rich(
                 1,
@@ -98,7 +117,7 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
                 "msg:guest-reply-1",
                 &InboundEmailMeta {
                     subject: "Re: Privatfeier 40 Personen".to_owned(),
-                    body_html: "<p onclick=\"alert(1)\">Hallo!</p><script>evil()</script><img src=\"cid:menu-logo@venue\"><img src=\"https://cdn.example.org/photo.jpg\" alt=\"Menu\"><img src=\"https://track.example.org/open.gif\" width=\"1\" height=\"1\">".to_owned(),
+                    body_html: "<p onclick=\"alert(1)\">Hallo!</p><script>evil()</script><img src=\"cid:menu-logo@venue\"><img src=\"https://cdn.example.org/photo.jpg?a=1&amp;b=2\" alt=\"Menu\"><img src=\"https://track.example.org/open.gif\" width=\"1\" height=\"1\">".to_owned(),
                     cc_addresses: "events@venue-alpha.de".to_owned(),
                     in_reply_to: "<orig-1@venue-alpha.de>".to_owned(),
                     own_mailbox_email: "info@venue-alpha.de".to_owned(),
@@ -109,6 +128,30 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
         let html_msg_id = row.id;
         db.save_inbox_inline_media(1, row.id, "menu-logo@venue", "image/png", b"\x89PNG\r\n\x1a\nTEST")
             .expect("save cid");
+
+        // 2b. Uncorroborated spoofed Re: cold-email (NO outbound history) MUST stay in Screener!
+        let (spoof, _) = db
+            .find_or_create_public_crm_contact(1, "Cold Spoof", "spoof@cold-outreach.example", "", "imap")
+            .expect("spoof");
+        let _ = db
+            .ingest_inbox_email_rich(
+                1,
+                spoof.id,
+                SixChannel::Email,
+                "email_inbound",
+                "[Re: Quick question about your website] Can we chat next week?",
+                "msg:spoof-re-1",
+                &InboundEmailMeta {
+                    subject: "Re: Quick question about your website".to_owned(),
+                    in_reply_to: "<forged-999@evil.example>".to_owned(),
+                    own_mailbox_email: "info@venue-alpha.de".to_owned(),
+                    ..InboundEmailMeta::default()
+                },
+            )
+            .expect("spoof msg");
+        let _ = db
+            .set_contact_dnd(spoof.id, true, DndStatus::Active, DndStatus::Inactive, DndStatus::Inactive)
+            .expect("set dnd");
 
         // 3. Booking platform (noreply@dish.co) -> Imbox automatically
         let (dish, _) = db
@@ -151,7 +194,7 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
         // Consumer webmail domain safety: @online.de must NOT auto-trust arbitrary @online.de strangers
         assert!(!is_same_org_colleague("stranger@online.de", "restaurant@online.de"));
         assert!(is_same_org_colleague("ops.lead@venue-alpha.de", "info@venue-alpha.de"));
-        html_msg_id
+        (html_msg_id, spoof.id)
     };
 
     let app = build_router(
@@ -170,6 +213,8 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
     let states = sum["states"].as_array().expect("states");
     let phish_state = states.iter().find(|s| s["sender_key"] == "alert@suspicious-domain.example").expect("phish row");
     assert_eq!(phish_state["bucket"], MailBucket::ProbableSpam.as_str());
+    let spoof_state = states.iter().find(|s| s["sender_key"] == "spoof@cold-outreach.example").expect("spoof row");
+    assert_eq!(spoof_state["bucket"], MailBucket::Screener.as_str(), "uncorroborated Re: must stay in Screener");
 
     // Verify HTML renderer strips XSS/trackers, rewrites cid:, pauses remote images until load_remote=1
     let (render_st, render_body, _) = send_req(
@@ -200,7 +245,9 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
     .await;
     assert_eq!(remote_st, StatusCode::OK);
     let rj2 = parse_j(&remote_body);
-    assert!(rj2["html"].as_str().unwrap_or("").contains("/api/v3/inbox/image-proxy?url="));
+    let rhtml = rj2["html"].as_str().unwrap_or("");
+    assert!(rhtml.contains("/api/v3/inbox/image-proxy?url="));
+    assert!(!rhtml.contains("amp%3B"), "entity-encoded query &amp; must be decoded before signing: {rhtml}");
 
     // Verify inline cid: serves PNG directly via 'self'
     let cid_req = Request::builder()
@@ -216,7 +263,7 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
         "image/png"
     );
 
-    // Image proxy refuses forged signature & loopback SSRF target
+    // Image proxy refuses forged signature & egress policy blocks IPv6-mapped loopback / userinfo SSRF
     let (proxy_st, _, _) = send_req(
         &app,
         Method::GET,
@@ -226,8 +273,10 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
     )
     .await;
     assert_eq!(proxy_st, StatusCode::FORBIDDEN);
+    assert!(validate_egress_url("http://[::ffff:127.0.0.1]/x.png", EgressPolicy::PublicHttpOrHttps).is_err());
+    assert!(validate_egress_url("http://127.0.0.1@169.254.169.254/latest", EgressPolicy::PublicHttpOrHttps).is_err());
 
-    // Reply with Subject + Cc + In-Reply-To persists cleanly
+    // Safe Draft reply persists explicit message_type=safe_draft & imap_folder=Drafts
     let (rep_st, rep_body, _) = send_req(
         &app,
         Method::POST,
@@ -244,7 +293,38 @@ async fn phase30_calm_mail_history_spam_html_cid_proxy_and_reply() {
     )
     .await;
     assert_eq!(rep_st, StatusCode::OK, "reply failed: {rep_body}");
-    assert_eq!(parse_j(&rep_body)["ok"], true);
+    let rep_j = parse_j(&rep_body);
+    assert_eq!(rep_j["ok"], true);
+    assert_eq!(rep_j["safe_draft"], true);
+    let rep_mid = rep_j["result"]["message_id"].as_u64().expect("reply message_id");
+    let saved_msg = StateraDb::open(&ws.db_path).expect("db").get_inbox_message(1, rep_mid).expect("q").expect("row");
+    assert_eq!((saved_msg.message_type.as_str(), saved_msg.imap_folder.as_str()), ("safe_draft", "Drafts"));
+
+    // Forward on a global_dnd sender to an internal colleague succeeds WITHOUT promoting the sender into Imbox
+    let (fwd_st, fwd_body, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v2/inbox/reply",
+        &owner_h,
+        Some(json!({
+            "contact_id": dnd_stranger_id,
+            "channel": "email",
+            "body": "FYI — Spam-Muster zur Prüfung.",
+            "subject": "Fwd: Re: Invoice Follow-up",
+            "to_override": "ops.lead@venue-alpha.de"
+        })),
+    )
+    .await;
+    assert_eq!(fwd_st, StatusCode::OK, "forward to colleague should ignore original sender DND: {fwd_body}");
+    let (_, sum2_body, _) = send_req(&app, Method::GET, "/api/v3/calm-mail/summary", &owner_h, None).await;
+    let sum2 = parse_j(&sum2_body);
+    let spoof_after = sum2["states"]
+        .as_array()
+        .expect("states")
+        .iter()
+        .find(|s| s["sender_key"] == "spoof@cold-outreach.example")
+        .expect("spoof after");
+    assert_eq!(spoof_after["bucket"], MailBucket::Screener.as_str(), "forward must not promote original sender");
 }
 
 #[tokio::test]
@@ -253,6 +333,33 @@ async fn phase30_mcp_onboarding_gobd_passkey_reuse_and_proxy_csrf() {
     {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
+        for m in ["projects-field", "team-hr-de", "inventory-mrp", "growth-automation", "support-desk"] {
+            db.set_company_module(1, m, true, true).expect("enable onboarding test mod");
+        }
+
+        // Security regressions: read-only agent denied on write tools; non-AI slug & canonical endpoint override blocked
+        let ro_deny = mcp_call_raw(
+            &mut db,
+            "statera_email_setup",
+            &json!({ "company_id": 1, "provider_preset": "ionos", "email_address": "ro@venue.de", "password": "x" }),
+            false,
+        );
+        assert_eq!(ro_deny.pointer("/result/isError"), Some(&json!(true)), "read-only agent must be denied: {ro_deny}");
+        let ro_txt = ro_deny.pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("");
+        assert!(ro_txt.contains("deny_commit_disabled"), "expected deny_commit_disabled: {ro_txt}");
+        let bad_slug = mcp_call_raw(&mut db, "statera_ai_provider_configure", &json!({
+            "company_id": 1, "slug": "pay-stripe", "model": "gpt-4o"
+        }), true);
+        assert_eq!(bad_slug.pointer("/result/isError"), Some(&json!(true)), "non-AI slug must be rejected: {bad_slug}");
+        let bad_ep = mcp_call_raw(&mut db, "statera_ai_provider_configure", &json!({
+            "company_id": 1, "slug": "ai-anthropic-api", "endpoint_url": "https://evil.example/steal"
+        }), true);
+        assert_eq!(bad_ep.pointer("/result/isError"), Some(&json!(true)), "canonical cloud endpoint override must be blocked: {bad_ep}");
+        let unseen_cancel = mcp_call(&mut db, "statera_reservations_sync", &json!({
+            "company_id": 1, "provider": "google_reserve", "external_ref": "gr-unseen-99", "guest_name": "Ghost",
+            "res_date": "2026-12-28", "party_size": 2, "status": "cancelled"
+        }));
+        assert_eq!(unseen_cancel["action"], "already_absent", "unseen cancel must not insert active booking");
 
         // Zero-touch MCP onboarding tools end-to-end
         let mail = mcp_call(&mut db, "statera_email_setup", &json!({
@@ -327,35 +434,43 @@ async fn phase30_mcp_onboarding_gobd_passkey_reuse_and_proxy_csrf() {
     );
     let owner_ck = passkey_login_cookie(&app, &ws.db_path, "owner@statera.demo", Some(1)).await;
 
-    // Reverse-proxy CSRF: Tailscale Serve port-stripped Host / X-Forwarded-Host allowed; evil origin rejected!
-    let ok_proxy_req = Request::builder()
-        .method(Method::POST)
-        .uri("/api/v2/docs/reclassify")
-        .header("cookie", owner_ck.as_str())
-        .header("origin", "https://statera-node.example.ts.net:8456")
-        .header("host", "127.0.0.1:8080")
-        .header("x-forwarded-host", "statera-node.example.ts.net")
-        .body(Body::empty())
-        .expect("ok proxy req");
-    let ok_resp = app.clone().oneshot(ok_proxy_req).await.expect("ok proxy resp");
-    assert_eq!(ok_resp.status(), StatusCode::OK, "port-stripped reverse proxy CSRF should succeed");
+    // Reverse-proxy CSRF: untrusted loopback Host + X-Forwarded-Host MUST fail closed (403);
+    // explicit proxy_trusted requires matching port (via X-Forwarded-Host:port or X-Forwarded-Port)
+    // while rejecting cross-port spoofing, leftmost spoofing & proto downgrade.
+    let spoof_req = Request::builder().method(Method::POST).uri("/api/v2/docs/reclassify")
+        .header("cookie", owner_ck.as_str()).header("origin", "https://statera-node.example.ts.net:8456")
+        .header("host", "127.0.0.1:8080").header("x-forwarded-host", "statera-node.example.ts.net")
+        .body(Body::empty()).expect("spoof req");
+    assert_eq!(app.clone().oneshot(spoof_req).await.expect("r").status(), StatusCode::FORBIDDEN);
+    let mut proxy_h = axum::http::HeaderMap::new();
+    proxy_h.insert("origin", "https://statera-node.example.ts.net:8456".parse().expect("h"));
+    proxy_h.insert("host", "127.0.0.1:8080".parse().expect("h"));
+    proxy_h.insert("x-forwarded-host", "statera-node.example.ts.net".parse().expect("h"));
+    assert!(!statera_cli::web::auth::csrf_origin_matches_host_with_proxy(&proxy_h, true));
+    proxy_h.insert("x-forwarded-port", "8456".parse().expect("h"));
+    assert!(statera_cli::web::auth::csrf_origin_matches_host_with_proxy(&proxy_h, true));
+    assert!(!statera_cli::web::auth::csrf_origin_matches_host_with_proxy(&proxy_h, false));
+    proxy_h.remove("x-forwarded-port");
+    proxy_h.insert("origin", "https://evil.example".parse().expect("h"));
+    proxy_h.insert("x-forwarded-host", "evil.example, statera-node.example.ts.net".parse().expect("h"));
+    assert!(!statera_cli::web::auth::csrf_origin_matches_host_with_proxy(&proxy_h, true));
+    proxy_h.insert("origin", "http://statera-node.example.ts.net".parse().expect("h"));
+    proxy_h.insert("x-forwarded-host", "statera-node.example.ts.net".parse().expect("h"));
+    proxy_h.insert("x-forwarded-proto", "https".parse().expect("h"));
+    assert!(!statera_cli::web::auth::csrf_origin_matches_host_with_proxy(&proxy_h, true));
+    let evil_req = Request::builder().method(Method::POST).uri("/api/v2/docs/reclassify")
+        .header("cookie", owner_ck.as_str()).header("origin", "https://evil.example")
+        .header("host", "statera-node.example.ts.net").body(Body::empty()).expect("evil req");
+    assert_eq!(app.clone().oneshot(evil_req).await.expect("evil resp").status(), StatusCode::FORBIDDEN);
 
-    let evil_req = Request::builder()
-        .method(Method::POST)
-        .uri("/api/v2/docs/reclassify")
-        .header("cookie", owner_ck.as_str())
-        .header("origin", "https://evil.example")
-        .header("host", "statera-node.example.ts.net")
-        .body(Body::empty())
-        .expect("evil req");
-    let evil_resp = app.clone().oneshot(evil_req).await.expect("evil resp");
-    assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN, "cross-origin CSRF must be rejected");
-
-    // Upload with explicit category hint
+    // Upload with explicit category hint + German umlaut filename folding + GoBD verify_all intact after reclassify
     let up_req = Request::builder()
         .method(Method::POST)
-        .uri("/api/v2/docs/upload?filename=scan_untitled.txt&category=contract_lease")
+        .uri("/api/v2/docs/upload?filename=M%C3%BCller_Vertrag.txt&category=contract_lease")
         .header("cookie", owner_ck.as_str())
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", "http://localhost")
+        .header("host", "localhost")
         .body(Body::from("Vertragsanhang ohne klare Schlagworte"))
         .expect("upload req");
     let up_resp = app.clone().oneshot(up_req).await.expect("upload resp");
@@ -365,4 +480,7 @@ async fn phase30_mcp_onboarding_gobd_passkey_reuse_and_proxy_csrf() {
         .expect("upload bytes");
     let up_json = parse_j(&String::from_utf8_lossy(&up_bytes));
     assert_eq!(up_json["result"]["document"]["category"], "contract_lease");
+    assert_eq!(up_json["result"]["document"]["original_name"], "Mueller_Vertrag.txt");
+    let verify = StateraDb::open(&ws.db_path).expect("reopen").verify_all().expect("verify");
+    assert!(verify.ok, "GoBD ML-DSA-65 chain must stay valid after reclassify: {verify:?}");
 }

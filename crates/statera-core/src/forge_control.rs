@@ -162,7 +162,7 @@ pub fn build_forge_compatibility_matrix(
             name: c.name.to_owned(),
             kind: "ring2_cartridge".to_owned(),
             category: format!("Cartridge ({})", c.provides_model),
-            version: c.version.to_owned(),
+            version: core_version.to_owned(),
             min_core_version: min_v.to_owned(),
             compatible: eval_module_compat(core_maj, core_min, mm, mn),
             default_enabled: false,

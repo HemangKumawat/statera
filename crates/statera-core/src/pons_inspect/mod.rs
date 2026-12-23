@@ -1,4 +1,4 @@
-//! Pure-Rust static Odoo 19/20 addon analyzer (`statera pons inspect`) and `/json/2/` auth gate
+//! Pure-Rust static Legacy ERP addon analyzer (`statera pons inspect`) and `/json/2/` auth gate
 //! mirroring `proof/PonsStaticSafety.lean` and `docs/re/04-pons-orm-views-transpiler.md` §9.
 
 mod scanner;

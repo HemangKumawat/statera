@@ -1,5 +1,5 @@
 //! HTTP REST v3 API for Frontier Edge Ops Remote Desk & Hardware IP-KVM
-//! (Parsec Warp + `TeamViewer` + `UniFi` Remote KVM replacement).
+//! (vendor-neutral remote desktop & IP-KVM).
 //!
 //! Strictly gated by `venue-edge-ops` module (`403` when disabled) + Lean-proved
 //! `eval_remote_desk_access` (`WebAuthn` passkey enrollment/verification required, break-glass
@@ -65,18 +65,42 @@ fn require_remote_role(role: Role, write_hosts: bool) -> Result<(), axum::respon
     }
 }
 
+fn venue_allowed(allowed_venues: &[String], venue_name: &str) -> bool {
+    allowed_venues.is_empty()
+        || (!venue_name.trim().is_empty()
+            && allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(venue_name.trim())))
+}
+
 async fn api_remote_overview(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, false) {
-        return r;
-    }
+    if let Err(r) = require_remote_role(session.role, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
-    match st.pool.read(|db| db.remote_desk_overview(cid)) {
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
+    let allowed = session.allowed_venues;
+    let role = session.role;
+    let actor = session.user_email;
+    match st.pool.read(|db| {
+        if matches!(role, Role::Technician | Role::LabTechnician)
+            && !db.has_any_remote_break_glass_lease(cid, &actor)?
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Active break-glass Remote Desk or IP-KVM diagnostic grant required".to_owned(),
+            ));
+        }
+        let mut ov = db.remote_desk_overview(cid)?;
+        if !allowed.is_empty() {
+            ov.hosts.retain(|h| venue_allowed(&allowed, &h.venue_name));
+            let host_ids: std::collections::HashSet<u64> = ov.hosts.iter().map(|h| h.id).collect();
+            ov.sessions.retain(|s| host_ids.contains(&s.host_id));
+            ov.total_hosts = ov.hosts.len();
+            ov.hdr10_240hz_hosts = ov.hosts.iter().filter(|h| h.supports_hdr10 && h.max_refresh_hz >= 120).count();
+            ov.ip_kvm_hosts = ov.hosts.iter().filter(|h| h.supports_out_of_band_kvm).count();
+            ov.active_sessions = ov.sessions.iter().filter(|s| s.status == "active" || s.status == "session_authorized").count();
+        }
+        Ok(ov)
+    }) {
         Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "remote": ov }))).into_response(),
         Err(e) => store_err_response(&e),
     }
@@ -87,24 +111,26 @@ async fn api_remote_upsert_host(
     AuthCtx(session): AuthCtx,
     Json(inp): Json<UpsertRemoteDeskHostInput>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, true) {
-        return r;
+    if let Err(r) = require_remote_role(session.role, true) { return r; }
+    if !venue_allowed(&session.allowed_venues, &inp.venue_name) {
+        return json_err(StatusCode::FORBIDDEN, "Remote host venue is outside your allowed scope");
     }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
     let actor = session.user_email;
-    match st
-        .pool
-        .write(|db| db.upsert_remote_desk_host(cid, &actor, &inp))
-    {
+    let allowed = session.allowed_venues;
+    match st.pool.write(|db| {
+        if let Some(existing) = db.get_remote_desk_host_by_name(cid, &inp.name)?
+            && !venue_allowed(&allowed, &existing.venue_name)
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Remote host with this name already belongs to another venue outside your allowed scope".to_owned(),
+            ));
+        }
+        db.upsert_remote_desk_host(cid, &actor, &inp)
+    }) {
         Ok(host) => {
-            st.emit_for(
-                cid,
-                "edge_ops",
-                &format!("Registered Remote Desk/IP-KVM host '{}' ({})", host.name, host.adapter_kind),
-            );
+            st.emit_for_venue(cid, &host.venue_name, "edge_ops", &format!("Registered Remote Desk/IP-KVM host '{}' ({})", host.name, host.adapter_kind));
             (StatusCode::OK, Json(json!({ "ok": true, "host": host }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -119,6 +145,8 @@ struct StartRemoteSessionBody {
     profile: Option<StreamProfileSpec>,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    stepup_token: Option<String>,
 }
 
 async fn api_remote_start_session(
@@ -127,13 +155,9 @@ async fn api_remote_start_session(
     AxumPath(host_id): AxumPath<u64>,
     Json(b): Json<StartRemoteSessionBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, false) {
-        return r;
-    }
+    if let Err(r) = require_remote_role(session.role, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
     let action = if b.action.trim().is_empty() {
         RemoteActionKind::ControlInput
     } else {
@@ -144,20 +168,21 @@ async fn api_remote_start_session(
     };
     let actor = session.user_email;
     let role = session.role;
+    let allowed = session.allowed_venues;
+    let payload_hash = statera_pqc::sha3_256_hex(format!("remote_kvm|{cid}|{host_id}|{}", action.as_str()).as_bytes());
     match st.pool.write(|db| {
-        let passkey_ok = db.user_has_enrolled_passkey(&actor)?;
-        db.launch_remote_desk_session(
-            cid,
-            host_id,
-            &actor,
-            role,
-            passkey_ok,
-            action,
-            b.profile.as_ref(),
-            &b.reason,
-        )
+        let host = db.get_remote_desk_host(cid, host_id)?;
+        if !venue_allowed(&allowed, &host.venue_name) {
+            return Err(statera_store::db::StoreError::Forbidden("Remote host venue is outside your allowed scope".to_owned()));
+        }
+        let passkey_ok = match b.stepup_token.as_deref() {
+            Some(tok) => db.consume_stepup_token_strict(tok, &actor, "remote_kvm", &payload_hash)?,
+            None => false,
+        };
+        let launched = db.launch_remote_desk_session(cid, host_id, &actor, role, passkey_ok, action, b.profile.as_ref(), &b.reason)?;
+        Ok((host.venue_name, launched))
     }) {
-        Ok(launched) => {
+        Ok((venue, launched)) => {
             if launched.decision != RemoteAccessDecision::AllowSession {
                 let code = match launched.decision {
                     RemoteAccessDecision::DenyPasskeyRequired
@@ -165,14 +190,10 @@ async fn api_remote_start_session(
                     | RemoteAccessDecision::DenyLeaseExpired => StatusCode::FORBIDDEN,
                     _ => StatusCode::CONFLICT,
                 };
-                return (
-                    code,
-                    Json(json!({ "ok": false, "decision": launched.decision })),
-                )
-                    .into_response();
+                return (code, Json(json!({ "ok": false, "decision": launched.decision }))).into_response();
             }
-            st.emit_for(cid, "edge_ops", &format!("Launched remote session on host #{host_id}"));
-            (StatusCode::OK, Json(json!({ "ok": true, "launch": launched }))).into_response()
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Authorized remote session audit record on host #{host_id} (bridge/client required to stream)"));
+            (StatusCode::OK, Json(json!({ "ok": true, "executed_on_hardware": false, "bridge_required": true, "launch": launched }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -184,6 +205,8 @@ struct RemotePowerActionBody {
     action: String, // "power_atx" | "mount_virtual_iso" | "serial_console"
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    stepup_token: Option<String>,
 }
 
 async fn api_remote_power_action(
@@ -192,38 +215,30 @@ async fn api_remote_power_action(
     AxumPath(host_id): AxumPath<u64>,
     Json(b): Json<RemotePowerActionBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, false) {
-        return r;
-    }
+    if let Err(r) = require_remote_role(session.role, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
     let action = match RemoteActionKind::parse(&b.action) {
         Some(a) if a.is_out_of_band() => a,
-        _ => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "action must be power_atx, mount_virtual_iso, or serial_console",
-            );
-        }
+        _ => return json_err(StatusCode::BAD_REQUEST, "action must be power_atx, mount_virtual_iso, or serial_console"),
     };
     let actor = session.user_email;
     let role = session.role;
+    let allowed = session.allowed_venues;
+    let payload_hash = statera_pqc::sha3_256_hex(format!("remote_kvm|{cid}|{host_id}|{}", action.as_str()).as_bytes());
     match st.pool.write(|db| {
-        let passkey_ok = db.user_has_enrolled_passkey(&actor)?;
-        db.launch_remote_desk_session(
-            cid,
-            host_id,
-            &actor,
-            role,
-            passkey_ok,
-            action,
-            None,
-            &b.reason,
-        )
+        let host = db.get_remote_desk_host(cid, host_id)?;
+        if !venue_allowed(&allowed, &host.venue_name) {
+            return Err(statera_store::db::StoreError::Forbidden("Remote host venue is outside your allowed scope".to_owned()));
+        }
+        let passkey_ok = match b.stepup_token.as_deref() {
+            Some(tok) => db.consume_stepup_token_strict(tok, &actor, "remote_kvm", &payload_hash)?,
+            None => false,
+        };
+        let launched = db.launch_remote_desk_session(cid, host_id, &actor, role, passkey_ok, action, None, &b.reason)?;
+        Ok((host.venue_name, launched))
     }) {
-        Ok(launched) => {
+        Ok((venue, launched)) => {
             if launched.decision != RemoteAccessDecision::AllowSession {
                 let code = match launched.decision {
                     RemoteAccessDecision::DenyPasskeyRequired
@@ -231,18 +246,10 @@ async fn api_remote_power_action(
                     | RemoteAccessDecision::DenyLeaseExpired => StatusCode::FORBIDDEN,
                     _ => StatusCode::CONFLICT,
                 };
-                return (
-                    code,
-                    Json(json!({ "ok": false, "decision": launched.decision })),
-                )
-                    .into_response();
+                return (code, Json(json!({ "ok": false, "decision": launched.decision }))).into_response();
             }
-            st.emit_for(
-                cid,
-                "edge_ops",
-                &format!("Executed OOB IP-KVM action '{}' on host #{host_id}", action.as_str()),
-            );
-            (StatusCode::OK, Json(json!({ "ok": true, "launch": launched }))).into_response()
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Authorized OOB IP-KVM audit intent '{}' on host #{host_id} (no KVM hardware bridge executed — export adapter config to apply)", action.as_str()));
+            (StatusCode::OK, Json(json!({ "ok": true, "executed_on_hardware": false, "bridge_required": true, "launch": launched }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -253,28 +260,29 @@ async fn api_remote_export_config(
     AuthCtx(session): AuthCtx,
     AxumPath(host_id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, false) {
-        return r;
-    }
+    if let Err(r) = require_remote_role(session.role, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
-    match st.pool.read(|db| db.get_remote_desk_host(cid, host_id)) {
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
+    let allowed = session.allowed_venues;
+    let role = session.role;
+    let actor = session.user_email;
+    match st.pool.read(|db| {
+        if matches!(role, Role::Technician | Role::LabTechnician)
+            && !db.has_any_remote_break_glass_lease(cid, &actor)?
+        {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Active break-glass Remote Desk or IP-KVM diagnostic grant required to export adapter configs".to_owned(),
+            ));
+        }
+        let host = db.get_remote_desk_host(cid, host_id)?;
+        if !venue_allowed(&allowed, &host.venue_name) {
+            return Err(statera_store::db::StoreError::Forbidden("Remote host venue is outside your allowed scope".to_owned()));
+        }
+        Ok(host)
+    }) {
         Ok(host) => {
-            let (filename, content) =
-                render_remote_adapter_bundle(&host.adapter_kind, &host.name, &host.endpoint_address);
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": true,
-                    "host_id": host.id,
-                    "adapter_kind": host.adapter_kind,
-                    "filename": filename,
-                    "content": content,
-                })),
-            )
-                .into_response()
+            let (filename, content) = render_remote_adapter_bundle(&host.adapter_kind, &host.name, &host.endpoint_address);
+            (StatusCode::OK, Json(json!({ "ok": true, "host_id": host.id, "adapter_kind": host.adapter_kind, "filename": filename, "content": content }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -285,20 +293,35 @@ async fn api_remote_end_session(
     AuthCtx(session): AuthCtx,
     AxumPath(session_id): AxumPath<u64>,
 ) -> impl IntoResponse {
-    if let Err(r) = require_remote_role(session.role, false) {
-        return r;
-    }
+    if let Err(r) = require_remote_role(session.role, false) { return r; }
     let cid = session.active_company_id;
-    if let Err(r) = require_edge_ops_enabled(&st, cid) {
-        return r;
-    }
+    if let Err(r) = require_edge_ops_enabled(&st, cid) { return r; }
     let actor = session.user_email;
-    match st
-        .pool
-        .write(|db| db.end_remote_desk_session(cid, session_id, &actor))
-    {
-        Ok(row) => {
-            st.emit_for(cid, "edge_ops", &format!("Ended remote session #{session_id}"));
+    let role = session.role;
+    let allowed = session.allowed_venues;
+    match st.pool.write(|db| {
+        let sess = db.get_remote_desk_session(cid, session_id)?;
+        if matches!(role, Role::Technician | Role::LabTechnician) {
+            if !db.has_any_remote_break_glass_lease(cid, &actor)? {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "Active break-glass Remote Desk or IP-KVM diagnostic grant required".to_owned(),
+                ));
+            }
+            if !sess.actor_email.eq_ignore_ascii_case(&actor) {
+                return Err(statera_store::db::StoreError::Forbidden(
+                    "Technicians may only end their own Remote Desk sessions".to_owned(),
+                ));
+            }
+        }
+        let host = db.get_remote_desk_host(cid, sess.host_id)?;
+        if !allowed.is_empty() && !venue_allowed(&allowed, &host.venue_name) {
+            return Err(statera_store::db::StoreError::Forbidden("Remote session host venue is outside your allowed scope".to_owned()));
+        }
+        let row = db.end_remote_desk_session(cid, session_id, &actor)?;
+        Ok((host.venue_name, row))
+    }) {
+        Ok((venue, row)) => {
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Ended remote session #{session_id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "session": row }))).into_response()
         }
         Err(e) => store_err_response(&e),

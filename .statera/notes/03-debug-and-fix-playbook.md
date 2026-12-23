@@ -1,7 +1,7 @@
-# Mini-Note 03 — Fast Debug & Fix Playbook
+# Operator Note 03 — Fast Debug & Fix Playbook
 
 1. **Always start with `statera --db <path> doctor`:**
-   - Checks ledger double-entry integrity, `ML-DSA-65` chain, open `agent_notes`, connected banks, active AI CLI, live headcount, labor %, and missing GoBD receipts.
+   - Checks ledger double-entry integrity, tamper-evident audit chain, open `agent_notes`, connected banks, active AI CLI, live operational pulse, and missing GoBD receipts.
 2. **POS refuses checkout (`403` in `de_prod`):**
    - Expected behavior! German `KassenSichV` `de_prod` refuses uncertified TSE. Either configure Fiskaly Cloud TSE v2 / Swissbit USB in **Services**, or run staging with `--fiscal-mode dev_sandbox`.
 3. **Table stuck occupied or not showing `Frei` on `/book`:**

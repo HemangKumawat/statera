@@ -1,0 +1,13 @@
+id = "growth-city-event-press"
+name = "Cloneable City Event & RBAC Press Portal"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Statera Growth Ops"
+profile = "community-chapter-de"
+summary = "Build-once multi-city event portals & journalist accreditation with hard role-based access isolation preventing private press emails/phones from ever serializing into public HTML/JS."
+provides_model = "x_event.city_portal"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_event.city_portal"]
+fields = ["city_slug", "event_title", "venue_name", "capacity", "dates_range", "public_kit_url", "press_contacts_rbac_only", "pii_leak_lint_passed", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -8,10 +8,7 @@ use statera_core::idempotency::InvoiceLine;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 use statera_core::reconcile::LockDates;
 use statera_store::db::StateraDb;
-use statera_store::german::{
-    DeInvoiceSpec, SepaCreditTransfer, parse_camt053_entries, render_datev_extf_csv,
-    render_sepa_pain001_xml,
-};
+use statera_store::german::{DeInvoiceSpec, parse_camt053_entries};
 use statera_store::slice2::current_period_id;
 
 use crate::cli::args::{
@@ -70,12 +67,13 @@ pub fn handle_ledger(
         } => {
             let comp = db.get_company(1)?;
             let seller_vat = comp.vat_id.trim();
-            if seller_vat.is_empty() {
-                return Err("company VAT ID must be configured before posting a German XRechnung invoice".into());
+            let seller_stnr = comp.steuernummer.trim();
+            if seller_vat.is_empty() && seller_stnr.is_empty() {
+                return Err("company VAT ID (USt-IdNr.) or Steuernummer must be configured before posting a German XRechnung invoice (§ 14 Abs. 4 Nr. 2 UStG)".into());
             }
             let spec = DeInvoiceSpec {
                 invoice_number: number.clone(),
-                issue_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                issue_date: statera_store::slice9::berlin_today_and_hhmm().0,
                 seller_name: comp.name,
                 seller_vat_id: seller_vat.to_owned(),
                 buyer_name: buyer,
@@ -89,6 +87,9 @@ pub fn handle_ledger(
             };
             let (res, xml) = db.post_de_invoice(&key, 1, current_period_id(), &spec)?;
             if let Some(p) = xml_out {
+                if xml.is_empty() {
+                    return Err("XRechnung 3.0 BR-DE validation failed: configure company letterhead (city, postal code, phone, email, IBAN) and buyer CRM address/email before exporting XML".into());
+                }
                 fs::write(&p, &xml)?;
             }
             println!("{}", serde_json::to_string_pretty(&res)?);
@@ -119,44 +120,44 @@ pub fn handle_ledger(
             }
         }
         LedgerAction::DatevExport { out } => {
-            let name = db.company_name(1)?;
-            let moves = db.list_journal_moves(1)?;
-            let csv_data = render_datev_extf_csv(&name, &moves);
+            let csv_data = db.export_datev_extf_csv(1)?;
             fs::write(&out, &csv_data)?;
             println!("{}", json!({ "ok": true, "out": out, "bytes": csv_data.len() }));
         }
         LedgerAction::Camt053Import { file, period } => {
             let xml = fs::read_to_string(&file)?;
             let entries = parse_camt053_entries(&xml)?;
-            let (committed, duplicates) = db.import_camt053_entries(1, period, &entries)?;
+            let parsed_count = entries.len();
+            let rep = db.import_bank_entries(1, period, "DE-MAIN-BANK", entries)?;
             println!(
                 "{}",
-                json!({ "ok": true, "parsed": entries.len(), "committed": committed, "duplicates": duplicates })
+                json!({ "ok": true, "parsed": parsed_count, "committed": rep.imported, "duplicates": rep.duplicates, "matched_invoices": rep.matched_invoices })
             );
         }
         LedgerAction::Ustva { period } => {
             println!("{}", serde_json::to_string_pretty(&db.compute_ustva(1, period)?)?);
         }
         LedgerAction::SepaPain001 {
-            msg_id,
-            debtor_iban,
-            creditor,
-            creditor_iban,
-            amount_minor,
-            remittance,
-            out,
+            msg_id, debtor_iban, creditor, creditor_iban, creditor_town, creditor_country, amount_minor, remittance, vop_status, allow_close_match_override, out,
         } => {
-            let debtor_name = db.company_name(1)?;
-            let xml = render_sepa_pain001_xml(&SepaCreditTransfer {
-                msg_id,
-                execution_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
-                debtor_name,
-                debtor_iban,
-                creditor_name: creditor,
-                creditor_iban,
-                amount_minor,
-                remittance_info: remittance,
-            });
+            let vop = statera_store::german::VopStatus::parse(&vop_status);
+            let comp = db.get_company(1)?;
+            let debtor_addr = statera_store::german::SepaPostalAddress {
+                street_name: comp.street.clone(), building_no: String::new(), postal_code: comp.postal_code.clone(),
+                town_name: comp.city.clone(), country: if comp.country.trim().is_empty() { "DE".to_owned() } else { comp.country.trim().to_ascii_uppercase() },
+            };
+            let creditor_addr = statera_store::german::SepaPostalAddress {
+                street_name: String::new(), building_no: String::new(), postal_code: String::new(),
+                town_name: creditor_town, country: creditor_country.trim().to_ascii_uppercase(),
+            };
+            let exec_date = statera_store::slice9::berlin_today_and_hhmm().0;
+            let tx = statera_store::german::SepaStructuredTransfer {
+                msg_id: msg_id.clone(), creditor_name: creditor, creditor_iban, creditor_address: creditor_addr,
+                amount_minor, remittance_info: remittance, vop_status: vop,
+            };
+            let xml = statera_store::german::render_sepa_pain001_v09_structured_xml_checked(
+                &msg_id, &exec_date, &comp.name, &debtor_iban, &debtor_addr, std::slice::from_ref(&tx), allow_close_match_override,
+            )?;
             fs::write(&out, &xml)?;
             println!("{}", json!({ "ok": true, "out": out, "bytes": xml.len() }));
         }

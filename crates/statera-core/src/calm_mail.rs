@@ -337,7 +337,6 @@ pub fn is_trusted_booking_platform(sender_email: &str) -> bool {
     let dom = s.split('@').nth(1).unwrap_or("");
     [
         "dish.co",
-        "zenchef.com",
         "opentable.com",
         "opentable.de",
         "resy.com",
@@ -353,18 +352,15 @@ pub fn is_trusted_booking_platform(sender_email: &str) -> bool {
     .any(|d| dom == *d || dom.ends_with(&format!(".{d}")))
 }
 
-/// True when subject/headers indicate an active reply thread (`In-Reply-To` or `Re:`/`Aw:`/`Wg:`).
+/// True when subject/headers indicate a reply (`In-Reply-To` or `Re:`/`Aw:`).
+/// Callers MUST corroborate against actual outbound correspondence before trusting unscreened senders.
 #[must_use]
 pub fn is_reply_thread_email(subject: &str, in_reply_to: &str) -> bool {
     if !in_reply_to.trim().is_empty() {
         return true;
     }
     let low = subject.trim_start().to_ascii_lowercase();
-    low.starts_with("re:")
-        || low.starts_with("aw:")
-        || low.starts_with("antwort:")
-        || low.starts_with("wg:")
-        || low.starts_with("fwd:")
+    low.starts_with("re:") || low.starts_with("aw:") || low.starts_with("antwort:")
 }
 
 /// Routes an incoming message identically to `Statera.CalmMail.routeIncoming`.

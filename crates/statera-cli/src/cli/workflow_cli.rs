@@ -1,4 +1,4 @@
-//! Omarchy-Style Workflow CLI & PQC-TLS GitHub Raw-URL Recipe Installer:
+//! Omarchy-Style Workflow CLI & TLS 1.3 GitHub Raw-URL Recipe Installer:
 //! `statera workflow list | init | load-dir | export | install <url> | remove`
 
 use std::fs;
@@ -13,7 +13,7 @@ use statera_core::cartridge_registry::{
 };
 use statera_core::delivery::validate_custom_delivery_endpoint;
 use statera_core::omarchy_workflows::{
-    OmarchyWorkflowSpec, WorkflowActionSpec, WorkflowCondition, parse_omarchy_workflow_toml,
+    OmarchyWorkflowSpec, WorkflowActionSpec, parse_omarchy_workflow_toml,
     render_omarchy_workflow_toml, validate_omarchy_workflow,
 };
 use statera_store::db::StateraDb;
@@ -34,12 +34,12 @@ pub enum WorkflowAction {
         slug: String,
         #[arg(long, default_value = "cartridges/workflows")]
         dir: PathBuf,
-        #[arg(long, default_value = "delivery.order.received")]
+        #[arg(long, default_value = "schedule.daily")]
         trigger: String,
-        #[arg(long, default_value = "delivery-aggregators")]
+        #[arg(long, default_value = "omarchy-workflows")]
         module: String,
     },
-    /// Load & Lean-validate all `*.toml` / `*.json` overlay recipes from a folder into SQLite
+    /// Load & validate all `*.toml` / `*.json` overlay recipes from a folder into SQLite
     LoadDir {
         dir: PathBuf,
         #[arg(long, default_value_t = 1)]
@@ -51,13 +51,13 @@ pub enum WorkflowAction {
         #[arg(long, default_value_t = 1)]
         company: u64,
     },
-    /// Fetch, Lean-validate & install a workflow `.toml` from a GitHub URL over PQC TLS 1.3
+    /// Fetch, validate & install a workflow `.toml` from a GitHub URL over TLS 1.3
     Install {
         url: String,
         #[arg(long, default_value_t = 1)]
         company: u64,
     },
-    /// Cleanly remove an installed custom workflow (zero Ring-0 trace)
+    /// Cleanly remove an installed custom workflow (preserves core ledger history)
     Remove {
         slug: String,
         #[arg(long, default_value_t = 1)]
@@ -72,24 +72,23 @@ pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Workflow URL is required".to_owned());
     }
-    if trimmed.contains(['?', '#', '%']) || trimmed.split('/').any(|s| s == "." || s == "..") {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.contains(['?', '#', '%'])
+        || trimmed.split('/').any(|s| s == "." || s == "..")
+    {
         return Err("Remote recipe/cartridge URLs must not contain query strings, fragments, percent-escapes, or traversal segments".to_owned());
     }
     validate_custom_delivery_endpoint(trimmed)?;
-    let authority = trimmed
-        .strip_prefix("https://")
-        .unwrap_or("")
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
+    let after_scheme = &trimmed[8..];
+    let (authority, path_rest) = after_scheme.split_once('/').map_or((after_scheme, ""), |(a, p)| (a, p));
     let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
     if host != "github.com" && host != "raw.githubusercontent.com" {
         return Err(format!(
             "Remote recipe/cartridge URLs must come from github.com or raw.githubusercontent.com (got '{host}')"
         ));
     }
-    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
-        let parts: Vec<&str> = rest.split('/').collect();
+    if host == "github.com" && !path_rest.is_empty() {
+        let parts: Vec<&str> = path_rest.split('/').collect();
         if parts.len() >= 5 && parts[2] == "blob" {
             let owner = parts[0];
             let repo = parts[1];
@@ -99,7 +98,7 @@ pub fn normalize_workflow_source_url(raw_url: &str) -> Result<String, String> {
             return Ok(raw);
         }
     }
-    Ok(trimmed.to_owned())
+    Ok(if path_rest.is_empty() { format!("https://{host}") } else { format!("https://{host}/{path_rest}") })
 }
 
 async fn read_capped_utf8(mut resp: reqwest::Response, label: &str) -> Result<String, String> {
@@ -118,9 +117,10 @@ async fn read_capped_utf8(mut resp: reqwest::Response, label: &str) -> Result<St
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in {label}: {e}"))
 }
 
-/// Download a remote Omarchy `workflow.toml` over Post-Quantum TLS 1.3 (`X25519MLKEM768`),
-/// enforce streaming size cap (`<= 64 KiB`), and validate against the Lean-proved safety envelope.
-pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, String), String> {
+/// Download a remote Omarchy `workflow.toml` over encrypted TLS 1.3,
+/// enforce streaming size cap (`<= 64 KiB`), validate against the formal safety envelope,
+/// and when `require_signed` is true (`DeProd`), verify sibling `.sig` against `PINNED_RELEASE_PUBKEY_HEX`.
+pub async fn fetch_omarchy_workflow_from_url_checked(raw_url: &str, require_signed: bool) -> Result<(String, String), String> {
     let resolved = normalize_workflow_source_url(raw_url)?;
     let (client, pinned_url) = crate::egress::pqc_client_for_url(
         &resolved,
@@ -128,9 +128,10 @@ pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, S
         Duration::from_secs(8),
     )
     .await?;
+    let ua = format!("Statera-Omarchy-Workflow-Installer/{}", statera_core::ota_update::compiled_release_version());
     let resp = client
         .get(pinned_url)
-        .header("User-Agent", "Statera-Omarchy-Workflow-Installer/0.4")
+        .header("User-Agent", &ua)
         .send()
         .await
         .map_err(|e| format!("workflow download failed: {e}"))?;
@@ -139,10 +140,30 @@ pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, S
     }
     let text = read_capped_utf8(resp, "workflow recipe").await?;
     let _ = parse_omarchy_workflow_toml(&text)?;
+    let sig_url = format!("{resolved}.sig");
+    let sig_check = async {
+        let (sig_client, sig_pinned) = crate::egress::pqc_client_for_url(&sig_url, crate::egress::EgressPolicy::PublicHttps, Duration::from_secs(8)).await?;
+        let sig_resp = sig_client.get(sig_pinned).header("User-Agent", &ua).send().await.map_err(|e| format!("workflow signature download failed: {e}"))?;
+        if sig_resp.status() == reqwest::StatusCode::NOT_FOUND { return Ok::<Option<bool>, String>(None); }
+        if !sig_resp.status().is_success() { return Err(format!("Remote host returned HTTP {} for sibling signature {sig_url}", sig_resp.status())); }
+        let sig_hex = read_capped_utf8(sig_resp, "workflow signature").await?;
+        Ok(Some(statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false)))
+    }.await;
+    match sig_check {
+        Ok(Some(false)) => return Err("Rejected remote workflow: sibling .sig failed pinned signature verification".to_owned()),
+        Ok(None) if require_signed => return Err("DeProd requires a signed workflow (.sig missing)".to_owned()),
+        Err(e) => return Err(format!("Rejected remote workflow: sibling .sig verification error: {e}")),
+        Ok(Some(true) | None) => {}
+    }
     Ok((resolved, text))
 }
 
-/// Fetch a UTF-8 TOML file (`<= 64 KiB`) from a validated GitHub HTTPS URL over PQC TLS 1.3 (`X25519MLKEM768`).
+/// Download a remote Omarchy `workflow.toml` over encrypted TLS 1.3 (`dev_sandbox` helper).
+pub async fn fetch_omarchy_workflow_from_url(raw_url: &str) -> Result<(String, String), String> {
+    fetch_omarchy_workflow_from_url_checked(raw_url, false).await
+}
+
+/// Fetch a UTF-8 TOML file (`<= 64 KiB`) from a validated GitHub HTTPS URL over encrypted TLS 1.3.
 pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String), String> {
     let resolved = normalize_workflow_source_url(raw_url)?;
     let (client, pinned_url) = crate::egress::pqc_client_for_url(
@@ -151,9 +172,10 @@ pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String
         Duration::from_secs(8),
     )
     .await?;
+    let ua = format!("Statera-Cartridge-Registry/{}", statera_core::ota_update::compiled_release_version());
     let resp = client
         .get(pinned_url)
-        .header("User-Agent", "Statera-Cartridge-Registry/0.4")
+        .header("User-Agent", &ua)
         .send()
         .await
         .map_err(|e| format!("download failed: {e}"))?;
@@ -164,8 +186,8 @@ pub async fn fetch_public_toml_from_url(raw_url: &str) -> Result<(String, String
     Ok((resolved, text))
 }
 
-/// Download & Ring-2 validate a remote cartridge `manifest.toml` over PQC TLS 1.3 and check sibling
-/// `signature.hex` against Statera's compile-time pinned `ML-DSA-65` release key (fail-closed if tampered).
+/// Download & validate a remote extension pack `manifest.toml` over encrypted TLS 1.3 and check sibling
+/// `signature.hex` against Statera's compile-time pinned release key (denied if tampered).
 pub async fn fetch_cartridge_manifest_from_url(
     raw_url: &str,
 ) -> Result<(String, String, ParsedCartridgeManifest, bool), String> {
@@ -198,16 +220,12 @@ pub async fn run_workflow_cli(
                 trigger,
                 required_module: module,
                 enabled: true,
-                description: "Omarchy-style custom workflow — edit conditions/actions and run `statera workflow load-dir`.".to_owned(),
-                conditions: vec![WorkflowCondition {
-                    field: "gross_total_minor".to_owned(),
-                    op: "gte".to_owned(),
-                    value: "2500".to_owned(),
-                }],
+                description: "Custom automation workflow — edit conditions/actions and run `statera workflow load-dir`.".to_owned(),
+                conditions: vec![],
                 actions: vec![WorkflowActionSpec {
                     kind: "notify_staff".to_owned(),
-                    target: "floor".to_owned(),
-                    template: "Overlay {{display_code}} fired for {{customer_name}}".to_owned(),
+                    target: "team".to_owned(),
+                    template: "Workflow triggered for {{title}} ({{date}})".to_owned(),
                 }],
             };
             validate_omarchy_workflow(&spec).map_err(std::io::Error::other)?;
@@ -226,6 +244,23 @@ pub async fn run_workflow_cli(
         }
         WorkflowAction::LoadDir { dir, company } => {
             let mut db = StateraDb::open(db_path)?;
+            let require_signed = db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd;
+            if require_signed {
+                for ent in std::fs::read_dir(&dir)? {
+                    let p = ent?.path();
+                    if !p.is_file() { continue; }
+                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+                    if !matches!(ext, "toml" | "json") { continue; }
+                    let sig_p = std::path::PathBuf::from(format!("{}.sig", p.display()));
+                    let sig_hex = std::fs::read_to_string(&sig_p).map_err(|_| {
+                        std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("DeProd requires sibling .sig for workflow '{}'", p.display()))
+                    })?;
+                    let body = std::fs::read(&p)?;
+                    if !statera_pqc::verify_pinned_release(&body, sig_hex.trim()).unwrap_or(false) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("Invalid pinned release signature for workflow '{}'", p.display())).into());
+                    }
+                }
+            }
             let loaded = db.load_omarchy_workflows_dir(company, &dir)?;
             let slugs: Vec<&str> = loaded.iter().map(|w| w.slug.as_str()).collect();
             println!(
@@ -243,10 +278,11 @@ pub async fn run_workflow_cli(
             print!("{}", wf.toml_source);
         }
         WorkflowAction::Install { url, company } => {
-            let (resolved, text) = fetch_omarchy_workflow_from_url(&url)
+            let mut db = StateraDb::open(db_path)?;
+            let require_signed = db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd;
+            let (resolved, text) = fetch_omarchy_workflow_from_url_checked(&url, require_signed)
                 .await
                 .map_err(std::io::Error::other)?;
-            let mut db = StateraDb::open(db_path)?;
             let wf = db.upsert_omarchy_workflow_toml(company, &text, &format!("url:{resolved}"))?;
             println!(
                 "{}",
@@ -268,27 +304,27 @@ pub async fn run_workflow_cli(
 
 pub fn run_migrate_cli(db_path: &Path, action: MigrateAction) -> Result<(), Box<dyn std::error::Error>> {
     match action {
-        MigrateAction::Odoo { scope, bundle, filestore } => {
+        MigrateAction::ErpBundle { scope, bundle, filestore } => {
             let raw = fs::read_to_string(&bundle)?;
             if scope == "core-books" {
-                let parsed: statera_store::migrate_odoo::OdooCoreBooksBundle = serde_json::from_str(&raw)?;
+                let parsed: statera_store::migrate_erp::ErpCoreBooksBundle = serde_json::from_str(&raw)?;
                 let mut db = StateraDb::open(db_path)?;
                 let vault_dir = db_path
                     .parent()
                     .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
                     .join("vault");
-                let report = db.migrate_odoo_core_books(&parsed, filestore.as_deref(), Some(&vault_dir))?;
+                let report = db.migrate_erp_core_books(&parsed, filestore.as_deref(), Some(&vault_dir))?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !report.filestore_sha256_mismatches.is_empty() || report.trial_balance_diff_minor != 0 {
-                    return Err("Odoo migration parity check failed".into());
+                    return Err("Legacy ERP migration parity check failed".into());
                 }
             } else if scope == "valuation" {
-                let layers: Vec<statera_store::wms_mrp::OdooValuationLayerImport> = serde_json::from_str(&raw)?;
+                let layers: Vec<statera_store::wms_mrp::ErpValuationLayerImport> = serde_json::from_str(&raw)?;
                 let mut db = StateraDb::open(db_path)?;
-                let report = db.migrate_odoo_valuation_layers(1, &layers)?;
+                let report = db.migrate_erp_valuation_layers(1, &layers)?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report.diff_minor != 0 {
-                    return Err("Odoo valuation migration diff != 0".into());
+                    return Err("Legacy ERP valuation migration diff != 0".into());
                 }
             } else {
                 return Err(format!("unsupported scope '{scope}' (supported: core-books, valuation)").into());
@@ -298,14 +334,14 @@ pub fn run_migrate_cli(db_path: &Path, action: MigrateAction) -> Result<(), Box<
     Ok(())
 }
 
-pub fn run_diff_odoo_cli(db_path: &Path, expected: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_diff_erp_cli(db_path: &Path, expected: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let raw = fs::read_to_string(expected)?;
     let snaps: Vec<statera_store::cutover::ExpectedEntitySnapshot> = serde_json::from_str(&raw)?;
     let db = StateraDb::open(db_path)?;
-    let report = db.diff_odoo_all_entities(&snaps)?;
+    let report = db.diff_erp_all_entities(&snaps)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if !report.all_passed {
-        return Err("statera diff-odoo detected non-zero variance".into());
+        return Err("ERP migration cutover parity check detected non-zero variance".into());
     }
     Ok(())
 }
@@ -316,7 +352,7 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
             let rep = statera_store::cutover::verify_signed_cartridges_dir(&dir)?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
             if !rep.all_valid {
-                return Err("cartridge ML-DSA-65 verification failed".into());
+                return Err("extension pack signature verification failed".into());
             }
         }
         CartridgesAction::SignPublic { dir, keyfile } => {
@@ -344,8 +380,9 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
             };
             let target_dir = dir.join(&clean);
             fs::create_dir_all(&target_dir)?;
+            let ver = statera_core::ota_update::compiled_release_version();
             let manifest = format!(
-                "id = \"{clean}\"\nname = \"{clean} Vertical Cartridge\"\nversion = \"0.4.0\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nprofile = \"{profile_ref}\"\nchart_of_accounts = {chart}\nenabled_modules = {mods}\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n"
+                "id = \"{clean}\"\nname = \"{clean} Vertical Cartridge\"\nversion = \"{ver}\"\nlicense = \"MIT OR Apache-2.0\"\nring = 2\nprofile = \"{profile_ref}\"\nchart_of_accounts = {chart}\nenabled_modules = {mods}\ncapabilities = [\"read_model_scoped\", \"write_custom_field\", \"emit_signed_webhook\"]\n"
             );
             let mpath = target_dir.join("manifest.toml");
             fs::write(&mpath, manifest)?;
@@ -380,7 +417,7 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
             let mut db = StateraDb::open(db_path)?;
             let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
             let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-            json!({ "ok": true, "source_url": resolved, "ml_dsa_65_verified": sig_ok, "cartridge": row })
+            json!({ "ok": true, "source_url": resolved, "signature_verified": sig_ok, "cartridge": row })
         }
         other => {
             let mut db = StateraDb::open(db_path)?;
@@ -396,15 +433,29 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
                     let sig_ok = if let Some(sig_path) = path.parent().map(|d| d.join("signature.hex")).filter(|p| p.is_file()) {
                         let sig_hex = fs::read_to_string(sig_path)?;
                         if !statera_pqc::verify_pinned_release(raw.as_bytes(), sig_hex.trim()).unwrap_or(false) {
-                            return Err("Sibling signature.hex failed ML-DSA-65 verification against pinned release key".into());
+                            return Err("Sibling signature.hex failed cryptographic verification against pinned release key".into());
                         }
                         true
-                    } else {
-                        false
-                    };
+                    } else { false };
+                    let is_de_prod = db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd;
+                    if is_de_prod && !sig_ok {
+                        return Err("Production fiscal mode (de_prod) requires valid pinned signature.hex for local cartridge upload".into());
+                    }
+                    let reg_all = parse_registry_toml(statera_core::cartridge_registry::BUNDLED_REGISTRY_TOML);
+                    let shadows_slug = reg_all.iter().any(|c| c.slug.eq_ignore_ascii_case(&parsed.slug))
+                        || statera_core::modules::BUILTIN_CARTRIDGES.iter().any(|c| c.slug.eq_ignore_ascii_case(&parsed.slug));
+                    let shadows_model = std::iter::once(parsed.provides_model.as_str())
+                        .chain(parsed.custom_objects.iter().map(String::as_str))
+                        .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
+                    if !sig_ok && (shadows_slug || shadows_model) {
+                        return Err(format!("Unsigned cartridge '{}' cannot shadow official catalog or built-in slug/model", parsed.slug).into());
+                    }
+                    if apply_profile && !sig_ok {
+                        return Err("Refusing --apply-profile on unsigned local cartridge (requires valid sibling signature.hex)".into());
+                    }
                     let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
                     let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-                    json!({ "ok": true, "path": path, "ml_dsa_65_verified": sig_ok, "fields": parsed.fields, "cartridge": row })
+                    json!({ "ok": true, "path": path, "signature_verified": sig_ok, "fields": parsed.fields, "cartridge": row })
                 }
                 ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
                 ModuleAction::InstallUrl { .. } => unreachable!(),
@@ -422,12 +473,12 @@ mod tests {
     #[test]
     fn github_blob_rewrites_to_raw_and_blocks_ssrf() {
         let raw = normalize_workflow_source_url(
-            "https://github.com/HemangKumawat/statera/blob/main/cartridges/workflows/vip-delivery-direct-flyer.toml",
+            "https://github.com/example-org/statera/blob/main/cartridges/workflows/vip-delivery-direct-flyer.toml",
         )
         .expect("rewrite github blob");
         assert_eq!(
             raw,
-            "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/workflows/vip-delivery-direct-flyer.toml"
+            "https://raw.githubusercontent.com/example-org/statera/main/cartridges/workflows/vip-delivery-direct-flyer.toml"
         );
         assert!(normalize_workflow_source_url("http://127.0.0.1:8080/evil.toml").is_err());
         assert!(normalize_workflow_source_url("https://169.254.169.254/latest").is_err());

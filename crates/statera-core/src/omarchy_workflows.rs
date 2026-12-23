@@ -171,7 +171,7 @@ pub fn validate_omarchy_workflow(spec: &OmarchyWorkflowSpec) -> Result<(), Strin
     for act in &spec.actions {
         if !is_safe_workflow_action(&act.kind) {
             return Err(format!(
-                "Forbidden Ring-0/unsafe workflow action '{}' — only allowlisted safe actions permitted",
+                "Forbidden core/unsafe workflow action '{}' — only allowlisted safe actions permitted",
                 act.kind
             ));
         }
@@ -252,9 +252,8 @@ fn parse_num(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
-/// Zero-dependency Omarchy `workflow.toml` (or JSON) parser.
+/// Strict RFC-compliant Omarchy `workflow.toml` (or JSON) parser.
 pub fn parse_omarchy_workflow_toml(raw: &str) -> Result<OmarchyWorkflowSpec, String> {
-    enum TomlSection { Root, Cond, Act }
     let trimmed = raw.trim();
     if trimmed.starts_with('{') {
         let spec: OmarchyWorkflowSpec =
@@ -262,86 +261,43 @@ pub fn parse_omarchy_workflow_toml(raw: &str) -> Result<OmarchyWorkflowSpec, Str
         validate_omarchy_workflow(&spec)?;
         return Ok(spec);
     }
-    let mut spec = OmarchyWorkflowSpec {
-        slug: String::new(), name: String::new(), version: default_version(),
-        author: default_author(), category: default_category(), trigger: String::new(),
-        required_module: default_core_module(), enabled: true, description: String::new(),
-        conditions: Vec::new(), actions: Vec::new(),
-    };
-    let mut active_block = TomlSection::Root;
-    for raw_line in trimmed.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') { continue; }
-        if line == "[[conditions]]" {
-            spec.conditions.push(WorkflowCondition { field: String::new(), op: "eq".to_owned(), value: String::new() });
-            active_block = TomlSection::Cond;
-            continue;
-        }
-        if line == "[[actions]]" {
-            spec.actions.push(WorkflowActionSpec { kind: String::new(), target: String::new(), template: String::new() });
-            active_block = TomlSection::Act;
-            continue;
-        }
-        if line.starts_with('[') {
-            return Err(format!("Unsupported TOML section header '{line}' (only [[conditions]] and [[actions]] are permitted)"));
-        }
-        let Some((k, v_raw)) = line.split_once('=') else { continue; };
-        let key = k.trim();
-        let val = unquote_toml_val(v_raw.trim());
-        match active_block {
-            TomlSection::Root => match key {
-                "slug" => spec.slug = val,
-                "name" => spec.name = val,
-                "version" => spec.version = val,
-                "author" => spec.author = val,
-                "category" => spec.category = val,
-                "trigger" => spec.trigger = val,
-                "required_module" => spec.required_module = val,
-                "enabled" => spec.enabled = val == "true",
-                "description" => spec.description = val,
-                _ => {}
-            },
-            TomlSection::Cond => if let Some(c) = spec.conditions.last_mut() {
-                match key { "field" => c.field = val, "op" => c.op = val, "value" => c.value = val, _ => {} }
-            },
-            TomlSection::Act => if let Some(a) = spec.actions.last_mut() {
-                match key { "kind" => a.kind = val, "target" => a.target = val, "template" => a.template = val, _ => {} }
-            },
+    let doc = toml::from_str::<toml::Table>(trimmed).map_err(|e| format!("Invalid workflow TOML: {e}"))?;
+    for (k, v) in &doc {
+        if matches!(v, toml::Value::Table(_)) || (matches!(v, toml::Value::Array(_)) && !matches!(k.as_str(), "conditions" | "actions")) {
+            return Err(format!("Unsupported TOML section '{k}' (only [[conditions]] and [[actions]] are permitted)"));
         }
     }
+    let g_str = |t: &toml::Table, k: &str| t.get(k).and_then(toml::Value::as_str).unwrap_or("").to_owned();
+    let mut conditions = Vec::new();
+    if let Some(arr) = doc.get("conditions").and_then(toml::Value::as_array) {
+        for item in arr {
+            let Some(t) = item.as_table() else { return Err("[[conditions]] entries must be tables".to_owned()); };
+            let op = t.get("op").and_then(toml::Value::as_str).unwrap_or("eq").to_owned();
+            conditions.push(WorkflowCondition { field: g_str(t, "field"), op, value: g_str(t, "value") });
+        }
+    }
+    let mut actions = Vec::new();
+    if let Some(arr) = doc.get("actions").and_then(toml::Value::as_array) {
+        for item in arr {
+            let Some(t) = item.as_table() else { return Err("[[actions]] entries must be tables".to_owned()); };
+            actions.push(WorkflowActionSpec { kind: g_str(t, "kind"), target: g_str(t, "target"), template: g_str(t, "template") });
+        }
+    }
+    let spec = OmarchyWorkflowSpec {
+        slug: g_str(&doc, "slug"),
+        name: g_str(&doc, "name"),
+        version: doc.get("version").and_then(toml::Value::as_str).map_or_else(default_version, ToOwned::to_owned),
+        author: doc.get("author").and_then(toml::Value::as_str).map_or_else(default_author, ToOwned::to_owned),
+        category: doc.get("category").and_then(toml::Value::as_str).map_or_else(default_category, ToOwned::to_owned),
+        trigger: g_str(&doc, "trigger"),
+        required_module: doc.get("required_module").and_then(toml::Value::as_str).map_or_else(default_core_module, ToOwned::to_owned),
+        enabled: doc.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true),
+        description: g_str(&doc, "description"),
+        conditions,
+        actions,
+    };
     validate_omarchy_workflow(&spec)?;
     Ok(spec)
-}
-
-fn unquote_toml_val(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('"') => out.push('"'),
-                    Some('\\') | None => out.push('\\'),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.split('#').next().unwrap_or("").trim().to_owned()
-    }
 }
 
 fn quote_toml(s: &str) -> String {
@@ -401,13 +357,13 @@ pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
             slug: "vip-delivery-direct-flyer".to_owned(), name: "VIP Delivery -> Direct €0 Bag Flyer & Kitchen Alert".to_owned(),
             version: "1.0.0".to_owned(), author: "Statera Hospitality".to_owned(), category: "hospitality".to_owned(),
             trigger: "delivery.order.received".to_owned(), required_module: "delivery-aggregators".to_owned(), enabled: true,
-            description: "Flags high-value Lieferando/Wolt/Uber Eats orders (€40+) so staff slip a Direct /order €0 QR voucher into the bag.".to_owned(),
+            description: "Flags high-value Lieferando/Wolt/Uber Eats orders (€40+) so staff include a €0 Direct /order QR flyer.".to_owned(),
             conditions: vec![
                 WorkflowCondition { field: "gross_total_minor".to_owned(), op: "gte".to_owned(), value: "4000".to_owned() },
                 WorkflowCondition { field: "platform".to_owned(), op: "neq".to_owned(), value: "direct".to_owned() },
             ],
             actions: vec![
-                WorkflowActionSpec { kind: "notify_staff".to_owned(), target: "kitchen".to_owned(), template: "VIP {{platform}} order {{display_code}} for {{customer_name}} — add Direct /order €5 QR flyer!".to_owned() },
+                WorkflowActionSpec { kind: "notify_staff".to_owned(), target: "kitchen".to_owned(), template: "VIP {{platform}} order {{display_code}} for {{customer_name}} — include Direct /order €5 QR flyer!".to_owned() },
                 WorkflowActionSpec { kind: "tag_contact".to_owned(), target: "vip-delivery-convert".to_owned(), template: "{{customer_name}}".to_owned() },
             ],
         },
@@ -431,12 +387,12 @@ pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
             ],
         },
         OmarchyWorkflowSpec {
-            slug: "trades-esign-auto-project".to_owned(), name: "Trades: E-Signed Quote -> Auto Field Checklist".to_owned(),
+            slug: "trades-esign-auto-project".to_owned(), name: "Trades: E-Signed Quote -> Auto Field Dispatch Task".to_owned(),
             version: "1.0.0".to_owned(), author: "Statera Trades".to_owned(), category: "services-trades".to_owned(),
-            trigger: "esign.completed".to_owned(), required_module: "projects-field".to_owned(), enabled: false,
-            description: "Turns a countersigned customer quote straight into an actionable field-service dispatch task.".to_owned(),
+            trigger: "esign.completed".to_owned(), required_module: "projects-field".to_owned(), enabled: true,
+            description: "Automatically logs a field-service dispatch checklist when a customer e-signs a quote.".to_owned(),
             conditions: vec![],
-            actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "field-dispatch".to_owned(), template: "Schedule on-site installation for {{signer_name}} (doc #{{doc_id}})".to_owned() }],
+            actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "field-dispatch".to_owned(), template: "Schedule installation for {{signer_name}} (request #{{request_id}})".to_owned() }],
         },
         OmarchyWorkflowSpec {
             slug: "agency-deal-won-onboarding".to_owned(), name: "Agency: High-Value Deal Won -> Onboarding & Webhook".to_owned(),
@@ -444,7 +400,7 @@ pub fn builtin_omarchy_workflow_templates() -> Vec<OmarchyWorkflowSpec> {
             trigger: "deal.stage.won".to_owned(), required_module: "inbox-crm".to_owned(), enabled: false,
             description: "Creates client onboarding task when a €2,500+ agency retainer closes.".to_owned(),
             conditions: vec![WorkflowCondition { field: "value_minor".to_owned(), op: "gte".to_owned(), value: "250000".to_owned() }],
-            actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "client-onboarding".to_owned(), template: "Kickoff onboarding for {{deal_title}}".to_owned() }],
+            actions: vec![WorkflowActionSpec { kind: "create_task".to_owned(), target: "client-onboarding".to_owned(), template: "Kickoff onboarding for {{title}}".to_owned() }],
         },
     ]
 }
@@ -467,7 +423,7 @@ mod tests {
         assert!(evaluate_conditions(&parsed.conditions, &ev));
         assert_eq!(
             render_workflow_template(&parsed.actions[0].template, &ev),
-            "VIP wolt order WLT-99 for Hannah — add Direct /order €5 QR flyer!"
+            "VIP wolt order WLT-99 for Hannah — include Direct /order €5 QR flyer!"
         );
 
         let bad_toml = r#"

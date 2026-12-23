@@ -24,6 +24,16 @@ impl StateraDb {
                 spec.vat_rate_bps
             )));
         }
+        if let Some(dv_id) = spec.doc_vault_id {
+            let owned: i64 = self.conn_ref().query_row(
+                "SELECT EXISTS(SELECT 1 FROM doc_vault WHERE id = ?1 AND company_id = ?2)",
+                params![to_i64(dv_id)?, to_i64(company_id)?],
+                |r| r.get(0),
+            )?;
+            if owned == 0 {
+                return Err(StoreError::NotFound(format!("doc_vault {dv_id}")));
+            }
+        }
         let summary = summarize_de_invoice(&[InvoiceLine {
             description: spec.reference.clone(),
             net_minor: spec.net_minor,
@@ -79,21 +89,39 @@ impl StateraDb {
                 .into_iter()
                 .find(|b| b.id == bill_id)
                 .ok_or_else(|| StoreError::NotFound(format!("vendor bill {bill_id}")))?;
-            if bill.state == "posted" {
+            if matches!(bill.state.as_str(), "posted" | "partially_paid" | "paid") {
                 return Ok(bill);
+            }
+            if bill.state == "cancelled" {
+                return Err(StoreError::Conflict(format!("vendor bill #{bill_id} is cancelled and cannot be posted")));
             }
             let vat = bill.gross_minor.saturating_sub(bill.net_minor);
             let ca = db.chart_accounts(company_id)?;
-            let input_vat_acct = if bill.vat_rate_bps == 700 { ca.input_vat7 } else { ca.input_vat19 };
-            let mut lines = vec![
-                JournalLine { company_id, account_id: ca.cogs, debit: bill.net_minor, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
-                JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
-            ];
-            if vat > 0 {
-                lines.push(JournalLine { company_id, account_id: input_vat_acct, debit: vat, credit: 0, label: format!("Vorsteuer {}", bill.reference) });
-            }
+            let is_ku = db.get_company_legal_profile(company_id)?.kleinunternehmer_active;
+            let mut lines = if is_ku {
+                // § 19 Abs. 1 S. 4 UStG: Kleinunternehmer may not deduct Vorsteuer — expense full gross.
+                vec![
+                    JournalLine { company_id, account_id: ca.cogs, debit: bill.gross_minor, credit: 0, label: format!("Wareneingang § 19 UStG brutto {} ({})", bill.supplier_name, bill.reference) },
+                    JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
+                ]
+            } else {
+                let input_vat_acct = if bill.vat_rate_bps == 700 { ca.input_vat7 } else { ca.input_vat19 };
+                let mut ls = vec![
+                    JournalLine { company_id, account_id: ca.cogs, debit: bill.net_minor, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
+                    JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
+                ];
+                if vat > 0 {
+                    ls.push(JournalLine { company_id, account_id: input_vat_acct, debit: vat, credit: 0, label: format!("Vorsteuer {}", bill.reference) });
+                }
+                ls
+            };
+            let _ = &mut lines;
+            let bill_period = {
+                let d: String = bill.bill_date.trim().chars().filter(char::is_ascii_digit).take(8).collect();
+                d.parse::<u64>().ok().filter(|&v| d.len() == 8 && (2000_0101..=2100_1231).contains(&v)).unwrap_or_else(current_period_id)
+            };
             let jm = JournalMove {
-                id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
+                id: 0, company_id, period_id: bill_period, state: MoveState::Draft,
                 reference: format!("BILL-{}", bill.reference), lines,
             };
             let post = db.post_journal_move(&format!("vendor-bill:{company_id}:{bill_id}"), &jm)?;
@@ -202,7 +230,7 @@ impl StateraDb {
             "crm.opp.edit|id={opp_id}|title={}|stage={}|val={}",
             upd.title, upd.stage_name, upd.monetary_value_minor
         );
-        signer.append_tx(&tx, "crm.opp.edit", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.opp.edit", audit.as_bytes())?;
         tx.commit()?;
         self.get_crm_opportunity(opp_id)
     }
@@ -234,7 +262,7 @@ impl StateraDb {
         if n == 0 {
             return Err(StoreError::NotFound(format!("contact {contact_id}")));
         }
-        signer.append_tx(&tx, "crm.contact.edit", format!("id={contact_id}|name={name}").as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "crm.contact.edit", format!("id={contact_id}|name={name}").as_bytes())?;
         tx.commit()?;
         self.get_crm_contact(contact_id)
     }
@@ -318,7 +346,7 @@ impl StateraDb {
         if n == 0 {
             return Err(StoreError::NotFound(format!("booking {booking_id}")));
         }
-        signer.append_tx(&tx, "banquet.edit", format!("id={booking_id}|room={}", upd.room_name).as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "banquet.edit", format!("id={booking_id}|room={}", upd.room_name).as_bytes())?;
         tx.commit()?;
         self.list_banquet_bookings(company_id)?
             .into_iter()
@@ -353,7 +381,7 @@ impl StateraDb {
         ) != statera_core::docvault::DocMutationOutcome::Allowed
         {
             return Err(StoreError::Forbidden(
-                "GoBD immutability: locked or ML-DSA-65 signed fiscal document metadata cannot be altered in-place".to_owned(),
+                "GoBD immutability: locked or signed fiscal document metadata cannot be altered in-place".to_owned(),
             ));
         }
         let n = tx.execute(
@@ -376,7 +404,7 @@ impl StateraDb {
             return Err(StoreError::NotFound(format!("doc {doc_id}")));
         }
         let audit = format!("doc.meta.update|id={doc_id}|folder={}|cp={}", upd.folder, upd.counterparty);
-        signer.append_tx(&tx, "doc.meta.update", audit.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "doc.meta.update", audit.as_bytes())?;
         tx.commit()?;
         Ok(())
     }

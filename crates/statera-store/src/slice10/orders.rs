@@ -43,7 +43,7 @@ impl StateraDb {
                 net_minor: net,
                 rate_bps: l.vat_rate_bps,
             });
-            computed.push((l, net, line_sum.gross_total));
+            computed.push((l, l.vat_rate_bps, net, line_sum.gross_total));
         }
         let doc_summary = summarize_de_invoice(&inv_lines);
         let primary_vat = lines.first().map_or(1900_u64, |l| l.vat_rate_bps);
@@ -62,7 +62,7 @@ impl StateraDb {
             params![to_i64(doc_summary.gross_total)?, to_i64(ord.id)?],
         )?;
         let mut saved_lines = Vec::new();
-        for (l, net, gross) in computed {
+        for (l, eff_vat, net, gross) in computed {
             self.conn_ref().execute(
                 "INSERT INTO order_lines
                  (order_id, description, qty, unit_net_minor, vat_rate_bps, discount_bps, line_net_minor, line_gross_minor)
@@ -72,7 +72,7 @@ impl StateraDb {
                     l.description.trim(),
                     to_i64(l.qty.max(1))?,
                     to_i64(l.unit_net_minor)?,
-                    to_i64(l.vat_rate_bps)?,
+                    to_i64(eff_vat)?,
                     to_i64(l.discount_bps)?,
                     to_i64(net)?,
                     to_i64(gross)?
@@ -85,7 +85,7 @@ impl StateraDb {
                 description: l.description.clone(),
                 qty: l.qty.max(1),
                 unit_net_minor: l.unit_net_minor,
-                vat_rate_bps: l.vat_rate_bps,
+                vat_rate_bps: eff_vat,
                 discount_bps: l.discount_bps,
                 line_net_minor: net,
                 line_gross_minor: gross,
@@ -189,6 +189,34 @@ impl StateraDb {
         Ok(out)
     }
 
+    /// Look up the owning company ID for a CRM contact row.
+    pub fn contact_company_id(&self, contact_id: u64) -> Result<Option<CompanyId>, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        let cid: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM crm_contacts WHERE id = ?1",
+                params![to_i64(contact_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(cid.and_then(|v| u64::try_from(v).ok()))
+    }
+
+    /// Return true when a sales order's persisted SQLite state is `'credited'`.
+    pub fn is_sales_order_credited(&self, company_id: CompanyId, order_id: u64) -> Result<bool, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        let state: Option<String> = self
+            .conn_ref()
+            .query_row(
+                "SELECT state FROM sales_orders WHERE id = ?1 AND company_id = ?2",
+                params![to_i64(order_id)?, to_i64(company_id)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("credited")))
+    }
+
     /// Issue a German Storno / Credit Note reversing an **invoiced** sales order across every exact VAT bucket (`D10`).
     pub fn issue_credit_note(
         &mut self,
@@ -207,49 +235,64 @@ impl StateraDb {
                 ord.reference
             )));
         }
-        let stored_lines = self.list_order_lines(order_id)?;
-        let inv_lines: Vec<InvoiceLine> = if stored_lines.is_empty() {
-            vec![InvoiceLine {
-                description: format!("Order {}", ord.reference),
-                net_minor: ord.qty.saturating_mul(ord.unit_net_minor),
-                rate_bps: ord.vat_rate_bps,
-            }]
-        } else {
-            stored_lines
+        if self.is_sales_order_credited(company_id, order_id)? {
+            return Err(StoreError::Conflict(format!("Order {} has already been credited", ord.reference)));
+        }
+        if let Some(orig_mid) = ord.invoice_move_id {
+            let already_rev: i64 = self.conn_ref().query_row(
+                "SELECT COUNT(*) FROM journal_moves WHERE company_id = ?1 AND (reference LIKE ?2 OR reference = ?3)",
+                params![to_i64(company_id)?, format!("REVERSAL OF #{orig_mid} %"), format!("STORNO-{}", ord.reference)],
+                |r| r.get(0),
+            )?;
+            if already_rev > 0 {
+                return Err(StoreError::Conflict(format!("Invoice move #{orig_mid} for order {} has already been reversed", ord.reference)));
+            }
+        }
+        let lines = if let Some(orig_mid) = ord.invoice_move_id {
+            let orig_move = self.get_journal_move(orig_mid)?;
+            orig_move
+                .lines
                 .into_iter()
-                .map(|l| InvoiceLine {
-                    description: l.description,
-                    net_minor: l.line_net_minor,
-                    rate_bps: l.vat_rate_bps,
+                .map(|l| JournalLine {
+                    company_id,
+                    account_id: l.account_id,
+                    debit: l.credit,
+                    credit: l.debit,
+                    label: format!("Storno {} ({reason}) — {}", ord.reference, l.label),
                 })
                 .collect()
-        };
-        let summary = summarize_de_invoice(&inv_lines);
-        let is_skr04 = self.company_is_skr04(company_id)?;
-        let (ar_acc, rev19_acc, rev7_acc, rev0_acc, vat19_acc, vat7_acc) = if is_skr04 {
-            (1200_u64, 4400_u64, 4300_u64, 4100_u64, 3806_u64, 3801_u64)
         } else {
-            (1400_u64, 8400_u64, 8300_u64, 8100_u64, 1776_u64, 1771_u64)
+            let stored_lines = self.list_order_lines(order_id)?;
+            let mut inv_lines: Vec<InvoiceLine> = if stored_lines.is_empty() {
+                vec![InvoiceLine {
+                    description: format!("Order {}", ord.reference),
+                    net_minor: ord.qty.saturating_mul(ord.unit_net_minor),
+                    rate_bps: ord.vat_rate_bps,
+                }]
+            } else {
+                stored_lines
+                    .into_iter()
+                    .map(|l| InvoiceLine {
+                        description: l.description,
+                        net_minor: l.line_net_minor,
+                        rate_bps: l.vat_rate_bps,
+                    })
+                    .collect()
+            };
+            if self.get_company_legal_profile(company_id)?.kleinunternehmer_active {
+                for l in &mut inv_lines { l.rate_bps = 0; }
+            }
+            let summary = summarize_de_invoice(&inv_lines);
+            let ca = self.chart_accounts(company_id)?;
+            let mut ls = Vec::new();
+            if summary.net_19 > 0 { ls.push(JournalLine { company_id, account_id: ca.rev19, debit: summary.net_19, credit: 0, label: format!("Storno 19% {} ({reason})", ord.reference) }); }
+            if summary.vat_19 > 0 { ls.push(JournalLine { company_id, account_id: ca.output_vat19, debit: summary.vat_19, credit: 0, label: format!("USt 19% Storno {}", ord.reference) }); }
+            if summary.net_7 > 0 { ls.push(JournalLine { company_id, account_id: ca.rev7, debit: summary.net_7, credit: 0, label: format!("Storno 7% {} ({reason})", ord.reference) }); }
+            if summary.vat_7 > 0 { ls.push(JournalLine { company_id, account_id: ca.output_vat7, debit: summary.vat_7, credit: 0, label: format!("USt 7% Storno {}", ord.reference) }); }
+            if summary.net_0 > 0 { ls.push(JournalLine { company_id, account_id: ca.rev0, debit: summary.net_0, credit: 0, label: format!("Storno 0% {} ({reason})", ord.reference) }); }
+            if summary.gross_total > 0 { ls.push(JournalLine { company_id, account_id: ca.ar, debit: 0, credit: summary.gross_total, label: format!("Credit Note {}", ord.buyer_name) }); }
+            ls
         };
-        let mut lines = Vec::new();
-        if summary.net_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: rev19_acc, debit: summary.net_19, credit: 0, label: format!("Storno 19% {} ({reason})", ord.reference) });
-        }
-        if summary.vat_19 > 0 {
-            lines.push(JournalLine { company_id, account_id: vat19_acc, debit: summary.vat_19, credit: 0, label: format!("USt 19% Storno {}", ord.reference) });
-        }
-        if summary.net_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: rev7_acc, debit: summary.net_7, credit: 0, label: format!("Storno 7% {} ({reason})", ord.reference) });
-        }
-        if summary.vat_7 > 0 {
-            lines.push(JournalLine { company_id, account_id: vat7_acc, debit: summary.vat_7, credit: 0, label: format!("USt 7% Storno {}", ord.reference) });
-        }
-        if summary.net_0 > 0 {
-            lines.push(JournalLine { company_id, account_id: rev0_acc, debit: summary.net_0, credit: 0, label: format!("Storno 0% {} ({reason})", ord.reference) });
-        }
-        if summary.gross_total > 0 {
-            lines.push(JournalLine { company_id, account_id: ar_acc, debit: 0, credit: summary.gross_total, label: format!("Credit Note {}", ord.buyer_name) });
-        }
         let jm = JournalMove {
             id: 0,
             company_id,
@@ -258,16 +301,22 @@ impl StateraDb {
             reference: format!("STORNO-{}", ord.reference),
             lines,
         };
-        let post = self.post_journal_move(&format!("credit-note:{company_id}:{order_id}"), &jm)?;
-        let _ = self.add_chatter(
-            company_id,
-            "order",
-            order_id,
-            "system",
-            "Statera",
-            &format!("Storno / Credit Note posted (Move #{:?}): {reason}", post.move_id),
-            "",
-        );
-        Ok(post.move_id.unwrap_or(0))
+        self.run_atomic_tx("issue_credit_note", |db| {
+            let post = db.post_journal_move(&format!("credit-note:{company_id}:{order_id}"), &jm)?;
+            db.conn_ref().execute(
+                "UPDATE sales_orders SET state = 'credited' WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(order_id)?],
+            )?;
+            let _ = db.add_chatter(
+                company_id,
+                "order",
+                order_id,
+                "system",
+                "Statera",
+                &format!("Storno / Credit Note posted (Move #{:?}): {reason}", post.move_id),
+                "",
+            );
+            Ok(post.move_id.unwrap_or(0))
+        })
     }
 }

@@ -13,7 +13,7 @@ use statera_core::transports::{
 use statera_core::{CompanyId, MinorUnits};
 use statera_pqc::{constant_time_eq, sha3_256_hex, verify_hmac_sha256_hex};
 
-use crate::db::{ChartAccounts, StateraDb, StoreError, to_i64, to_u64};
+use crate::db::{ChartAccounts, StateraDb, StoreError, to_i64};
 use crate::slice2::current_period_id;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +110,9 @@ impl StateraDb {
             (ca.chargeback, "Dispute / Chargeback Clearing", "Zweifelhafte Forderungen / Chargebacks", "asset"),
             (ca.fees, "Payment Processing Fees", "Nebenkosten des Geldverkehrs", "expense"),
             (ca.rev19, "Revenue 19% VAT", "Erlöse 19% USt", "revenue"),
+            (ca.output_vat19, "Output VAT 19%", "Umsatzsteuer 19%", "liability"),
+            (ca.rev0, "Revenue 0% VAT / Damages", "Erlöse 0% USt / Schadensersatz", "revenue"),
+            (ca.voucher_liability, "Gift Vouchers (Multi-Purpose)", "Verbindlichkeiten aus Gutscheinen", "liability"),
         ];
         for &(code, en, de, kind) in defaults {
             self.conn_ref().execute(
@@ -168,7 +171,51 @@ impl StateraDb {
                     let ca = db.chart_accounts(req.company_id)?;
                     db.ensure_payment_accounts(req.company_id, &ca)?;
                     let period_id = current_period_id();
-                    let credit_target = if req.order_id.is_some() { ca.ar } else { ca.rev19 };
+                    let meta_kind = serde_json::from_slice::<serde_json::Value>(req.raw_payload)
+                        .ok()
+                        .and_then(|v| {
+                            v.pointer("/data/object/metadata/kind")
+                                .or_else(|| v.pointer("/metadata/kind"))
+                                .and_then(|k| k.as_str().map(str::to_owned))
+                        })
+                        .unwrap_or_default();
+                    let mut is_no_show = req.reference.starts_with("NOSHOW-") || meta_kind == "no_show_guarantee";
+                    let mut is_direct_order = meta_kind == "direct_order" || req.reference.starts_with("DIR-");
+                    let mut orig_was_vat19 = false;
+                    if req.event_kind == PaymentEventKind::Refund
+                        && req.order_id.is_none()
+                        && !is_no_show
+                        && !is_direct_order
+                    {
+                        match db.lookup_original_capture_kind(req.company_id, raw_ev_id, req.reference, &ca)? {
+                            Some(super::payments_reconcile::CaptureAccountKind::Rev0) => is_no_show = true,
+                            // Fail-safe: AR capture or uncaptured refund never invents a 19% VAT reduction.
+                            Some(super::payments_reconcile::CaptureAccountKind::Ar) | None => is_direct_order = true,
+                            Some(super::payments_reconcile::CaptureAccountKind::Vat19) => orig_was_vat19 = true,
+                        }
+                    }
+                    let is_ku = if req.event_kind == PaymentEventKind::Capture && req.order_id.is_none() && !is_no_show && !is_direct_order {
+                        db.check_kleinunternehmer_for_sale(req.company_id, req.gross_minor)?
+                    } else if orig_was_vat19 {
+                        false
+                    } else {
+                        db.get_company_legal_profile(req.company_id)?.kleinunternehmer_active
+                    };
+                    let split_vat19 = req.order_id.is_none() && !is_no_show && !is_direct_order && !is_ku;
+                    let (net19, vat19) = if split_vat19 {
+                        let n = u64::try_from((u128::from(req.gross_minor) * 10_000 + 5_950) / 11_900)
+                            .map_err(|_| StoreError::IntConv)?;
+                        (n, req.gross_minor.saturating_sub(n))
+                    } else {
+                        (req.gross_minor, 0)
+                    };
+                    let credit_target = if req.order_id.is_some() || is_direct_order {
+                        ca.ar
+                    } else if is_no_show || is_ku {
+                        ca.rev0
+                    } else {
+                        ca.rev19
+                    };
                     let lines = match req.event_kind {
                         PaymentEventKind::Capture => {
                             let net_payout = req.gross_minor.saturating_sub(req.fee_minor);
@@ -179,13 +226,25 @@ impl StateraDb {
                             if req.fee_minor > 0 {
                                 ls.push(JournalLine { company_id: req.company_id, account_id: ca.fees, debit: req.fee_minor, credit: 0, label: format!("{} fee {}", req.provider.as_str(), req.reference) });
                             }
-                            ls.push(JournalLine { company_id: req.company_id, account_id: credit_target, debit: 0, credit: req.gross_minor, label: format!("{} gross {}", req.provider.as_str(), req.reference) });
+                            if split_vat19 {
+                                if net19 > 0 { ls.push(JournalLine { company_id: req.company_id, account_id: ca.rev19, debit: 0, credit: net19, label: format!("{} net 19% {}", req.provider.as_str(), req.reference) }); }
+                                if vat19 > 0 { ls.push(JournalLine { company_id: req.company_id, account_id: ca.output_vat19, debit: 0, credit: vat19, label: format!("{} USt 19% {}", req.provider.as_str(), req.reference) }); }
+                            } else {
+                                ls.push(JournalLine { company_id: req.company_id, account_id: credit_target, debit: 0, credit: req.gross_minor, label: format!("{} gross {}", req.provider.as_str(), req.reference) });
+                            }
                             ls
                         }
-                        PaymentEventKind::Refund => vec![
-                            JournalLine { company_id: req.company_id, account_id: credit_target, debit: req.gross_minor, credit: 0, label: format!("{} refund {}", req.provider.as_str(), req.reference) },
-                            JournalLine { company_id: req.company_id, account_id: ca.bank_clearing, debit: 0, credit: req.gross_minor, label: format!("{} refund payout {}", req.provider.as_str(), req.reference) },
-                        ],
+                        PaymentEventKind::Refund => {
+                            let mut ls = Vec::new();
+                            if split_vat19 {
+                                if net19 > 0 { ls.push(JournalLine { company_id: req.company_id, account_id: ca.rev19, debit: net19, credit: 0, label: format!("{} refund net 19% {}", req.provider.as_str(), req.reference) }); }
+                                if vat19 > 0 { ls.push(JournalLine { company_id: req.company_id, account_id: ca.output_vat19, debit: vat19, credit: 0, label: format!("{} refund USt 19% {}", req.provider.as_str(), req.reference) }); }
+                            } else {
+                                ls.push(JournalLine { company_id: req.company_id, account_id: credit_target, debit: req.gross_minor, credit: 0, label: format!("{} refund {}", req.provider.as_str(), req.reference) });
+                            }
+                            ls.push(JournalLine { company_id: req.company_id, account_id: ca.bank_clearing, debit: 0, credit: req.gross_minor, label: format!("{} refund payout {}", req.provider.as_str(), req.reference) });
+                            ls
+                        }
                         PaymentEventKind::Dispute => {
                             let total_hold = req.gross_minor.saturating_add(req.fee_minor);
                             let mut ls = vec![JournalLine { company_id: req.company_id, account_id: ca.chargeback, debit: req.gross_minor, credit: 0, label: format!("{} dispute hold {}", req.provider.as_str(), req.reference) }];
@@ -203,6 +262,9 @@ impl StateraDb {
                     };
                     let post_res = db.post_journal_move(&format!("paywh:{ev_key}"), &draft)?;
                     let gl_move_id = post_res.move_id;
+                    if is_direct_order && req.event_kind == PaymentEventKind::Capture {
+                        db.mark_direct_order_paid_online_tx(req.company_id, req.reference, req.gross_minor)?;
+                    }
                     let now = Utc::now().to_rfc3339();
                     let raw_sha3 = sha3_256_hex(req.raw_payload);
                     db.conn_ref().execute(
@@ -220,147 +282,5 @@ impl StateraDb {
                 }
             }
         })
-    }
-
-    pub fn stripe_booked_refund_sum_for_charge(
-        &self,
-        company_id: CompanyId,
-        charge_id: &str,
-    ) -> Result<u64, StoreError> {
-        let like_pat = format!("c{company_id}:stripe:stripe:ref:{charge_id}:%");
-        let total: i64 = self.conn_ref().query_row(
-            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
-             WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund'
-               AND (reference = ?2 OR external_event_id LIKE ?3)",
-            params![to_i64(company_id)?, charge_id.trim(), like_pat],
-            |r| r.get(0),
-        )?;
-        to_u64(total.max(0))
-    }
-
-    /// Reconcile a single Stripe `re_*` refund item against any already-booked bare `charge.refunded`
-    /// rows for `charge_id` inside the caller's atomic write transaction (prevents `charge.refunded` ->
-    /// `refund.updated` double-posting AND preserves exact `€0.00` GL sum on partial overlaps).
-    pub fn ingest_stripe_re_refund(
-        &mut self,
-        req: &PaymentWebhookRequest<'_>,
-        charge_id: Option<&str>,
-    ) -> Result<PaymentWebhookOutcome, StoreError> {
-        let ev_key = format!("c{}:stripe:{}", req.company_id, req.external_event_id.trim());
-        if !req.signature_valid {
-            return Ok(PaymentWebhookOutcome {
-                decision: PaymentWebhookDecision::RejectedSignature,
-                gl_move_id: None,
-                event_id: ev_key,
-            });
-        }
-        if !req.currency.trim().eq_ignore_ascii_case("EUR") {
-            return Err(StoreError::Integrity(format!(
-                "non-EUR payment webhook currency '{}' rejected (EUR ledger requires explicit FX conversion)",
-                req.currency.trim()
-            )));
-        }
-        if req.gross_minor == 0 {
-            return Ok(PaymentWebhookOutcome {
-                decision: PaymentWebhookDecision::RejectedInvalidAmount,
-                gl_move_id: None,
-                event_id: ev_key,
-            });
-        }
-        self.run_atomic_tx("stripe_re_refund", |db| {
-            let seen: Option<Option<i64>> = db.conn_ref().query_row(
-                "SELECT gl_move_id FROM payment_webhook_events WHERE company_id = ?1 AND external_event_id = ?2",
-                params![to_i64(req.company_id)?, ev_key],
-                |r| r.get(0),
-            ).optional()?;
-            if let Some(m) = seen {
-                return Ok(PaymentWebhookOutcome {
-                    decision: PaymentWebhookDecision::DuplicateNoop,
-                    gl_move_id: m.and_then(|v| u64::try_from(v).ok()),
-                    event_id: ev_key,
-                });
-            }
-            let cid_i = to_i64(req.company_id)?;
-            let Some(ch) = charge_id.map(str::trim).filter(|s| !s.is_empty()) else {
-                return db.ingest_payment_webhook(req);
-            };
-            let like_bare = format!("c{}:stripe:stripe:ref:{ch}:%", req.company_id);
-            let bare_sum: i64 = db.conn_ref().query_row(
-                "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
-                 WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund' AND external_event_id LIKE ?2",
-                params![cid_i, like_bare],
-                |r| r.get(0),
-            )?;
-            let covered_sum: i64 = db.conn_ref().query_row(
-                "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
-                 WHERE company_id = ?1 AND provider = 'stripe' AND event_kind = 'refund_covered' AND reference = ?2",
-                params![cid_i, ch],
-                |r| r.get(0),
-            )?;
-            let rem_bare = to_u64(bare_sum.max(0))?.saturating_sub(to_u64(covered_sum.max(0))?);
-            let covered = rem_bare.min(req.gross_minor);
-            let net_to_post = req.gross_minor.saturating_sub(covered);
-            let now = Utc::now().to_rfc3339();
-            let raw_sha3 = sha3_256_hex(req.raw_payload);
-            if net_to_post == 0 {
-                db.conn_ref().execute(
-                    "INSERT INTO payment_webhook_events
-                     (company_id, provider, external_event_id, event_kind, order_id, reference,
-                      gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
-                     VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
-                    params![cid_i, ev_key, req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
-                )?;
-                return Ok(PaymentWebhookOutcome {
-                    decision: PaymentWebhookDecision::DuplicateNoop,
-                    gl_move_id: None,
-                    event_id: ev_key,
-                });
-            }
-            if covered > 0 {
-                db.conn_ref().execute(
-                    "INSERT OR IGNORE INTO payment_webhook_events
-                     (company_id, provider, external_event_id, event_kind, order_id, reference,
-                      gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at)
-                     VALUES (?1, 'stripe', ?2, 'refund_covered', ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8)",
-                    params![cid_i, format!("{ev_key}:covered"), req.order_id.map(to_i64).transpose()?, ch, to_i64(covered)?, req.currency, raw_sha3, now],
-                )?;
-            }
-            let mut adj = req.clone();
-            adj.gross_minor = net_to_post;
-            db.ingest_payment_webhook(&adj)
-        })
-    }
-
-    pub fn list_payment_webhook_events(
-        &self,
-        company_id: CompanyId,
-    ) -> Result<Vec<PaymentWebhookRow>, StoreError> {
-        let mut stmt = self.conn_ref().prepare(
-            "SELECT id, company_id, provider, external_event_id, event_kind, order_id, reference,
-                    gross_minor, fee_minor, currency, gl_move_id, raw_sha3_hex, processed_at
-             FROM payment_webhook_events WHERE company_id = ?1 ORDER BY id DESC LIMIT 100",
-        )?;
-        let rows = stmt
-            .query_map(params![to_i64(company_id)?], |r| {
-                let oid: Option<i64> = r.get(5)?;
-                let mid: Option<i64> = r.get(10)?;
-                Ok(PaymentWebhookRow {
-                    id: u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
-                    company_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(1),
-                    provider: r.get(2)?,
-                    external_event_id: r.get(3)?,
-                    event_kind: r.get(4)?,
-                    order_id: oid.and_then(|v| u64::try_from(v).ok()),
-                    reference: r.get(6)?,
-                    gross_minor: to_u64(r.get::<_, i64>(7)?).unwrap_or(0),
-                    fee_minor: to_u64(r.get::<_, i64>(8)?).unwrap_or(0),
-                    currency: r.get(9)?,
-                    gl_move_id: mid.and_then(|v| u64::try_from(v).ok()),
-                    raw_sha3_hex: r.get(11)?,
-                    processed_at: r.get(12)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
     }
 }

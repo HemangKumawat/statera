@@ -1,6 +1,6 @@
-//! Lanyon-style Spec-Synthesized Verified Rust Kernels.
-//! AUTO-GENERATED from `specifications/*.toml` by `scripts/lanyon_synth.py`.
-//! Every kernel here has a 1:1 Lean 4 proof in `proof/generated/*.lean` synthesized
+//! Spec-Synthesized Verified Rust Kernels.
+//! AUTO-GENERATED from `specifications/*.toml` by `scripts/spec_synth.py`.
+//! Every kernel here has a 1:1 formal proof in `proof/generated/` synthesized
 //! from the exact same AST and verified drift-free by `proof/check.sh` and CI.
 
 pub mod agent_spend_gate;

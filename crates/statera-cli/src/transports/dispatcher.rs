@@ -14,46 +14,24 @@ use statera_core::transports::OutboxDecision;
 use statera_pqc::{
     SigDomain, compute_hmac_sha256_hex, compute_webhook_hmac_v2, sign_detached_in,
 };
-use statera_store::connectors_store::read_connector_secret_0600;
 use statera_store::pool::DbPool;
 use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
 use crate::egress;
-use crate::transports::mail_sync_svc::{poll_due_mailboxes, resolve_mail_secret};
-use crate::transports::smtp_imap::{SmtpEnvelope, smtp_send_mail_with_headers};
+use crate::transports::mail_sync_svc::poll_due_mailboxes;
+use crate::transports::smtp_imap::SmtpEnvelope;
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DispatchBatchReport {
-    pub inspected: u64,
-    pub sent: u64,
-    pub safe_outbox_skipped: u64,
-    pub cancelled_answered: u64,
-    pub blocked_dnd: u64,
-    pub retrying: u64,
-    pub dead_lettered: u64,
-    pub dead_letters: Vec<(u64, u64, String)>,
+    pub inspected: u64, pub sent: u64, pub safe_outbox_skipped: u64, pub cancelled_answered: u64,
+    pub blocked_dnd: u64, pub retrying: u64, pub dead_lettered: u64, pub dead_letters: Vec<(u64, u64, String)>,
 }
 
 /// Build an outbound `reqwest::Client` strictly enforcing `TLS 1.3` + `X25519MLKEM768` FIRST.
 pub fn build_pqc_http_client() -> Result<reqwest::Client, String> {
     egress::build_pqc_http_client(Duration::from_secs(20), false)
-}
-
-fn parse_host_port(endpoint: &str, default_port: u16) -> (String, u16) {
-    let trimmed = endpoint
-        .trim()
-        .trim_start_matches("smtp://")
-        .trim_start_matches("smtps://")
-        .trim_start_matches("imap://")
-        .trim_start_matches("imaps://");
-    if let Some((h, p)) = trimmed.rsplit_once(':')
-        && let Ok(port) = p.parse::<u16>()
-    {
-        return (h.to_owned(), port);
-    }
-    (trimmed.to_owned(), default_port)
 }
 
 async fn send_live_channel(
@@ -70,11 +48,11 @@ async fn send_live_channel(
 
     match job.channel.as_str() {
         "email" | "smtp" => {
-            let (host, port) = parse_host_port(&cfg.endpoint, 587);
-            let tls_mode = extra
-                .get("tls_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("starttls");
+            let (host, port, tls_mode_owned) = super::mail_sync_svc::resolve_smtp_endpoint_and_tls(
+                &cfg.endpoint,
+                extra.get("tls_mode").and_then(Value::as_str),
+            );
+            let tls_mode = tls_mode_owned.as_str();
             let from = if cfg.from_address.is_empty() {
                 "noreply@statera.local"
             } else {
@@ -84,21 +62,23 @@ async fn send_live_channel(
                 .get("body")
                 .and_then(Value::as_str)
                 .unwrap_or(&job.payload_json);
-            let msg_id = format!("statera-job-{}@statera.local", job.id);
+            let nonce = statera_pqc::random_token_hex(8).unwrap_or_else(|_| chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string());
+            let msg_id = format!("statera-{}-{nonce}@statera.local", job.id);
             let cc = payload.get("cc").and_then(Value::as_str).unwrap_or("");
             let in_reply_to = payload.get("in_reply_to").and_then(Value::as_str).unwrap_or("");
-            smtp_send_mail_with_headers(&SmtpEnvelope {
-                host: &host,
-                port,
-                tls_mode,
-                username: &cfg.username,
-                password: &cfg.secret_ref,
-                from,
-                to: &job.destination,
+            let owned_atts = crate::transports::mail_mime::decode_outbox_attachments(&payload);
+            let att_refs: Vec<crate::transports::smtp_imap::SmtpAttachment<'_>> = owned_atts
+                .iter()
+                .map(|a| crate::transports::smtp_imap::SmtpAttachment {
+                    filename: &a.filename, content_type: &a.content_type, bytes: &a.bytes,
+                })
+                .collect();
+            crate::transports::smtp_imap::smtp_send_mail_with_attachments(&SmtpEnvelope {
+                host: &host, port, tls_mode, username: &cfg.username, password: &cfg.secret_ref,
+                from, to: &job.destination,
                 subject: if job.subject.is_empty() { "Message from Statera" } else { &job.subject },
-                body,
-                message_id: &msg_id,
-            }, cc, in_reply_to, allow_local).await
+                body, message_id: &msg_id,
+            }, cc, in_reply_to, &att_refs, allow_local).await
         }
         "whatsapp" | "openwa" => {
             let provider = extra
@@ -130,6 +110,7 @@ async fn send_live_channel(
             } else {
                 let session = extra
                     .get("session")
+                    .or_else(|| extra.get("session_name"))
                     .and_then(Value::as_str)
                     .unwrap_or("business");
                 let mut r = pinned_client.post(parsed_url).json(&json!({
@@ -174,8 +155,8 @@ async fn send_live_channel(
             Ok(format!("{}:{status}", job.channel))
         }
         "webhook" => {
-            let target = if job.destination.starts_with("http://")
-                || job.destination.starts_with("https://")
+            let target = if job.destination.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                || job.destination.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
             {
                 job.destination.as_str()
             } else {
@@ -206,7 +187,7 @@ async fn send_live_channel(
                 .header("x-statera-timestamp", unix_ts.to_string())
                 .header("x-statera-signature-v2", sig_v2);
             if let Some(pq_sig) = pq_webhook_sig {
-                req = req.header("x-statera-ml-dsa-65-signature", pq_sig);
+                req = req.header("x-statera-signature-detached", pq_sig);
             }
             let resp = req
                 .body(job.payload_json.clone())
@@ -231,41 +212,28 @@ fn resolve_vault_transport_fallback(
     vault_dir: &Path,
     company_id: u64,
     channel: &str,
-) -> Option<TransportConfigRow> {
+) -> Result<Option<TransportConfigRow>, String> {
     let slug = match channel {
         "email" | "smtp" => "msg-smtp-imap",
         "whatsapp" | "openwa" => "openwa-whatsapp",
-        _ => return None,
+        _ => return Ok(None),
     };
-    let secret = read_connector_secret_0600(vault_dir, company_id, slug)?;
-    let svcs = pool
-        .read(|db| db.list_service_connectors_status(company_id))
-        .ok()?;
-    let svc = svcs.into_iter().find(|s| s.installed && s.manifest.slug == slug)?;
-    let cfg: Value = serde_json::from_str(&svc.config_public_json).unwrap_or_default();
-    let endpoint = cfg["target"]
-        .as_str()
-        .or_else(|| cfg["endpoint_url"].as_str())
-        .or_else(|| cfg["smtp_host"].as_str())
+    let svcs = pool.read(|db| db.list_service_connectors_status(company_id)).map_err(|e| e.to_string())?;
+    let Some(svc) = svcs.into_iter().find(|s| s.installed && s.manifest.slug == slug) else { return Ok(None); };
+    let Some(secret) = statera_store::connectors_store::try_read_connector_secret_0600(vault_dir, company_id, slug)
+        .map_err(|e| format!("vault decrypt failed for '{slug}': {e}"))?
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&svc.manifest.endpoint_url)
-        .to_owned();
-    if endpoint.is_empty() {
-        return None;
-    }
-    Some(TransportConfigRow {
-        id: 0,
-        company_id,
-        channel: channel.to_owned(),
-        mode: "live".to_owned(),
-        endpoint,
-        username: cfg["username"].as_str().unwrap_or_default().to_owned(),
-        secret_ref: secret,
+    else { return Ok(None); };
+    let cfg: Value = serde_json::from_str(&svc.config_public_json).unwrap_or_default();
+    let endpoint = cfg["target"].as_str().or_else(|| cfg["endpoint_url"].as_str()).or_else(|| cfg["smtp_host"].as_str())
+        .filter(|s| !s.trim().is_empty()).unwrap_or(&svc.manifest.endpoint_url).to_owned();
+    if endpoint.is_empty() { return Ok(None); }
+    Ok(Some(TransportConfigRow {
+        id: 0, company_id, channel: channel.to_owned(), mode: "live".to_owned(), endpoint,
+        username: cfg["username"].as_str().unwrap_or_default().to_owned(), secret_ref: secret,
         from_address: cfg["from_address"].as_str().unwrap_or_default().to_owned(),
-        extra_json: svc.config_public_json,
-        active: true,
-        updated_at: svc.updated_at,
-    })
+        extra_json: svc.config_public_json, active: true, updated_at: svc.updated_at,
+    }))
 }
 
 pub async fn dispatch_outbox_once(
@@ -303,6 +271,19 @@ pub async fn dispatch_outbox_with_vault_scoped(
     let mut rep = DispatchBatchReport::default();
 
     for job in due {
+        let mod_ok = pool
+            .read(|db| {
+                let Some(reqs) = required_modules_for_outbox_thread(&job.thread_key) else {
+                    return Ok(true);
+                };
+                Ok(reqs.iter().any(|s| db.is_module_enabled(job.company_id, s).unwrap_or(false)))
+            })
+            .unwrap_or(false);
+        if !mod_ok {
+            // Defer disabled/unmatched jobs forward 300s so they cannot head-of-line starve active outbox traffic.
+            let _ = pool.write(|db| db.defer_outbox_job(job.id, 300));
+            continue;
+        }
         rep.inspected += 1;
         let guard = pool
             .read(|db| db.evaluate_outbox_job_guard(&job))
@@ -310,36 +291,17 @@ pub async fn dispatch_outbox_with_vault_scoped(
 
         match guard {
             OutboxDecision::CancelledAnswered => {
-                pool.write(|db| {
-                    db.mark_outbox_status(
-                        job.id,
-                        "cancelled_answered",
-                        "",
-                        "retired: inbound reply received",
-                    )
-                })
-                .map_err(|e| e.to_string())?;
+                pool.write(|db| db.mark_outbox_status(job.id, "cancelled_answered", "", "retired: inbound reply received")).map_err(|e| e.to_string())?;
                 rep.cancelled_answered += 1;
                 continue;
             }
             OutboxDecision::BlockedDnd => {
-                pool.write(|db| {
-                    db.mark_outbox_status(job.id, "blocked_dnd", "", "blocked by DND or UWG consent")
-                })
-                .map_err(|e| e.to_string())?;
+                pool.write(|db| db.mark_outbox_status(job.id, "blocked_dnd", "", "blocked by DND or UWG consent")).map_err(|e| e.to_string())?;
                 rep.blocked_dnd += 1;
                 continue;
             }
             OutboxDecision::DeadLetter => {
-                pool.write(|db| {
-                    db.mark_outbox_status(
-                        job.id,
-                        "dead_letter",
-                        "",
-                        "max retry attempts exhausted",
-                    )
-                })
-                .map_err(|e| e.to_string())?;
+                pool.write(|db| db.mark_outbox_status(job.id, "dead_letter", "", "max retry attempts exhausted")).map_err(|e| e.to_string())?;
                 rep.dead_lettered += 1;
                 rep.dead_letters.push((job.company_id, job.id, job.channel.clone()));
                 continue;
@@ -347,39 +309,73 @@ pub async fn dispatch_outbox_with_vault_scoped(
             OutboxDecision::DispatchNow => {}
         }
 
-        let explicit_cfg = pool
+        let (had_explicit, explicit_cfg) = pool
             .read(|db| {
-                let p = db.get_transport_config(job.company_id, &job.channel)?;
-                if p.is_some() || job.channel != "email" { return Ok(p); }
-                db.get_transport_config(job.company_id, "smtp")
+                let aliases: &[&str] = match job.channel.as_str() {
+                    "email" | "smtp" => &["email", "smtp"],
+                    "whatsapp" | "openwa" => &["whatsapp", "openwa"],
+                    _ => &[],
+                };
+                if aliases.is_empty() {
+                    let p = db.get_transport_config(job.company_id, &job.channel)?;
+                    return Ok((p.is_some(), p));
+                }
+                let mut primary: Option<TransportConfigRow> = None;
+                let mut any_row = false;
+                for &ch in aliases {
+                    if let Some(c) = db.get_transport_config(job.company_id, ch)? {
+                        any_row = true;
+                        if !c.active || !c.mode.eq_ignore_ascii_case("live") {
+                            return Ok((true, Some(c)));
+                        }
+                        if primary.is_none() || ch == job.channel { primary = Some(c); }
+                    }
+                }
+                Ok((any_row, primary))
             })
             .map_err(|e| e.to_string())?;
-        let cfg_opt = match explicit_cfg {
-            Some(mut c) if c.active && c.mode == "live" => {
-                if let Some(vd) = vault_dir && matches!(job.channel.as_str(), "email" | "smtp") {
-                    c.secret_ref = resolve_mail_secret(vd, job.company_id, &c.secret_ref);
+        let mut fail_job = |msg: &str| -> Result<(), String> {
+            let st = pool.write(|db| db.record_outbox_failure(&job, msg, base_backoff_secs)).map_err(|e| e.to_string())?;
+            if st == "dead_letter" { rep.dead_lettered += 1; rep.dead_letters.push((job.company_id, job.id, msg.to_owned())); } else { rep.retrying += 1; }
+            Ok(())
+        };
+        let cfg_res: Result<Option<TransportConfigRow>, String> = match explicit_cfg {
+            Some(mut c) if c.active && c.mode.eq_ignore_ascii_case("live") => {
+                if c.secret_ref.trim().starts_with(super::mail_sync_svc::VAULT_REF_PREFIX) {
+                    let Some(vd) = vault_dir else {
+                        fail_job("vault directory unavailable for vault-backed transport secret")?;
+                        continue;
+                    };
+                    match super::try_resolve_transport_secret(vd, job.company_id, &c.channel, &c.secret_ref) {
+                        Ok(s) if !s.trim().is_empty() => c.secret_ref = s,
+                        Ok(_) => { fail_job("vault-backed transport secret is missing or empty")?; continue; }
+                        Err(e) => { fail_job(&format!("vault decrypt failed: {e}"))?; continue; }
+                    }
                 }
-                Some(c)
+                Ok(Some(c))
             }
-            Some(_) => None,
-            None => vault_dir.and_then(|vd| resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)),
+            None if matches!(job.channel.as_str(), "email" | "smtp") => {
+                let live_env = pool.read(|db| Ok(crate::transports::mail_sync_svc::is_email_live_send_enabled(db, job.company_id))).unwrap_or(false);
+                if live_env { vault_dir.map_or(Ok(None), |vd| resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)) } else { Ok(None) }
+            }
+            None if matches!(job.channel.as_str(), "whatsapp" | "openwa") => {
+                let live_wa = std::env::var("STATERA_LIVE_OPENWA").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                if live_wa { vault_dir.map_or(Ok(None), |vd| resolve_vault_transport_fallback(pool, vd, job.company_id, &job.channel)) } else { Ok(None) }
+            }
+            Some(_) | None => Ok(None),
+        };
+        let cfg_opt = match cfg_res {
+            Ok(v) => v,
+            Err(e) => { fail_job(&e)?; continue; }
         };
 
         let cfg_resolved = if let Some(cfg) = cfg_opt {
             Some(cfg)
-        } else if job.channel == "webhook" && job.destination.starts_with("https://") {
+        } else if !had_explicit && job.channel == "webhook" && job.destination.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
             Some(TransportConfigRow {
-                id: 0,
-                company_id: job.company_id,
-                channel: "webhook".to_owned(),
-                mode: "live".to_owned(),
-                endpoint: job.destination.clone(),
-                username: String::new(),
-                secret_ref: String::new(),
-                from_address: String::new(),
-                extra_json: "{}".to_owned(),
-                active: true,
-                updated_at: String::new(),
+                id: 0, company_id: job.company_id, channel: "webhook".to_owned(), mode: "live".to_owned(),
+                endpoint: job.destination.clone(), username: String::new(), secret_ref: String::new(),
+                from_address: String::new(), extra_json: "{}".to_owned(), active: true, updated_at: String::new(),
             })
         } else {
             // Push skipped safe_outbox job forward 300s to eliminate head-of-line queue stalls.
@@ -393,41 +389,18 @@ pub async fn dispatch_outbox_with_vault_scoped(
         };
 
         // Atomically claim (`pending`/`retrying` -> `sending`) before any network I/O.
-        let claimed = pool
-            .write(|db| db.claim_outbox_job(job.id))
-            .map_err(|e| e.to_string())?;
-        if !claimed {
-            continue;
-        }
+        if !pool.write(|db| db.claim_outbox_job(job.id)).map_err(|e| e.to_string())? { continue; }
         let pq_sig = if job.channel == "webhook" {
-            pool.write(|db| {
-                Ok(db
-                    .active_audit_keypair()
-                    .ok()
-                    .and_then(|kp| sign_detached_in(SigDomain::Webhook, &kp, job.payload_json.as_bytes()).ok()))
-            })
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-
+            pool.write(|db| Ok(db.active_audit_keypair().ok().and_then(|kp| sign_detached_in(SigDomain::Webhook, &kp, job.payload_json.as_bytes()).ok()))).ok().flatten()
+        } else { None };
         match send_live_channel(client, &cfg, &job, webhook_secret, pq_sig.as_deref(), allow_local).await {
             Ok(ext_id) => {
-                pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, ""))
-                    .map_err(|e| e.to_string())?;
+                pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, "")).map_err(|e| e.to_string())?;
                 rep.sent += 1;
             }
             Err(err_msg) => {
-                let st = pool
-                    .write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs))
-                    .map_err(|e| e.to_string())?;
-                if st == "dead_letter" {
-                    rep.dead_lettered += 1;
-                    rep.dead_letters.push((job.company_id, job.id, err_msg));
-                } else {
-                    rep.retrying += 1;
-                }
+                let st = pool.write(|db| db.record_outbox_failure(&job, &err_msg, base_backoff_secs)).map_err(|e| e.to_string())?;
+                if st == "dead_letter" { rep.dead_lettered += 1; rep.dead_letters.push((job.company_id, job.id, err_msg)); } else { rep.retrying += 1; }
             }
         }
     }
@@ -438,7 +411,7 @@ pub async fn dispatch_outbox_with_vault_scoped(
 pub fn spawn_background_workers(state: AppState) {
     tokio::spawn(async move {
         let Ok(client) = build_pqc_http_client() else {
-            state.emit("transports", "CRITICAL: failed to initialize PQC HTTP client");
+            state.emit("transports", "CRITICAL: failed to initialize outbound HTTP client");
             return;
         };
         let mut interval = tokio::time::interval(Duration::from_secs(5));
@@ -446,44 +419,63 @@ pub fn spawn_background_workers(state: AppState) {
         loop {
             interval.tick().await;
             tick_n = tick_n.wrapping_add(1);
-            match state
-                .pool
-                .write(|db| db.process_due_workflow_timers(50, None))
-            {
-                Ok(n) if n > 0 => {
-                    state.emit("workflows", &format!("resumed {n} delayed DAG workflow timers"));
-                }
+            match state.pool.write(|db| db.process_due_workflow_timers(50, None)) {
+                Ok(n) if n > 0 => state.emit("workflows", &format!("resumed {n} delayed DAG workflow timers")),
                 Ok(_) => {}
-                Err(err) => {
-                    state.emit("workflows", &format!("workflow timer error: {err}"));
-                }
+                Err(err) => state.emit("workflows", &format!("workflow timer error: {err}")),
             }
             let vault_dir = vault_dir_for_db(&state.db_path);
             let allow_local = state.fiscal_mode == statera_store::slice9::FiscalMode::DevSandbox;
             match dispatch_outbox_with_vault(&state.pool, &client, &state.webhook_secret, 15, Some(&vault_dir), allow_local).await {
                 Ok(rep) => {
                     for (cid, job_id, reason) in &rep.dead_letters {
-                        state.emit_for(
-                            *cid,
-                            "transports",
-                            &format!("DEAD LETTER outbox job #{job_id}: {reason}"),
-                        );
+                        state.emit_for(*cid, "transports", &format!("DEAD LETTER outbox job #{job_id}: {reason}"));
                     }
                 }
-                Err(err) => {
-                    state.emit("transports", &format!("outbox worker error: {err}"));
-                }
+                Err(err) => state.emit("transports", &format!("outbox worker error: {err}")),
             }
-            if tick_n.is_multiple_of(6) {
-                poll_due_mailboxes(&state, &vault_dir).await;
-            }
+            if tick_n.is_multiple_of(3) { super::delivery_outbox::dispatch_pending_delivery_outbox(&state).await; }
+            if tick_n.is_multiple_of(6) { poll_due_mailboxes(&state, &vault_dir).await; }
+            if tick_n.is_multiple_of(720) { super::delivery_outbox::run_scheduled_omarchy_workflows(&state); }
             for (bb_cid, bb_rid, entries) in state.blackbox_ring.drain_expired_watchers() {
                 if let Ok(srv_json) = serde_json::to_string(&entries) {
-                    let _ = state.pool.write(|db| {
-                        db.update_blackbox_post_logs(bb_cid, bb_rid, None, Some(&srv_json))
-                    });
+                    let _ = state.pool.write(|db| db.update_blackbox_post_logs(bb_cid, bb_rid, None, Some(&srv_json)));
                 }
             }
         }
     });
+}
+
+fn required_modules_for_outbox_thread(thread_key: &str) -> Option<&'static [&'static str]> {
+    if thread_key.starts_with("GUT-") { return Some(&["hospitality-pos", "reservations-host", "banquet-events"]); }
+    match thread_key.split_once(':').map_or("", |(p, _)| p) {
+        "withdrawal" => None,
+        "support_session" => Some(&["support-desk"]),
+        "meeting" => Some(&["meeting-crm"]),
+        "res" | "waitlist" | "guarantee" | "reservation" => Some(&["reservations-host"]),
+        "gutschein" | "voucher" => Some(&["hospitality-pos", "reservations-host", "banquet-events"]),
+        "omarchy" | "workflow" => Some(&["omarchy-workflows"]),
+        "wf" | "campaign" | "camp" | "capi" | "sip" => Some(&["growth-automation"]),
+        "review" => Some(&["growth-automation", "reservations-host", "hospitality-pos", "inbox-crm"]),
+        "contact" | "forward" | "doi" | "inbox" | "crm" | "mail" => Some(&["inbox-crm"]),
+        _ => Some(&[]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::required_modules_for_outbox_thread;
+    use statera_core::modules::MODULE_CATALOG;
+    #[test]
+    fn outbox_thread_module_slugs_exist_in_catalog() {
+        for key in ["withdrawal:1", "support_session:1", "meeting:1", "res:1", "waitlist:1", "guarantee:1", "gutschein:1", "voucher:1", "GUT-2026-1", "omarchy:s1", "workflow:1", "wf:1", "campaign:1", "capi:1", "sip:1", "review:1:email", "contact:1", "forward:1", "doi:1", "inbox:1"] {
+            if let Some(mods) = required_modules_for_outbox_thread(key) {
+                assert!(!mods.is_empty(), "known outbox prefix {key} must map to >=1 module");
+                for slug in mods { assert!(MODULE_CATALOG.iter().any(|m| m.id == *slug), "unknown slug {slug}"); }
+            }
+        }
+        assert_eq!(required_modules_for_outbox_thread("omarchy:rule1"), Some(&["omarchy-workflows"][..]));
+        assert_eq!(required_modules_for_outbox_thread("wf:9"), Some(&["growth-automation"][..]));
+        assert_eq!(required_modules_for_outbox_thread("unknown_prefix:9"), Some(&[][..]));
+    }
 }

@@ -32,8 +32,8 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
         db.list_menu_items(1)
             .expect("menu")
             .into_iter()
-            .find(|m| m.venue_name == "Seeblick Pavillon")
-            .expect("Seeblick menu item")
+            .find(|m| m.venue_name == "Lindenhof Gartenhaus")
+            .expect("Lindenhof menu item")
             .id
     };
 
@@ -57,7 +57,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     let (status_bad_sig, _, _) = send_req(
         &app,
         Method::POST,
-        "/api/v3/webhooks/delivery/wolt/seeblick-wolt-202",
+        "/api/v3/webhooks/delivery/wolt/lindenhof-wolt-202",
         &[("wolt-signature", "deadbeef0000")],
         Some(bad_wolt_payload),
     )
@@ -69,7 +69,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     let (status_lf, lf_body, _) = send_req(
         &app,
         Method::POST,
-        "/api/v3/webhooks/delivery/lieferando/seeblick-jet-101",
+        "/api/v3/webhooks/delivery/lieferando/lindenhof-jet-101",
         &[("x-flyt-api-key", "whsec_demo_lieferando_2026")],
         Some(lf_val.clone()),
     )
@@ -85,7 +85,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     let (status_lf_dup, lf_dup_body, _) = send_req(
         &app,
         Method::POST,
-        "/api/v3/webhooks/delivery/lieferando/seeblick-jet-101",
+        "/api/v3/webhooks/delivery/lieferando/lindenhof-jet-101",
         &[("x-flyt-api-key", "whsec_demo_lieferando_2026")],
         Some(lf_val),
     )
@@ -100,7 +100,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     let (status_ue, ue_body, _) = send_req(
         &app,
         Method::POST,
-        "/api/v3/webhooks/delivery/ubereats/seeblick-uber-303",
+        "/api/v3/webhooks/delivery/ubereats/lindenhof-uber-303",
         &[("x-uber-signature", ue_sig.as_str())],
         Some(ue_val),
     )
@@ -180,7 +180,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
         "/api/v3/public/order/place",
         &[],
         Some(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "fulfillment": "pickup",
             "customer_name": "Sabine Direct",
             "items": [{ "menu_item_id": first_menu_id, "qty": 1 }]
@@ -206,7 +206,7 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
         "/api/v3/public/order/place",
         &[],
         Some(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "fulfillment": "pickup",
             "customer_name": "Sabine Direct",
             "items": [{ "menu_item_id": first_menu_id, "qty": 2 }]
@@ -253,7 +253,10 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     assert_eq!(status_sync, StatusCode::OK, "{sync_body}");
 
     // Out-of-window date range & mismatched payout MUST fail (409); matching date window + exact payout MUST succeed (200)!
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = lf_json["order"]["created_at"].as_str().map_or_else(
+        || statera_store::slice9::berlin_today_plus_days(0),
+        statera_store::slice9::rfc3339_to_berlin_date,
+    );
     let lf_expected_net = lf_json["order"]["net_payout_minor"].as_u64().expect("lf net");
     let (status_bad_rec, _, _) = send_req(
         &app,

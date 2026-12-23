@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowLeft, CheckCircle2, FileWarning, ShieldCheck } from 'lucide-react';
-import { postJson } from '../api';
+import { postPublicJson } from '../api';
 import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
 interface WithdrawalReceipt {
@@ -12,11 +12,19 @@ interface WithdrawalReceipt {
   created_at: string;
 }
 
+const CONTRACT_KIND_LABELS: Record<string, string> = {
+  online_order: 'Online-Bestellung',
+  gutschein: 'Gutschein / Erlebnis-Gutschein',
+  subscription: 'Abonnement / Mitgliedschaft',
+  banquet: 'Event / Veranstaltung',
+};
+
 export function PublicWithdrawalView() {
   const qs = new URLSearchParams(window.location.search);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [orderRef, setOrderRef] = useState(qs.get('ref') ?? '');
-  const [contractKind, setContractKind] = useState(qs.get('kind') ?? 'online_order');
+  const rawKind = qs.get('kind') ?? 'online_order';
+  const [contractKind, setContractKind] = useState(rawKind in CONTRACT_KIND_LABELS ? rawKind : 'online_order');
   const [consumerName, setConsumerName] = useState('');
   const [consumerEmail, setConsumerEmail] = useState('');
   const [reason, setReason] = useState('');
@@ -38,11 +46,15 @@ export function PublicWithdrawalView() {
     setSubmitting(true);
     setError('');
     try {
-      const res = await postJson<{
+      const tenantParams = new URLSearchParams();
+      if (qs.get('company_id')) tenantParams.set('company_id', qs.get('company_id') ?? '');
+      if (qs.get('slug')) tenantParams.set('slug', qs.get('slug') ?? '');
+      const tq = tenantParams.toString();
+      const res = await postPublicJson<{
         ok: boolean;
         withdrawal: WithdrawalReceipt;
         durable_receipt_queued: boolean;
-      }>('/api/v3/public/withdrawal', {
+      }>(`/api/v3/public/withdrawal${tq ? `?${tq}` : ''}`, {
         order_ref: orderRef.trim(),
         contract_kind: contractKind,
         consumer_name: consumerName.trim(),
@@ -88,7 +100,7 @@ export function PublicWithdrawalView() {
                   required
                   value={orderRef}
                   onChange={(e) => setOrderRef(e.target.value)}
-                  placeholder="z.B. DIR-4A9B12 oder GUT-2026-001"
+                  placeholder={`z.B. DIR-4A9B12 oder GUT-${new Date().getFullYear()}-001`}
                 />
               </div>
               <div>
@@ -135,7 +147,7 @@ export function PublicWithdrawalView() {
                   placeholder="Optional (kein Grund erforderlich)"
                 />
               </div>
-              {error && <div className="badge badge-danger">{error}</div>}
+              {error && <div role="alert" className="badge badge-danger">{error}</div>}
               <button type="submit" className="btn btn-primary btn-lg">
                 Vertrag widerrufen (weiter zur Bestätigung)
               </button>
@@ -160,14 +172,14 @@ export function PublicWithdrawalView() {
                 }}
               >
                 <div><strong>Referenz:</strong> {orderRef}</div>
-                <div><strong>Vertragsart:</strong> {contractKind}</div>
+                <div><strong>Vertragsart:</strong> {CONTRACT_KIND_LABELS[contractKind] ?? 'Sonstiger Vertrag'}</div>
                 <div><strong>Verbraucher:</strong> {consumerName} ({consumerEmail})</div>
                 {reason.trim() && <div><strong>Hinweis:</strong> {reason.trim()}</div>}
               </div>
-              {error && <div className="badge badge-danger">{error}</div>}
+              {error && <div role="alert" className="badge badge-danger">{error}</div>}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn" onClick={() => setStep(1)} disabled={submitting}>
-                  <ArrowLeft size={14} /> Zurück
+                  <ArrowLeft size={14} className="rtl-flip" /> Zurück
                 </button>
                 <button
                   type="button"
@@ -193,7 +205,7 @@ export function PublicWithdrawalView() {
               <span className="badge badge-ok">
                 <ShieldCheck size={13} />{' '}
                 {receipt.emailed
-                  ? `Dauerhafte Eingangsbestätigung an ${receipt.row.consumer_email} versandt`
+                  ? `Dauerhafte Eingangsbestätigung an ${receipt.row.consumer_email} für den Versand eingereiht`
                   : 'Protokoll gespeichert'}
               </span>
             </div>
@@ -201,7 +213,7 @@ export function PublicWithdrawalView() {
         </div>
       </div>
 
-      <PublicLegalFooter />
+      <PublicLegalFooter locale="de" />
     </main>
   );
 }

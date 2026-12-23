@@ -9,7 +9,6 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
 use statera_core::pos::{PaymentMethod, TseStamp};
-use statera_store::slice10::render_simple_pdf;
 
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
@@ -38,27 +37,18 @@ pub async fn api_v3_fire_kds(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
-            Ok(t) => t,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Some(t) = tbls.into_iter().find(|x| x.id == id)
-            && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
-        {
-            return resp;
-        }
-    }
     match st.pool.write(|db| {
-        db.fire_or_hold_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim(), b.hold)
+        let t = db.list_pos_tables(cid)?.into_iter().find(|x| x.id == id);
+        if !session.allowed_venues.is_empty() {
+            let tbl = t.as_ref().ok_or_else(|| statera_store::db::StoreError::NotFound(format!("POS table #{id}")))?;
+            crate::web::auth::check_venue_store(&session, &tbl.venue_name)?;
+        }
+        let venue = t.map(|x| x.venue_name).unwrap_or_default();
+        Ok((db.fire_or_hold_kitchen_ticket(cid, id, b.course.trim(), b.kitchen_note.trim(), b.hold)?, venue))
     }) {
-        Ok(ticket) => {
+        Ok((ticket, venue)) => {
             let verb = if b.hold { "Held" } else { "Fired" };
-            st.emit_for(
-                cid,
-                "kds",
-                &format!("{verb} KDS ticket #{} for {}", ticket.id, ticket.table_label),
-            );
+            st.emit_for_venue(cid, &venue, "kds", &format!("{verb} KDS ticket #{} for {}", ticket.id, ticket.table_label));
             (StatusCode::OK, Json(json!({ "ok": true, "ticket": ticket }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -80,23 +70,17 @@ pub async fn api_v3_kds_status(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let venue_opt = match st.pool.read(|db| db.get_kitchen_ticket_venue(cid, id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Some(v) = venue_opt
-            && let Err(resp) = enforce_venue_access(&session, &v)
-        {
-            return resp;
+    match st.pool.write(|db| {
+        let venue = db.get_kitchen_ticket_venue(cid, id)?;
+        if !session.allowed_venues.is_empty() {
+            let v = venue.as_deref().ok_or_else(|| statera_store::db::StoreError::NotFound(format!("KDS ticket #{id}")))?;
+            crate::web::auth::check_venue_store(&session, v)?;
         }
-    }
-    match st
-        .pool
-        .write(|db| db.advance_kitchen_ticket(cid, id, b.status.trim()))
-    {
-        Ok(()) => {
-            st.emit_for(cid, "kds", &format!("KDS ticket #{id} -> {}", b.status.trim()));
+        db.advance_kitchen_ticket(cid, id, b.status.trim())?;
+        Ok(venue.unwrap_or_default())
+    }) {
+        Ok(venue) => {
+            st.emit_for_venue(cid, &venue, "kds", &format!("KDS ticket #{id} -> {}", b.status.trim()));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -118,25 +102,21 @@ pub async fn api_v3_transfer_table(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let tbls = match st.pool.read(|db| db.list_pos_tables(cid)) {
-            Ok(t) => t,
-            Err(e) => return store_err_response(&e),
-        };
-        for tid in [id, b.to_table_id] {
-            if let Some(t) = tbls.iter().find(|x| x.id == tid)
-                && let Err(resp) = enforce_venue_access(&session, &t.venue_name)
-            {
-                return resp;
+    match st.pool.write(|db| {
+        let tbls = db.list_pos_tables(cid)?;
+        if !session.allowed_venues.is_empty() {
+            for tid in [id, b.to_table_id] {
+                let t = tbls.iter().find(|x| x.id == tid)
+                    .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("POS table #{tid}")))?;
+                crate::web::auth::check_venue_store(&session, &t.venue_name)?;
             }
         }
-    }
-    match st
-        .pool
-        .write(|db| db.transfer_pos_table(cid, id, b.to_table_id))
-    {
-        Ok(()) => {
-            st.emit_for(cid, "pos", &format!("Transferred table #{id} -> #{}", b.to_table_id));
+        let venue = tbls.iter().find(|x| x.id == id).map(|t| t.venue_name.clone()).unwrap_or_default();
+        db.transfer_pos_table(cid, id, b.to_table_id)?;
+        Ok(venue)
+    }) {
+        Ok(venue) => {
+            st.emit_for_venue(cid, &venue, "pos", &format!("Transferred table #{id} -> #{}", b.to_table_id));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -168,6 +148,7 @@ pub async fn api_v3_checkout_table_items(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::RingPos, false) { return resp; }
     let cid = session.active_company_id;
+    if let Err(resp) = crate::web::auth::enforce_module_enabled(&st, cid, "hospitality-pos") { return resp; }
     let table_opt = match st.pool.read(|db| db.list_pos_tables(cid)) {
         Ok(t) => t.into_iter().find(|x| x.id == id),
         Err(e) => return store_err_response(&e),
@@ -183,39 +164,57 @@ pub async fn api_v3_checkout_table_items(
     } else {
         PaymentMethod::Card
     };
-    let tse_stamp = match b.certified_tse {
-        Some(stamp) => Some(stamp),
+    let unique_idx: std::collections::BTreeSet<usize> = b.selected_indices.iter().copied().collect();
+    let expected_sel_hash = table_opt.as_ref().and_then(|tbl| {
+        let sel: Vec<_> = unique_idx.iter().filter_map(|&idx| tbl.items.get(idx).cloned()).collect();
+        serde_json::to_vec(&sel).ok().map(|v| statera_pqc::sha3_256_hex(&v))
+    });
+    let auto_signed = b.certified_tse.is_none();
+    let (tse_stamp, signed_reg) = match b.certified_tse {
+        Some(stamp) => (Some(stamp), None),
         None => match table_opt.as_ref() {
             Some(tbl) => {
-                let unique: std::collections::BTreeSet<usize> = b.selected_indices.iter().copied().collect();
-                let sel: Vec<_> = unique.into_iter().filter_map(|idx| tbl.items.get(idx).cloned()).collect();
+                let sel: Vec<_> = unique_idx.iter().filter_map(|&idx| tbl.items.get(idx).cloned()).collect();
                 match crate::v2_api::pos_sign::auto_sign_de_prod_tse(
                     &st, cid, Some(&tbl.venue_name), &sel, b.tip_minor, b.voucher_code.as_deref(), method,
                 ).await {
-                    Ok(s) => s,
+                    Ok(Some((s, r))) => (Some(s), Some(r)),
+                    Ok(None) => (None, None),
                     Err(resp) => return resp,
                 }
             }
-            None => None,
+            None => (None, None),
         },
     };
+    let abort_ctx = if auto_signed { tse_stamp.clone().zip(signed_reg) } else { None };
     match st.pool.write(|db| {
-        db.checkout_pos_table_items(
-            cid,
-            id,
-            &b.selected_indices,
-            method,
-            b.tip_minor,
-            b.voucher_code.as_deref(),
-            st.fiscal_mode,
-            tse_stamp,
-        )
+        let cur_tbl = db.list_pos_tables(cid)?.into_iter().find(|x| x.id == id);
+        if !session.allowed_venues.is_empty() {
+            let t = cur_tbl.as_ref().ok_or_else(|| statera_store::db::StoreError::NotFound(format!("POS table #{id}")))?;
+            crate::web::auth::check_venue_store(&session, &t.venue_name)?;
+        }
+        let venue = cur_tbl.as_ref().map(|t| t.venue_name.clone()).unwrap_or_default();
+        if let Some(ref exp_h) = expected_sel_hash {
+            let cur_h = cur_tbl.and_then(|t| {
+                let cur_sel: Vec<_> = unique_idx.iter().filter_map(|&idx| t.items.get(idx).cloned()).collect();
+                serde_json::to_vec(&cur_sel).ok().map(|v| statera_pqc::sha3_256_hex(&v))
+            });
+            if cur_h.as_deref() != Some(exp_h.as_str()) {
+                return Err(statera_store::db::StoreError::Conflict("Split-bill selection shifted concurrently while signing TSE; retry checkout".to_owned()));
+            }
+        }
+        Ok((db.checkout_pos_table_items(cid, id, &b.selected_indices, method, b.tip_minor, b.voucher_code.as_deref(), st.fiscal_mode, tse_stamp)?, venue))
     }) {
-        Ok(receipt) => {
-            st.emit_for(cid, "pos", &format!("Split-bill checkout on table #{id}"));
+        Ok((receipt, venue)) => {
+            st.emit_for_venue(cid, &venue, "pos", &format!("Split-bill checkout on table #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "receipt": receipt }))).into_response()
         }
-        Err(e) => store_err_response(&e),
+        Err(e) => {
+            if let Some((ref stmp, ref reg)) = abort_ctx {
+                crate::v2_api::pos_sign::send_tse_abort_live(&st, cid, &format!("split table #{id}"), stmp, reg).await;
+            }
+            store_err_response(&e)
+        }
     }
 }
 
@@ -325,64 +324,22 @@ pub async fn api_v3_countersign(
     } else {
         format!("{display_name} ({})", session.user_email)
     };
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| {
-        db.store_sign_canvas_and_countersign_for_company(cid, id, "", Some(&attributed))
+        db.run_atomic_tx("countersign_and_reseal", |db| {
+            db.store_sign_canvas_and_countersign_for_company(cid, id, "", Some(&attributed))?;
+            db.reseal_countersigned_sign_pdf(cid, id, &attributed, Some(&vault_root))
+        })
     }) {
         Ok(()) => {
-            st.emit_for(
-                cid,
-                "sign",
-                &format!("Countersigned contract #{id} by {attributed}"),
-            );
+            st.emit_for(cid, "sign", &format!("Countersigned contract #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
 }
 
-fn render_sign_cert_pdf_response(
-    req: &statera_store::slice9::SignRequestRow,
-    extra: Option<&statera_store::slice10::SignExtraRow>,
-) -> axum::response::Response {
-    let has_canvas = extra.is_some_and(|e| !e.signature_image_b64.is_empty());
-    let cs_name = extra.map_or("Pending", |e| {
-        if e.countersigner_name.is_empty() {
-            "Pending"
-        } else {
-            e.countersigner_name.as_str()
-        }
-    });
-    let cs_at = extra.and_then(|e| e.countersigned_at.as_deref()).unwrap_or("-");
-    let lines = vec![
-        format!("Vertrag / Document: {} (#{})", req.title, req.id),
-        format!("Status: {}", req.status.to_ascii_uppercase()),
-        "------------------------------------------------------------------------".to_owned(),
-        format!("Unterzeichner / Signer: {} <{}>", req.signer_name, req.signer_email),
-        format!(
-            "Signatur-Text:          {}",
-            if req.signature_text.is_empty() { "-" } else { &req.signature_text }
-        ),
-        format!(
-            "Handschrift-Canvas:     {}",
-            if has_canvas { "CAPTURED (PNG Data URL stored)" } else { "Typed signature" }
-        ),
-        format!("Zeitstempel (UTC):      {}", req.signed_at.as_deref().unwrap_or("Pending")),
-        "------------------------------------------------------------------------".to_owned(),
-        format!("Gegengezeichnet durch:  {cs_name}"),
-        format!("Gegenzeichnung (UTC):   {cs_at}"),
-        "------------------------------------------------------------------------".to_owned(),
-        format!(
-            "SHA3-256 Digest: {}",
-            if req.audit_hash_hex.is_empty() { "pending" } else { &req.audit_hash_hex }
-        ),
-        format!(
-            "GoBD Vault Doc ID: {}",
-            req.vault_doc_id
-                .map_or_else(|| "pending".to_owned(), |d| format!("#{d}"))
-        ),
-        "Signiert & archiviert im ML-DSA-65 Post-Quantum Audit Log von Statera.".to_owned(),
-    ];
-    let pdf = render_simple_pdf(&format!("E-SIGN ABSCHLUSSZERTIFIKAT — #{}", req.id), &lines);
+fn serve_pdf_bytes(pdf: Vec<u8>) -> axum::response::Response {
     (
         StatusCode::OK,
         [
@@ -394,6 +351,49 @@ fn render_sign_cert_pdf_response(
         .into_response()
 }
 
+fn load_sealed_sign_pdf(
+    st: &AppState,
+    db: &statera_store::db::StateraDb,
+    req: &statera_store::slice9::SignRequestRow,
+) -> Result<Vec<u8>, statera_store::db::StoreError> {
+    let Some(doc_id) = req.vault_doc_id else {
+        return Err(statera_store::db::StoreError::Integrity(format!(
+            "signed contract #{} is missing its sealed GoBD vault PDF",
+            req.id
+        )));
+    };
+    let doc = db
+        .get_doc_vault_row(req.company_id, doc_id)?
+        .ok_or_else(|| {
+            statera_store::db::StoreError::Integrity(format!("sealed vault document #{doc_id} missing"))
+        })?;
+    let vault_root = crate::v2_api::vault_dir_for_db(&st.db_path);
+    let rel = doc.canonical_rel_path.trim_start_matches('/');
+    if rel.is_empty() || rel.contains("..") {
+        return Err(statera_store::db::StoreError::Integrity(format!(
+            "invalid vault path for document #{doc_id}"
+        )));
+    }
+    let bytes = statera_pqc::read_file_nofollow_0600(&vault_root.join(rel), false).map_err(|e| {
+        eprintln!("[statera][sign] failed to read sealed vault PDF #{doc_id}: {e}");
+        statera_store::db::StoreError::Integrity(format!(
+            "sealed vault PDF #{doc_id} is unavailable"
+        ))
+    })?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(statera_store::db::StoreError::Integrity(format!(
+            "vault document #{doc_id} is not a valid PDF"
+        )));
+    }
+    let actual_sha3 = statera_pqc::sha3_256_hex(&bytes);
+    if !actual_sha3.eq_ignore_ascii_case(&doc.sha3_256) {
+        return Err(statera_store::db::StoreError::Integrity(format!(
+            "sealed vault PDF #{doc_id} SHA3-256 digest mismatch (tampered on disk)"
+        )));
+    }
+    Ok(bytes.to_vec())
+}
+
 pub async fn api_v3_sign_certificate_pdf(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
@@ -402,14 +402,22 @@ pub async fn api_v3_sign_certificate_pdf(
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
     if let Err(resp) = crate::web::auth::deny_venue_scoped(&session, "e-signature certificates") { return resp; }
     let cid = session.active_company_id;
-    let res = st.pool.read(|db| Ok((db.list_sign_requests(cid)?, db.list_sign_extras()?)));
-    let Ok((sign_requests, extras)) = res else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
-    };
-    let Some(req) = sign_requests.into_iter().find(|r| r.id == id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    render_sign_cert_pdf_response(&req, extras.get(&id))
+    let res = st.pool.read(|db| {
+        let Some(req) = db.list_sign_requests(cid)?.into_iter().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        if req.status != "signed" {
+            return Ok(Some((req, None)));
+        }
+        let sealed = load_sealed_sign_pdf(&st, db, &req)?;
+        Ok(Some((req, Some(sealed))))
+    });
+    match res {
+        Ok(Some((req, Some(pdf)))) if req.status == "signed" => serve_pdf_bytes(pdf),
+        Ok(Some(_)) => json_err(StatusCode::CONFLICT, "certificate is available once signed"),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => store_err_response(&e),
+    }
 }
 
 /// Token-scoped public certificate download for unauthenticated guests on `/sign/{token}`.
@@ -421,17 +429,47 @@ pub async fn api_v3_public_sign_certificate_pdf(
         let Some((req, _tmpl)) = db.get_sign_request_by_token(&token)? else {
             return Ok(None);
         };
-        let extras = db.list_sign_extras()?;
-        Ok(Some((req, extras)))
+        if !db.is_module_enabled(req.company_id, "inbox-crm")? {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "E-Signature module ('inbox-crm') is disabled for this workspace".to_owned(),
+            ));
+        }
+        if req.status != "signed" {
+            return Ok(Some((req, None)));
+        }
+        let sealed = load_sealed_sign_pdf(&st, db, &req)?;
+        Ok(Some((req, Some(sealed))))
     });
     match res {
-        Ok(Some((req, extras))) => {
-            if req.status != "signed" {
-                return json_err(StatusCode::CONFLICT, "certificate is available once signed");
-            }
-            render_sign_cert_pdf_response(&req, extras.get(&req.id))
-        }
+        Ok(Some((req, Some(pdf)))) if req.status == "signed" => serve_pdf_bytes(pdf),
+        Ok(Some(_)) => json_err(StatusCode::CONFLICT, "certificate is available once signed"),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => store_err_response(&e),
     }
+}
+
+/// Sign a live BSI TSE transaction on the venue's active certified register (or company-wide fallback) in `DeProd`.
+pub(crate) async fn sign_venue_tse_or_err(
+    st: &AppState, cid: u64, venue: &str, req: &crate::tse_live::TseSignRequest, deny_msg: &str,
+) -> Result<(statera_core::pos::TseStamp, statera_store::tse::FiscalRegisterRow), axum::response::Response> {
+    use statera_store::tse::TseAdapterKind;
+    let v = venue.trim();
+    let reg = match st.pool.read(|db| {
+        let regs = db.list_fiscal_registers(cid)?;
+        let is_bsi = |r: &statera_store::tse::FiscalRegisterRow| {
+            r.active && matches!(r.adapter_kind, TseAdapterKind::FiskalyCloudV2 | TseAdapterKind::SwissbitUsbLocal)
+        };
+        let cand = (!v.is_empty()).then(|| regs.iter().find(|r| is_bsi(r) && r.venue_name.eq_ignore_ascii_case(v))).flatten()
+            .or_else(|| regs.iter().find(|r| is_bsi(r) && r.venue_name.trim().is_empty()));
+        match cand { Some(c) => db.get_fiscal_register_raw(cid, c.id), None => Ok(None) }
+    }) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Err(json_err(StatusCode::FORBIDDEN, deny_msg)),
+        Err(e) => return Err(store_err_response(&e)),
+    };
+    let tse_tx = crate::tse_live::sign_pos_transaction_live(&reg, st.fiscal_mode, st.mock_bank_loopback_port, req)
+        .await.map_err(|(code, msg)| json_err(code, msg))?;
+    let stamp = st.pool.write(|db| db.record_tse_transaction_with_mode(cid, &tse_tx, st.fiscal_mode))
+        .map_err(|e| store_err_response(&e))?.to_stamp();
+    Ok((stamp, reg))
 }

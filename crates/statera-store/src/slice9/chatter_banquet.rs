@@ -1,7 +1,7 @@
 //! Universal record chatter/activities and cross-entity shared-room banquet occupancy guard.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::CompanyId;
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
@@ -44,26 +44,24 @@ impl StateraDb {
         due_date: &str,
     ) -> Result<ChatterRow, StoreError> {
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO record_chatter
-             (company_id, record_type, record_id, kind, author, body, due_date, done, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
-            params![
-                to_i64(company_id)?,
-                record_type,
-                to_i64(record_id)?,
-                kind,
-                author,
-                body,
-                due_date,
-                now
-            ],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        tx.commit()?;
+        let id = self.run_atomic_tx("add_chatter", |db| {
+            db.conn_ref().execute(
+                "INSERT INTO record_chatter
+                 (company_id, record_type, record_id, kind, author, body, due_date, done, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+                params![
+                    to_i64(company_id)?,
+                    record_type,
+                    to_i64(record_id)?,
+                    kind,
+                    author,
+                    body,
+                    due_date,
+                    now
+                ],
+            )?;
+            to_u64(db.conn_ref().last_insert_rowid())
+        })?;
         Ok(ChatterRow {
             id,
             company_id,
@@ -151,7 +149,7 @@ impl StateraDb {
 }
 
 /// Split a banquet room name into normalized atomic halls so combinable rooms
-/// (e.g. `"Palais + Galerie"` vs `"Palais"` or `"Galerie"`) block each other deterministically.
+/// (e.g. `"Grand Hall + Gallery"` vs `"Grand Hall"` or `"Gallery"`) block each other deterministically.
 #[must_use]
 pub fn banquet_rooms_conflict(room_a: &str, room_b: &str) -> bool {
     let na = room_a.trim().to_ascii_lowercase();
@@ -176,7 +174,7 @@ pub fn banquet_rooms_conflict(room_a: &str, room_b: &str) -> bool {
 pub(crate) type BanquetConflictTuple = (i64, String, String, String, String);
 
 pub(crate) fn find_banquet_room_conflict(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     exclude_booking_id: Option<i64>,
     venue_name: &str,
     room_name: &str,
@@ -260,24 +258,6 @@ impl StateraDb {
         let space_key = shared_space_key(&spec.venue_name, &spec.room_name);
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if is_blocking_banquet_state(state)
-            && let Some((owner_co, ctitle, cfrom, cuntil, cstate)) = find_banquet_room_conflict(
-                &tx,
-                None,
-                &spec.venue_name,
-                &spec.room_name,
-                &occ_from,
-                &occ_until,
-            )?
-        {
-            return Err(StoreError::Conflict(format!(
-                "Shared room conflict in {} / {} (company #{owner_co}): overlaps '{ctitle}' ({cfrom} – {cuntil}, {cstate})",
-                spec.venue_name, spec.room_name
-            )));
-        }
         let event_start = if spec.event_start.trim().is_empty() {
             occ_from.clone()
         } else {
@@ -299,39 +279,56 @@ impl StateraDb {
             spec.event_type.as_str()
         };
         let option_expires_at = spec.option_expires_at.trim().to_owned();
-        tx.execute(
-            "INSERT INTO banquet_bookings
-             (company_id, shared_space_key, venue_name, room_name, title, contact_id, opportunity_id, contact_name,
-              event_type, guests, occ_from, occ_until, event_start, event_end, state, option_expires_at, notes, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-            params![
-                to_i64(company_id)?,
-                space_key,
-                spec.venue_name,
-                spec.room_name,
-                spec.title,
-                spec.contact_id.map(to_i64).transpose()?,
-                spec.opportunity_id.map(to_i64).transpose()?,
-                spec.contact_name,
-                event_type,
-                to_i64(spec.guests)?,
-                occ_from,
-                occ_until,
-                event_start,
-                event_end,
-                state,
-                option_expires_at,
-                spec.notes,
-                now
-            ],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        let audit = format!(
-            "banquet.create|id={id}|co={company_id}|room={}/{}|{}..{}|state={state}",
-            spec.venue_name, spec.room_name, occ_from, occ_until
-        );
-        signer.append_tx(&tx, "banquet.create", audit.as_bytes())?;
-        tx.commit()?;
+        let id = self.run_atomic_tx("create_banquet_booking", |db| {
+            if is_blocking_banquet_state(state)
+                && let Some((owner_co, ctitle, cfrom, cuntil, cstate)) = find_banquet_room_conflict(
+                    db.conn_ref(),
+                    None,
+                    &spec.venue_name,
+                    &spec.room_name,
+                    &occ_from,
+                    &occ_until,
+                )?
+            {
+                return Err(StoreError::Conflict(format!(
+                    "Shared room conflict in {} / {} (company #{owner_co}): overlaps '{ctitle}' ({cfrom} – {cuntil}, {cstate})",
+                    spec.venue_name, spec.room_name
+                )));
+            }
+            db.conn_ref().execute(
+                "INSERT INTO banquet_bookings
+                 (company_id, shared_space_key, venue_name, room_name, title, contact_id, opportunity_id, contact_name,
+                  event_type, guests, occ_from, occ_until, event_start, event_end, state, option_expires_at, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    to_i64(company_id)?,
+                    space_key,
+                    spec.venue_name,
+                    spec.room_name,
+                    spec.title,
+                    spec.contact_id.map(to_i64).transpose()?,
+                    spec.opportunity_id.map(to_i64).transpose()?,
+                    spec.contact_name,
+                    event_type,
+                    to_i64(spec.guests)?,
+                    occ_from,
+                    occ_until,
+                    event_start,
+                    event_end,
+                    state,
+                    option_expires_at,
+                    spec.notes,
+                    now
+                ],
+            )?;
+            let id = to_u64(db.conn_ref().last_insert_rowid())?;
+            let audit = format!(
+                "banquet.create|id={id}|co={company_id}|room={}/{}|{}..{}|state={state}",
+                spec.venue_name, spec.room_name, occ_from, occ_until
+            );
+            signer.append_tx_company(db.conn_ref(), company_id, "banquet.create", audit.as_bytes())?;
+            Ok(id)
+        })?;
         Ok(BanquetBookingRow {
             id,
             company_id,
@@ -362,41 +359,41 @@ impl StateraDb {
     ) -> Result<BanquetBookingRow, StoreError> {
         let next_state = normalize_banquet_state(next_state_raw)?;
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let cur: Option<(String, String, String, String, String)> = tx
-            .query_row(
-                "SELECT venue_name, room_name, occ_from, occ_until, title
-                 FROM banquet_bookings WHERE company_id = ?1 AND id = ?2",
-                params![to_i64(company_id)?, to_i64(booking_id)?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-        let Some((venue, room, occ_from, occ_until, title)) = cur else {
-            return Err(StoreError::NotFound(format!("banquet booking {booking_id}")));
-        };
-        if is_blocking_banquet_state(next_state)
-            && let Some((owner_co, ctitle, cfrom, cuntil, _)) = find_banquet_room_conflict(
-                &tx,
-                Some(to_i64(booking_id)?),
-                &venue,
-                &room,
-                &occ_from,
-                &occ_until,
-            )?
-        {
-            return Err(StoreError::Conflict(format!(
-                "Cannot set '{title}' to {next_state}: overlaps '{ctitle}' ({cfrom} – {cuntil}, company #{owner_co}) in {venue} / {room}"
-            )));
-        }
-        tx.execute(
-            "UPDATE banquet_bookings SET state = ?1 WHERE company_id = ?2 AND id = ?3",
-            params![next_state, to_i64(company_id)?, to_i64(booking_id)?],
-        )?;
-        let audit = format!("banquet.state|id={booking_id}|state={next_state}");
-        signer.append_tx(&tx, "banquet.state", audit.as_bytes())?;
-        tx.commit()?;
+        self.run_atomic_tx("transition_banquet_booking", |db| {
+            let cur: Option<(String, String, String, String, String)> = db
+                .conn_ref()
+                .query_row(
+                    "SELECT venue_name, room_name, occ_from, occ_until, title
+                     FROM banquet_bookings WHERE company_id = ?1 AND id = ?2",
+                    params![to_i64(company_id)?, to_i64(booking_id)?],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let Some((venue, room, occ_from, occ_until, title)) = cur else {
+                return Err(StoreError::NotFound(format!("banquet booking {booking_id}")));
+            };
+            if is_blocking_banquet_state(next_state)
+                && let Some((owner_co, ctitle, cfrom, cuntil, _)) = find_banquet_room_conflict(
+                    db.conn_ref(),
+                    Some(to_i64(booking_id)?),
+                    &venue,
+                    &room,
+                    &occ_from,
+                    &occ_until,
+                )?
+            {
+                return Err(StoreError::Conflict(format!(
+                    "Cannot set '{title}' to {next_state}: overlaps '{ctitle}' ({cfrom} – {cuntil}, company #{owner_co}) in {venue} / {room}"
+                )));
+            }
+            db.conn_ref().execute(
+                "UPDATE banquet_bookings SET state = ?1 WHERE company_id = ?2 AND id = ?3",
+                params![next_state, to_i64(company_id)?, to_i64(booking_id)?],
+            )?;
+            let audit = format!("banquet.state|id={booking_id}|state={next_state}");
+            signer.append_tx_company(db.conn_ref(), company_id, "banquet.state", audit.as_bytes())?;
+            Ok(())
+        })?;
         let all = self.list_banquet_bookings(company_id)?;
         all.into_iter()
             .find(|b| b.id == booking_id)
@@ -474,9 +471,9 @@ mod tests {
 
     #[test]
     fn combinable_halls_block_parent_and_child_rooms() {
-        assert!(banquet_rooms_conflict("Palais + Galerie", "Palais"));
-        assert!(banquet_rooms_conflict("Galerie", "Palais + Galerie"));
+        assert!(banquet_rooms_conflict("Main Hall + Gallery", "Main Hall"));
+        assert!(banquet_rooms_conflict("Gallery", "Main Hall + Gallery"));
         assert!(banquet_rooms_conflict("Seesaal", "Seesaal"));
-        assert!(!banquet_rooms_conflict("Palais", "Kleiner Saal"));
+        assert!(!banquet_rooms_conflict("Main Hall", "Kleiner Saal"));
     }
 }

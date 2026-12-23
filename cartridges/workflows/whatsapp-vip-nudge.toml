@@ -1,0 +1,20 @@
+# Statera Automation Workflow Recipe (WhatsApp VIP Follow-Up)
+slug = "whatsapp-vip-nudge"
+name = "WhatsApp VIP Checkout & Repeat-Visit Nudge"
+version = "1.0.0"
+author = "Statera Hospitality"
+category = "hospitality"
+trigger = "pos.checkout.completed"
+required_module = "hospitality-pos"
+enabled = false
+description = "Flags high-ticket checkouts for compliant WhatsApp Cloud API follow-up (rate-limited, quiet hours, opt-out respected)."
+
+[[conditions]]
+field = "amount_minor"
+op = "gte"
+value = "12000"
+
+[[actions]]
+kind = "notify_staff"
+target = "marketing"
+template = "VIP checkout ({{amount_minor}} ct at {{venue_name}}, table #{{table_id}}) ready for compliant WhatsApp thank-you."

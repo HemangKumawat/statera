@@ -1,6 +1,6 @@
 id = "sci-core-facility-billing"
 name = "Science OS Core-Facility Booking & Drittmittel Billing (OpenIRIS)"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"

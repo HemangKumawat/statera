@@ -1,7 +1,7 @@
 //! Single-Use QR Passkey Enrollment Invites, Staff Passkey Inventory, and Instant Revocation.
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::CompanyId;
 use statera_core::banking::Role;
 use statera_core::passkey_hospitality::{InviteOutcome, eval_passkey_invite};
@@ -72,32 +72,29 @@ impl StateraDb {
         let expires_s = (now + Duration::hours(ttl_hours.clamp(1, 168))).to_rfc3339();
         let signer = self.audit_signer()?;
 
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
+        let prev_scope: Option<(String, String, String, i64)> = tx.query_row("SELECT role, allowed_companies_json, COALESCE(allowed_venues_json, '[]'), active FROM app_users WHERE LOWER(email) = ?1", params![email_norm], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
         tx.execute(
             "INSERT INTO app_users
              (email, display_name, role, password_hash, allowed_companies_json, allowed_venues_json,
               default_company_id, passkey_enabled, active, created_at)
              VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, 1, 1, ?7)
              ON CONFLICT(email) DO UPDATE SET
-               display_name = excluded.display_name,
-               role = excluded.role,
-               allowed_companies_json = excluded.allowed_companies_json,
-               allowed_venues_json = excluded.allowed_venues_json,
-               default_company_id = excluded.default_company_id,
-               passkey_enabled = 1,
-               active = 1",
-            params![
-                email_norm,
-                name,
-                role.as_str(),
-                comps_json,
-                venues_json,
-                to_i64(default_cid)?,
-                now_s
-            ],
+               display_name = excluded.display_name, role = excluded.role,
+               allowed_companies_json = excluded.allowed_companies_json, allowed_venues_json = excluded.allowed_venues_json,
+               default_company_id = excluded.default_company_id, passkey_enabled = 1, active = 1",
+            params![email_norm, name, role.as_str(), comps_json, venues_json, to_i64(default_cid)?, now_s],
         )?;
+        // Always consume older pending invites and sync passkey_credentials.role before minting a new one.
+        tx.execute("UPDATE passkey_invites SET consumed = 1, consumed_at = ?1 WHERE LOWER(user_email) = ?2 AND consumed = 0", params![now_s, email_norm])?;
+        tx.execute("UPDATE passkey_credentials SET role = ?1 WHERE LOWER(user_email) = ?2", params![role.as_str(), email_norm])?;
+        if prev_scope.is_some_and(|(r, c, v, a)| r != role.as_str() || c != comps_json || v != venues_json || a == 0) {
+            tx.execute("UPDATE auth_sessions SET revoked = 1 WHERE LOWER(user_email) = ?1", params![email_norm])?;
+            tx.execute("UPDATE auth_tokens SET revoked = 1 WHERE LOWER(user_email) = ?1", params![email_norm])?;
+            tx.execute("UPDATE stepup_tokens SET consumed = 1 WHERE LOWER(user_email) = ?1 AND consumed = 0", params![email_norm])?;
+            tx.execute("UPDATE webauthn_challenges SET consumed = 1 WHERE LOWER(user_email) = ?1 AND consumed = 0", params![email_norm])?;
+            tx.execute("UPDATE diagnostic_access_grants SET revoked = 1, revoked_by = ?1, revoked_at = ?2 WHERE LOWER(grantee_email) = ?3 AND revoked = 0", params![created_by, now_s, email_norm])?;
+        }
         tx.execute(
             "INSERT INTO passkey_invites
              (token_sha3_hex, company_id, user_email, display_name, role, allowed_companies_json,
@@ -214,6 +211,12 @@ impl StateraDb {
     ) -> Result<(String, AuthenticatedSession), StoreError> {
         let invite = self.peek_passkey_invite(&proof.invite_token)?;
         let token_hash = sha3_256_hex(proof.invite_token.trim().as_bytes());
+        let clean_cred_id = proof.credential_id.trim();
+        if clean_cred_id.is_empty() || clean_cred_id.starts_with("sandbox-passkey-") {
+            return Err(StoreError::Forbidden(
+                "invalid or reserved credential_id for passkey registration".to_owned(),
+            ));
+        }
         let auth_data = hex::decode(&proof.authenticator_data_hex).map_err(statera_pqc::PqcError::from)?;
         let pk_raw_or_spki = hex::decode(&proof.public_key_hex).map_err(statera_pqc::PqcError::from)?;
         let expected_origin = pinned_origin.unwrap_or(&proof.origin);
@@ -223,10 +226,12 @@ impl StateraDb {
             expected_challenge_b64url: &proof.challenge_b64url,
             expected_origin,
             expected_rp_id,
+            expected_credential_id_b64url: clean_cred_id,
             client_data_json: proof.client_data_json_utf8.as_bytes(),
             authenticator_data: &auth_data,
             public_key_spki_or_raw: &pk_raw_or_spki,
             cose_alg: proof.cose_alg,
+            require_user_verified: true,
         })?;
         let alg_str = match alg {
             WebAuthnAlg::Es256 => "es256",
@@ -241,9 +246,7 @@ impl StateraDb {
         let now_s = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
 
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         let ch: Option<(String, String, String, i64)> = tx
             .query_row(
                 "SELECT user_email, purpose, expires_at, consumed FROM webauthn_challenges WHERE challenge_b64url = ?1",
@@ -269,27 +272,23 @@ impl StateraDb {
         if inv_consumed != 0 {
             return Err(StoreError::Forbidden("passkey invite already used".to_owned()));
         }
+        let Some((uid_i, live_role, live_act, def_cid_i, allowed_json)) = tx
+            .query_row("SELECT id, role, active, default_company_id, allowed_companies_json FROM app_users WHERE LOWER(email) = LOWER(?1)", params![invite.user_email], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))
+            .optional()?
+        else { return Err(StoreError::Forbidden("passkey invite account not found".to_owned())); };
+        if live_act == 0 || Role::parse(&live_role) != Some(invite.role) { return Err(StoreError::Forbidden("passkey invite role no longer matches live account role".to_owned())); }
+        let allowed_companies: Vec<u64> = serde_json::from_str(&allowed_json)
+            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
+        let allow_synced: i64 = tx.query_row("SELECT COALESCE(MIN(allow_synced_passkeys), 1) FROM company_auth_policy WHERE company_id IN (?1, ?2)", params![to_i64(invite.company_id)?, def_cid_i], |r| r.get(0))?;
+        if initial_sc == 0 && allow_synced == 0 { return Err(StoreError::Forbidden("company policy requires hardware-bound passkeys (synced passkeys disabled)".to_owned())); }
 
         tx.execute(
-            "INSERT INTO passkey_credentials
-             (company_id, credential_id, user_email, label, role, public_key_hex, alg, sign_count,
-              device_hint, last_used_at, revoked, created_at)
+            "INSERT INTO passkey_credentials (company_id, credential_id, user_email, label, role, public_key_hex, alg, sign_count, device_hint, last_used_at, revoked, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?10)",
-            params![
-                to_i64(invite.company_id)?,
-                proof.credential_id.trim(),
-                invite.user_email,
-                label,
-                invite.role.as_str(),
-                hex::encode(&raw_pk),
-                alg_str,
-                to_i64(initial_sc)?,
-                proof.device_hint.trim(),
-                now_s
-            ],
+            params![to_i64(invite.company_id)?, proof.credential_id.trim(), invite.user_email, label, invite.role.as_str(), hex::encode(&raw_pk), alg_str, to_i64(initial_sc)?, proof.device_hint.trim(), now_s],
         )?;
         tx.execute(
-            "UPDATE app_users SET password_hash = '', passkey_enabled = 1 WHERE email = ?1",
+            "UPDATE app_users SET password_hash = '', passkey_enabled = 1, totp_pending_secret_hex = '' WHERE email = ?1",
             params![invite.user_email],
         )?;
         tx.execute(
@@ -300,6 +299,16 @@ impl StateraDb {
             "UPDATE webauthn_challenges SET consumed = 1 WHERE challenge_b64url = ?1",
             params![proof.challenge_b64url],
         )?;
+        // Create session atomically inside tx BEFORE committing passkey/audit_chain so lease rejection leaves zero side effects.
+        let (tok, sess) = Self::create_auth_session_in_tx(
+            &tx,
+            to_u64(uid_i)?,
+            &invite.user_email,
+            invite.role,
+            to_u64(def_cid_i)?,
+            &allowed_companies,
+            Some(initial_sc == 0),
+        )?;
         let audit = format!(
             "auth.passkey_enrolled|email={}|role={}|cred={}|alg={alg_str}",
             invite.user_email,
@@ -308,16 +317,27 @@ impl StateraDb {
         );
         signer.append_tx(&tx, "auth.passkey_enrolled", audit.as_bytes())?;
         // Progressive Passkey Auto-Seal: enrolling the first Master/Owner/Chef passkey
-        // automatically locks the company to passkey-only enforcement in the same atomic tx.
+        // automatically locks EVERY company on the instance to passkey-only enforcement in the same atomic tx.
         if matches!(invite.role, Role::Owner | Role::Manager) {
-            tx.execute(
-                "INSERT INTO company_auth_policy (company_id, passkey_only, allow_synced_passkeys, rp_name, updated_at)
-                 VALUES (?1, 1, 1, 'Statera', ?2)
-                 ON CONFLICT(company_id) DO UPDATE SET
-                   passkey_only = 1,
-                   updated_at = excluded.updated_at",
-                params![to_i64(invite.company_id)?, now_s],
-            )?;
+            let mut seal_cids: Vec<u64> = {
+                let mut st = tx.prepare("SELECT id FROM companies")?;
+                let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+                let mut out = Vec::new();
+                for r in rows { out.push(to_u64(r?)?); }
+                out
+            };
+            for c in &allowed_companies { if !seal_cids.contains(c) { seal_cids.push(*c); } }
+            if !seal_cids.contains(&invite.company_id) { seal_cids.push(invite.company_id); }
+            for seal_cid in seal_cids {
+                tx.execute(
+                    "INSERT INTO company_auth_policy (company_id, passkey_only, allow_synced_passkeys, rp_name, updated_at)
+                     VALUES (?1, 1, 1, 'Statera', ?2)
+                     ON CONFLICT(company_id) DO UPDATE SET
+                       passkey_only = 1,
+                       updated_at = excluded.updated_at",
+                    params![to_i64(seal_cid)?, now_s],
+                )?;
+            }
             let seal_audit = format!(
                 "auth.passkey_auto_sealed|company={}|actor={}|role={}",
                 invite.company_id,
@@ -327,17 +347,7 @@ impl StateraDb {
             signer.append_tx(&tx, "auth.passkey_auto_sealed", seal_audit.as_bytes())?;
         }
         tx.commit()?;
-
-        let user = self
-            .get_auth_user_by_email(&invite.user_email)?
-            .ok_or_else(|| StoreError::NotFound(invite.user_email.clone()))?;
-        self.create_auth_session(
-            user.id,
-            &user.email,
-            user.role,
-            user.default_company_id,
-            &user.allowed_companies,
-        )
+        Ok((tok, sess))
     }
 
     /// List staff accounts + enrolled passkeys + pending QR invite expiry for Owner/Manager console.
@@ -377,7 +387,7 @@ impl StateraDb {
             let mut pk_stmt = self.conn_ref().prepare(
                 "SELECT id, credential_id, user_email, label, role, alg, sign_count,
                         device_hint, last_used_at, revoked, created_at
-                 FROM passkey_credentials WHERE user_email = ?1 ORDER BY id DESC",
+                 FROM passkey_credentials WHERE LOWER(user_email) = LOWER(?1) ORDER BY id DESC",
             )?;
             let pks: Vec<PasskeyCredentialRow> = pk_stmt
                 .query_map(params![email], |r| {
@@ -400,7 +410,7 @@ impl StateraDb {
                 .conn_ref()
                 .query_row(
                     "SELECT expires_at FROM passkey_invites
-                     WHERE user_email = ?1 AND consumed = 0 AND expires_at > ?2
+                     WHERE LOWER(user_email) = LOWER(?1) AND consumed = 0 AND expires_at > ?2
                      ORDER BY expires_at DESC LIMIT 1",
                     params![email, now_s],
                     |r| r.get(0),
@@ -444,11 +454,12 @@ impl StateraDb {
         let Some((target_email, cred_cid)) = found else {
             return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
         };
-        if to_u64(cred_cid)? != company_id && !caller_allowed_companies.contains(&to_u64(cred_cid)?) {
+        let cred_company_id = to_u64(cred_cid)?;
+        if cred_company_id != company_id && !caller_allowed_companies.contains(&cred_company_id) {
             return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
         }
         self.assert_can_manage_user_email(&target_email, caller_role, caller_allowed_companies, caller_allowed_venues)?;
-        self.revoke_passkey_credential(company_id, credential_db_id, actor_email)
+        self.revoke_passkey_credential(cred_company_id, credential_db_id, actor_email)
     }
 
     /// Revoke a passkey credential immediately and terminate active sessions + bearer tokens for that user.
@@ -459,9 +470,7 @@ impl StateraDb {
         actor_email: &str,
     ) -> Result<String, StoreError> {
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         let found: Option<(String, String)> = tx
             .query_row(
                 "SELECT user_email, credential_id FROM passkey_credentials WHERE id = ?1 AND company_id = ?2",
@@ -472,18 +481,14 @@ impl StateraDb {
         let Some((user_email, cred_id)) = found else {
             return Err(StoreError::NotFound(format!("passkey #{credential_db_id}")));
         };
-        tx.execute(
-            "UPDATE passkey_credentials SET revoked = 1 WHERE id = ?1 AND company_id = ?2",
-            params![to_i64(credential_db_id)?, to_i64(company_id)?],
-        )?;
-        tx.execute(
-            "UPDATE auth_sessions SET revoked = 1 WHERE user_email = ?1",
-            params![user_email],
-        )?;
-        tx.execute(
-            "UPDATE auth_tokens SET revoked = 1 WHERE user_email = ?1",
-            params![user_email],
-        )?;
+        tx.execute("UPDATE passkey_credentials SET revoked = 1 WHERE id = ?1 AND company_id = ?2", params![to_i64(credential_db_id)?, to_i64(company_id)?])?;
+        tx.execute("UPDATE auth_sessions SET revoked = 1 WHERE LOWER(user_email) = LOWER(?1)", params![user_email])?;
+        tx.execute("UPDATE auth_tokens SET revoked = 1 WHERE LOWER(user_email) = LOWER(?1)", params![user_email])?;
+        tx.execute("UPDATE stepup_tokens SET consumed = 1 WHERE LOWER(user_email) = LOWER(?1) AND consumed = 0", params![user_email])?;
+        tx.execute("UPDATE webauthn_challenges SET consumed = 1 WHERE LOWER(user_email) = LOWER(?1) AND consumed = 0", params![user_email])?;
+        let rev_now = Utc::now().to_rfc3339();
+        tx.execute("UPDATE passkey_invites SET consumed = 1, consumed_at = ?1 WHERE LOWER(user_email) = LOWER(?2) AND consumed = 0", params![rev_now, user_email])?;
+        tx.execute("UPDATE diagnostic_access_grants SET revoked = 1, revoked_by = ?1, revoked_at = ?2 WHERE LOWER(grantee_email) = LOWER(?3) AND revoked = 0", params![actor_email, rev_now, user_email])?;
         let audit = format!(
             "auth.passkey_revoked|company={company_id}|email={user_email}|cred={cred_id}|by={actor_email}"
         );

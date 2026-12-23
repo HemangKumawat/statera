@@ -37,6 +37,7 @@ pub fn build_pqc_crypto_provider(policy: KxPolicy) -> Arc<CryptoProvider> {
             kx_group::X25519MLKEM768,
             kx_group::SECP256R1MLKEM768,
             kx_group::X25519,
+            kx_group::SECP256R1,
         ],
     };
     Arc::new(provider)
@@ -59,7 +60,7 @@ pub fn build_tls13_pqc_server_config_with_policy(
     let provider = build_pqc_crypto_provider(policy);
     if provider.kx_groups.first().map(|kx| kx.name()) != Some(rustls::NamedGroup::X25519MLKEM768) {
         return Err(PqcError::PolicyRejected(
-            "X25519MLKEM768 is not primary key exchange group".to_owned(),
+            "hybrid FIPS 203 key exchange is not the primary TLS group".to_owned(),
         ));
     }
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_pem_path)
@@ -112,9 +113,10 @@ pub fn build_tls13_pqc_client_config_owned(
     ensure_aws_lc_crypto_provider();
     let provider = build_pqc_crypto_provider(policy);
     let roots = build_root_store();
+    // Prefer TLS 1.3 (X25519MLKEM768) first, while permitting TLS 1.2 fallback for external German IMAP/SMTP/bank servers.
     rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| PqcError::PolicyRejected(format!("TLS 1.3 client config rejected: {e}")))?
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| PqcError::PolicyRejected(format!("TLS client config rejected: {e}")))?
         .with_root_certificates(roots)
         .with_no_client_auth()
         .pipe_ok()

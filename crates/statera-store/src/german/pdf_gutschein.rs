@@ -26,6 +26,7 @@ pub struct BrandedGutscheinPdfSpec<'a> {
     pub issued_date: &'a str,
     pub expires_on: &'a str,
     pub verify_url: &'a str,
+    pub is_single_purpose: bool,
 }
 
 fn pdf_esc(s: &str) -> String {
@@ -166,16 +167,22 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
     // Code & validity box + vector QR code on bottom-right
     s.push_str("1 1 1 rg 62 224 316 122 re f\n");
     s.push_str("0.82 0.80 0.76 RG 0.8 w 62 224 316 122 re S\n");
+    let ust_note = if spec.is_single_purpose {
+        "Einzweckgutschein Par. 3 Abs. 14 UStG - USt bereits bei Ausstellung"
+    } else {
+        "Mehrzweckgutschein Par. 3 Abs. 15 UStG - Teileinloesung moeglich"
+    };
     let _ = writeln!(
         s,
         "BT 0.35 0.39 0.44 rg /F1 9.5 Tf 76 322 Td (GUTSCHEIN-CODE) Tj \
          0.08 0.11 0.13 rg /F2 18 Tf 0 -24 Td ({}) Tj \
          0.35 0.39 0.44 rg /F1 10 Tf 0 -26 Td (Ausgestellt am: {}) Tj \
          0 -16 Td (Gueltig bis: {} (3 Jahre gem. Par. 195/199 BGB)) Tj \
-         0 -16 Td (Mehrzweckgutschein Par. 3 Abs. 15 UStG - Teileinloesung moeglich) Tj ET",
+         0 -16 Td ({}) Tj ET",
         pdf_esc(spec.code),
         pdf_esc(spec.issued_date),
-        pdf_esc(spec.expires_on)
+        pdf_esc(spec.expires_on),
+        pdf_esc(ust_note),
     );
 
     s.push_str("1 1 1 rg 402 224 128 122 re f\n");

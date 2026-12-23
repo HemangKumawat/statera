@@ -104,6 +104,18 @@ pub async fn api_v3_create_project_task(
         b.due_date
     };
     match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty()
+            && let Some(bk_id) = b.linked_booking_id
+        {
+            let bk = db
+                .list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|x| x.id == bk_id)
+                .ok_or_else(|| {
+                    statera_store::db::StoreError::NotFound(format!("booking #{bk_id}"))
+                })?;
+            crate::web::auth::check_venue_store(&session, &bk.venue_name)?;
+        }
         db.create_project_task(
             cid,
             &b.project_name,
@@ -117,7 +129,7 @@ pub async fn api_v3_create_project_task(
         )
     }) {
         Ok(task) => {
-            st.emit_for(cid, "projects", &format!("Created task: {}", task.title));
+            st.emit_for_venue(cid, &task.venue_name, "projects", &format!("Created task: {}", task.title));
             (StatusCode::OK, Json(json!({ "ok": true, "task": task }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -142,24 +154,27 @@ pub async fn api_v3_move_project_task(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let tasks = match st.pool.read(|db| db.list_project_tasks(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(t) = tasks.into_iter().find(|x| x.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = enforce_venue_access(&session, &t.venue_name) {
-            return resp;
+    match st.pool.write(|db| {
+        let t = db
+            .list_project_tasks(cid)?
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| {
+                statera_store::db::StoreError::NotFound(format!("project task #{id}"))
+            })?;
+        if !session.allowed_venues.is_empty() {
+            crate::web::auth::check_venue_store(&session, &t.venue_name)?;
         }
-    }
-    match st
-        .pool
-        .write(|db| db.move_project_task(cid, id, b.stage.trim()))
-    {
-        Ok(()) => {
-            st.emit_for(cid, "projects", &format!("Moved task #{id} -> {}", b.stage.trim()));
+        db.move_project_task(cid, id, b.stage.trim())?;
+        let _ = db.fire_omarchy_workflows_for_event(
+            cid,
+            "task.stage_changed",
+            &json!({ "task_id": id, "stage": b.stage.trim() }),
+        );
+        Ok(t.venue_name)
+    }) {
+        Ok(vname) => {
+            st.emit_for_venue(cid, &vname, "projects", &format!("Moved task #{id} -> {}", b.stage.trim()));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -231,7 +246,7 @@ pub async fn api_v3_upsert_form(
     }) {
         Ok(form) => {
             st.emit_for(cid, "marketing", &format!("Saved hosted form /forms/{}", form.slug));
-            (StatusCode::OK, Json(json!({ "ok": true, "form": form }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "company_id": form.company_id, "form": form }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -244,7 +259,10 @@ pub async fn api_v3_public_get_form(
     let Ok(Some(form)) = st.pool.read(|db| db.get_custom_form_by_slug(&slug)) else {
         return json_err(StatusCode::NOT_FOUND, "Form not found");
     };
-    (StatusCode::OK, Json(json!({ "ok": true, "form": form }))).into_response()
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, form.company_id, "growth-automation") {
+        return r;
+    }
+    (StatusCode::OK, Json(json!({ "ok": true, "company_id": form.company_id, "form": form }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,31 +292,38 @@ pub async fn api_v3_public_submit_form(
             .get_custom_form_by_slug(&slug)?
             .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("form {slug}")))?;
         let form_cid = form.company_id;
+        if !db.is_module_enabled(form_cid, "growth-automation")? {
+            return Err(statera_store::db::StoreError::Forbidden(
+                "Module 'growth-automation' is disabled for this workspace.".to_owned(),
+            ));
+        }
         db.increment_form_submissions(&slug)?;
         let contact = db.find_or_insert_public_crm_contact(form_cid, &name, b.email.trim(), b.phone.trim(), &format!("form:{slug}"), None)?;
-        db.ingest_inbox_message(
-            form_cid,
-            contact.id,
-            SixChannel::Email,
-            "inbound",
-            &format!("Form /{slug} submission: {}", b.answers),
-            &format!("form-{slug}"),
-        )?;
-        db.create_crm_opportunity(&NewOpportunity {
-            company_id: form_cid,
-            contact_id: contact.id,
-            pipeline_name: "Events & Banquets",
-            stage_name: "Anfrage",
-            title: &format!("Form [{slug}] — {name}"),
-            monetary_value_minor: 250_000,
-            vendor_id: None,
-        })?;
+        if db.is_module_enabled(form_cid, "inbox-crm")? {
+            db.ingest_inbox_message(
+                form_cid,
+                contact.id,
+                SixChannel::Email,
+                "inbound",
+                &format!("Form /{slug} submission: {}", b.answers),
+                &format!("form-{slug}"),
+            )?;
+            db.create_crm_opportunity(&NewOpportunity {
+                company_id: form_cid,
+                contact_id: contact.id,
+                pipeline_name: "Events & Banquets",
+                stage_name: "Anfrage",
+                title: &format!("Form [{slug}] — {name}"),
+                monetary_value_minor: 250_000,
+                vendor_id: None,
+            })?;
+        }
         let _ = db.fire_event_workflows(form_cid, "banquet_enquiry", Some(contact.id));
         Ok(form_cid)
     });
     match res {
         Ok(form_cid) => {
-            st.emit_for(form_cid, "marketing", &format!("New submission on /forms/{slug} from {name}"));
+            st.emit_for(form_cid, "marketing", &format!("New submission on /forms/{slug}"));
             // Never return existing CRM contact PII on an unauthenticated public form submission.
             (
                 StatusCode::OK,

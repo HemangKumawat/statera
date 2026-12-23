@@ -107,10 +107,7 @@ async fn api_meetings_overview(
         let meetings = db.list_meetings(cid, None, true, false, 60)?;
         let promises = db.list_promises(cid, None, None, None, false)?;
         let contacts = db.list_crm_contacts(cid)?;
-        let smtp_live = db
-            .list_transport_configs(cid)?
-            .into_iter()
-            .any(|t| matches!(t.channel.as_str(), "email" | "smtp") && t.active && t.mode == "live");
+        let smtp_live = crate::transports::mail_sync_svc::is_email_live_send_enabled(db, cid);
         Ok((daily_brief, weekly_digest, recap_settings, meetings, promises, contacts, smtp_live))
     });
     match res {
@@ -190,6 +187,9 @@ async fn api_seed_demo_meetings(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
+        return json_err(StatusCode::FORBIDDEN, "Demo meeting seeding is disabled in production de_prod mode");
+    }
     let cid = match require_meeting_crm_access(&st, &session, Action::EditCrm) {
         Ok(c) => c,
         Err(r) => return r,

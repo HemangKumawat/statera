@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bot, CheckCircle2, ExternalLink, Globe, Plus, RefreshCw, Star } from 'lucide-react';
-import { postJson } from '../../api';
+import { getJson, humanizeEnum, postJson, safeExternalHref } from '../../api';
 import type { ReputationOverviewPayload, WebPresenceListingRow } from './SentimentRadarPanel';
 
 interface Props {
   venues: string[];
+  isHospitality?: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -21,7 +22,8 @@ const KINDS: Array<{ id: string; label: string }> = [
 
 const fmtNum = (n: number) => new Intl.NumberFormat('de-DE').format(n);
 
-export function WebPresenceReachPanel({ venues, onNotify }: Props) {
+export function WebPresenceReachPanel({ venues, isHospitality = false, onNotify }: Props) {
+  const visibleKinds = isHospitality ? KINDS : KINDS.filter((k) => k.id !== 'delivery_storefront');
   const [venue, setVenue] = useState('ALL');
   const [kindFilter, setKindFilter] = useState('ALL');
   const [overview, setOverview] = useState<ReputationOverviewPayload | null>(null);
@@ -29,28 +31,51 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
   const [adding, setAdding] = useState(false);
 
   const [newKind, setNewKind] = useState('event_portal');
-  const [newPlatform, setNewPlatform] = useState('eventinc');
+  const [newPlatform, setNewPlatform] = useState(isHospitality ? 'eventinc' : 'google_maps');
   const [newVenue, setNewVenue] = useState(venues[0] ?? '');
   const [newTitle, setNewTitle] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [newReach, setNewReach] = useState('5000');
 
+  useEffect(() => {
+    if (venue !== 'ALL' && !venues.includes(venue)) setVenue('ALL');
+  }, [venues, venue]);
+
+  useEffect(() => {
+    if (newVenue && !venues.includes(newVenue)) setNewVenue(venues[0] ?? '');
+  }, [venues, newVenue]);
+
+  useEffect(() => {
+    const validKinds = visibleKinds.filter((k) => k.id !== 'ALL' && k.id !== 'DRIFT').map((k) => k.id);
+    if (!validKinds.includes(newKind)) setNewKind(validKinds[0] ?? 'event_portal');
+  }, [visibleKinds, newKind]);
+
+  useEffect(() => {
+    if (!isHospitality && newPlatform === 'eventinc') setNewPlatform('google_maps');
+  }, [isHospitality, newPlatform]);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const [loadErr, setLoadErr] = useState('');
+
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setOverview(null);
+    setLoadErr('');
     try {
-      const res = await fetch(`/api/v3/reputation/overview?venue=${encodeURIComponent(venue)}`, {
-        credentials: 'same-origin',
+      const body = await getJson<{ overview: ReputationOverviewPayload }>(`/api/v3/reputation/overview?venue=${encodeURIComponent(venue)}`, {
+        signal: controller.signal,
       });
-      if (res.ok) {
-        const body = (await res.json()) as { overview: ReputationOverviewPayload };
-        setOverview(body.overview);
-      }
-    } catch {
-      // Transient fetch error
+      if (!controller.signal.aborted) setOverview(body.overview);
+    } catch (e) {
+      if (!controller.signal.aborted) setLoadErr(e instanceof Error ? e.message : String(e));
     }
   }, [venue]);
 
   useEffect(() => {
     void load();
+    return () => abortRef.current?.abort();
   }, [load]);
 
   const triggerAgentScrape = async () => {
@@ -113,12 +138,14 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
               <h3 style={{ margin: 0, fontSize: 17 }}>Consolidated Web Presence, Event Pages &amp; Reach Overview</h3>
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-              Every external place where your business appears — Google Maps, EventInc, Hochzeitsportal24, Instagram, Facebook Event Pages, TripAdvisor &amp; Delivery Apps — scraped and rolled up by AI agents.
+              {isHospitality
+                ? 'Every external place where your venue appears — Google Maps, EventInc, Hochzeitsportal24, Instagram, Facebook Event Pages, TripAdvisor & Delivery Apps — scraped and rolled up by AI agents.'
+                : 'Every external place where your organization appears — Google Maps, Event Pages, Instagram, Facebook, LinkedIn & review directories — scraped and rolled up by AI agents.'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="input" style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)}>
-              <option value="ALL">All Venues</option>
+            <select className="input" aria-label={isHospitality ? 'Filter by venue' : 'Filter by location'} style={{ width: 'auto' }} value={venue} onChange={(e) => setVenue(e.target.value)}>
+              <option value="ALL">{isHospitality ? 'All Venues' : 'All Locations'}</option>
               {venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
             <button type="button" className="btn btn-sm" onClick={() => void load()}><RefreshCw size={12} /> Refresh</button>
@@ -136,6 +163,12 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
         </div>
 
         {/* Ranked Reach KPI Strip */}
+        {loadErr && (
+          <div role="alert" style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span>{loadErr}</span>
+            <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
           <div style={{ padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
             <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)' }}>Total 30-Day Reach</div>
@@ -190,19 +223,19 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10, borderColor: 'var(--brand)' }}>
           <strong style={{ fontSize: 13 }}>Add External Listing, Event Page, or Social Profile</strong>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
-            <select className="input" value={newKind} onChange={(e) => setNewKind(e.target.value)}>
-              {KINDS.filter((k) => k.id !== 'ALL' && k.id !== 'DRIFT').map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+            <select className="input" aria-label="External place category" value={newKind} onChange={(e) => setNewKind(e.target.value)}>
+              {visibleKinds.filter((k) => k.id !== 'ALL' && k.id !== 'DRIFT').map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
             </select>
-            <input className="input" aria-label="Platform (e.g. eventinc, google_maps)" placeholder="Platform (e.g. eventinc, google_maps)" value={newPlatform} onChange={(e) => setNewPlatform(e.target.value)} />
-            <select className="input" value={newVenue} onChange={(e) => setNewVenue(e.target.value)}>
-              <option value="">All Venues</option>
+            <input className="input" aria-label="Platform (e.g. google_maps, eventbrite)" placeholder="Platform (e.g. google_maps, eventbrite)" value={newPlatform} onChange={(e) => setNewPlatform(e.target.value)} />
+            <select className="input" aria-label={isHospitality ? 'Target venue' : 'Target location'} value={newVenue} onChange={(e) => setNewVenue(e.target.value)}>
+              <option value="">{isHospitality ? 'All Venues' : 'All Locations'}</option>
               {venues.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
             <input className="input" aria-label="30d reach" placeholder="30d reach" type="number" value={newReach} onChange={(e) => setNewReach(e.target.value)} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <input className="input" aria-label="Listing / Event page title" placeholder="Listing / Event page title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
-            <input className="input" aria-label="https://" placeholder="https://..." value={newUrl} onChange={(e) => setNewUrl(e.target.value)} />
+            <input className="input" aria-label="Listing or event page URL" placeholder="https://..." value={newUrl} onChange={(e) => setNewUrl(e.target.value)} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={() => setAdding(false)}>Cancel</button>
@@ -213,8 +246,8 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
 
       {/* Filter pills */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {KINDS.map((k) => (
-          <button key={k.id} type="button" className={`btn btn-sm ${kindFilter === k.id ? 'btn-primary' : ''}`} onClick={() => setKindFilter(k.id)}>
+        {visibleKinds.map((k) => (
+          <button key={k.id} type="button" aria-pressed={kindFilter === k.id} className={`btn btn-sm ${kindFilter === k.id ? 'btn-primary' : ''}`} onClick={() => setKindFilter(k.id)}>
             {k.label}
           </button>
         ))}
@@ -234,17 +267,17 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <span className="badge badge-info">{l.platform.replace('_', ' ')}</span>
+              <span className="badge badge-info">{humanizeEnum(l.platform)}</span>
               <span className={`badge ${l.status === 'synced' && l.nap_hours_ok ? 'badge-ok' : 'badge-danger'}`}>
                 {l.status === 'synced' && l.nap_hours_ok ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-                {l.nap_hours_ok ? l.status : 'drift_detected'}
+                {humanizeEnum(l.nap_hours_ok ? l.status : 'drift_detected')}
               </span>
             </div>
 
             <div>
               <strong style={{ fontSize: 13.5 }}>{l.title}</strong>
               <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                {l.venue_name || 'All Venues'} · {l.kind.replace('_', ' ')}
+                {l.venue_name || (isHospitality ? 'All Venues' : 'All Locations')} · {humanizeEnum(l.kind)}
               </div>
             </div>
 
@@ -270,16 +303,18 @@ export function WebPresenceReachPanel({ venues, onNotify }: Props) {
 
             {l.drift_note && (
               <div style={{ padding: '7px 9px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12, fontWeight: 600 }}>
-                <AlertTriangle size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
+                <AlertTriangle size={12} style={{ marginInlineEnd: 5, verticalAlign: '-1px' }} />
                 {l.drift_note}
               </div>
             )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', fontSize: 11, color: 'var(--ink-muted)' }}>
               <span className="mono">scraped by {l.scraped_by}</span>
-              <a href={l.url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
-                Open Page <ExternalLink size={11} />
-              </a>
+              {safeExternalHref(l.url) && (
+                <a href={safeExternalHref(l.url)!} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
+                  Open Page <ExternalLink size={11} />
+                </a>
+              )}
             </div>
           </div>
         ))}

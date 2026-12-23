@@ -364,10 +364,10 @@ mod tests {
 
     #[test]
     fn extractor_parses_promises_scorecard_and_privacy() {
-        let transcript = "[00:01] Hemang: Thanks for joining Anna. Our banquet package price is 4800 EUR.\n\
+        let transcript = "[00:01] Alex: Thanks for joining Anna. Our banquet package price is 4800 EUR.\n\
                           [00:02] Anna Weber: That works. We decided to book the garden hall. I'll send the guest list by Friday.\n\
-                          [00:03] Hemang: Great, I'll send the DIN 5008 quote tomorrow. Next step is our tasting call on 2026-12-22.";
-        let intel = extract_meeting_intelligence("Garden Hall Banquet Discovery", transcript, "Hemang", &[]);
+                          [00:03] Alex: Great, I'll send the DIN 5008 quote tomorrow. Next step is our tasting call on 2026-12-22.";
+        let intel = extract_meeting_intelligence("Garden Hall Banquet Discovery", transcript, "Alex", &[]);
         assert!(!intel.auto_private);
         assert!(intel.scorecard.price_discussed);
         assert!(intel.scorecard.next_step_locked);
@@ -377,7 +377,7 @@ mod tests {
         assert!(intel.promises.iter().any(|p| p.direction == "they_owe"));
         assert_ne!(intel.decisions.len(), 0);
 
-        let priv_intel = extract_meeting_intelligence("Weekly check-in", "Notes", "Hemang", &["therapy".to_owned()]);
+        let priv_intel = extract_meeting_intelligence("Weekly check-in", "Notes", "Alex", &["therapy".to_owned()]);
         assert!(priv_intel.auto_private);
     }
 
@@ -406,7 +406,7 @@ mod tests {
             "Agreed on package.",
             &["Anna will share the guest list".to_owned()],
             &["I'll send the quote".to_owned()],
-            "Hemang",
+            "Alex",
         );
         assert!(body.contains("Hi Anna,"));
         assert!(body.contains("- Send the quote"));

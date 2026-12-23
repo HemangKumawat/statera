@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, LogOut, ShieldCheck, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload } from '../types';
-import type { LocaleCode } from '../i18n';
-import { t } from '../i18n';
+import type { LocaleCode, MessageKey } from '../i18n';
+import { SUPPORTED_LOCALES, t } from '../i18n';
 import type { NavItemSpec } from '../routes';
 
 interface Props {
@@ -12,6 +12,7 @@ interface Props {
   session: AuthSession;
   fiscalMode: string;
   locale: LocaleCode;
+  onLocaleChange?: (loc: LocaleCode) => void;
   selectedVenue: string;
   onVenue: (venue: string) => void;
   navGroups: Array<{ label: string; items: NavItemSpec[] }>;
@@ -21,6 +22,8 @@ interface Props {
   onSignOut: () => void;
   allowedRoutes?: string[];
   simplifiedVolunteer?: boolean;
+  error?: string;
+  onRetry?: () => void;
 }
 
 const ALWAYS_PRIMARY_ROUTES = new Set<AppRoute>([
@@ -39,29 +42,40 @@ function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, 
   if (item.badge !== undefined && item.badge > 0) return false;
   switch (item.route) {
     case 'pos':
-      return data.pos_tables.length === 0 && data.kitchen_tickets.length === 0 && data.pos_sessions.length === 0;
+      return (
+        data.pos_tables.length === 0 &&
+        data.kitchen_tickets.length === 0 &&
+        data.pos_sessions.length === 0 &&
+        data.menu_items.length === 0 &&
+        data.gift_vouchers.length === 0
+      );
     case 'team':
       return data.shifts.length === 0 && data.employees.length === 0;
     case 'projects':
       return data.project_tasks.length === 0;
     case 'marketing':
-      return data.campaigns.length === 0 && data.custom_forms.length === 0;
+      return (
+        data.campaigns.length === 0 &&
+        data.custom_forms.length === 0 &&
+        data.workflow_rules.length === 0 &&
+        data.trigger_links.length === 0 &&
+        data.capi_outbox.length === 0 &&
+        !data.inbox_messages.some((m) => m.channel.toLowerCase() === 'gmb')
+      );
     case 'inventory':
       return data.stock_levels.length === 0 && data.purchase_orders.length === 0;
     case 'pipeline':
       return data.opportunities.length === 0;
     case 'sign':
       return data.sign_requests.length === 0 && data.sign_templates.length === 0;
-    case 'support':
-      return true;
     default:
       return false;
   }
 }
 
 export function AppSidebar({
-  mobileOpen, onCloseMobile, data, session, fiscalMode, locale, selectedVenue, onVenue,
-  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false,
+  mobileOpen, onCloseMobile, data, session, fiscalMode, locale, onLocaleChange, selectedVenue, onVenue,
+  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false, error, onRetry,
 }: Props) {
   const [readyWireOpen, setReadyWireOpen] = useState(false);
   const venueNames = useMemo(() => {
@@ -93,11 +107,11 @@ export function AppSidebar({
       ? 'edge'
       : 'trust';
   const footerLabel = footerTarget === 'science'
-    ? 'Science Lab'
+    ? t(locale, 'nav.science')
     : footerTarget === 'edge'
-      ? 'CCTV & Wi-Fi'
+      ? t(locale, 'nav.edge')
       : session.role === 'lab_technician' || session.role === 'technician'
-        ? 'Diagnostics'
+        ? t(locale, 'sidebar.diagnostics')
         : t(locale, 'topbar.proofs');
   const showFooter = !simplifiedVolunteer && (session.role === 'owner' || session.role === 'manager' || session.role === 'tax_advisor'
     || session.role === 'betriebspruefer' || session.role === 'ai_agent' || session.role === 'lab_technician'
@@ -111,80 +125,121 @@ export function AppSidebar({
           <div>
             <div>Statera</div>
             <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)', lineHeight: 1.1 }}>
-              {data?.company.name ?? 'Workspace'}
+              {data?.company.name ?? t(locale, 'sidebar.workspace')}
             </div>
           </div>
         </div>
-        <button className="btn btn-icon mobile-menu-btn" onClick={onCloseMobile} aria-label="Close menu">
+        <button type="button" className="btn btn-icon mobile-menu-btn" onClick={onCloseMobile} aria-label={t(locale, 'sidebar.closeMenu')}>
           <X size={16} />
         </button>
       </div>
       {((data?.company_entities?.length ?? 0) > 1 || venueNames.length > 0) && (
         <div className="venue-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {(data?.company_entities?.length ?? 0) > 1 && (
-            <select className="venue-select" value={session.active_company_id} onChange={(e) => onCompany(Number(e.target.value))} aria-label="Active legal entity">
+            <select className="venue-select" value={session.active_company_id} onChange={(e) => onCompany(Number(e.target.value))} aria-label={t(locale, 'sidebar.activeEntity')}>
               {(data?.company_entities ?? []).map((ent) => (
                 <option key={ent.id} value={ent.id}>{ent.name}</option>
               ))}
             </select>
           )}
           {venueNames.length > 0 && (
-            <select className="venue-select" value={selectedVenue} onChange={(e) => onVenue(e.target.value)} aria-label="Filter by venue">
-              <option value="ALL">All Venues ({venueNames.length})</option>
+            <select className="venue-select" value={selectedVenue} onChange={(e) => onVenue(e.target.value)} aria-label={t(locale, 'sidebar.filterLocation')}>
+              <option value="ALL">
+                {Boolean(data?.modules?.allowed_routes?.includes('pos') || data?.modules?.allowed_routes?.includes('banquet'))
+                  ? t(locale, 'sidebar.allVenues', { count: venueNames.length })
+                  : t(locale, 'sidebar.allLocations', { count: venueNames.length })}
+              </option>
               {venueNames.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           )}
         </div>
       )}
       <nav className="nav-scroll">
-        {visibleGroups.map((g) => (
-          <div key={g.label} className="nav-group">
-            <div className="nav-group-label">{g.label}</div>
-            {g.items.map((item) => (
-              <button key={item.route} type="button" className={`nav-item ${route === item.route ? 'active' : ''}`} onClick={() => onNavigate(item.route)}>
-                <item.Icon size={16} />
-                <span>{item.label}</span>
-                {item.badge !== undefined && item.badge > 0 && <span className="nav-badge">{item.badge}</span>}
-              </button>
+        {!data ? (
+          error ? (
+            <div role="alert" style={{ padding: '12px 10px', fontSize: 12.5, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span>{t(locale, 'status.connectionError')}</span>
+              {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>{t(locale, 'status.retry')}</button>}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 6px' }} aria-busy="true">
+              <div className="skeleton" style={{ height: 28, borderRadius: 'var(--radius-sm)' }} />
+              <div className="skeleton" style={{ height: 28, borderRadius: 'var(--radius-sm)' }} />
+              <div className="skeleton" style={{ height: 28, borderRadius: 'var(--radius-sm)' }} />
+              <div className="skeleton" style={{ height: 28, borderRadius: 'var(--radius-sm)' }} />
+            </div>
+          )
+        ) : (
+          <>
+            {visibleGroups.map((g) => (
+              <div key={g.label} className="nav-group">
+                <div className="nav-group-label">{g.label}</div>
+                {g.items.map((item) => (
+                  <button key={item.route} type="button" aria-current={route === item.route ? 'page' : undefined} className={`nav-item ${route === item.route ? 'active' : ''}`} onClick={() => onNavigate(item.route)}>
+                    <item.Icon size={16} />
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && item.badge > 0 && <span className="nav-badge">{item.badge}</span>}
+                  </button>
+                ))}
+              </div>
             ))}
-          </div>
-        ))}
-        {emptyItems.length > 0 && (
-          <div className="nav-group" data-testid="sidebar-ready-to-wire">
-            <button
-              type="button"
-              className="nav-item"
-              aria-expanded={readyWireOpen}
-              style={{ color: 'var(--ink-muted)', fontSize: 12 }}
-              onClick={() => setReadyWireOpen((v) => !v)}
-            >
-              {readyWireOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span>Ready to wire</span>
-              <span className="nav-badge">{emptyItems.length}</span>
-            </button>
-            {readyWireOpen && emptyItems.map((item) => (
-              <button key={item.route} type="button" className={`nav-item ${route === item.route ? 'active' : ''}`} style={{ paddingInlineStart: 22, opacity: 0.88 }} onClick={() => onNavigate(item.route)}>
-                <item.Icon size={15} />
-                <span>{item.label}</span>
+            {emptyItems.length > 0 && (
+              <div className="nav-group" data-testid="sidebar-ready-to-wire">
+                <button
+                  type="button"
+                  className="nav-item"
+                  aria-expanded={readyWireOpen}
+                  style={{ color: 'var(--ink-muted)', fontSize: 12 }}
+                  onClick={() => setReadyWireOpen((v) => !v)}
+                >
+                  {readyWireOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} className="rtl-flip" />}
+                  <span>{t(locale, 'sidebar.readyToWire')}</span>
+                  <span className="nav-badge">{emptyItems.length}</span>
+                </button>
+                {readyWireOpen && emptyItems.map((item) => (
+                  <button key={item.route} type="button" aria-current={route === item.route ? 'page' : undefined} className={`nav-item ${route === item.route ? 'active' : ''}`} style={{ paddingInlineStart: 22, opacity: 0.88 }} onClick={() => onNavigate(item.route)}>
+                    <item.Icon size={15} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </nav>
+      <div className="sidebar-footer">
+        {onLocaleChange && (
+          <div className="seg-toggle sidebar-lang-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')} style={{ width: '100%', justifyContent: 'space-between', marginBottom: 6 }}>
+            {SUPPORTED_LOCALES.map((loc) => (
+              <button
+                key={loc.code}
+                type="button"
+                aria-pressed={locale === loc.code}
+                className={`seg-btn ${locale === loc.code ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => onLocaleChange(loc.code)}
+              >
+                {loc.label}
               </button>
             ))}
           </div>
         )}
-      </nav>
-      <div className="sidebar-footer">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{session.user_email}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textTransform: 'capitalize' }}>
-              {simplifiedVolunteer ? 'Volunteer' : session.role.replace(/_/g, ' ')}{fiscalMode === 'dev_sandbox' ? ' · Preview' : ''}
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+              {simplifiedVolunteer
+                ? t(locale, 'sidebar.volunteer')
+                : t(locale, `role.${session.role}.badge` as MessageKey)}
+              {fiscalMode === 'dev_sandbox' ? ` · ${t(locale, 'sidebar.preview')}` : ''}
             </div>
           </div>
-          <button className="btn btn-icon" onClick={onSignOut} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
+          <button type="button" className="btn btn-icon" onClick={onSignOut} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
             <LogOut size={14} />
           </button>
         </div>
         {showFooter && (
-          <button type="button" className="trust-pill" onClick={() => onNavigate(footerTarget)}>
+          <button type="button" className="trust-pill" aria-current={route === footerTarget ? 'page' : undefined} onClick={() => onNavigate(footerTarget)}>
             <ShieldCheck size={15} />
             <span>{footerLabel}</span>
           </button>

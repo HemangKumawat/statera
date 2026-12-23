@@ -1,5 +1,5 @@
 //! Read-side overview, 48-hour staleness detector, and repeat complaint theme aggregator
-//! for the opt-in `postiz-social-autopilot` module.
+//! for the opt-in `social-autopilot` module.
 
 use std::collections::BTreeMap;
 
@@ -221,5 +221,66 @@ impl StateraDb {
             published_count,
             total_post_reach,
         })
+    }
+
+    /// Atomically load and claim an approved/scheduled social post as `publishing` (preventing
+    /// concurrent double-publish races before irreversible outbound HTTP dispatch).
+    pub fn claim_autopilot_post_publishing_scoped(
+        &mut self,
+        company_id: u64,
+        post_id: i64,
+        allowed_venues: &[String],
+        claim_publish: bool,
+    ) -> Result<(SocialPostRow, String), StoreError> {
+        let cid_i = to_i64(company_id)?;
+        self.run_atomic_tx("social_claim_publish", |db| {
+            let row: SocialPostRow = db.conn.query_row(
+                "SELECT id, company_id, channel_id, venue_name, platform, copy_text, media_ref, image_alt,
+                        first_comment, scheduled_at, content_fingerprint, version, status, approved_by,
+                        approved_at, external_post_url, reach_count, likes_count, comments_count,
+                        missing_metrics_reason, updated_at
+                 FROM social_autopilot_posts WHERE id = ?1 AND company_id = ?2",
+                params![post_id, cid_i],
+                |r| Ok(SocialPostRow {
+                    id: r.get(0)?, company_id: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(1), channel_id: r.get(2)?,
+                    venue_name: r.get(3)?, platform: r.get(4)?, copy_text: r.get(5)?,
+                    media_ref: r.get(6)?, image_alt: r.get(7)?, first_comment: r.get(8)?,
+                    scheduled_at: r.get(9)?, content_fingerprint: r.get(10)?, version: r.get(11)?,
+                    status: r.get(12)?, approved_by: r.get(13)?, approved_at: r.get(14)?,
+                    external_post_url: r.get(15)?, reach_count: r.get(16)?, likes_count: r.get(17)?,
+                    comments_count: r.get(18)?, missing_metrics_reason: r.get(19)?, updated_at: r.get(20)?,
+                }),
+            ).map_err(|_| StoreError::NotFound(format!("social post #{post_id}")))?;
+            if !allowed_venues.is_empty() && (row.venue_name.trim().is_empty() || !allowed_venues.iter().any(|v| v.trim().eq_ignore_ascii_case(row.venue_name.trim()))) {
+                return Err(StoreError::Forbidden(format!("Staff account is not permitted to publish post #{post_id} for venue '{}'", row.venue_name)));
+            }
+            let prev = row.status.clone();
+            if claim_publish {
+                if prev == "publishing" {
+                    return Err(StoreError::Conflict(format!("social post #{post_id} is already being published")));
+                }
+                if (prev != "approved" && prev != "scheduled") || row.approved_by.trim().is_empty() {
+                    return Err(StoreError::Integrity(format!("post #{post_id} must be SHA3-256 approved before publishing (current status={prev})")));
+                }
+                let changed = db.conn.execute(
+                    "UPDATE social_autopilot_posts SET status = 'publishing', updated_at = ?1
+                     WHERE id = ?2 AND company_id = ?3 AND status IN ('approved', 'scheduled')",
+                    params![Utc::now().to_rfc3339(), post_id, cid_i],
+                )?;
+                if changed == 0 {
+                    return Err(StoreError::Conflict(format!("social post #{post_id} state changed concurrently")));
+                }
+            }
+            Ok((row, prev))
+        })
+    }
+
+    pub fn revert_autopilot_post_publishing(&mut self, company_id: u64, post_id: i64, prev_status: &str) -> Result<(), StoreError> {
+        let target = if prev_status == "scheduled" { "scheduled" } else { "approved" };
+        self.conn.execute(
+            "UPDATE social_autopilot_posts SET status = ?1, updated_at = ?2 WHERE id = ?3 AND company_id = ?4 AND status = 'publishing'",
+            params![target, Utc::now().to_rfc3339(), post_id, to_i64(company_id)?],
+        )?;
+        Ok(())
     }
 }

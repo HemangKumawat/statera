@@ -216,7 +216,7 @@ impl StateraDb {
             }
             if !check.has_github_link && vis != RepoVisibility::ForgejoInternal {
                 return Err(StoreError::Forbidden(
-                    "Link your GitHub handle first in 'My GitHub Link' before pushing a GitHub upgrade (ConsolidationReleaseSafety.lean)"
+                    "Link your GitHub handle first in 'My GitHub Link' before pushing a GitHub upgrade"
                         .to_owned(),
                 ));
             }

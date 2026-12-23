@@ -135,15 +135,18 @@ pub async fn process_support_visitor_turn(
     }
 
     // 2. OTP-Gated Booking Lookup / Live Reschedule Intent
-    if cfg.booking_actions_enabled && detect_booking_intent(&lower) {
+    if cfg.booking_actions_enabled
+        && detect_booking_intent(&lower)
+        && crate::web::auth::enforce_module_enabled(st, cid, "reservations-host").is_ok()
+    {
         let gate = st
             .pool
             .read(|db| db.check_session_otp_gate(cid, session.id, SensitiveAction::ModifyBooking))
             .unwrap_or((OtpDecision::DenyNeedsOtp, String::new()));
         if gate.0 != OtpDecision::Allow {
             let mut p = empty_plan(
-                "Gern helfe ich direkt bei Ihrer Tischreservierung oder Umbuchung! Aus Datenschutzgründen (6-stellige OTP-Prüfung) geben Sie bitte unten kurz Ihre Buchungs-E-Mail ein — wir senden Ihnen sofort einen 6-stelligen Bestätigungscode.".to_owned(),
-                "Statera OTP Gate (Lean 4)",
+                "Gern helfe ich direkt bei Ihrer Reservierung oder Umbuchung! Aus Datenschutzgründen (6-stellige OTP-Prüfung) geben Sie bitte unten kurz Ihre Buchungs-E-Mail ein — wir senden Ihnen sofort einen 6-stelligen Bestätigungscode.".to_owned(),
+                "Statera OTP Verification",
                 "otp_required_booking",
             );
             p.needs_otp = true;
@@ -161,8 +164,9 @@ pub async fn process_support_visitor_turn(
                 )
             })
         {
-            st.emit_for(
+            st.emit_for_venue(
                 cid,
+                &updated.venue_name,
                 "pos",
                 &format!(
                     "SupportDesk OTP rescheduled reservation #{} -> {}-{}",
@@ -211,7 +215,7 @@ pub async fn process_support_visitor_turn(
         if gate.0 != OtpDecision::Allow {
             let mut p = empty_plan(
                 "Für Einblick in Ihre Bestellungen oder Rechnungen bestätigen Sie bitte kurz Ihre E-Mail-Adresse per 6-stelligem OTP-Code unten.".to_owned(),
-                "Statera OTP Gate (Lean 4)",
+                "Statera OTP Verification",
                 "otp_required_order",
             );
             p.needs_otp = true;
@@ -252,9 +256,10 @@ pub async fn process_support_visitor_turn(
     let ollama_svc = active_svc
         .iter()
         .find(|s| s.installed && s.manifest.category == "ai_local");
+    // Unauthenticated public widget MUST NEVER invoke host `ai_cli` subprocesses (stateless local/API or KB only).
     let primary_ai = active_svc
         .iter()
-        .find(|s| s.installed && matches!(s.manifest.category.as_str(), "ai_cli" | "ai_local" | "ai_api"));
+        .find(|s| s.installed && matches!(s.manifest.category.as_str(), "ai_local" | "ai_api"));
     let q_vec = try_ollama_embedding(ollama_svc, visitor_msg).await.map(|(_, v)| v);
     let hits = st
         .pool
@@ -302,23 +307,24 @@ pub async fn process_support_visitor_turn(
 
     let (reply_text, provider) = if let Some(svc) = primary_ai {
         let pulse = st.pool.read(|db| db.compute_ops_live_pulse(cid)).ok();
+        let prof = st.pool.read(|db| db.list_company_modules(cid).map(|m| m.active_profile)).ok().flatten();
         let kb_pairs: Vec<(String, String)> =
             hits.iter().map(|h| (h.title.clone(), h.snippet.clone())).collect();
         if let Some(p) = pulse {
             let outcome = run_byo_ai_draft(
-                vault_dir, cid, Some(svc), "support_reply", &rendered_prompt, &p, &kb_pairs,
+                vault_dir, cid, Some(svc), prof.as_deref(), "support_reply", &rendered_prompt, &p, &kb_pairs,
             )
             .await;
             if outcome.mode == "local_deterministic_fallback" {
-                (synthesize_grounded_reply(&hits), "Statera SQLite FTS5 KB Engine".to_owned())
+                (synthesize_grounded_reply(&hits), "Statera Built-In Knowledge Base".to_owned())
             } else {
                 (outcome.draft, outcome.provider)
             }
         } else {
-            (synthesize_grounded_reply(&hits), "Statera SQLite FTS5 KB Engine".to_owned())
+            (synthesize_grounded_reply(&hits), "Statera Built-In Knowledge Base".to_owned())
         }
     } else {
-        (synthesize_grounded_reply(&hits), "Statera SQLite FTS5 KB Engine".to_owned())
+        (synthesize_grounded_reply(&hits), "Statera Built-In Knowledge Base".to_owned())
     };
 
     let mut p = empty_plan(reply_text, &provider, "kb_grounded_answer");

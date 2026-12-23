@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Eraser, Highlighter, PenTool, RotateCcw, Save, Trash2, X } from 'lucide-react';
-import { postJson } from '../api';
+import { getJson, postJson } from '../api';
 import { type LocaleCode, t } from '../i18n';
 
 export interface InkPoint {
@@ -27,9 +27,15 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [tool, setTool] = useState<'pen' | 'highlighter' | 'eraser'>('pen');
   const [strokes, setStrokes] = useState<InkStroke[]>([]);
+  const strokesRef = useRef<InkStroke[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [drawing, setDrawing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [saveError, setSaveError] = useState('');
+  strokesRef.current = strokes;
 
   const redraw = useCallback((list: InkStroke[]) => {
     const canvas = canvasRef.current;
@@ -65,27 +71,32 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
 
   useEffect(() => {
     if (!open) return;
-    let active = true;
+    const controller = new AbortController();
+    setLoaded(false);
+    setLoadError('');
+    setStrokes([]);
+    strokesRef.current = [];
     const encoded = encodeURIComponent(scopeKey);
-    fetch(`/api/v3/ink/${encoded}`, { credentials: 'same-origin' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { annotation?: { strokes_json?: string } } | null) => {
-        if (!active) return;
+    void getJson<{ annotation?: { strokes_json?: string } }>(`/api/v3/ink/${encoded}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         const raw = data?.annotation?.strokes_json ?? '[]';
-        try {
-          const parsed = JSON.parse(raw) as InkStroke[];
-          setStrokes(Array.isArray(parsed) ? parsed : []);
-        } catch {
-          setStrokes([]);
-        }
+        const parsed = JSON.parse(raw) as unknown;
+        if (!Array.isArray(parsed)) throw new Error('Malformed server annotation payload');
+        const list = parsed as InkStroke[];
+        strokesRef.current = list;
+        setStrokes(list);
+        setLoaded(true);
       })
-      .catch(() => {
-        if (active) setStrokes([]);
+      .catch((err) => {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setLoadError(err instanceof Error ? err.message : 'Could not load existing ink annotations');
+        setLoaded(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [open, scopeKey]);
+  }, [open, scopeKey, reloadSeq]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,7 +109,9 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
 
   const persistStrokes = useCallback(
     async (next: InkStroke[]) => {
+      if (!loaded || loadError) return;
       setSaving(true);
+      setSaveError('');
       try {
         await postJson(`/api/v3/ink/${encodeURIComponent(scopeKey)}`, {
           strokes_json: JSON.stringify(next),
@@ -106,12 +119,12 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
         setStatusMsg(t(locale, 'ink.saved', { count: next.length }));
         onSaved?.(next.length);
       } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : String(err));
+        setSaveError(err instanceof Error ? err.message : String(err));
       } finally {
         setSaving(false);
       }
     },
-    [scopeKey, locale, onSaved]
+    [scopeKey, locale, onSaved, loaded, loadError]
   );
 
   const getPos = (e: React.PointerEvent<HTMLCanvasElement>): InkPoint => {
@@ -123,23 +136,29 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!loaded || loadError) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getPos(e);
     const color =
       tool === 'highlighter' ? 'rgba(250, 204, 21, 0.42)' : tool === 'eraser' ? '#000000' : '#1d4ed8';
     const width = tool === 'highlighter' ? 18 : tool === 'eraser' ? 22 : 3;
     setDrawing(true);
-    setStrokes((prev) => [...prev, { tool, color, width, points: [pt] }]);
+    setStrokes((prev) => {
+      const next = [...prev, { tool, color, width, points: [pt] }];
+      strokesRef.current = next;
+      return next;
+    });
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawing) return;
+    if (!drawing || !loaded || loadError) return;
     const pt = getPos(e);
     setStrokes((prev) => {
       if (prev.length === 0) return prev;
       const copy = prev.slice();
       const last = copy[copy.length - 1];
       copy[copy.length - 1] = { ...last, points: [...last.points, pt] };
+      strokesRef.current = copy;
       return copy;
     });
   };
@@ -147,7 +166,7 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
   const handlePointerUp = () => {
     if (!drawing) return;
     setDrawing(false);
-    void persistStrokes(strokes);
+    void persistStrokes(strokesRef.current);
   };
 
   if (!open) return null;
@@ -156,7 +175,7 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
     <div
       data-ink-fold={scopeKey}
       role="region"
-      aria-label="Ink annotation canvas"
+      aria-label={t(locale, 'ink.canvasLabel')}
       style={{
         position: 'fixed',
         inset: 0,
@@ -169,8 +188,9 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
         style={{
           position: 'fixed',
           top: 14,
-          left: '50%',
-          transform: 'translateX(-50%)',
+          insetInline: 0,
+          marginInline: 'auto',
+          width: 'fit-content',
           zIndex: 95,
           display: 'flex',
           alignItems: 'center',
@@ -182,20 +202,24 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
           boxShadow: '0 8px 24px rgba(0,0,0,0.14)',
         }}
       >
-        <button type="button" className={`seg-btn ${tool === 'pen' ? 'active' : ''}`} onClick={() => setTool('pen')} aria-label={t(locale, 'ink.pen')}>
-          <PenTool size={14} /> {t(locale, 'ink.pen')}
-        </button>
-        <button type="button" className={`seg-btn ${tool === 'highlighter' ? 'active' : ''}`} onClick={() => setTool('highlighter')} aria-label={t(locale, 'ink.highlighter')}>
-          <Highlighter size={14} /> {t(locale, 'ink.highlighter')}
-        </button>
-        <button type="button" className={`seg-btn ${tool === 'eraser' ? 'active' : ''}`} onClick={() => setTool('eraser')} aria-label={t(locale, 'ink.eraser')}>
-          <Eraser size={14} /> {t(locale, 'ink.eraser')}
-        </button>
+        <div className="seg-toggle" role="group" aria-label={t(locale, 'topbar.ink')} style={{ display: 'inline-flex', gap: 4 }}>
+          <button type="button" aria-pressed={tool === 'pen'} className={`seg-btn ${tool === 'pen' ? 'active' : ''}`} onClick={() => setTool('pen')} aria-label={t(locale, 'ink.pen')}>
+            <PenTool size={14} /> {t(locale, 'ink.pen')}
+          </button>
+          <button type="button" aria-pressed={tool === 'highlighter'} className={`seg-btn ${tool === 'highlighter' ? 'active' : ''}`} onClick={() => setTool('highlighter')} aria-label={t(locale, 'ink.highlighter')}>
+            <Highlighter size={14} /> {t(locale, 'ink.highlighter')}
+          </button>
+          <button type="button" aria-pressed={tool === 'eraser'} className={`seg-btn ${tool === 'eraser' ? 'active' : ''}`} onClick={() => setTool('eraser')} aria-label={t(locale, 'ink.eraser')}>
+            <Eraser size={14} /> {t(locale, 'ink.eraser')}
+          </button>
+        </div>
         <button
           type="button"
           className="btn btn-icon"
+          disabled={!loaded || Boolean(loadError) || saving}
           onClick={() => {
-            const next = strokes.slice(0, -1);
+            const next = strokesRef.current.slice(0, -1);
+            strokesRef.current = next;
             setStrokes(next);
             void persistStrokes(next);
           }}
@@ -206,7 +230,9 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
         <button
           type="button"
           className="btn btn-icon"
+          disabled={!loaded || Boolean(loadError) || saving}
           onClick={() => {
+            strokesRef.current = [];
             setStrokes([]);
             void persistStrokes([]);
           }}
@@ -217,13 +243,24 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
         <button
           type="button"
           className="btn btn-primary"
-          disabled={saving}
-          onClick={() => void persistStrokes(strokes)}
+          disabled={!loaded || Boolean(loadError) || saving}
+          onClick={() => void persistStrokes(strokesRef.current)}
           aria-label={t(locale, 'ink.save')}
         >
           <Save size={14} /> {t(locale, 'ink.save')}
         </button>
-        {statusMsg && (
+        {loadError && (
+          <span role="alert" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--danger)' }}>
+            <span>Load failed: {loadError}</span>
+            <button type="button" className="btn btn-sm" onClick={() => setReloadSeq((n) => n + 1)}>Retry</button>
+          </span>
+        )}
+        {!loadError && saveError && (
+          <span role="alert" style={{ fontSize: 11.5, color: 'var(--danger)' }}>
+            Save failed: {saveError}
+          </span>
+        )}
+        {!loadError && !saveError && statusMsg && (
           <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }} data-testid="ink-status">
             {statusMsg}
           </span>
@@ -238,6 +275,7 @@ export function InkOverlay({ scopeKey, open, locale, onClose, onSaved }: InkOver
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={() => setDrawing(false)}
         style={{ width: '100%', height: '100%', cursor: 'crosshair', touchAction: 'none' }}
       />
     </div>

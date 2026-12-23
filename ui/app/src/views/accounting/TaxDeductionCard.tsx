@@ -19,9 +19,9 @@ interface Props {
 
 export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) {
   const [dedCat, setDedCat] = useState('bewirtung');
-  const [dedNet, setDedNet] = useState('180.00');
-  const [dedDoc, setDedDoc] = useState(true);
-  const [dedVendor, setDedVendor] = useState('Meta Platforms Ireland');
+  const [dedNet, setDedNet] = useState('');
+  const [dedDoc, setDedDoc] = useState(false);
+  const [dedVendor, setDedVendor] = useState('');
   const [dedDays, setDedDays] = useState('12');
   const [busy, setBusy] = useState(false);
   const [dedRes, setDedRes] = useState<DeductionResult | null>(null);
@@ -51,7 +51,7 @@ export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
         <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Calculator size={15} style={{ color: 'var(--brand)' }} />
-          German Statutory Deduction Autopilot (Lean Proved)
+          German Statutory Deduction Autopilot
         </h3>
         {kleinunternehmerEligible !== undefined && (
           <span className={`badge ${kleinunternehmerEligible ? 'badge-ok' : 'badge-neutral'}`}>
@@ -61,7 +61,7 @@ export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) 
       </div>
       <form onSubmit={runDeductionCheck} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <select className="select" value={dedCat} onChange={(e) => setDedCat(e.target.value)}>
+          <select className="select" aria-label="Statutory deduction category" value={dedCat} onChange={(e) => setDedCat(e.target.value)}>
             <option value="bewirtung">Bewirtungsbeleg (70/30 · § 4 Abs. 5 Nr. 2)</option>
             <option value="gwg">GWG Immediate Write-Off (≤ €800 · § 6 Abs. 2)</option>
             <option value="geschenk">Client Gift (€50 Freigrenze · § 4 Abs. 5 Nr. 1)</option>
@@ -78,19 +78,19 @@ export function TaxDeductionCard({ kleinunternehmerEligible, onNotify }: Props) 
           ) : (
             <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, whiteSpace: 'nowrap' }}>
               <input type="checkbox" checked={dedDoc} onChange={(e) => setDedDoc(e.target.checked)} />
-              Anlass &amp; guests documented
+              {dedCat === 'bewirtung' ? 'Anlass & guests documented' : 'Receipt & business purpose documented'}
             </label>
           )}
         </div>
         <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-          <SlidersHorizontal size={13} /> Evaluate Statutory Split &amp; SKR03 Account
+          <SlidersHorizontal size={13} /> Evaluate Statutory Split &amp; Account
         </button>
       </form>
       {dedRes && (
         <div style={{ marginTop: 10, padding: 10, borderRadius: 'var(--radius-sm)', border: `1px solid ${dedRes.compliant ? 'var(--ok)' : 'var(--danger)'}`, background: 'var(--surface-2)', fontSize: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <strong>{dedRes.statutory_ref}</strong>
-            <span className="badge badge-info">SKR03 {dedRes.skr03_debit_account}</span>
+            <span className="badge badge-info">Account {dedRes.skr03_debit_account}</span>
           </div>
           <div>Deductible: <strong>{fmtEur(dedRes.deductible_net_minor)}</strong> · Non-deductible: <strong>{fmtEur(dedRes.non_deductible_net_minor)}</strong> · Vorsteuer: <strong>{fmtEur(dedRes.deductible_vorsteuer_minor)}</strong></div>
           <div style={{ color: 'var(--ink-muted)', marginTop: 4 }}>{dedRes.explanation}</div>

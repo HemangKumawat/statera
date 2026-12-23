@@ -183,10 +183,13 @@ impl StateraDb {
             return Ok(DedupeCheckResult { normalized_key: key, existing_matches });
         }
         let company_i64 = to_i64(cid)?;
-        let mut ms = self.conn_ref().prepare("SELECT full_name, email FROM ngo_members WHERE company_id = ?1 AND normalized_name = ?2")?;
-        for r in ms.query_map(params![company_i64, key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
-            let (full, email) = r?;
-            existing_matches.push(if email.is_empty() { format!("member:{full}") } else { format!("member:{full} ({email})") });
+        let has_funds = self.is_module_enabled(cid, "ngo-funds-grants").unwrap_or(false);
+        if has_funds {
+            let mut ms = self.conn_ref().prepare("SELECT full_name, email FROM ngo_members WHERE company_id = ?1 AND normalized_name = ?2")?;
+            for r in ms.query_map(params![company_i64, key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+                let (full, email) = r?;
+                existing_matches.push(if email.is_empty() { format!("member:{full}") } else { format!("member:{full} ({email})") });
+            }
         }
         let mut os = self.conn_ref().prepare("SELECT contact_name, name FROM ngo_outreach_orgs WHERE company_id = ?1 AND normalized_contact = ?2")?;
         for r in os.query_map(params![company_i64, key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
@@ -198,10 +201,12 @@ impl StateraDb {
             let (lead, ch) = r?;
             if normalize_german_name(&lead) == key { existing_matches.push(format!("chapter_lead:{lead} ({ch})")); }
         }
-        let mut ds = self.conn_ref().prepare("SELECT DISTINCT donor_name FROM ngo_donations WHERE company_id = ?1")?;
-        for r in ds.query_map(params![company_i64], |row| row.get::<_, String>(0))? {
-            let donor = r?;
-            if normalize_german_name(&donor) == key { existing_matches.push(format!("donor:{donor}")); }
+        if has_funds {
+            let mut ds = self.conn_ref().prepare("SELECT DISTINCT donor_name FROM ngo_donations WHERE company_id = ?1")?;
+            for r in ds.query_map(params![company_i64], |row| row.get::<_, String>(0))? {
+                let donor = r?;
+                if normalize_german_name(&donor) == key { existing_matches.push(format!("donor:{donor}")); }
+            }
         }
         Ok(DedupeCheckResult { normalized_key: key, existing_matches })
     }
@@ -218,7 +223,10 @@ impl StateraDb {
                campaign_age_days = excluded.campaign_age_days, dsgvo_consent_ok = excluded.dsgvo_consent_ok",
             params![company_i64, name, input.tier.trim(), to_i64(input.monthly_budget_cents)?, to_i64(input.spent_cents)?, to_i64(input.day_of_month)?, to_i64(input.days_in_month)?, to_i64(input.campaign_age_days)?, i64::from(input.dsgvo_consent_ok), now_rfc3339()],
         )?;
-        self.conn_ref().query_row("SELECT id, company_id, name, tier, monthly_budget_cents, spent_cents, day_of_month, days_in_month, campaign_age_days, dsgvo_consent_ok, created_at FROM ngo_ad_grants WHERE company_id = ?1 AND name = ?2", params![company_i64, name], map_ad_grant).map_err(StoreError::from)
+        let row = self.conn_ref().query_row("SELECT id, company_id, name, tier, monthly_budget_cents, spent_cents, day_of_month, days_in_month, campaign_age_days, dsgvo_consent_ok, created_at FROM ngo_ad_grants WHERE company_id = ?1 AND name = ?2", params![company_i64, name], map_ad_grant)?;
+        let util_pct = row.spent_cents.saturating_mul(100).checked_div(row.monthly_budget_cents).unwrap_or(0);
+        let _ = self.fire_omarchy_workflows_for_event(cid, "ngo.ad_grants.pacing_checked", &serde_json::json!({ "campaign": row.name, "campaign_name": row.name, "spent_cents": row.spent_cents, "budget_cents": row.monthly_budget_cents, "pacing_status": row.pacing.pacing_status, "utilization_pct": util_pct }));
+        Ok(row)
     }
 
     pub fn ngo_list_ad_grants(&self, cid: CompanyId) -> Result<Vec<NgoAdGrantRow>, StoreError> {
@@ -384,8 +392,14 @@ impl StateraDb {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![company_i64, source, title, input.url.trim(), input.sentiment_side.trim(), to_i64(input.urgent_votes)?, kind_str, watch_outcome_str(alert_outcome), now],
         )?;
+        let id = to_u64(self.conn_ref().last_insert_rowid())?;
+        let _ = self.fire_omarchy_workflows_for_event(
+            cid,
+            "ngo.watch.item_recorded",
+            &serde_json::json!({ "item_id": id, "source": source, "source_name": source, "title": title, "headline": title, "sentiment": input.sentiment_side.trim(), "alert_kind": kind_str, "alert_outcome": watch_outcome_str(alert_outcome), "urgent_votes": input.urgent_votes }),
+        );
         Ok(NgoWatchItemRow {
-            id: to_u64(self.conn_ref().last_insert_rowid())?, company_id: cid, source: source.to_owned(),
+            id, company_id: cid, source: source.to_owned(),
             title: title.to_owned(), url: input.url.trim().to_owned(), sentiment_side: input.sentiment_side.trim().to_owned(),
             urgent_votes: input.urgent_votes, alert_outcome, created_at: now,
         })
@@ -441,7 +455,15 @@ impl StateraDb {
                stale_threshold_secs = excluded.stale_threshold_secs, health = excluded.health, updated_at = excluded.updated_at",
             params![company_i64, name, input.device_kind.trim(), input.location.trim(), to_i64(effective_hb)?, to_i64(input.stale_threshold_secs)?, device_health_str(health), now_rfc3339()],
         )?;
-        self.conn_ref().query_row("SELECT id, company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at FROM ngo_field_devices WHERE company_id = ?1 AND device_name = ?2", params![company_i64, name], map_field_device).map_err(StoreError::from)
+        let row = self.conn_ref().query_row("SELECT id, company_id, device_name, device_kind, location, last_heartbeat_epoch_secs, stale_threshold_secs, health, updated_at FROM ngo_field_devices WHERE company_id = ?1 AND device_name = ?2", params![company_i64, name], map_field_device)?;
+        if device_health_str(health) != "healthy" {
+            let _ = self.fire_omarchy_workflows_for_event(
+                cid,
+                "ngo.field_device.outage",
+                &serde_json::json!({ "device_name": row.device_name, "location": row.location, "health": device_health_str(health) }),
+            );
+        }
+        Ok(row)
     }
 
     pub fn ngo_list_field_devices(&self, cid: CompanyId) -> Result<Vec<NgoFieldDeviceRow>, StoreError> {

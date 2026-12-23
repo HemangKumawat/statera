@@ -139,6 +139,9 @@ pub async fn tracking_collect(
         .map(|s| s.active_company_id)
         .or(body.company_id)
         .unwrap_or(1);
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "growth-automation") {
+        return r;
+    }
     let raw_ip = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -191,6 +194,9 @@ pub async fn trigger_link_redirect(
     AxumPath(slug): AxumPath<String>,
     Query(q): Query<TriggerClickQuery>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "growth-automation") {
+        return r;
+    }
     let _ = q.cid;
     let touch = AttributionTouch {
         utm_source: if q.utm_source.is_empty() {
@@ -217,6 +223,9 @@ pub async fn webhook_meta_lead(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "growth-automation") {
+        return r;
+    }
     let sig = headers
         .get("x-statera-signature")
         .and_then(|v| v.to_str().ok())
@@ -248,6 +257,9 @@ pub async fn webhook_gbp_review(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "growth-automation") {
+        return r;
+    }
     let sig = headers
         .get("x-statera-signature")
         .and_then(|v| v.to_str().ok())

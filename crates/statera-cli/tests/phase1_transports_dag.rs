@@ -143,6 +143,7 @@ async fn phase1_gate3_payments_smtp_imap_retire_and_persistent_dag_restart() {
     let contact_id = {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed");
+        db.set_company_module(1, "growth-automation", true, true).expect("enable growth");
         db.upsert_auth_user("owner@demo.local", "Owner", Role::Owner, Some("OwnerPass!2026"), &[1])
             .expect("owner");
         let c = db

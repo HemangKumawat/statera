@@ -134,7 +134,7 @@ pub struct UpsertAdGrantCampaignInput {
     #[serde(default = "default_thirty")]
     pub days_in_month: u64,
     pub campaign_age_days: u64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub dsgvo_consent_ok: bool,
 }
 
@@ -413,48 +413,52 @@ where
 }
 
 impl StateraDb {
-    /// Compute the live single-company NGO Operating System KPI overview.
+    /// Compute the live single-company NGO Operating System KPI overview (strictly gated per NGO sub-module).
     pub fn ngo_overview(&self, cid: CompanyId) -> Result<NgoOverview, StoreError> {
         let company_i64 = to_i64(cid)?;
         let c = self.conn_ref();
+        let has_funds = self.is_module_enabled(cid, "ngo-funds-grants").unwrap_or(false);
+        let has_courses = self.is_module_enabled(cid, "ngo-courses-zpp").unwrap_or(false);
+        let has_outreach = self.is_module_enabled(cid, "ngo-outreach-chapters").unwrap_or(false);
+        let has_social = self.is_module_enabled(cid, "ngo-social-syndicator").unwrap_or(false);
+        let has_ads = self.is_module_enabled(cid, "ngo-ads-studio").unwrap_or(false);
+        let has_watch = self.is_module_enabled(cid, "ngo-watch-knowledge").unwrap_or(false);
         let today = today_yyyymmdd();
-        let mut st = c.prepare("SELECT active_banner_label, banner_event_end_day FROM ngo_social_channels WHERE company_id = ?1")?;
         let mut stale_banners_count: u64 = 0;
-        for item in st.query_map(params![company_i64], |r| Ok((r.get::<_, String>(0)?, col_u64(r, 1)?)))? {
-            let (label, end_day) = item?;
-            if (end_day > 0 || !label.trim().is_empty())
-                && eval_banner_freshness(end_day, today) == BannerFreshnessOutcome::StaleNeedsSwap
-            {
-                stale_banners_count = stale_banners_count.saturating_add(1);
+        if has_social {
+            let mut st = c.prepare("SELECT active_banner_label, banner_event_end_day FROM ngo_social_channels WHERE company_id = ?1")?;
+            for item in st.query_map(params![company_i64], |r| Ok((r.get::<_, String>(0)?, col_u64(r, 1)?)))? {
+                let (label, end_day) = item?;
+                if (end_day > 0 || !label.trim().is_empty())
+                    && eval_banner_freshness(end_day, today) == BannerFreshnessOutcome::StaleNeedsSwap
+                {
+                    stale_banners_count = stale_banners_count.saturating_add(1);
+                }
             }
         }
         Ok(NgoOverview {
-            donations_total_cents: query_u64(c, "SELECT COALESCE(SUM(amount_cents), 0) FROM ngo_donations WHERE company_id = ?1", company_i64)?,
-            donations_count: query_u64(c, "SELECT COUNT(*) FROM ngo_donations WHERE company_id = ?1", company_i64)?,
-            grants_budget_cents: query_u64(c, "SELECT COALESCE(SUM(budget_cents), 0) FROM ngo_grants WHERE company_id = ?1", company_i64)?,
-            grants_spent_cents: query_u64(c, "SELECT COALESCE(SUM(spent_cents), 0) FROM ngo_grants WHERE company_id = ?1", company_i64)?,
-            active_members: query_u64(c, "SELECT COUNT(*) FROM ngo_members WHERE company_id = ?1 AND active != 0", company_i64)?,
-            courses_count: query_u64(c, "SELECT COUNT(*) FROM ngo_courses WHERE company_id = ?1", company_i64)?,
-            zpp_packets_issued: query_u64(c, "SELECT COUNT(*) FROM ngo_zpp_packets WHERE company_id = ?1", company_i64)?,
-            partner_checkins_count: query_u64(c, "SELECT COUNT(*) FROM ngo_partner_checkins WHERE company_id = ?1", company_i64)?,
-            chapters_count: query_u64(c, "SELECT COUNT(*) FROM ngo_chapters WHERE company_id = ?1", company_i64)?,
-            outreach_orgs_count: query_u64(c, "SELECT COUNT(*) FROM ngo_outreach_orgs WHERE company_id = ?1", company_i64)?,
-            social_channels_count: query_u64(c, "SELECT COUNT(*) FROM ngo_social_channels WHERE company_id = ?1", company_i64)?,
+            donations_total_cents: if has_funds { query_u64(c, "SELECT COALESCE(SUM(amount_cents), 0) FROM ngo_donations WHERE company_id = ?1", company_i64)? } else { 0 },
+            donations_count: if has_funds { query_u64(c, "SELECT COUNT(*) FROM ngo_donations WHERE company_id = ?1", company_i64)? } else { 0 },
+            grants_budget_cents: if has_funds { query_u64(c, "SELECT COALESCE(SUM(budget_cents), 0) FROM ngo_grants WHERE company_id = ?1", company_i64)? } else { 0 },
+            grants_spent_cents: if has_funds { query_u64(c, "SELECT COALESCE(SUM(spent_cents), 0) FROM ngo_grants WHERE company_id = ?1", company_i64)? } else { 0 },
+            active_members: if has_funds { query_u64(c, "SELECT COUNT(*) FROM ngo_members WHERE company_id = ?1 AND active != 0", company_i64)? } else { 0 },
+            courses_count: if has_courses { query_u64(c, "SELECT COUNT(*) FROM ngo_courses WHERE company_id = ?1", company_i64)? } else { 0 },
+            zpp_packets_issued: if has_courses { query_u64(c, "SELECT COUNT(*) FROM ngo_zpp_packets WHERE company_id = ?1", company_i64)? } else { 0 },
+            partner_checkins_count: if has_courses { query_u64(c, "SELECT COUNT(*) FROM ngo_partner_checkins WHERE company_id = ?1", company_i64)? } else { 0 },
+            chapters_count: if has_outreach { query_u64(c, "SELECT COUNT(*) FROM ngo_chapters WHERE company_id = ?1", company_i64)? } else { 0 },
+            outreach_orgs_count: if has_outreach { query_u64(c, "SELECT COUNT(*) FROM ngo_outreach_orgs WHERE company_id = ?1", company_i64)? } else { 0 },
+            social_channels_count: if has_social { query_u64(c, "SELECT COUNT(*) FROM ngo_social_channels WHERE company_id = ?1", company_i64)? } else { 0 },
             stale_banners_count,
-            promo_drops_count: query_u64(c, "SELECT COUNT(*) FROM ngo_promo_drops WHERE company_id = ?1", company_i64)?,
-            target_groups_count: query_u64(c, "SELECT COUNT(*) FROM ngo_target_groups WHERE company_id = ?1", company_i64)?,
-            pending_media_approvals: query_u64(c, "SELECT COUNT(*) FROM ngo_media_approvals WHERE company_id = ?1 AND status = 'pending'", company_i64)?,
-            verified_quotes_count: query_u64(c, "SELECT COUNT(*) FROM ngo_verified_quotes WHERE company_id = ?1", company_i64)?,
-            aeo_held_count: query_u64(c, "SELECT COUNT(*) FROM ngo_aeo_articles WHERE company_id = ?1 AND publish_outcome != 'publish'", company_i64)?,
-            watch_items_count: query_u64(c, "SELECT COUNT(*) FROM ngo_watch_items WHERE company_id = ?1", company_i64)?,
-            legal_reviews_open: query_u64(c, "SELECT COUNT(*) FROM ngo_legal_reviews WHERE company_id = ?1 AND lower(compliance_status) NOT IN ('approved', 'closed', 'resolved')", company_i64)?,
-            field_devices_outage: u64::try_from(
-                self.ngo_list_field_devices(cid)?
-                    .into_iter()
-                    .filter(|d| d.health == FieldDeviceHealth::OutageAlert)
-                    .count(),
-            )
-            .unwrap_or(0),
+            promo_drops_count: if has_social { query_u64(c, "SELECT COUNT(*) FROM ngo_promo_drops WHERE company_id = ?1", company_i64)? } else { 0 },
+            target_groups_count: if has_social { query_u64(c, "SELECT COUNT(*) FROM ngo_target_groups WHERE company_id = ?1", company_i64)? } else { 0 },
+            pending_media_approvals: if has_ads { query_u64(c, "SELECT COUNT(*) FROM ngo_media_approvals WHERE company_id = ?1 AND status = 'pending'", company_i64)? } else { 0 },
+            verified_quotes_count: if has_watch { query_u64(c, "SELECT COUNT(*) FROM ngo_verified_quotes WHERE company_id = ?1", company_i64)? } else { 0 },
+            aeo_held_count: if has_watch { query_u64(c, "SELECT COUNT(*) FROM ngo_aeo_articles WHERE company_id = ?1 AND publish_outcome != 'publish'", company_i64)? } else { 0 },
+            watch_items_count: if has_watch { query_u64(c, "SELECT COUNT(*) FROM ngo_watch_items WHERE company_id = ?1", company_i64)? } else { 0 },
+            legal_reviews_open: if has_watch { query_u64(c, "SELECT COUNT(*) FROM ngo_legal_reviews WHERE company_id = ?1 AND lower(compliance_status) NOT IN ('approved', 'closed', 'resolved')", company_i64)? } else { 0 },
+            field_devices_outage: if has_watch {
+                u64::try_from(self.ngo_list_field_devices(cid)?.into_iter().filter(|d| d.health == FieldDeviceHealth::OutageAlert).count()).unwrap_or(0)
+            } else { 0 },
         })
     }
 }

@@ -1,12 +1,14 @@
 {
   "name": "statera-ui",
   "private": true,
-  "version": "0.11.2",
+  "version": "0.12.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "honesty-check": "node scripts/ui_honesty_check.mjs",
+    "test": "node scripts/ui_honesty_check.mjs && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",

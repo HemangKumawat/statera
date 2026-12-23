@@ -1,0 +1,20 @@
+# Statera Automation Workflow Recipe (SEO & Event Press Checklist)
+slug = "event-press-seo-sync"
+name = "Event Deal Won -> Web Presence & Press Kit Checklist"
+version = "1.0.0"
+author = "Statera Growth"
+category = "growth"
+trigger = "deal.stage.won"
+required_module = "growth-automation"
+enabled = false
+description = "When a major event or campaign deal closes, queues an SEO landing page and press-kit review task."
+
+[[conditions]]
+field = "stage"
+op = "eq"
+value = "won"
+
+[[actions]]
+kind = "create_task"
+target = "marketing"
+template = "Publish event landing page & press kit for {{title}} (update Web Presence Reach)."

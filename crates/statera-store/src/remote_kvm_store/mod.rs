@@ -178,7 +178,7 @@ impl StateraDb {
 
     pub fn user_has_enrolled_passkey(&self, user_email: &str) -> Result<bool, StoreError> {
         let count: i64 = self.conn_ref().query_row(
-            "SELECT COUNT(*) FROM passkey_credentials WHERE lower(user_email) = lower(?1)",
+            "SELECT COUNT(*) FROM passkey_credentials WHERE lower(user_email) = lower(?1) AND revoked = 0",
             params![user_email.trim()],
             |r| r.get(0),
         )?;
@@ -189,23 +189,58 @@ impl StateraDb {
         &self,
         company_id: CompanyId,
         user_email: &str,
+        required_scope: &str,
     ) -> Result<Option<(u64, u64)>, StoreError> {
-        let row: Option<(i64, String)> = self
-            .conn_ref()
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT id, scopes_json, valid_from_utc, valid_until_utc
+             FROM diagnostic_access_grants
+             WHERE company_id = ?1 AND lower(grantee_email) = lower(?2) AND revoked = 0
+             ORDER BY id DESC LIMIT 50",
+        )?;
+        let rows: Vec<(i64, String, String, String)> = stmt
+            .query_map(params![to_i64(company_id)?, user_email.trim()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let now_unix = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+        let mut fallback_scoped: Option<(u64, u64)> = None;
+        for (gid, scopes_json, from_str, until_str) in rows {
+            let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
+            if !scopes.iter().any(|s| s.eq_ignore_ascii_case(required_scope)) {
+                continue;
+            }
+            let from_unix = DateTime::parse_from_rfc3339(&from_str)
+                .map_or(0, |dt| u64::try_from(dt.timestamp().max(0)).unwrap_or(0));
+            let exp_unix = DateTime::parse_from_rfc3339(&until_str)
+                .map_or(0, |dt| u64::try_from(dt.timestamp().max(0)).unwrap_or(0));
+            let pair = (u64::try_from(gid).unwrap_or(0), exp_unix);
+            if from_unix <= now_unix && now_unix < exp_unix {
+                return Ok(Some(pair));
+            }
+            if now_unix >= exp_unix && fallback_scoped.is_none() {
+                fallback_scoped = Some(pair);
+            }
+        }
+        Ok(fallback_scoped)
+    }
+
+    pub fn get_remote_desk_host_by_name(
+        &self,
+        company_id: CompanyId,
+        name: &str,
+    ) -> Result<Option<RemoteDeskHostRow>, StoreError> {
+        self.conn_ref()
             .query_row(
-                "SELECT id, valid_until_utc FROM diagnostic_access_grants
-                 WHERE company_id = ?1 AND lower(grantee_email) = lower(?2) AND revoked = 0
-                 ORDER BY id DESC LIMIT 1",
-                params![to_i64(company_id)?, user_email.trim()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT id, company_id, venue_name, name, adapter_kind, transport_mode, endpoint_address,
+                        tailscale_dns, supports_hdr10, supports_yuv444, supports_av1, supports_virtual_display,
+                        supports_out_of_band_kvm, max_width, max_height, max_refresh_hz, audio_channels,
+                        enabled, notes, created_at, updated_at
+                 FROM remote_desk_hosts WHERE company_id = ?1 AND name = ?2",
+                params![to_i64(company_id)?, name.trim()],
+                map_host_row,
             )
-            .optional()?;
-        let Some((gid, until_str)) = row else {
-            return Ok(None);
-        };
-        let exp_unix = DateTime::parse_from_rfc3339(&until_str)
-            .map_or(0, |dt| u64::try_from(dt.timestamp()).unwrap_or(0));
-        Ok(Some((u64::try_from(gid).unwrap_or(0), exp_unix)))
+            .optional()
+            .map_err(StoreError::from)
     }
 
     pub fn remote_desk_overview(&self, company_id: CompanyId) -> Result<RemoteDeskOverview, StoreError> {
@@ -236,7 +271,10 @@ impl StateraDb {
             .filter(|h| h.supports_hdr10 && h.max_refresh_hz >= 120)
             .count();
         let ip_kvm_hosts = hosts.iter().filter(|h| h.supports_out_of_band_kvm).count();
-        let active_sessions = sessions.iter().filter(|s| s.status == "active").count();
+        let active_sessions = sessions
+            .iter()
+            .filter(|s| s.status == "active" || s.status == "session_authorized")
+            .count();
 
         Ok(RemoteDeskOverview {
             hosts,
@@ -275,8 +313,8 @@ impl StateraDb {
         inp: &UpsertRemoteDeskHostInput,
     ) -> Result<RemoteDeskHostRow, StoreError> {
         let name = inp.name.trim();
-        if name.is_empty() {
-            return Err(StoreError::Integrity("Host name is required".to_owned()));
+        if name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
+            return Err(StoreError::Integrity("Host name must be 1..120 single-line printable characters".to_owned()));
         }
         let spec = find_remote_adapter(&inp.adapter_kind).ok_or_else(|| {
             StoreError::Integrity(format!("Unsupported adapter_kind '{}'", inp.adapter_kind))
@@ -311,63 +349,66 @@ impl StateraDb {
         let enabled = inp.enabled.unwrap_or(true);
         let now = Utc::now().to_rfc3339();
 
-        self.conn_ref().execute(
-            "INSERT INTO remote_desk_hosts
-                (company_id, venue_name, name, adapter_kind, transport_mode, endpoint_address,
-                 tailscale_dns, supports_hdr10, supports_yuv444, supports_av1, supports_virtual_display,
-                 supports_out_of_band_kvm, max_width, max_height, max_refresh_hz, audio_channels,
-                 enabled, notes, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?19)
-             ON CONFLICT(company_id, name) DO UPDATE SET
-                 venue_name = excluded.venue_name,
-                 adapter_kind = excluded.adapter_kind,
-                 transport_mode = excluded.transport_mode,
-                 endpoint_address = excluded.endpoint_address,
-                 tailscale_dns = excluded.tailscale_dns,
-                 supports_hdr10 = excluded.supports_hdr10,
-                 supports_yuv444 = excluded.supports_yuv444,
-                 supports_av1 = excluded.supports_av1,
-                 supports_virtual_display = excluded.supports_virtual_display,
-                 supports_out_of_band_kvm = excluded.supports_out_of_band_kvm,
-                 max_width = excluded.max_width,
-                 max_height = excluded.max_height,
-                 max_refresh_hz = excluded.max_refresh_hz,
-                 audio_channels = excluded.audio_channels,
-                 enabled = excluded.enabled,
-                 notes = excluded.notes,
-                 updated_at = excluded.updated_at",
-            params![
-                to_i64(company_id)?,
-                venue,
-                name,
-                spec.slug,
-                transport,
-                endpoint,
-                inp.tailscale_dns.trim(),
-                i64::from(hdr),
-                i64::from(yuv),
-                i64::from(av1),
-                i64::from(vdd),
-                i64::from(oob),
-                i64::from(max_w),
-                i64::from(max_h),
-                i64::from(max_hz),
-                audio,
-                i64::from(enabled),
-                inp.notes.trim(),
-                now
-            ],
-        )?;
-        let id: i64 = self.conn_ref().query_row(
-            "SELECT id FROM remote_desk_hosts WHERE company_id = ?1 AND name = ?2",
-            params![to_i64(company_id)?, name],
-            |r| r.get(0),
-        )?;
-        let host_id = to_u64(id)?;
-        self.seal_remote_audit(
-            "edge.remote.host.upsert",
-            &format!("c={company_id}|host={host_id}|adapter={}|oob={oob}|actor={actor_email}", spec.slug),
-        )?;
+        let host_id = self.run_atomic_tx("remote_desk_upsert_host", |db| {
+            db.conn_ref().execute(
+                "INSERT INTO remote_desk_hosts
+                    (company_id, venue_name, name, adapter_kind, transport_mode, endpoint_address,
+                     tailscale_dns, supports_hdr10, supports_yuv444, supports_av1, supports_virtual_display,
+                     supports_out_of_band_kvm, max_width, max_height, max_refresh_hz, audio_channels,
+                     enabled, notes, created_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?19)
+                 ON CONFLICT(company_id, name) DO UPDATE SET
+                     venue_name = excluded.venue_name,
+                     adapter_kind = excluded.adapter_kind,
+                     transport_mode = excluded.transport_mode,
+                     endpoint_address = excluded.endpoint_address,
+                     tailscale_dns = excluded.tailscale_dns,
+                     supports_hdr10 = excluded.supports_hdr10,
+                     supports_yuv444 = excluded.supports_yuv444,
+                     supports_av1 = excluded.supports_av1,
+                     supports_virtual_display = excluded.supports_virtual_display,
+                     supports_out_of_band_kvm = excluded.supports_out_of_band_kvm,
+                     max_width = excluded.max_width,
+                     max_height = excluded.max_height,
+                     max_refresh_hz = excluded.max_refresh_hz,
+                     audio_channels = excluded.audio_channels,
+                     enabled = excluded.enabled,
+                     notes = excluded.notes,
+                     updated_at = excluded.updated_at",
+                params![
+                    to_i64(company_id)?,
+                    venue,
+                    name,
+                    spec.slug,
+                    transport,
+                    endpoint,
+                    inp.tailscale_dns.trim(),
+                    i64::from(hdr),
+                    i64::from(yuv),
+                    i64::from(av1),
+                    i64::from(vdd),
+                    i64::from(oob),
+                    i64::from(max_w),
+                    i64::from(max_h),
+                    i64::from(max_hz),
+                    audio,
+                    i64::from(enabled),
+                    inp.notes.trim(),
+                    now
+                ],
+            )?;
+            let id: i64 = db.conn_ref().query_row(
+                "SELECT id FROM remote_desk_hosts WHERE company_id = ?1 AND name = ?2",
+                params![to_i64(company_id)?, name],
+                |r| r.get(0),
+            )?;
+            let host_id = to_u64(id)?;
+            db.seal_remote_audit(
+                "edge.remote.host.upsert",
+                &format!("c={company_id}|host={host_id}|adapter={}|oob={oob}|actor={actor_email}", spec.slug),
+            )?;
+            Ok(host_id)
+        })?;
         self.get_remote_desk_host(company_id, host_id)
     }
 

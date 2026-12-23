@@ -144,7 +144,7 @@ export function PosCheckPane({
         reason_text: labels[voidReason] ?? 'Storno',
       });
       setVoidIdx(null);
-      onNotify(`GoBD Storno #${voidReason} logged & ML-DSA-65 signed`);
+      onNotify(`Void #${voidReason} recorded in fiscal audit log`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -278,13 +278,13 @@ export function PosCheckPane({
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {canTakeOrder && (
-                <button type="button" className="btn btn-sm btn-icon" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
+                <button type="button" className="btn btn-sm btn-icon" aria-label="Decrease guest count" disabled={activeTable.guest_count <= (activeTable.items.length > 0 ? 1 : 0)} onClick={() => adjustGuests(-1)}>
                   <Minus size={12} />
                 </button>
               )}
               <strong className="num" style={{ minWidth: 22, textAlign: 'center' }}>{activeTable.guest_count}</strong>
               {canTakeOrder && (
-                <button type="button" className="btn btn-sm btn-icon" onClick={() => adjustGuests(1)}>
+                <button type="button" className="btn btn-sm btn-icon" aria-label="Increase guest count" onClick={() => adjustGuests(1)}>
                   <Plus size={12} />
                 </button>
               )}
@@ -302,8 +302,8 @@ export function PosCheckPane({
 
         {activeTable && activeTable.items.length > 0 && seatsPresent.length > 1 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600, marginRight: 2 }}>Split by person:</span>
-            <button type="button" className={`btn btn-sm ${selectedItemIdx.length === 0 ? 'btn-primary' : ''}`} onClick={onClearSplit}>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600, marginInlineEnd: 2 }}>Split by person:</span>
+            <button type="button" aria-pressed={selectedItemIdx.length === 0} className={`btn btn-sm ${selectedItemIdx.length === 0 ? 'btn-primary' : ''}`} onClick={onClearSplit}>
               All
             </button>
             {seatsPresent.map((s) => (
@@ -340,16 +340,16 @@ export function PosCheckPane({
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               {canTakeOrder && (
                 <>
-                  <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, -1)}>
+                  <button type="button" className="btn btn-sm btn-icon" aria-label={`Decrease quantity for ${line.name}`} onClick={() => changeQty(idx, -1)}>
                     <Minus size={12} />
                   </button>
                   <span className="num" style={{ minWidth: 16, textAlign: 'center', fontWeight: 700 }}>{line.qty}</span>
-                  <button className="btn btn-sm btn-icon" onClick={() => changeQty(idx, 1)}>
+                  <button type="button" className="btn btn-sm btn-icon" aria-label={`Increase quantity for ${line.name}`} onClick={() => changeQty(idx, 1)}>
                     <Plus size={12} />
                   </button>
                 </>
               )}
-              <strong className="num" style={{ minWidth: 56, textAlign: 'right', fontSize: 12.5 }}>
+              <strong className="num" style={{ minWidth: 56, textAlign: 'end', fontSize: 12.5 }}>
                 {fmtEur(line.unit_minor * line.qty)}
               </strong>
               {canVoid && (
@@ -370,10 +370,10 @@ export function PosCheckPane({
         {voidIdx !== null && activeTable?.items[voidIdx] && (
           <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--danger)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--danger)' }}>
-              GoBD Storno Void: {activeTable.items[voidIdx].name} (ML-DSA-65 audited)
+              Cancel / Void Item: {activeTable.items[voidIdx].name}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <select className="select" value={voidReason} onChange={(e) => setVoidReason(e.target.value)}>
+              <select className="select" aria-label="Storno void reason code" value={voidReason} onChange={(e) => setVoidReason(e.target.value)}>
                 <option value="101">101: Wrong Guest Order</option>
                 <option value="102">102: Quality Issue</option>
                 <option value="103">103: Kitchen Mistake / Waste</option>
@@ -390,7 +390,7 @@ export function PosCheckPane({
         {canTakeOrder && activeTable && activeTable.items.length > 0 && (
           <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 6 }}>
-              <select className="select" style={{ width: 120 }} value={kdsCourse} onChange={(e) => setKdsCourse(e.target.value)}>
+              <select className="select" aria-label="Kitchen display course" style={{ width: 120 }} value={kdsCourse} onChange={(e) => setKdsCourse(e.target.value)}>
                 <option value="Vorspeise">Vorspeise</option>
                 <option value="Hauptgang">Hauptgang</option>
                 <option value="Dessert">Dessert</option>
@@ -404,30 +404,22 @@ export function PosCheckPane({
               />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 6 }}>
-              <button className="btn btn-sm btn-primary" onClick={() => void fireToKitchen(false)}>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => void fireToKitchen(false)}>
                 <Flame size={13} /> Fire Course to KDS
               </button>
-              <button className="btn btn-sm" onClick={() => void fireToKitchen(true)} title="Hold mains on KDS until starters finish">
+              <button type="button" className="btn btn-sm" onClick={() => void fireToKitchen(true)} title="Hold mains on KDS until starters finish">
                 Hold Course
               </button>
             </div>
 
             <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
-              <select
-                className="select"
-                value={transferToId}
-                onChange={(e) => setTransferToId(Number(e.target.value))}
-              >
+              <select className="select" aria-label="Destination table for transfer or merge" value={transferToId} onChange={(e) => setTransferToId(Number(e.target.value))}>
                 <option value={0}>Transfer / Merge to Table...</option>
-                {floorTables
-                  .filter((t) => t.id !== activeTable.id)
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label} ({t.items.length > 0 ? 'Merge' : 'Move'})
-                    </option>
-                  ))}
+                {floorTables.filter((t) => t.id !== activeTable.id).map((t) => (
+                  <option key={t.id} value={t.id}>{t.label} ({t.items.length > 0 ? 'Merge' : 'Move'})</option>
+                ))}
               </select>
-              <button className="btn btn-sm" disabled={!transferToId} onClick={() => void transferTable()}>
+              <button type="button" className="btn btn-sm" disabled={!transferToId} onClick={() => void transferTable()}>
                 <ArrowRightLeft size={13} /> Move
               </button>
             </div>
@@ -441,7 +433,7 @@ export function PosCheckPane({
                 <span style={{ fontSize: 12.5, fontWeight: 600 }}>Tip</span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   {[0, 5, 10, 15].map((p) => (
-                    <button key={p} className={`btn btn-sm ${tipPct === p ? 'btn-primary' : ''}`} onClick={() => setTipPct(p)}>{p}%</button>
+                    <button key={p} type="button" aria-pressed={tipPct === p} className={`btn btn-sm ${tipPct === p ? 'btn-primary' : ''}`} onClick={() => setTipPct(p)}>{p}%</button>
                   ))}
                 </div>
               </div>
@@ -449,11 +441,11 @@ export function PosCheckPane({
                 <span style={{ fontSize: 12.5, fontWeight: 600 }}>Equal split</span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   {[1, 2, 3, 4].map((w) => (
-                    <button key={w} className={`btn btn-sm ${splitWays === w ? 'btn-primary' : ''}`} onClick={() => setSplitWays(w)}>÷{w}</button>
+                    <button key={w} type="button" aria-pressed={splitWays === w} className={`btn btn-sm ${splitWays === w ? 'btn-primary' : ''}`} onClick={() => setSplitWays(w)}>÷{w}</button>
                   ))}
                 </div>
               </div>
-              <input className="input mono" aria-label="Gift Voucher Code (e.g. GIFT-2026-100)" placeholder="Gift Voucher Code (e.g. GIFT-2026-100)" value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
+              <input className="input mono" aria-label="Gift Voucher Code" placeholder={`Gift Voucher Code (e.g. GIFT-${new Date().getFullYear()}-100)`} value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
             </div>
 
             <div style={{ padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
@@ -473,10 +465,10 @@ export function PosCheckPane({
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <button className="btn btn-primary btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('card')}>
+              <button type="button" className="btn btn-primary btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('card')}>
                 <CreditCard size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Card' : 'Pay Card'}
               </button>
-              <button className="btn btn-ok btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('cash')}>
+              <button type="button" className="btn btn-ok btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('cash')}>
                 <Banknote size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Cash' : 'Pay Cash'}
               </button>
             </div>
@@ -491,7 +483,7 @@ export function PosCheckPane({
             <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: 4 }}>
               Table Total: {fmtEur(subtotal)}
             </strong>
-            Checkout, Cash Drawer &amp; Storno Voids are restricted to Waiter POS / Manager passkeys (Cedar Lean-4 RBAC).
+            Checkout, cash drawer &amp; voids are restricted to Waiter POS and Manager roles.
           </div>
         )}
       </div>

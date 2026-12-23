@@ -13,7 +13,8 @@ import {
 import type { AppRoute, BootstrapPayload, Opportunity } from '../types';
 import { fmtEur, fmtEurCompact, parseEurToMinor, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
-import { NewDealModal, PIPELINE_STAGES } from './pipeline/DealModal';
+import { NewDealModal, pipelineStagesForProfile } from './pipeline/DealModal';
+import { humanizeEnum } from '../humanize';
 
 import type { BanquetDraftPrefill } from './BanquetView';
 
@@ -28,6 +29,11 @@ interface Props {
 }
 
 export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRefresh, onNotify, onNavigate }: Props) {
+  const allowedRoutes = data.modules?.allowed_routes;
+  const banquetEnabled = Boolean(allowedRoutes?.includes('banquet'));
+  const isHospitality = Boolean(banquetEnabled || allowedRoutes?.includes('pos'));
+  const activeStages = pipelineStagesForProfile(data.modules?.active_profile, isHospitality);
+  const signEnabled = !allowedRoutes || allowedRoutes.includes('sign');
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [dragId, setDragId] = useState<number | null>(null);
   const [dropStage, setDropStage] = useState<string | null>(null);
@@ -37,7 +43,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
 
   const [edTitle, setEdTitle] = useState('');
   const [edVal, setEdVal] = useState('0.00');
-  const [edStage, setEdStage] = useState('Anfrage');
+  const [edStage, setEdStage] = useState(activeStages[0]?.key ?? 'New');
   const [edStatus, setEdStatus] = useState('open');
   const [edClose, setEdClose] = useState('');
   const [edLostReason, setEdLostReason] = useState('');
@@ -119,14 +125,14 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
     }
     const signerEmail = c?.email_lower?.trim();
     if (!signerEmail) {
-      onNotify(`Add an email address to contact '${c?.name ?? 'Guest'}' before sending an E-Sign contract`, true);
+      onNotify(`Add an email address to contact '${c?.name ?? 'Contact'}' before sending an E-Sign contract`, true);
       return;
     }
     try {
       await postJson('/api/v2/sign/requests', {
         template_id: tmpl.id,
         title: `Vertrag · ${opp.title}`,
-        signer_name: c?.name ?? 'Guest',
+        signer_name: c?.name ?? 'Contact',
         signer_email: signerEmail,
         opportunity_id: opp.id,
       });
@@ -142,7 +148,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
     .filter((o) => o.status === 'open')
     .reduce((s, o) => s + o.monetary_value_minor, 0);
   const weightedForecast = data.opportunities.reduce((s, o) => {
-    const st = PIPELINE_STAGES.find((x) => x.key === o.stage_name);
+    const st = activeStages.find((x) => x.key === o.stage_name);
     const prob = o.status === 'won' ? 100 : o.status === 'lost' ? 0 : (st?.prob ?? 30);
     return s + Math.round((o.monetary_value_minor * prob) / 100);
   }, 0);
@@ -155,30 +161,36 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Open pipeline</div>
             <strong className="num" style={{ fontSize: 18 }}>{fmtEur(totalOpen)}</strong>
           </div>
-          <div style={{ borderLeft: '1px solid var(--border)', paddingLeft: 16 }}>
+          <div style={{ borderInlineStart: '1px solid var(--border)', paddingInlineStart: 16 }}>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Weighted forecast</div>
             <strong className="num" style={{ fontSize: 18, color: 'var(--ok)' }}>{fmtEur(weightedForecast)}</strong>
           </div>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <div className="seg-toggle">
+          <div className="seg-toggle" role="tablist" aria-label="Pipeline view mode">
             <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'kanban'}
               className={`seg-btn ${viewMode === 'kanban' ? 'active' : ''}`}
               onClick={() => setViewMode('kanban')}
             >
-              <LayoutGrid size={13} style={{ marginRight: 4 }} />
+              <LayoutGrid size={13} style={{ marginInlineEnd: 4 }} />
               Kanban
             </button>
             <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'list'}
               className={`seg-btn ${viewMode === 'list' ? 'active' : ''}`}
               onClick={() => setViewMode('list')}
             >
-              <List size={13} style={{ marginRight: 4 }} />
+              <List size={13} style={{ marginInlineEnd: 4 }} />
               List
             </button>
           </div>
-          <button className="btn btn-primary" onClick={() => setShowNew(true)}>
+          <button type="button" className="btn btn-primary" onClick={() => setShowNew(true)}>
             <Plus size={15} /> New Deal
           </button>
         </div>
@@ -186,7 +198,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
 
       {viewMode === 'kanban' ? (
         <div className="kanban-board">
-          {PIPELINE_STAGES.map((stage) => {
+          {activeStages.map((stage) => {
             const items = data.opportunities.filter((o) => o.stage_name === stage.key);
             const sum = items.reduce((s, o) => s + o.monetary_value_minor, 0);
             const isOver = dropStage === stage.key;
@@ -237,7 +249,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                       >
                         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>{opp.title}</div>
                         <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                          {c?.name ?? `Contact #${opp.contact_id}`} · {c?.preferred_venue ?? 'Main Venue'}
+                          {c?.name ?? `Contact #${opp.contact_id}`} · {c?.preferred_venue || (isHospitality ? 'Main Venue' : 'Primary')}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <strong className="num" style={{ fontSize: 13.5 }}>
@@ -285,27 +297,28 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                 {data.opportunities.map((opp) => {
                   const c = contactById(opp.contact_id);
                   return (
-                    <tr
-                      key={opp.id}
-                      role="button"
-                      tabIndex={0}
-                      style={{ cursor: 'pointer' }}
-                      onClick={(e) => { if (!(e.target as HTMLElement).closest('button,a')) openDeal(opp); }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDeal(opp); } }}
-                    >
-                      <td style={{ fontWeight: 700 }}>{opp.title}</td>
+                    <tr key={opp.id}>
+                      <td style={{ fontWeight: 700 }}>
+                        <button
+                          type="button"
+                          onClick={() => openDeal(opp)}
+                          style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'start', color: 'inherit', fontWeight: 700, font: 'inherit' }}
+                        >
+                          {opp.title}
+                        </button>
+                      </td>
                       <td>{c?.name ?? `#${opp.contact_id}`}</td>
                       <td><span className="badge badge-info">{opp.stage_name}</span></td>
                       <td className="num" style={{ fontWeight: 600 }}>{fmtEur(opp.monetary_value_minor)}</td>
                       <td className="num" style={{ fontSize: 12.5 }}>{opp.expected_close || '—'}</td>
                       <td>
                         <span className={`badge ${opp.status === 'won' ? 'badge-ok' : opp.status === 'lost' ? 'badge-danger' : 'badge-neutral'}`}>
-                          {opp.status}
+                          {humanizeEnum(opp.status)}
                         </span>
                       </td>
                       <td>
                         {!opp.converted_order_id && (
-                          <button className="btn btn-sm btn-primary" onClick={() => void convertToOrder(opp)}>
+                          <button type="button" className="btn btn-sm btn-primary" onClick={() => void convertToOrder(opp)}>
                             Mark Won (Create Order)
                           </button>
                         )}
@@ -344,7 +357,7 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div className="field-label" style={{ margin: 0 }}>Stage &amp; Record Details</div>
-              <button className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
+              <button type="button" className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
                 <Pencil size={12} /> {editing ? 'Cancel Edit' : 'Edit Deal'}
               </button>
             </div>
@@ -352,31 +365,31 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
             {editing ? (
               <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
                 <div>
-                  <label className="field-label">Title</label>
-                  <input className="input" required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} />
+                  <label htmlFor="ed-deal-title" className="field-label">Title</label>
+                  <input id="ed-deal-title" className="input" required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
-                    <label className="field-label">Value (EUR)</label>
-                    <input className="input num" value={edVal} onChange={(e) => setEdVal(e.target.value)} />
+                    <label htmlFor="ed-deal-val" className="field-label">Value (EUR)</label>
+                    <input id="ed-deal-val" className="input num" value={edVal} onChange={(e) => setEdVal(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">Expected Close</label>
-                    <input type="date" className="input num" value={edClose} onChange={(e) => setEdClose(e.target.value)} />
+                    <label htmlFor="ed-deal-close" className="field-label">Expected Close</label>
+                    <input id="ed-deal-close" type="date" className="input num" value={edClose} onChange={(e) => setEdClose(e.target.value)} />
                   </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
                     <label className="field-label">Stage</label>
-                    <select className="select" value={edStage} onChange={(e) => setEdStage(e.target.value)}>
-                      {PIPELINE_STAGES.map((s) => (
+                    <select className="select" aria-label="Deal pipeline stage" value={edStage} onChange={(e) => setEdStage(e.target.value)}>
+                      {activeStages.map((s) => (
                         <option key={s.key} value={s.key}>{s.label}</option>
                       ))}
                     </select>
                   </div>
                   <div>
                     <label className="field-label">Status</label>
-                    <select className="select" value={edStatus} onChange={(e) => setEdStatus(e.target.value)}>
+                    <select className="select" aria-label="Deal status" value={edStatus} onChange={(e) => setEdStatus(e.target.value)}>
                       <option value="open">Open</option>
                       <option value="won">Won</option>
                       <option value="lost">Lost</option>
@@ -390,16 +403,17 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
                   </div>
                 )}
                 <button type="submit" className="btn btn-primary btn-sm">
-                  <Save size={13} /> Save Changes (ML-DSA-65 Audited)
+                  <Save size={13} /> Save Changes
                 </button>
               </form>
             ) : (
               <div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {PIPELINE_STAGES.map((st) => (
+                  {activeStages.map((st) => (
                     <button
                       key={st.key}
                       type="button"
+                      aria-pressed={selectedDeal.stage_name === st.key}
                       className={`btn btn-sm ${selectedDeal.stage_name === st.key ? 'btn-primary' : ''}`}
                       onClick={() => {
                         void moveStage(selectedDeal.id, st.key);
@@ -421,33 +435,37 @@ export function PipelineView({ data, focusId, onClearFocus, onScheduleHall, onRe
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {!selectedDeal.converted_order_id && (
-                <button className="btn btn-ok btn-sm" onClick={() => void convertToOrder(selectedDeal)}>
+                <button type="button" className="btn btn-ok btn-sm" onClick={() => void convertToOrder(selectedDeal)}>
                   <Receipt size={14} /> Mark Won → Sales Order
                 </button>
               )}
-              <button className="btn btn-sm" onClick={() => void sendContract(selectedDeal)}>
-                <FileSignature size={14} /> Send Banquet Contract (E-Sign)
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  const c = contactById(selectedDeal.contact_id);
-                  const draft = {
-                    title: selectedDeal.title,
-                    contactName: c?.name ?? 'Guest',
-                    contactId: c?.id,
-                    opportunityId: selectedDeal.id,
-                  };
-                  setSelectedDeal(null);
-                  if (onScheduleHall) {
-                    onScheduleHall(draft);
-                  } else {
-                    onNavigate('banquet');
-                  }
-                }}
-              >
-                <CalendarPlus size={14} /> Schedule Hall
-              </button>
+              {signEnabled && (
+                <button type="button" className="btn btn-sm" onClick={() => void sendContract(selectedDeal)}>
+                  <FileSignature size={14} /> {banquetEnabled ? 'Send Banquet Contract (E-Sign)' : 'Send Contract (E-Sign)'}
+                </button>
+              )}
+              {banquetEnabled && (
+                <button type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const c = contactById(selectedDeal.contact_id);
+                    const draft = {
+                      title: selectedDeal.title,
+                      contactName: c?.name ?? 'Guest',
+                      contactId: c?.id,
+                      opportunityId: selectedDeal.id,
+                    };
+                    setSelectedDeal(null);
+                    if (onScheduleHall) {
+                      onScheduleHall(draft);
+                    } else {
+                      onNavigate('banquet');
+                    }
+                  }}
+                >
+                  <CalendarPlus size={14} /> Schedule Hall
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -11,7 +11,7 @@
 1. **Inspect legal entities & venues BEFORE importing a single byte.** Call `statera --db <path> doctor`
    and `GET /api/v1/agent/manifest.json` (or `statera_capabilities`) so you know every `company_id`,
    legal form, VAT ID, IBAN, and venue name.
-2. **Never cross-contaminate legal entities.** A 29% minority associate (e.g. `SB Berlin GmbH`) or a
+2. **Never cross-contaminate legal entities.** A 29% minority associate (e.g. `Acme Partner GmbH`) or a
    personal sole trader (`Einzelunternehmen`) MUST stay strictly separated from 100%-controlled GmbHs.
    If an invoice, contract, or email does not clearly name the entity (`Rechnungsempfänger`, IBAN,
    venue name, or domain), **stage it with `confidence_bps < 9000`** so the owner can verify or reassign
@@ -36,7 +36,7 @@ Before parsing individual files, build a complete inventory of every raw source 
   structured text and pass it via `content_text` / `raw_excerpt` so nothing enters the vault as unreadable bytes.
 - **Mailboxes (IONOS, Gmail, Strato, All-Inkl, Microsoft 365):**
   1. Configure via `POST /api/v3/transports/email/setup` (`live_send: false`, `auto_sync: true`,
-     `backfill_days: 30` or `90`, password sealed into `0600` external PQ vault — NEVER in SQLite).
+     `backfill_days: 30` or `90`, password sealed into `0600` external encrypted vault — NEVER in SQLite).
   2. Test first via `POST /api/v3/transports/email/test` (non-destructive login + INBOX count check).
   3. Trigger initial backfill via `POST /api/v3/transports/imap/sync` with `{"backfill_days": 90, "limit": 200}`.
      IMAP automatically decodes RFC 2047 UTF-8 German headers, strips HTML cleanly, and **auto-files PDF/image
@@ -81,4 +81,4 @@ Never claim onboarding is complete until ALL FOUR checks pass:
 1. `statera --db <path> doctor` shows `ledger_verified: true`, zero broken cursors, and exact per-company counts.
 2. `GET /api/v3/transports/email/status` shows `configured: true`, `has_password: true`, `last_status: "ok"`, and non-zero synced threads (if mailbox has mail).
 3. `GET /api/v3/intake/items?status=staged` confirms remaining uncertain items are cleanly queued with human-readable `title`, `summary`, and `reasoning` for the owner.
-4. `statera --db <path> verify` exits `0` (all `ML-DSA-65` audit links verified, trial balance `€0.00` delta).
+4. `statera --db <path> verify` exits `0` (all signed cryptographic audit links verified, trial balance `€0.00` delta).

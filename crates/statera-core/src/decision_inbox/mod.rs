@@ -1,8 +1,8 @@
 //! Pure `#![forbid(unsafe_code)]` safety & attention-filter kernel for Statera's
 //! Universal Decision Inbox (`decision-inbox` Ring-1 module).
 //!
-//! Mirrors `proof/DecisionInboxSafety.lean` (42 kernel-checked theorems, 0 `sorryAx`) 1-to-1.
-//! Works identically across every vertical (`seva-hub-aol-de`, `hospitality-de`,
+//! Mirrors `proof/DecisionInboxSafety.lean` (44 kernel-checked theorems, 0 `sorryAx`) 1-to-1.
+//! Works identically across every vertical (`community-chapter-de`, `hospitality-de`,
 //! `university-lab-de`, `community-custom` / solo builders) while keeping safety floors
 //! strictly invariant across packs and isolating taste rules per `(company_id, actor_id)`.
 
@@ -21,7 +21,7 @@ pub const SURPRISE_MAX_BP: u16 = 500;
 /// Pack-invariant floor admission (`DecisionInboxSafety.admitFloor`).
 pub const fn admit_floor(_pack: InboxPack, src: DecisionSource, marks: SafetyMarks) -> SafetyFloor {
     if marks.t1 {
-        SafetyFloor::GurudevT1
+        SafetyFloor::Tier1Strict
     } else if marks.art9 {
         SafetyFloor::Art9
     } else if matches!(src, DecisionSource::Sepa) {
@@ -42,7 +42,7 @@ pub const fn admit_floor(_pack: InboxPack, src: DecisionSource, marks: SafetyMar
 /// Effective floor (`DecisionInboxSafety.floorOf`): marks override stored labels.
 pub const fn floor_of(item: &DecisionItem) -> SafetyFloor {
     if item.t1_marked {
-        SafetyFloor::GurudevT1
+        SafetyFloor::Tier1Strict
     } else if item.art9_marked {
         SafetyFloor::Art9
     } else {
@@ -150,7 +150,7 @@ pub const fn score(base: u32, delta_up: u32, delta_down: u32, open_floor: bool) 
         let cap = base / 5;
         let up = if delta_up < cap { delta_up } else { cap };
         let down = if delta_down < cap { delta_down } else { cap };
-        (base + up).saturating_sub(down)
+        base.saturating_add(up).saturating_sub(down)
     } else {
         base
     }
@@ -158,7 +158,7 @@ pub const fn score(base: u32, delta_up: u32, delta_down: u32, open_floor: bool) 
 
 pub const fn draft_allowed(item: &DecisionItem, verb: DraftVerb) -> bool {
     match floor_of(item) {
-        SafetyFloor::GurudevT1 => matches!(verb, DraftVerb::KeepLocal | DraftVerb::Snooze),
+        SafetyFloor::Tier1Strict => matches!(verb, DraftVerb::KeepLocal | DraftVerb::Snooze),
         SafetyFloor::Art9 => !matches!(
             verb,
             DraftVerb::CloudComplete | DraftVerb::Send | DraftVerb::Pay | DraftVerb::SetRole | DraftVerb::Delete
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn sepa_never_auto_across_all_packs() {
-        for pack in [InboxPack::Personal, InboxPack::Aol, InboxPack::Hospitality, InboxPack::Lab] {
+        for pack in [InboxPack::Personal, InboxPack::Community, InboxPack::Hospitality, InboxPack::Lab] {
             let fl = admit_floor(pack, DecisionSource::Sepa, SafetyMarks::default());
             assert_eq!(fl, SafetyFloor::Financial);
             let mut item = open_item();

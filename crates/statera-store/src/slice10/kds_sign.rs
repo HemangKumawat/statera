@@ -83,7 +83,7 @@ impl StateraDb {
                 "Invalid KDS ticket status '{next_status}' (allowed: held, new, fired, cooking, preparing, ready, served)"
             )));
         };
-        let tx = self.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn_mut().savepoint()?;
         let cur: Option<String> = tx
             .query_row(
                 "SELECT status FROM pos_kitchen_tickets WHERE company_id = ?1 AND id = ?2 AND status != 'closed'",
@@ -273,7 +273,7 @@ impl StateraDb {
             "guests": guests,
         })
         .to_string();
-        signer.append_tx(&tx, "pos.table_transferred", audit_msg.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "pos.table_transferred", audit_msg.as_bytes())?;
         tx.commit()?;
         Ok(())
     }
@@ -300,15 +300,22 @@ impl StateraDb {
         self.store_sign_canvas_and_countersign(request_id, canvas_b64, countersigner)
     }
 
+    pub fn get_sign_countersign_image(&self, request_id: u64) -> Result<String, StoreError> {
+        Ok(self.conn_ref().query_row(
+            "SELECT signature_image_b64 FROM sign_countersign WHERE request_id = ?1",
+            params![to_i64(request_id)?], |r| r.get::<_, String>(0),
+        ).optional()?.unwrap_or_default())
+    }
+
     pub fn store_sign_canvas_and_countersign(
         &mut self,
         request_id: u64,
         canvas_b64: &str,
         countersigner: Option<&str>,
     ) -> Result<(), StoreError> {
-        let req_status: String = self
+        let (req_company_id, req_status): (i64, String) = self
             .conn_ref()
-            .query_row("SELECT status FROM sign_requests WHERE id = ?1", params![to_i64(request_id)?], |r| r.get(0))
+            .query_row("SELECT company_id, status FROM sign_requests WHERE id = ?1", params![to_i64(request_id)?], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("sign request #{request_id}")))?;
         let existing_cs: Option<(String, Option<String>)> = self
@@ -346,10 +353,93 @@ impl StateraDb {
         )?;
         if let Some(cs_name) = countersigner {
             let msg = format!("esign.countersigned|request={request_id}|by={}|at={}", cs_name.trim(), now.as_deref().unwrap_or(""));
-            signer.append_tx(&tx, "esign.countersigned", msg.as_bytes())?;
+            signer.append_tx_company(&tx, to_u64(req_company_id)?, "esign.countersigned", msg.as_bytes())?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Re-seal the countersigned agreement into the `GoBD` vault with a fresh `ML-DSA-65` signature
+    /// covering both the original signer and countersigner, updating `sign_requests.vault_doc_id`.
+    pub fn reseal_countersigned_sign_pdf(
+        &mut self,
+        company_id: CompanyId,
+        request_id: u64,
+        countersigner_name: &str,
+        vault_root: Option<&std::path::Path>,
+    ) -> Result<(), StoreError> {
+        let Some(req) = self.list_sign_requests(company_id)?.into_iter().find(|r| r.id == request_id) else {
+            return Err(StoreError::NotFound(format!("sign request #{request_id}")));
+        };
+        let Some((_, tmpl)) = self.get_sign_request_by_token(&req.token)? else {
+            return Err(StoreError::NotFound(format!("sign template for request #{request_id}")));
+        };
+        let company_label = self.company_name(company_id).unwrap_or_else(|_| format!("Company-{company_id}"));
+        let signed_at = req.signed_at.clone().unwrap_or_else(|| Utc::now().to_rfc3339());
+        let signed_doc_text = format!(
+            "VERTRAG / COUNTERSIGNED AGREEMENT\nTitle: {}\nTemplate: {}\nSigner: {} <{}>\nSigned At (UTC): {}\nElectronic Signature: {}\nCountersigner: {}\n\n---\n{}\n",
+            req.title, tmpl.title, req.signer_name, req.signer_email, signed_at, req.signature_text, countersigner_name.trim(), tmpl.body_markdown
+        );
+        let audit_hash = statera_pqc::sha3_256_hex(signed_doc_text.as_bytes());
+        let real_mldsa_sig = self.sign_export_mldsa65(signed_doc_text.as_bytes())?;
+        let pdf = crate::german::render_pades_signed_pdf(&crate::german::PadesSignSpec {
+            title: req.title.clone(),
+            company_name: company_label.clone(),
+            body_markdown: tmpl.body_markdown,
+            signer_name: req.signer_name.clone(),
+            signer_email: req.signer_email.clone(),
+            signed_at_utc: signed_at.clone(),
+            signature_text: req.signature_text.clone(),
+            countersigner_name: Some(countersigner_name.trim().to_owned()),
+            document_sha3_hex: audit_hash.clone(),
+            ml_dsa_65_sig_hex: real_mldsa_sig,
+            tsa_timestamp_utc: None,
+        });
+        let prev_doc_id = req.vault_doc_id;
+        let mut written_disk_path: Option<String> = None;
+        let res = self.run_atomic_tx("reseal_countersigned_sign_pdf", |db| {
+            let doc_res = db.ingest_and_autosort_document(
+                company_id,
+                vault_root,
+                &crate::slice8::DocIngestRequest {
+                    original_filename: format!("countersigned_{}_{}.pdf", req.id, req.token),
+                    raw_bytes: pdf,
+                    text_override: Some(signed_doc_text),
+                    hint: Some(statera_core::docvault::ClassifierHint {
+                        category: Some("contract_lease".to_owned()),
+                        venue: Some(company_label),
+                        counterparty: Some(req.signer_name.clone()),
+                        doc_date: Some(crate::slice9::rfc3339_to_berlin_date(&signed_at)),
+                        doc_ref: Some(format!("SIGN-{}-CS", req.id)),
+                        summary: Some(format!("Countersigned contract: {} ({} / {})", req.title, req.signer_name, countersigner_name.trim())),
+                    }),
+                    classifier_source: "esign-ml-dsa-65-countersigned".to_owned(),
+                },
+            )?;
+            written_disk_path = doc_res.written_disk_path;
+            db.conn_ref().execute(
+                "UPDATE sign_requests SET vault_doc_id = ?1, audit_hash_hex = ?2 WHERE id = ?3 AND company_id = ?4",
+                params![to_i64(doc_res.document.id)?, audit_hash, to_i64(request_id)?, to_i64(company_id)?],
+            )?;
+            if let Some(old_id) = prev_doc_id
+                && old_id != doc_res.document.id
+            {
+                let out = db.mutate_doc_vault(
+                    company_id,
+                    old_id,
+                    statera_core::docvault::DocMutation::Supersede,
+                    Some(doc_res.document.id),
+                )?;
+                if out != statera_core::docvault::DocMutationOutcome::Allowed {
+                    return Err(StoreError::Integrity(format!("GoBD supersede denied for doc #{old_id}: {out:?}")));
+                }
+            }
+            Ok(())
+        });
+        if res.is_err() && let Some(path) = written_disk_path {
+            let _ = std::fs::remove_file(path);
+        }
+        res
     }
 
     pub fn list_sign_extras(&self) -> Result<HashMap<u64, SignExtraRow>, StoreError> {

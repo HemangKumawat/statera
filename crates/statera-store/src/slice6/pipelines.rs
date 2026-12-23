@@ -1,7 +1,7 @@
 //! CRM Deal Pipelines and 1-click company-verified conversion to `SalesOrder`.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::growth::OppStatus;
 use statera_core::{CompanyId, ProductId, Qty};
 
@@ -44,28 +44,27 @@ impl StateraDb {
         }
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO crm_opportunities
-             (company_id, contact_id, pipeline_name, stage_name, title, monetary_value_minor, status, vendor_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8)",
-            params![
-                to_i64(spec.company_id)?,
-                to_i64(spec.contact_id)?,
-                spec.pipeline_name,
-                spec.stage_name,
-                spec.title,
-                to_i64(spec.monetary_value_minor)?,
-                spec.vendor_id,
-                now
-            ],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        let payload = format!("crm.opp.create|id={id}|val={}", spec.monetary_value_minor);
-        signer.append_tx(&tx, "crm.opp.create", payload.as_bytes())?;
-        tx.commit()?;
+        let id = self.run_atomic_tx("create_crm_opportunity", |db| {
+            db.conn_ref().execute(
+                "INSERT INTO crm_opportunities
+                 (company_id, contact_id, pipeline_name, stage_name, title, monetary_value_minor, status, vendor_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8)",
+                params![
+                    to_i64(spec.company_id)?,
+                    to_i64(spec.contact_id)?,
+                    spec.pipeline_name,
+                    spec.stage_name,
+                    spec.title,
+                    to_i64(spec.monetary_value_minor)?,
+                    spec.vendor_id,
+                    now
+                ],
+            )?;
+            let id = to_u64(db.conn_ref().last_insert_rowid())?;
+            let payload = format!("crm.opp.create|id={id}|val={}", spec.monetary_value_minor);
+            signer.append_tx_company(db.conn_ref(), spec.company_id, "crm.opp.create", payload.as_bytes())?;
+            Ok(id)
+        })?;
         self.get_crm_opportunity(id)
     }
 
@@ -180,30 +179,28 @@ impl StateraDb {
             .monetary_value_minor
             .checked_div(qty.max(1))
             .unwrap_or(opp.monetary_value_minor);
-        let order = self.create_sales_order(&NewSalesOrder {
-            company_id: opp.company_id,
-            reference: &format!("DEAL-{opp_id}"),
-            buyer_name: &contact.name,
-            buyer_vat: "",
-            product_id,
-            qty: qty.max(1),
-            unit_net_minor: unit_net,
-            vat_rate_bps,
-        })?;
-        if !contact.email_lower.is_empty() {
-            self.set_sales_order_buyer_email(opp.company_id, order.id, &contact.email_lower)?;
-        }
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE crm_opportunities SET status = 'won', stage_name = 'Won', converted_order_id = ?1 WHERE id = ?2",
-            params![to_i64(order.id)?, to_i64(opp_id)?],
-        )?;
-        let payload = format!("crm.opp.convert|opp={opp_id}|order={}", order.id);
-        signer.append_tx(&tx, "crm.opp.convert", payload.as_bytes())?;
-        tx.commit()?;
-        Ok(order)
+        self.run_atomic_tx("convert_opportunity_to_order", |db| {
+            let order = db.create_sales_order(&NewSalesOrder {
+                company_id: opp.company_id,
+                reference: &format!("DEAL-{opp_id}"),
+                buyer_name: &contact.name,
+                buyer_vat: "",
+                product_id,
+                qty: qty.max(1),
+                unit_net_minor: unit_net,
+                vat_rate_bps,
+            })?;
+            if !contact.email_lower.is_empty() {
+                db.set_sales_order_buyer_email(opp.company_id, order.id, &contact.email_lower)?;
+            }
+            db.conn_ref().execute(
+                "UPDATE crm_opportunities SET status = 'won', stage_name = 'Won', converted_order_id = ?1 WHERE id = ?2",
+                params![to_i64(order.id)?, to_i64(opp_id)?],
+            )?;
+            let payload = format!("crm.opp.convert|opp={opp_id}|order={}", order.id);
+            signer.append_tx_company(db.conn_ref(), opp.company_id, "crm.opp.convert", payload.as_bytes())?;
+            Ok(order)
+        })
     }
 }

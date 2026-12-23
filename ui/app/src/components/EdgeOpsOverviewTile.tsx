@@ -21,24 +21,26 @@ export function EdgeOpsOverviewTile({ venue, onOpenEdgeOps }: Props) {
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    setOv(null);
+    setErr('');
     const q = venue && venue !== 'ALL' ? `?venue=${encodeURIComponent(venue)}` : '';
-    getJson<{ overview: EdgeSummary }>(`/api/v3/edge/overview${q}`)
+    void getJson<{ overview: EdgeSummary }>(`/api/v3/edge/overview${q}`, { signal: controller.signal })
       .then((res) => {
-        if (active) {
+        if (!controller.signal.aborted) {
           setOv(res.overview);
           setErr('');
         }
       })
       .catch((e) => {
-        if (active) setErr(e instanceof Error ? e.message : String(e));
+        if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
       });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [venue]);
 
-  if (err && !ov) {
+  if (err) {
     return (
-      <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div role="alert" style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <span>Edge Ops telemetry unavailable: {err}</span>
         <button type="button" className="btn btn-sm" onClick={onOpenEdgeOps} style={{ alignSelf: 'flex-start' }}>
           Open CCTV &amp; Wi-Fi Monitor
@@ -59,7 +61,7 @@ export function EdgeOpsOverviewTile({ venue, onOpenEdgeOps }: Props) {
             {ov.dsgvo_compliant_cameras} <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-muted)' }}>local-only</span>
           </div>
         </div>
-        <div style={{ textAlign: 'right' }}>
+        <div style={{ textAlign: 'end' }}>
           <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5, justifyContent: 'flex-end' }}>
             <Wifi size={13} /> Guest Wi-Fi
           </div>

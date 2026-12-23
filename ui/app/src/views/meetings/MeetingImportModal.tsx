@@ -194,7 +194,7 @@ export function MeetingImportModal({ onClose, onImported, onNotify }: Props) {
                 className="input"
                 value={tagsRaw}
                 onChange={(e) => setTagsRaw(e.target.value)}
-                placeholder="discovery, banquet"
+                placeholder="discovery, review"
               />
             </div>
             <div>

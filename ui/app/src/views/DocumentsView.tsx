@@ -40,6 +40,15 @@ const FOLDER_LABELS: Record<string, string> = {
 const GOBD_FOLDERS = Object.keys(FOLDER_LABELS);
 
 export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify }: Props) {
+  const hasPos = Boolean(data.modules?.enabled_ids?.includes('hospitality-pos'));
+  const hasBanquet = Boolean(data.modules?.enabled_ids?.includes('banquet-events'));
+  const isHospitality = hasPos || hasBanquet;
+  const visibleFolders = GOBD_FOLDERS.filter((f) => {
+    const hasDocs = data.documents.some((d) => d.folder === f);
+    if (f === '08_Kasse_POS_TSE' && !hasPos && !hasDocs) return false;
+    if (f === '07_Events_Bankett' && !hasBanquet && !hasDocs) return false;
+    return true;
+  });
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [selectedDocId, setSelectedDocId] = useState<number>(data.documents[0]?.id ?? 0);
@@ -84,22 +93,16 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
     filtered.find((d) => d.id === selectedDocId) ?? data.documents.find((d) => d.id === selectedDocId) ?? filtered[0];
 
   useEffect(() => {
-    if (!activeDoc) {
-      setDetailText('');
-      return;
-    }
-    setEditing(false);
-    setEdFolder(activeDoc.folder);
-    setEdVenue(activeDoc.venue);
-    setEdCounterparty(activeDoc.counterparty);
-    setEdDate(activeDoc.doc_date);
-    setEdRef(activeDoc.doc_ref);
-    setEdAmount((activeDoc.amount_minor / 100).toFixed(2));
-    setEdSummary(activeDoc.summary);
+    if (!activeDoc) { setDetailText(''); return; }
+    let active = true;
+    setDetailText('');
+    setEditing(false); setEdFolder(activeDoc.folder); setEdVenue(activeDoc.venue); setEdCounterparty(activeDoc.counterparty);
+    setEdDate(activeDoc.doc_date); setEdRef(activeDoc.doc_ref); setEdAmount((activeDoc.amount_minor / 100).toFixed(2)); setEdSummary(activeDoc.summary);
     void fetchDocDetail(activeDoc.id)
-      .then((res) => setDetailText(res.extracted_text))
-      .catch(() => setDetailText(''));
-  }, [activeDoc?.id]);
+      .then((res) => { if (active) setDetailText(res.extracted_text); })
+      .catch((err: unknown) => { if (active) { setDetailText(''); onNotify(err instanceof Error ? err.message : String(err), true); } });
+    return () => { active = false; };
+  }, [activeDoc?.id, onNotify]);
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -134,7 +137,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
         summary: edSummary.trim(),
       });
       setEditing(false);
-      onNotify(`Re-filed document into ${edFolder} (ML-DSA-65 audited)`);
+      onNotify(`Re-filed document into ${edFolder}`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -169,6 +172,8 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
       <div className="card" style={{ padding: 12 }}>
         <div style={{ fontWeight: 700, fontSize: 13, padding: '4px 8px 10px' }}>GoBD Vault Folders</div>
         <button
+          type="button"
+          aria-pressed={selectedFolder === 'ALL'}
           className={`nav-item ${selectedFolder === 'ALL' ? 'active' : ''}`}
           onClick={() => setSelectedFolder('ALL')}
         >
@@ -176,11 +181,13 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
           <span>All Documents</span>
           <span className="nav-badge">{data.documents.length}</span>
         </button>
-        {GOBD_FOLDERS.map((folder) => {
+        {visibleFolders.map((folder) => {
           const count = data.documents.filter((d) => d.folder === folder).length;
           return (
             <button
               key={folder}
+              type="button"
+              aria-pressed={selectedFolder === folder}
               className={`nav-item ${selectedFolder === folder ? 'active' : ''}`}
               onClick={() => setSelectedFolder(folder)}
             >
@@ -219,7 +226,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
           <button
             type="button"
             className={`dropzone ${dragOver ? 'active' : ''}`}
-            style={{ width: '100%', font: 'inherit', color: 'inherit', padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left' }}
+            style={{ width: '100%', font: 'inherit', color: 'inherit', padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 14, textAlign: 'start' }}
             onDragOver={(e) => {
               e.preventDefault();
               setDragOver(true);
@@ -248,12 +255,12 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
         <div className="card">
           <div className="card-head">
             <div style={{ position: 'relative', flex: 1, maxWidth: 340 }}>
-              <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ink-muted)' }} />
+              <Search size={14} style={{ position: 'absolute', insetInlineStart: 10, top: 11, color: 'var(--ink-muted)' }} />
               <input
                 className="input"
-                aria-label="Search documents, suppliers, venues, or invoice numbers"
-                style={{ paddingLeft: 32 }}
-                placeholder="Search inside PDFs, suppliers, venues or invoice #…"
+                aria-label={isHospitality ? 'Search documents, suppliers, venues, or invoice numbers' : 'Search documents, suppliers, units, or invoice numbers'}
+                style={{ paddingInlineStart: 32 }}
+                placeholder={isHospitality ? 'Search inside PDFs, suppliers, venues or invoice #…' : 'Search inside PDFs, suppliers, units or invoice #…'}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -268,8 +275,8 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               <thead>
                 <tr>
                   <th>Document</th>
-                  <th>Counterparty &amp; Venue</th>
-                  <th style={{ textAlign: 'right' }}>Amount</th>
+                  <th>Counterparty &amp; {isHospitality ? 'Venue' : 'Unit'}</th>
+                  <th style={{ textAlign: 'end' }}>Amount</th>
                 </tr>
               </thead>
               <tbody>
@@ -278,10 +285,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                   return (
                     <tr
                       key={doc.id}
-                      role="button"
-                      tabIndex={0}
                       onClick={() => setSelectedDocId(doc.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedDocId(doc.id); } }}
                       style={{
                         cursor: 'pointer',
                         background: selected ? 'var(--brand-soft)' : undefined,
@@ -291,12 +295,15 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                           <FileText size={15} style={{ color: 'var(--brand)', flexShrink: 0 }} />
                           <div style={{ minWidth: 0, overflow: 'hidden' }}>
-                            <div
-                              style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            <button
+                              type="button"
+                              className="row-link-btn"
+                              style={{ fontWeight: 600, fontSize: 13, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                               title={doc.canonical_filename}
+                              onClick={(e) => { e.stopPropagation(); setSelectedDocId(doc.id); }}
                             >
                               {doc.doc_ref || doc.original_name || doc.canonical_filename}
-                            </div>
+                            </button>
                             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {(FOLDER_LABELS[doc.folder] ?? doc.folder).replace(/^\d+\s+/, '')}, {doc.doc_date}
                             </div>
@@ -311,7 +318,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                           {doc.venue.replace(/-/g, ' ')}
                         </div>
                       </td>
-                      <td className="num" style={{ fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <td className="num" style={{ fontWeight: 600, textAlign: 'end', whiteSpace: 'nowrap' }}>
                         {doc.amount_minor > 0 ? fmtEur(doc.amount_minor) : '—'}
                       </td>
                     </tr>
@@ -332,11 +339,17 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                 <div style={{ fontWeight: 700, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {activeDoc.canonical_filename}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{activeDoc.folder}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{FOLDER_LABELS[activeDoc.folder] ?? activeDoc.folder}</div>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 {Boolean(data.capabilities?.mutate_ledger) && (
-                  <button className="btn btn-sm" onClick={() => setEditing((v) => !v)} title="Edit metadata / re-file">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setEditing((v) => !v)}
+                    title="Edit metadata / re-file"
+                    aria-label="Edit document metadata"
+                  >
                     <Pencil size={13} />
                   </button>
                 )}
@@ -346,6 +359,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                   target="_blank"
                   rel="noreferrer"
                   title="Open raw file"
+                  aria-label="Open raw document file"
                 >
                   <ExternalLink size={13} />
                 </a>
@@ -387,31 +401,31 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
               {editing ? (
                 <form onSubmit={handleSaveMeta} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div>
-                    <label className="field-label">GoBD Folder</label>
-                    <select className="select" value={edFolder} onChange={(e) => setEdFolder(e.target.value)}>
-                      {GOBD_FOLDERS.map((f) => (
-                        <option key={f} value={f}>{f}</option>
+                    <label htmlFor="doc-ed-folder" className="field-label">GoBD Folder</label>
+                    <select id="doc-ed-folder" className="select" aria-label="GoBD document folder" value={edFolder} onChange={(e) => setEdFolder(e.target.value)}>
+                      {(edFolder && !visibleFolders.includes(edFolder) ? [edFolder, ...visibleFolders] : visibleFolders).map((f) => (
+                        <option key={f} value={f}>{FOLDER_LABELS[f] ?? f}</option>
                       ))}
                     </select>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <div>
-                      <label className="field-label">Counterparty</label>
-                      <input className="input" value={edCounterparty} onChange={(e) => setEdCounterparty(e.target.value)} />
+                      <label htmlFor="doc-ed-counterparty" className="field-label">Counterparty</label>
+                      <input id="doc-ed-counterparty" className="input" aria-label="Counterparty" value={edCounterparty} onChange={(e) => setEdCounterparty(e.target.value)} />
                     </div>
                     <div>
-                      <label className="field-label">Venue</label>
-                      <input className="input" value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />
+                      <label htmlFor="doc-ed-venue" className="field-label">{isHospitality ? 'Venue' : 'Unit / Location'}</label>
+                      <input id="doc-ed-venue" className="input" aria-label={isHospitality ? 'Venue' : 'Unit / Location'} value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />
                     </div>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <div>
-                      <label className="field-label">Date</label>
-                      <input className="input num" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
+                      <label htmlFor="doc-ed-date" className="field-label">Date</label>
+                      <input id="doc-ed-date" className="input num" aria-label="Document date" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
                     </div>
                     <div>
-                      <label className="field-label">Amount (EUR)</label>
-                      <input className="input num" value={edAmount} onChange={(e) => setEdAmount(e.target.value)} />
+                      <label htmlFor="doc-ed-amount" className="field-label">Amount (EUR)</label>
+                      <input id="doc-ed-amount" className="input num" aria-label="Amount in EUR" value={edAmount} onChange={(e) => setEdAmount(e.target.value)} />
                     </div>
                   </div>
                   <input className="input" aria-label="Reference" placeholder="Reference" value={edRef} onChange={(e) => setEdRef(e.target.value)} />
@@ -426,7 +440,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                     <strong>{activeDoc.counterparty}</strong>
                   </div>
                   <div>
-                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Venue</div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>{isHospitality ? 'Venue' : 'Unit / Location'}</div>
                     <strong>{activeDoc.venue}</strong>
                   </div>
                   <div>
@@ -449,7 +463,7 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
                     Cryptographic proof &amp; canonical filename
                   </summary>
                   <div className="mono" style={{ marginTop: 4, fontSize: 10.5, wordBreak: 'break-all' }}>
-                    SHA3-256: {activeDoc.sha3_256.slice(0, 36)}…<br />
+                    Fingerprint: {activeDoc.sha3_256.slice(0, 36)}…<br />
                     File: {activeDoc.canonical_filename}
                   </div>
                 </details>
@@ -457,14 +471,14 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
 
               {Boolean(data.capabilities?.mutate_ledger) && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <button
+                  <button type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => void createVendorBill(activeDoc)}
                     title="Creates a draft vendor bill in Accounting: review before posting or paying"
                   >
                     <FileSpreadsheet size={13} /> Draft Bill
                   </button>
-                  <button
+                  <button type="button"
                     className="btn btn-sm"
                     onClick={() => void createDraftOrder(activeDoc)}
                     title="Creates a draft sales order: review before sending"

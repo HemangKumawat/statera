@@ -1,6 +1,6 @@
-//! Pure-Rust DIN 5008 Multi-Page Vector PDF + `ZUGFeRD 2.3` (`PDF/A-3b` with embedded
-//! `factur-x.xml`, XMP `pdfaid:part=3`, Factur-X `fx:` schema, sRGB `OutputIntent`, and
-//! vector `EPC069-12` SEPA `GiroCode` QR) AND `PAdES` eIDAS SES/AES Signed Contract PDF (`D18`).
+//! Pure-Rust DIN 5008 Multi-Page Vector PDF 1.7 + Embedded `ZUGFeRD 2.3` / `EN 16931`
+//! (`factur-x.xml`, Factur-X `fx:` XMP schema, and vector `EPC069-12` SEPA `GiroCode` QR)
+//! AND `PAdES` eIDAS SES/AES Signed Contract PDF (`D18`).
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -12,7 +12,7 @@ use statera_core::banking::{encode_qr_matrix, render_epc_girocode_payload};
 use statera_core::idempotency::summarize_de_invoice;
 
 use crate::german::xrechnung::{DeInvoiceExtended, render_facturx_cii_xml};
-use crate::german::{format_eur, xml_escape};
+use crate::german::format_eur;
 
 /// 3 German Quote / Invoice display modes (`O3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,19 +62,6 @@ pub(super) fn deflate_bytes(raw: &[u8]) -> Vec<u8> {
     enc.finish().unwrap_or_else(|_| raw.to_vec())
 }
 
-/// Minimal valid sRGB ICC v2 profile (header + required tags) for `PDF/A-3b` `/OutputIntents`.
-fn minimal_srgb_icc_profile() -> Vec<u8> {
-    let mut icc = vec![0_u8; 128];
-    icc[0..4].copy_from_slice(&128_u32.to_be_bytes());
-    icc[8..12].copy_from_slice(&0x0210_0000_u32.to_be_bytes()); // v2.1.0
-    icc[12..16].copy_from_slice(b"mntr");
-    icc[16..20].copy_from_slice(b"RGB ");
-    icc[20..24].copy_from_slice(b"XYZ ");
-    icc[36..40].copy_from_slice(b"acsp");
-    icc[68..80].copy_from_slice(&[0x00, 0x00, 0xF6, 0xD6, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xD3, 0x2D]);
-    icc
-}
-
 fn render_qr_pdf_ops(payload: &str, x_pt: f64, y_pt: f64, size_pt: f64) -> String {
     let Some(mat) = encode_qr_matrix(payload) else {
         return String::new();
@@ -85,7 +72,7 @@ fn render_qr_pdf_ops(payload: &str, x_pt: f64, y_pt: f64, size_pt: f64) -> Strin
     }
     let cell = size_pt / f64::from(u32::try_from(n).unwrap_or(25));
     let mut ops = String::new();
-    let _ = writeln!(ops, "q 0 g");
+    let _ = writeln!(ops, "q 0 0 0 rg");
     for (r, row) in mat.iter().enumerate() {
         for (c, &dark) in row.iter().enumerate() {
             if dark {
@@ -97,37 +84,6 @@ fn render_qr_pdf_ops(payload: &str, x_pt: f64, y_pt: f64, size_pt: f64) -> Strin
     }
     ops.push_str("Q\n");
     ops
-}
-
-fn build_xmp_pdfa3_zugferd(title: &str, author: &str, invoice_no: &str) -> String {
-    format!(
-        "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
-<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
-  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
-    <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n\
-      <pdfaid:part>3</pdfaid:part>\n\
-      <pdfaid:conformance>B</pdfaid:conformance>\n\
-    </rdf:Description>\n\
-    <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
-      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n\
-      <dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>\n\
-    </rdf:Description>\n\
-    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n\
-      <fx:DocumentType>INVOICE</fx:DocumentType>\n\
-      <fx:DocumentFileName>factur-x.xml</fx:DocumentFileName>\n\
-      <fx:Version>1.0</fx:Version>\n\
-      <fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>\n\
-    </rdf:Description>\n\
-    <rdf:Description rdf:about=\"\" xmlns:statera=\"https://statera.org/ns/1.0/\">\n\
-      <statera:InvoiceNumber>{}</statera:InvoiceNumber>\n\
-    </rdf:Description>\n\
-  </rdf:RDF>\n\
-</x:xmpmeta>\n\
-<?xpacket end=\"w\"?>",
-        xml_escape(title),
-        xml_escape(author),
-        xml_escape(invoice_no),
-    )
 }
 
 pub(super) struct PdfBuilder {
@@ -159,6 +115,7 @@ impl PdfBuilder {
             out.extend_from_slice(body);
             out.extend_from_slice(b"\nendobj\n");
         }
+        let doc_id = &statera_pqc::sha3_256_hex(&out)[..32];
         let xref_pos = out.len();
         let _ = writeln!(out, "xref\n0 {}", self.objects.len() + 1);
         out.extend_from_slice(b"0000000000 65535 f \n");
@@ -167,16 +124,16 @@ impl PdfBuilder {
         }
         let _ = write!(
             out,
-            "trailer\n<< /Size {} /Root {catalog_id} 0 R /Info {info_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root {catalog_id} 0 R /Info {info_id} 0 R /ID [<{doc_id}> <{doc_id}>] >>\nstartxref\n{xref_pos}\n%%EOF\n",
             self.objects.len() + 1
         );
         out
     }
 }
 
-/// Render a multi-page DIN 5008 German Invoice / Quote as a `PDF/A-3b` (`ZUGFeRD 2.3`) document
-/// with embedded `factur-x.xml` (`/AF` `/EmbeddedFiles`), XMP `pdfaid:part=3`, sRGB `OutputIntent`,
-/// 3 display modes (`Itemized`, `Grouped`, `LumpSum`), and crisp vector EPC069-12 SEPA `GiroCode` QR.
+/// Render a multi-page DIN 5008 German Invoice / Quote as an ISO 19005-3 (`PDF/A-3b`) document
+/// with embedded Liberation TrueType fonts, sRGB ICC `/OutputIntents`, `ZUGFeRD 2.3` / `EN 16931`
+/// `factur-x.xml` (`/AF` `/EmbeddedFiles`, suppressed on `ANG-*` quotes), and EPC069-12 `GiroCode` QR.
 pub fn render_din5008_zugferd_pdfa3(
     ext: &DeInvoiceExtended,
     mode: QuoteDisplayMode,
@@ -189,13 +146,11 @@ pub fn render_din5008_zugferd_pdfa3(
     match mode {
         QuoteDisplayMode::Itemized => {
             for (i, l) in spec.lines.iter().enumerate() {
+                let qty = ext.line_quantities.get(i).copied().filter(|&q| q > 0).unwrap_or(1);
                 let vat_pct = l.rate_bps / 100;
                 row_lines.push(format!(
-                    "{:>2}. {:<46}  {:>2}%   EUR {:>9}",
-                    i + 1,
-                    l.description.chars().take(46).collect::<String>(),
-                    vat_pct,
-                    format_eur(l.net_minor)
+                    "{:>2}. {:>3}x {:<40} {:>2}%  EUR {:>9}",
+                    i + 1, qty, l.description.chars().take(40).collect::<String>(), vat_pct, format_eur(l.net_minor)
                 ));
             }
         }
@@ -237,46 +192,71 @@ pub fn render_din5008_zugferd_pdfa3(
     }
     let page_count = pages_rows.len();
 
-    let epc_payload = render_epc_girocode_payload(
-        &ext.seller_bic,
-        &spec.seller_name,
-        &ext.seller_iban,
-        summary.gross_total,
-        &spec.invoice_number,
-    );
+    let is_quote = spec.invoice_number.starts_with("ANG-");
+    let is_credit_note = ext.invoice_type_code == 381;
+    // § 14c UStG & credit-note protection: NEVER attach a payable SEPA GiroCode QR to quotes or credit notes (381)!
+    let epc_payload = if is_quote || is_credit_note {
+        None
+    } else {
+        render_epc_girocode_payload(
+            &ext.seller_bic, &spec.seller_name, &ext.seller_iban,
+            summary.gross_total.saturating_sub(ext.prepaid_minor), &spec.invoice_number,
+        )
+    };
 
     let mut pdf = PdfBuilder::new();
-    let font_reg = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
-    let font_mono = pdf.add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
+    let add_compressed_stream = |p: &mut PdfBuilder, dict_extra: &str, raw: &[u8]| -> usize {
+        let z = deflate_bytes(raw);
+        let mut b = format!("<< {dict_extra}/Filter /FlateDecode /Length {} >>\nstream\n", z.len()).into_bytes();
+        b.extend_from_slice(&z);
+        b.extend_from_slice(b"\nendstream");
+        p.add_obj(b)
+    };
+    let sans_file = add_compressed_stream(&mut pdf, &format!("/Length1 {} ", super::pdf_a3_assets::LIBERATION_SANS_TTF.len()), super::pdf_a3_assets::LIBERATION_SANS_TTF);
+    let sans_desc = pdf.add_obj(format!(
+        "<< /Type /FontDescriptor /FontName /AAAAAA+LiberationSans /Flags 32 /FontBBox [-544 -303 1302 980] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 688 /StemV 80 /FontFile2 {sans_file} 0 R >>"
+    ).into_bytes());
+    let font_reg = pdf.add_obj(format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+LiberationSans /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {sans_desc} 0 R /Encoding /WinAnsiEncoding >>",
+        super::pdf_a3_assets::SANS_WIDTHS
+    ).into_bytes());
+    let mono_file = add_compressed_stream(&mut pdf, &format!("/Length1 {} ", super::pdf_a3_assets::LIBERATION_MONO_TTF.len()), super::pdf_a3_assets::LIBERATION_MONO_TTF);
+    let mono_desc = pdf.add_obj(format!(
+        "<< /Type /FontDescriptor /FontName /AAAAAB+LiberationMono /Flags 33 /FontBBox [-482 -300 743 981] /ItalicAngle 0 /Ascent 833 /Descent -300 /CapHeight 659 /StemV 80 /FontFile2 {mono_file} 0 R >>"
+    ).into_bytes());
+    let font_mono = pdf.add_obj(format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAB+LiberationMono /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {mono_desc} 0 R /Encoding /WinAnsiEncoding >>",
+        super::pdf_a3_assets::mono_widths()
+    ).into_bytes());
+    let icc_id = add_compressed_stream(&mut pdf, "/N 3 ", super::pdf_a3_assets::SRGB_ICC_PROFILE);
+    let output_intent_id = pdf.add_obj(format!(
+        "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >>"
+    ).into_bytes());
 
-    // Embedded factur-x.xml stream + FileSpec for PDF/A-3b ZUGFeRD 2.3
-    let fx_compressed = deflate_bytes(facturx_xml.as_bytes());
-    let mut fx_stream = format!(
-        "<< /Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode /Length {} /Params << /Size {} >> >>\nstream\n",
-        fx_compressed.len(),
-        facturx_xml.len()
-    )
-    .into_bytes();
-    fx_stream.extend_from_slice(&fx_compressed);
-    fx_stream.extend_from_slice(b"\nendstream");
-    let fx_stream_id = pdf.add_obj(fx_stream);
-    let fx_filespec_id = pdf.add_obj(
-        format!(
+    // Attach embedded `factur-x.xml` (ZUGFeRD 2.3 / EN 16931) ONLY on real invoices/credit notes (never on quotes!).
+    let mod_date_pdf = format!("D:{}000000Z", spec.issue_date.replace('-', ""));
+    let fx_attachment_ids = if is_quote {
+        None
+    } else {
+        let fx_compressed = deflate_bytes(facturx_xml.as_bytes());
+        let mut fx_stream = format!(
+            "<< /Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode /Length {} /Params << /Size {} /ModDate ({}) >> >>\nstream\n",
+            fx_compressed.len(), facturx_xml.len(), pdf_escape(&mod_date_pdf)
+        ).into_bytes();
+        fx_stream.extend_from_slice(&fx_compressed);
+        fx_stream.extend_from_slice(b"\nendstream");
+        let fx_stream_id = pdf.add_obj(fx_stream);
+        let fx_filespec_id = pdf.add_obj(format!(
             "<< /Type /Filespec /F (factur-x.xml) /UF (factur-x.xml) /Desc (ZUGFeRD 2.3 / EN 16931 Invoice XML) /AFRelationship /Alternative /EF << /F {fx_stream_id} 0 R /UF {fx_stream_id} 0 R >> >>"
-        )
-        .into_bytes(),
-    );
-    let names_id = pdf.add_obj(
-        format!("<< /EmbeddedFiles << /Names [(factur-x.xml) {fx_filespec_id} 0 R] >> >>").into_bytes(),
-    );
+        ).into_bytes());
+        let names_id = pdf.add_obj(format!("<< /EmbeddedFiles << /Names [(factur-x.xml) {fx_filespec_id} 0 R] >> >>").into_bytes());
+        Some((names_id, fx_filespec_id))
+    };
 
-    let doc_label = if spec.invoice_number.starts_with("ANG-") { "Angebot" } else { "Rechnung" };
-    // XMP Metadata + sRGB OutputIntent
-    let xmp = build_xmp_pdfa3_zugferd(
-        &format!("{doc_label} {}", spec.invoice_number),
-        &spec.seller_name,
-        &spec.invoice_number,
-    );
+    let doc_label = if is_quote { "Angebot" } else if is_credit_note { "Gutschrift/Storno" } else { "Rechnung" };
+    let doc_title = format!("{doc_label} {}", spec.invoice_number);
+    let producer = if is_quote { "Statera DIN 5008 Quote PDF/A-3b Engine" } else { "Statera PDF/A-3b + ZUGFeRD 2.3 EN 16931 Engine" };
+    let xmp = super::pdf_a3_assets::build_xmp_pdfa3b(&doc_title, &spec.seller_name, &spec.invoice_number, producer, is_quote, is_credit_note);
     let mut xmp_obj = format!(
         "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n",
         xmp.len()
@@ -286,39 +266,30 @@ pub fn render_din5008_zugferd_pdfa3(
     xmp_obj.extend_from_slice(b"\nendstream");
     let metadata_id = pdf.add_obj(xmp_obj);
 
-    let icc_z = deflate_bytes(&minimal_srgb_icc_profile());
-    let mut icc_obj = format!(
-        "<< /N 3 /Filter /FlateDecode /Length {} >>\nstream\n",
-        icc_z.len()
-    )
-    .into_bytes();
-    icc_obj.extend_from_slice(&icc_z);
-    icc_obj.extend_from_slice(b"\nendstream");
-    let icc_id = pdf.add_obj(icc_obj);
-    let output_intent_id = pdf.add_obj(
-        format!(
-            "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB) /DestOutputProfile {icc_id} 0 R >>"
-        )
-        .into_bytes(),
-    );
-
     let mut page_content_ids = Vec::with_capacity(page_count);
     for (pidx, rows) in pages_rows.iter().enumerate() {
         let mut s = String::new();
-        // DIN 5008 fold marks on left edge (105mm & 210mm from top -> y=544pt, y=246pt)
-        s.push_str("0.5 w 10 544 m 24 544 l S 10 246 m 24 246 l S\n");
+        // DIN 5008 fold marks on left edge (105mm & 210mm from top -> y=544pt, y=246pt) in DeviceRGB
+        s.push_str("0 0 0 RG 0 0 0 rg 0.5 w 10 544 m 24 544 l S 10 246 m 24 246 l S\n");
         let _ = writeln!(
             s,
             "BT /F1 13 Tf 56 792 Td ({}) Tj ET",
             pdf_escape(&spec.seller_name)
         );
+        let tax_id_display = if !spec.seller_vat_id.trim().is_empty() {
+            format!("USt-IdNr: {}", spec.seller_vat_id.trim())
+        } else if !ext.seller_tax_number.trim().is_empty() {
+            format!("St.-Nr.: {}", ext.seller_tax_number.trim())
+        } else {
+            "Steuer-ID n.a.".to_owned()
+        };
         let _ = writeln!(
             s,
-            "BT /F1 8.5 Tf 56 778 Td ({} | {} {} | USt-IdNr: {}) Tj ET",
+            "BT /F1 8.5 Tf 56 778 Td ({} | {} {} | {}) Tj ET",
             pdf_escape(&ext.seller_street),
             pdf_escape(&ext.seller_postal_code),
             pdf_escape(&ext.seller_city),
-            pdf_escape(&spec.seller_vat_id),
+            pdf_escape(&tax_id_display),
         );
         if !ext.seller_contact_phone.trim().is_empty() || !ext.seller_contact_email.trim().is_empty() {
             let contact_line = [ext.seller_contact_phone.trim(), ext.seller_contact_email.trim()]
@@ -332,33 +303,23 @@ pub fn render_din5008_zugferd_pdfa3(
                 pdf_escape(&contact_line),
             );
         }
+        let svc_date = if ext.service_date.trim().is_empty() { spec.issue_date.as_str() } else { ext.service_date.trim() };
         let _ = writeln!(
             s,
-            "BT /F1 9 Tf 415 792 Td ({}: {}) Tj 0 -13 Td (Datum: {}) Tj 0 -13 Td (Seite {} / {}) Tj ET",
-            doc_label,
-            pdf_escape(&spec.invoice_number),
-            pdf_escape(&spec.issue_date),
-            pidx + 1,
-            page_count,
+            "BT /F1 9 Tf 400 792 Td ({}: {}) Tj 0 -12 Td (Datum: {}) Tj 0 -12 Td (Leistungsdatum: {}) Tj 0 -12 Td (Seite {} / {}) Tj ET",
+            doc_label, pdf_escape(&spec.invoice_number), pdf_escape(&spec.issue_date), pdf_escape(svc_date), pidx + 1, page_count,
         );
 
         let mut y = 735_i32;
         if pidx == 0 {
-            // DIN 5008 recipient address window
             let _ = writeln!(
                 s,
                 "BT /F1 10 Tf 56 710 Td ({}) Tj 0 -14 Td ({}) Tj 0 -14 Td ({} {}) Tj ET",
-                pdf_escape(&spec.buyer_name),
-                pdf_escape(&ext.buyer_street),
-                pdf_escape(&ext.buyer_postal_code),
-                pdf_escape(&ext.buyer_city),
+                pdf_escape(&spec.buyer_name), pdf_escape(&ext.buyer_street), pdf_escape(&ext.buyer_postal_code), pdf_escape(&ext.buyer_city),
             );
             y = 630;
         }
-        let _ = writeln!(
-            s,
-            "BT /F2 9 Tf 56 {y} Td (Pos Beschreibung                                    MwSt    Netto) Tj ET"
-        );
+        let _ = writeln!(s, "BT /F2 9 Tf 56 {y} Td (Pos Mng Beschreibung                             MwSt    Netto) Tj ET");
         y -= 14;
         for row in rows {
             let _ = writeln!(s, "BT /F2 8.8 Tf 56 {y} Td ({}) Tj ET", pdf_escape(row));
@@ -368,14 +329,31 @@ pub fn render_din5008_zugferd_pdfa3(
         if pidx + 1 == page_count {
             let net_total = summary.net_19 + summary.net_7 + summary.net_0;
             let vat_total = summary.vat_19 + summary.vat_7;
-            let ty = (y - 16).max(165);
+            let mut ty = (y - 14).max(178);
+            // § 14 Abs. 4 Nr. 8 UStG per-VAT-rate breakdown + exemption notice
+            let mut rate_parts = Vec::new();
+            if summary.net_19 > 0 { rate_parts.push(format!("19%: Netto {} + USt {}", format_eur(summary.net_19), format_eur(summary.vat_19))); }
+            if summary.net_7 > 0 { rate_parts.push(format!("7%: Netto {} + USt {}", format_eur(summary.net_7), format_eur(summary.vat_7))); }
+            if summary.net_0 > 0 { rate_parts.push(format!("0%: Netto {}", format_eur(summary.net_0))); }
+            if !rate_parts.is_empty() {
+                let _ = writeln!(s, "BT /F1 8 Tf 56 {ty} Td (USt-Aufschluesselung: {}) Tj ET", pdf_escape(&rate_parts.join(" | ")));
+                ty -= 12;
+            }
+            if let Some(ex_txt) = ext.zero_vat_category.exemption_reason_text() && summary.net_0 > 0 {
+                let _ = writeln!(s, "BT /F1 8 Tf 56 {ty} Td ({}) Tj ET", pdf_escape(ex_txt));
+                ty -= 12;
+            }
             let _ = writeln!(
                 s,
                 "BT /F1 10 Tf 56 {ty} Td (Netto gesamt: EUR {}   |   MwSt gesamt: EUR {}   |   Brutto: EUR {}) Tj ET",
-                format_eur(net_total),
-                format_eur(vat_total),
-                format_eur(summary.gross_total),
+                format_eur(net_total), format_eur(vat_total), format_eur(summary.gross_total),
             );
+            let prepaid_eff = ext.prepaid_minor.min(summary.gross_total);
+            if prepaid_eff > 0 {
+                ty -= 12;
+                let _ = writeln!(s, "BT /F1 8.5 Tf 56 {ty} Td (Abzuegl. erhaltene Anzahlungen: -EUR {}   |   Restbetrag: EUR {}) Tj ET",
+                    format_eur(prepaid_eff), format_eur(summary.gross_total.saturating_sub(prepaid_eff)));
+            }
             let _ = writeln!(
                 s,
                 "BT /F1 8.5 Tf 56 {} Td (IBAN: {} | BIC: {} | {}) Tj ET",
@@ -421,19 +399,12 @@ pub fn render_din5008_zugferd_pdfa3(
     let pages_id = pdf.add_obj(
         format!("<< /Type /Pages /Kids [{kids_refs}] /Count {page_count} >>").into_bytes(),
     );
+    let af_frag = fx_attachment_ids.map_or_else(String::new, |(nid, fid)| format!(" /Names {nid} 0 R /AF [{fid} 0 R]"));
     let catalog_id = pdf.add_obj(
-        format!(
-            "<< /Type /Catalog /Pages {pages_id} 0 R /Metadata {metadata_id} 0 R /Names {names_id} 0 R /AF [{fx_filespec_id} 0 R] /OutputIntents [{output_intent_id} 0 R] >>"
-        )
-        .into_bytes(),
+        format!("<< /Type /Catalog /Pages {pages_id} 0 R /Metadata {metadata_id} 0 R /OutputIntents [{output_intent_id} 0 R]{af_frag} >>").into_bytes(),
     );
     let info_id = pdf.add_obj(
-        format!(
-            "<< /Title ({}) /Author ({}) /Producer (Statera PDF/A-3b ZUGFeRD 2.3 Engine) >>",
-            pdf_escape(&spec.invoice_number),
-            pdf_escape(&spec.seller_name),
-        )
-        .into_bytes(),
+        format!("<< /Title ({}) /Author ({}) /Producer ({producer}) >>", pdf_escape(&doc_title), pdf_escape(&spec.seller_name)).into_bytes(),
     );
     pdf.finish(catalog_id, info_id)
 }

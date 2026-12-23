@@ -4,6 +4,22 @@ use super::RemoteAdapterSpec;
 
 pub const REMOTE_DESK_ADAPTERS: &[RemoteAdapterSpec] = &[
     RemoteAdapterSpec {
+        slug: "tailremote",
+        name: "TailRemote (0.5 MB Pure-C Browser Host · Tailscale & LAN)",
+        tier: "browser_webrtc",
+        upstream_repo: "https://github.com/LewisOrton/tailremote",
+        license: "AGPL-3.0 (external native sidecar — https://tailremote.com)",
+        default_port: 7443,
+        supports_hdr10: true,
+        supports_yuv444: false,
+        supports_av1: false,
+        supports_virtual_display: true,
+        supports_out_of_band_kvm: false,
+        max_refresh_hz: 120,
+        audio_channels: "stereo",
+        summary: "0.5 MB native C/TailRTC host (Arch/Omarchy Wayland, Ubuntu/Debian, macOS, Windows): 4K 120fps hardware HEVC/H.264, Display P3 & 10-bit HDR10, 48 kHz PipeWire audio, virtual displays, Wake-on-LAN & zero-install browser viewer over Tailscale Serve (:7443) or LAN Direct Mode.",
+    },
+    RemoteAdapterSpec {
         slug: "apollo",
         name: "Apollo + Virtual Display Driver (Moonlight)",
         tier: "gpu_stream",
@@ -17,7 +33,7 @@ pub const REMOTE_DESK_ADAPTERS: &[RemoteAdapterSpec] = &[
         supports_out_of_band_kvm: false,
         max_refresh_hz: 240,
         audio_channels: "7.1",
-        summary: "Parsec Warp killer: 4K/5K2K 240Hz, 10-bit HDR10 Rec.2020, YUV 4:4:4, AV1/HEVC, automatic per-client virtual displays, 7.1 Opus, stylus & gamepad.",
+        summary: "High-refresh low-latency GPU stream: 4K/5K2K 240Hz, 10-bit HDR10 Rec.2020, YUV 4:4:4, AV1/HEVC, automatic per-client virtual displays, 7.1 Opus, stylus & gamepad.",
     },
     RemoteAdapterSpec {
         slug: "sunshine",
@@ -49,7 +65,7 @@ pub const REMOTE_DESK_ADAPTERS: &[RemoteAdapterSpec] = &[
         supports_out_of_band_kvm: false,
         max_refresh_hz: 240,
         audio_channels: "7.1",
-        summary: "Containerized multi-session Wayland GPU streamer on Linux (ROG/lab servers) speaking native Moonlight protocol.",
+        summary: "Containerized multi-session Wayland GPU streamer on Linux (GPU workstations & lab servers) speaking native Moonlight protocol.",
     },
     RemoteAdapterSpec {
         slug: "selkies",
@@ -97,7 +113,7 @@ pub const REMOTE_DESK_ADAPTERS: &[RemoteAdapterSpec] = &[
         supports_out_of_band_kvm: false,
         max_refresh_hz: 120,
         audio_channels: "stereo",
-        summary: "TeamViewer & AnyDesk replacement: self-hosted rendezvous/relay over Tailscale/WireGuard with unattended POS/backoffice access & file transfer.",
+        summary: "Self-hosted unattended remote support: rendezvous/relay over Tailscale/WireGuard with backoffice access & file transfer.",
     },
     RemoteAdapterSpec {
         slug: "jetkvm",
@@ -187,26 +203,108 @@ pub fn find_remote_adapter(slug: &str) -> Option<&'static RemoteAdapterSpec> {
     REMOTE_DESK_ADAPTERS.iter().find(|a| a.slug == clean)
 }
 
-/// Validate a remote endpoint address (LAN IP, Tailscale IP/DNS, or safe hostname) and block
-/// SSRF/injection vectors (`169.254.169.254`, `javascript:`, shell metacharacters).
+fn is_blocked_metadata_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || o[0] == 0
+        || o == [100, 100, 100, 200]
+}
+
+fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_blocked_metadata_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() { return is_blocked_metadata_ipv4(v4); }
+            let seg = v6.segments();
+            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds6 = seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+            let is_nat64 = (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0)
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001);
+            let is_siit = seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0;
+            let is_compat = seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 && !v6.is_loopback() && !v6.is_unspecified();
+            let is_6to4 = seg[0] == 0x2002;
+            let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+            v6.is_unspecified() || v6.is_multicast() || is_link_local || is_aws_imds6 || is_nat64 || is_siit || is_compat || is_6to4 || is_teredo
+        }
+    }
+}
+
+fn is_obfuscated_ipv4_host(host: &str) -> bool {
+    if host.is_empty() { return true; }
+    if host.bytes().all(|b| b.is_ascii_digit()) { return true; }
+    let low = host.to_ascii_lowercase();
+    if low.starts_with("0x") { return true; }
+    let parts: Vec<&str> = low.split('.').collect();
+    (2..=4).contains(&parts.len())
+        && parts.iter().all(|p| !p.is_empty() && (p.starts_with("0x") || p.bytes().all(|b| b.is_ascii_digit())))
+        && (parts.len() != 4 || parts.iter().any(|p| p.starts_with("0x") || (p.len() > 1 && p.starts_with('0'))))
+}
+
+/// Validate a remote endpoint address (LAN IP, Tailscale IP/DNS, or safe `http(s)://` URL) and block
+/// SSRF, metadata endpoints, disallowed schemes, userinfo spoofing, and shell/config metacharacters.
 pub fn validate_remote_endpoint(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() || t.len() > 253 {
         return Err("Endpoint address must be 1..253 characters".to_owned());
     }
-    let low = t.to_ascii_lowercase();
-    if low.starts_with("javascript:")
-        || low.starts_with("data:")
-        || low.starts_with("file:")
-        || low.contains("169.254.169.254")
-        || low.contains("metadata.google")
-    {
-        return Err("Blocked unsafe or cloud-metadata endpoint address".to_owned());
-    }
-    if t.chars()
-        .any(|c| c.is_control() || matches!(c, ' ' | ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>'))
-    {
+    if t.chars().any(|c| c.is_control() || matches!(c, ' ' | '\t' | ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>' | '@' | '?' | '#' | '\\')) {
         return Err("Endpoint address contains illegal characters".to_owned());
+    }
+    let rest = if let Some((scheme, after)) = t.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return Err("Only http://, https://, or bare host[:port] endpoints are allowed".to_owned());
+        }
+        after
+    } else {
+        t
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("Endpoint host cannot be empty".to_owned());
+    }
+    let host_unbracketed = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else { return Err("Unclosed IPv6 bracket in endpoint".to_owned()); };
+        let inner = &authority[1..end];
+        let tail = &authority[end + 1..];
+        if !tail.is_empty() {
+            let Some(port_s) = tail.strip_prefix(':') else { return Err("Invalid port suffix after IPv6 literal".to_owned()); };
+            if !matches!(port_s.parse::<u16>(), Ok(p) if p > 0) { return Err("Invalid endpoint port".to_owned()); }
+        }
+        if inner.parse::<std::net::Ipv6Addr>().is_err() { return Err("Invalid bracketed IPv6 literal".to_owned()); }
+        inner
+    } else if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        authority
+    } else if let Some((h, port_s)) = authority.rsplit_once(':') {
+        if h.contains(':') { return Err("Invalid endpoint host:port format".to_owned()); }
+        if !matches!(port_s.parse::<u16>(), Ok(p) if p > 0) {
+            return Err("Disallowed scheme or invalid endpoint port".to_owned());
+        }
+        h
+    } else {
+        authority
+    };
+    let low_host = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if low_host.is_empty() || matches!(low_host.as_str(), "metadata" | "metadata.google" | "metadata.google.internal" | "instance-data") || low_host.ends_with(".metadata.google.internal") {
+        return Err("Blocked cloud-metadata endpoint host".to_owned());
+    }
+    if let Ok(ip) = low_host.parse::<std::net::IpAddr>() {
+        if is_blocked_metadata_ip(ip) {
+            return Err("Blocked unsafe or cloud-metadata IP address".to_owned());
+        }
+    } else {
+        if is_obfuscated_ipv4_host(&low_host) {
+            return Err("Blocked obfuscated numeric/hex/octal IPv4 endpoint".to_owned());
+        }
+        if !low_host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            || low_host.starts_with(['-', '.'])
+            || low_host.ends_with('-')
+            || low_host.contains("..")
+        {
+            return Err("Invalid endpoint hostname".to_owned());
+        }
     }
     Ok(t.to_owned())
 }
@@ -216,16 +314,56 @@ pub fn validate_remote_endpoint(raw: &str) -> Result<String, String> {
 pub fn build_remote_launch_uri(adapter_slug: &str, endpoint: &str) -> String {
     let ep = endpoint.trim().trim_end_matches('/');
     match adapter_slug {
-        "apollo" | "sunshine" | "wolf" => format!("moonlight://{ep}"),
-        "rustdesk" => format!("rustdesk://{ep}"),
-        _ => {
-            if ep.starts_with("https://") || ep.starts_with("http://") {
-                ep.to_owned()
+        "tailremote" => {
+            if let Some((scheme, rest)) = ep.split_once("://")
+                && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+            {
+                return format!("{}://{rest}", scheme.to_ascii_lowercase());
+            }
+            let (auth, path) = match ep.find('/') { Some(i) => (&ep[..i], &ep[i..]), None => (ep, "") };
+            if auth.parse::<std::net::Ipv6Addr>().is_ok() {
+                format!("https://[{auth}]:7443{path}")
+            } else if auth.starts_with('[') {
+                if auth.ends_with(']') { format!("https://{auth}:7443{path}") } else { format!("https://{auth}{path}") }
+            } else if auth.contains(':') {
+                format!("https://{auth}{path}")
             } else {
-                format!("https://{ep}")
+                format!("https://{auth}:7443{path}")
+            }
+        }
+        "apollo" | "sunshine" | "wolf" | "rustdesk" => {
+            let proto = if adapter_slug == "rustdesk" { "rustdesk" } else { "moonlight" };
+            let stripped = ep.split_once("://").map_or(ep, |(s, r)| {
+                if s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http") { r } else { ep }
+            });
+            let (auth, path) = match stripped.find('/') { Some(i) => (&stripped[..i], &stripped[i..]), None => (stripped, "") };
+            if auth.parse::<std::net::Ipv6Addr>().is_ok() {
+                format!("{proto}://[{auth}]{path}")
+            } else {
+                format!("{proto}://{stripped}")
+            }
+        }
+        _ => {
+            if let Some((scheme, rest)) = ep.split_once("://") && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
+                format!("{}://{rest}", scheme.to_ascii_lowercase())
+            } else {
+                let (auth, path) = match ep.find('/') { Some(i) => (&ep[..i], &ep[i..]), None => (ep, "") };
+                if auth.parse::<std::net::Ipv6Addr>().is_ok() {
+                    format!("https://[{auth}]{path}")
+                } else {
+                    format!("https://{ep}")
+                }
             }
         }
     }
+}
+
+fn clean_bundle_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && !matches!(c, ';' | '|' | '&' | '$' | '`' | '\'' | '"' | '<' | '>' | '\\'))
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Render a clean, declarative sidecar deployment config/compose bundle for external execution
@@ -236,7 +374,31 @@ pub fn render_remote_adapter_bundle(
     host_name: &str,
     endpoint: &str,
 ) -> (String, String) {
-    match adapter_slug {
+    let adapter_slug = clean_bundle_token(adapter_slug);
+    let host_name = clean_bundle_token(host_name);
+    let endpoint = clean_bundle_token(endpoint);
+    match adapter_slug.as_str() {
+        "tailremote" => (
+            "tailremote-setup.sh".to_owned(),
+            format!(
+                "#!/usr/bin/env bash\n\
+                 # Statera External Native Sidecar Setup: TailRemote for {host_name}\n\
+                 # Upstream: https://tailremote.com | https://github.com/LewisOrton/tailremote (AGPL-3.0, by Lewis Orton)\n\
+                 # Zero AGPL code is linked into Statera; TailRemote runs as an independent 0.5 MB native C host on tcp:7443 + ephemeral WebRTC UDP.\n\
+                 set -euo pipefail\n\n\
+                 # 1. Inspect latest release + SHA256SUMS.txt (verify checksum before installing):\n\
+                 #    https://github.com/LewisOrton/tailremote/releases/latest\n\
+                 #    - Arch / Omarchy (Wayland Hyprland/Sway): sudo pacman -U tailremote-*.pkg.tar.zst\n\
+                 #    - Ubuntu 24.04+ / Debian (Wayland):       sudo apt install ./tailremote*.deb\n\
+                 #    - macOS (Apple Silicon) / Windows x64:    signed .dmg / setup.exe\n\n\
+                 # 2. Enable & start the Linux user service (pass --headless on monitor-free Hyprland/Sway):\n\
+                 systemctl --user enable --now tailremote-host.service\n\n\
+                 # 3. Verify direct P2P / Tailscale Serve status & codecs (target endpoint: {endpoint}):\n\
+                 tailremote status\n\
+                 # Wake sleeping peers over Tailscale HTTPS relay: tailremote wake <peer|mac>\n\
+                 # Firewall allowlist on host: tcp:7443 (signaling/UI) + ephemeral peer-to-peer UDP (WebRTC media)\n"
+            ),
+        ),
         "apollo" | "sunshine" | "wolf" => (
             format!("{adapter_slug}-frontier.conf"),
             format!(
@@ -297,7 +459,7 @@ pub fn render_remote_adapter_bundle(
                 "# Statera Out-of-Band Hardware IP-KVM Integration ({adapter_slug}) for {host_name}\n\
                  # Endpoint: {endpoint} (keep on dedicated Mgmt VLAN or Tailscale ACL only)\n\
                  # Capabilities: BIOS/UEFI HDMI capture, USB HID, ATX Power/Reset/WoL, Virtual Media ISO, Serial Console\n\
-                 # Policy: Every Statera launch/ATX power action requires WebAuthn passkey step-up and seals ML-DSA-65 audit.\n"
+                 # Policy: Every Statera launch/ATX power action requires WebAuthn passkey step-up and records a signed audit entry.\n"
             ),
         ),
     }

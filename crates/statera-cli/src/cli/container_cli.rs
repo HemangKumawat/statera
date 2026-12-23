@@ -27,7 +27,7 @@ pub enum ContainerAction {
         #[arg(long, env = "PORT", default_value_t = 8080)]
         port: u16,
     },
-    /// `MyDataCenter` / ONCE `/hooks/pre-backup` hook (`age1pq1` encrypted verified snapshot)
+    /// `MyDataCenter` / ONCE `/hooks/pre-backup` hook (encrypted verified snapshot)
     PreBackup,
     /// `MyDataCenter` / ONCE `/hooks/post-restore` hook (WAL cleanup + `GoBD` ledger verification)
     PostRestore,
@@ -61,48 +61,9 @@ pub fn try_run_hook_argv0() -> Option<Result<(), Box<dyn std::error::Error>>> {
 }
 
 async fn run_container_boot(db_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if !db_path.exists() {
-        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        let company = std::env::var("STATERA_COMPANY")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Statera GmbH".to_owned());
-        let country = std::env::var("STATERA_COUNTRY")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "DE".to_owned());
-        let owner_email = std::env::var("STATERA_OWNER_EMAIL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "owner@statera.local".to_owned());
-        let mut db = StateraDb::open(db_path)?;
-        let (cid, key_id) = db.init_company(&company, &country, "hospitality", "")?;
-        let (raw_token, inv) = db.create_passkey_invite(
-            cid,
-            &owner_email,
-            "Owner",
-            Role::Owner,
-            &[cid],
-            &[],
-            "cli",
-            72,
-        )?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "db": db_path,
-                "company_id": cid,
-                "name": company,
-                "country": country,
-                "ml_dsa_65_key_id": key_id,
-                "enroll_path": format!("/enroll/{raw_token}"),
-                "invite": inv,
-            }))?
-        );
-    }
+    // Validate runtime security & TLS configuration BEFORE creating any database files,
+    // so a missing/short STATERA_WEBHOOK_SECRET or mismatched TLS pair never leaves a partial DB
+    // that locks out Day-1 passkey enrollment on restart.
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|v| v.trim().parse().ok())
@@ -128,6 +89,114 @@ async fn run_container_boot(db_path: &Path) -> Result<(), Box<dyn std::error::Er
     let tls_key = std::env::var_os("STATERA_TLS_KEY")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    if tls_cert.is_some() != tls_key.is_some() {
+        return Err("both STATERA_TLS_CERT and STATERA_TLS_KEY must be provided together".into());
+    }
+    if let (Some(cert), Some(key)) = (tls_cert.as_deref(), tls_key.as_deref()) {
+        let _ = statera_pqc::build_tls13_pqc_server_config(cert, key)?;
+    }
+
+    if !db_path.exists() {
+        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let company = std::env::var("STATERA_COMPANY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "My Company GmbH".to_owned());
+        let country = std::env::var("STATERA_COUNTRY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "DE".to_owned());
+        let owner_email = std::env::var("STATERA_OWNER_EMAIL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "owner@statera.local".to_owned());
+        let profile_raw = std::env::var("STATERA_PROFILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "minimal-books".to_owned());
+        let profile_slug = match profile_raw.trim() {
+            "hospitality" => "hospitality-starter".to_owned(),
+            other => other.to_owned(),
+        };
+        let Some(prof_def) = statera_core::modules::VERTICAL_PROFILES
+            .iter()
+            .find(|p| p.slug == profile_slug)
+        else {
+            return Err(format!(
+                "Invalid STATERA_PROFILE '{profile_raw}': expected one of {}",
+                statera_core::modules::VERTICAL_PROFILES
+                    .iter()
+                    .map(|p| p.slug)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .into());
+        };
+        let preset = prof_def.default_chart_preset;
+        let boot_res: Result<(u64, String, String, _), Box<dyn std::error::Error>> = (|| {
+            let mut db = StateraDb::open(db_path)?;
+            let (cid, key_id) = db.init_company(&company, &country, preset, "")?;
+            db.apply_vertical_profile(cid, &profile_slug)?;
+            let (raw_token, inv) = db.create_passkey_invite(
+                cid,
+                &owner_email,
+                "Owner",
+                Role::Owner,
+                &[cid],
+                &[],
+                "cli",
+                72,
+            )?;
+            Ok((cid, key_id, raw_token, inv))
+        })();
+        let (cid, key_id, raw_token, inv) = match boot_res {
+            Ok(v) => v,
+            Err(e) => {
+                // Prevent any half-initialized DB or sidecar files from locking out Day-1 passkey invite on restart.
+                let mut wal = db_path.as_os_str().to_os_string();
+                wal.push("-wal");
+                let mut shm = db_path.as_os_str().to_os_string();
+                shm.push("-shm");
+                let _ = fs::remove_file(db_path);
+                let _ = fs::remove_file(PathBuf::from(wal));
+                let _ = fs::remove_file(PathBuf::from(shm));
+                let _ = fs::remove_file(super::dr_bundle::companion_audit_key_path(db_path));
+                let _ = fs::remove_file(super::dr_bundle::companion_merkle_log_path(db_path));
+                return Err(e);
+            }
+        };
+        let hint_base = std::env::var("STATERA_PUBLIC_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || {
+                    let hp = std::env::var("STATERA_HOST_PORT")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| std::env::var("PORT").ok().filter(|s| !s.trim().is_empty()))
+                        .unwrap_or_else(|| "8432".to_owned());
+                    format!("http://localhost:{hp}")
+                },
+                |u| u.trim_end_matches('/').to_owned(),
+            );
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "db": db_path,
+                "company_id": cid,
+                "name": company,
+                "country": country,
+                "profile": profile_slug,
+                "ml_dsa_65_key_id": key_id,
+                "enroll_path": format!("/enroll/{raw_token}"),
+                "first_boot_url_hint": format!("{hint_base}/enroll/{raw_token}"),
+                "invite": inv,
+            }))?
+        );
+    }
     web::run_server(
         db_path.to_path_buf(),
         "0.0.0.0",
@@ -146,6 +215,11 @@ pub fn run_healthcheck(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
+    let tls_active = std::env::var_os("STATERA_TLS_CERT").is_some_and(|v| !v.is_empty());
+    if tls_active {
+        // Under native TLS, confirm the listener completes TCP accept cleanly.
+        return Ok(());
+    }
     stream.write_all(b"GET /up HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
     let mut status_line = String::new();
     BufReader::new(stream).read_line(&mut status_line)?;
@@ -163,7 +237,7 @@ pub fn run_pre_backup(db_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     let recipient = std::env::var("STATERA_BACKUP_RECIPIENT").unwrap_or_default();
     if recipient.trim().is_empty() {
         return Err(
-            "STATERA_BACKUP_RECIPIENT (age1pq1...) is required; refusing to store private .agekey next to encrypted backup"
+            "STATERA_BACKUP_RECIPIENT (public backup recipient key) is required; refusing to store private .agekey next to encrypted backup"
                 .into(),
         );
     }
@@ -172,11 +246,13 @@ pub fn run_pre_backup(db_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     if !rep.ok {
         return Err(format!("pre-backup verify_all failed: {:?}", rep.issues).into());
     }
+    db.verify_active_audit_key_matches_db()?;
     drop(db);
     let db_dir = db_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    statera_store::vault_pq::verify_connector_vault_readable(&db_dir.join("vault"))?;
     let tmp_out = db_dir.join(format!("statera-latest.age.tmp.{}", std::process::id()));
     let res = super::execute_backup(db_path, &tmp_out, Some(recipient), None, false, None);
     if let Err(err) = res {
@@ -196,10 +272,7 @@ pub fn run_post_restore(db_path: &Path) -> Result<(), Box<dyn std::error::Error>
         p.push(suffix);
         let _ = fs::remove_file(PathBuf::from(p));
     }
-    let db = StateraDb::open(db_path)?;
-    let rep = db.verify_all()?;
-    if !rep.ok {
-        return Err(format!("post-restore verify_all failed: {:?}", rep.issues).into());
-    }
+    super::dr_bundle::verify_restored_dr_integrity(db_path, true)
+        .map_err(std::io::Error::other)?;
     Ok(())
 }

@@ -292,208 +292,203 @@ impl StateraDb {
         fiscal_mode: FiscalMode,
         certified_tse: Option<TseStamp>,
     ) -> Result<crate::slice34::PosReceiptRow, StoreError> {
-        let tables = self.list_pos_tables(company_id)?;
-        let Some(table) = tables.into_iter().find(|t| t.id == table_id) else {
-            return Err(StoreError::NotFound(format!("pos table {table_id}")));
-        };
-        if table.check_total_minor == 0 {
-            return Err(StoreError::Integrity(
-                "Cannot checkout an empty table check".to_owned(),
-            ));
-        }
-
-        if tip_minor > 100_000 {
-            return Err(StoreError::Integrity("POS tip exceeds maximum (€1,000)".to_owned()));
-        }
-        let gross_before_voucher = table.check_total_minor.checked_add(tip_minor)
-            .ok_or_else(|| StoreError::Integrity("POS checkout total overflow".to_owned()))?;
-        let mut voucher_to_redeem: Option<(String, u64)> = None;
-        let mut payable = gross_before_voucher;
-        if let Some(code) = voucher_code && !code.trim().is_empty() {
-            let v = self.list_gift_vouchers(company_id)?.into_iter()
-                .find(|v| v.code.eq_ignore_ascii_case(code.trim()) && v.balance_minor > 0)
-                .ok_or_else(|| StoreError::Integrity(format!("gift voucher '{}' not found or has zero balance", code.trim())))?;
-            let redeem = payable.min(v.balance_minor);
-            if redeem > 0 {
-                voucher_to_redeem = Some((v.code, redeem));
-                payable = payable.saturating_sub(redeem);
-            }
-        }
-        let expected_tse_gross = if payable > 0 { payable } else { gross_before_voucher };
-        let (is_german_fiscal, resolved_stamp) = match fiscal_mode {
-            FiscalMode::DeProd => {
-                let Some(stamp) = certified_tse else {
-                    return Err(StoreError::Forbidden(
-                        "German KassenSichV de_prod mode requires a certified BSI TSE stamp (Fiskaly Cloud v2 or Swissbit USB)".to_owned(),
-                    ));
-                };
-                self.verify_server_certified_tse_stamp(company_id, &stamp, expected_tse_gross)?;
-                (true, stamp)
-            }
-            FiscalMode::DevSandbox => {
-                let now_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
-                let stamp = certified_tse.unwrap_or_else(|| {
-                    let serial = format!(
-                        "SANDBOX-UNVERIFIED-{}",
-                        table.venue_name.chars().filter(char::is_ascii_alphanumeric).take(4).collect::<String>().to_ascii_uppercase()
-                    );
-                    let sig = sha3_256_hex(format!("sandbox|{table_id}|{now_ms}|{serial}").as_bytes());
-                    TseStamp { provider: TseProviderKind::SandboxUnverified, tse_serial: serial, transaction_number: now_ms, signature_counter: now_ms, signature_value: sig, certified_bsi: false }
-                });
-                (false, stamp)
-            }
-        };
-        let open_session_id = match self.list_pos_sessions(company_id)?.into_iter().find(|s| s.state == SessionState::Opened) {
-            Some(open) => open.id,
-            None => self.open_pos_session(company_id, 20_000)?.id,
-        };
+        if tip_minor > 100_000 { return Err(StoreError::Integrity("POS tip exceeds maximum (€1,000)".to_owned())); }
         let now_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
         let nonce = statera_pqc::random_token_hex(4)?;
-        let primary_vat_bps = self.run_atomic_tx("pos_checkout", |db| {
-            if is_german_fiscal {
-                db.mark_tse_stamp_consumed(company_id, &resolved_stamp)?;
+        let vcode_opt = voucher_code.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let (open_session_id, payable, primary_vat_bps, is_german_fiscal, resolved_stamp, table_venue_name) =
+            self.run_atomic_tx("pos_checkout", |db| {
+            let table = db.list_pos_tables(company_id)?.into_iter().find(|t| t.id == table_id)
+                .ok_or_else(|| StoreError::NotFound(format!("pos table {table_id}")))?;
+            if table.check_total_minor == 0 { return Err(StoreError::Integrity("Cannot checkout an empty table check".to_owned())); }
+            let gross_before_voucher = table.check_total_minor.checked_add(tip_minor)
+                .ok_or_else(|| StoreError::Integrity("POS checkout total overflow".to_owned()))?;
+            let pre_pfand: u64 = table.items.iter()
+                .filter(|i| statera_core::hospitality::is_pfand_deposit_text(&i.name))
+                .map(|i| i.unit_minor.saturating_mul(i.qty)).sum();
+            let non_pfand_items_total = table.check_total_minor.saturating_sub(pre_pfand);
+            let is_ku = db.check_kleinunternehmer_for_sale(company_id, non_pfand_items_total)?;
+            let (mut raw_0, mut raw_7, mut raw_19, mut raw_pfand) = (0_u64, 0_u64, 0_u64, 0_u64);
+            for item in &table.items {
+                let g = item.unit_minor.saturating_mul(item.qty);
+                if statera_core::hospitality::is_pfand_deposit_text(&item.name) { raw_pfand = raw_pfand.saturating_add(g); }
+                else if is_ku { raw_0 = raw_0.saturating_add(g); }
+                else { match item.vat_bps {
+                    0 => raw_0 = raw_0.saturating_add(g),
+                    700 => raw_7 = raw_7.saturating_add(g),
+                    1900 => raw_19 = raw_19.saturating_add(g),
+                    other => return Err(StoreError::Integrity(format!("unsupported German VAT rate {other} bps on POS item '{}'", item.name))),
+                } }
             }
-            if let Some((vcode, redeem)) = voucher_to_redeem {
-                let vres = db.redeem_gift_voucher(company_id, current_period_id(), &vcode, redeem, &table.venue_name)?;
-                if !matches!(vres.outcome, statera_core::hospitality::VoucherRedeemOutcome::Redeemed { .. }) {
-                    return Err(StoreError::Conflict(format!(
-                        "Gift voucher '{vcode}' could not be redeemed concurrently ({:?})", vres.outcome
-                    )));
+            let mut voucher_to_redeem: Option<(String, u64, u64)> = None;
+            let mut payable = gross_before_voucher;
+            if let Some(ref code) = vcode_opt {
+                let v = db.list_gift_vouchers(company_id)?.into_iter()
+                    .find(|v| v.code.eq_ignore_ascii_case(code) && v.balance_minor > 0)
+                    .ok_or_else(|| StoreError::Integrity(format!("gift voucher '{code}' not found or has zero balance")))?;
+                let (max_cover, sp_bps) = if v.voucher_kind == "single_purpose" && v.vat_rate_bps > 0 {
+                    let bkt = match v.vat_rate_bps { 1900 => raw_19, 700 => raw_7, _ => 0 };
+                    if bkt == 0 {
+                        return Err(StoreError::Conflict(format!("Einzweckgutschein ({}% USt) requires matching {}% items on the check (blocked under 0% / § 19 UStG)", v.vat_rate_bps / 100, v.vat_rate_bps / 100)));
+                    }
+                    (bkt, v.vat_rate_bps)
+                } else { (payable, 0) };
+                let redeem = max_cover.min(v.balance_minor);
+                if redeem == 0 {
+                    return Err(StoreError::Conflict(format!("Gift voucher '{code}' has zero applicable redemption amount on this check")));
                 }
+                voucher_to_redeem = Some((v.code, redeem, sp_bps));
+                payable = payable.saturating_sub(redeem);
             }
-            let mut primary_vat = 1900_u64;
-            if payable > 0 {
-                let tip_payable = tip_minor.min(payable);
-                let food_payable = payable.saturating_sub(tip_payable);
-                let mut raw_buckets: BTreeMap<u64, u128> = BTreeMap::new();
-                for item in &table.items {
-                    let line_gross = u128::from(item.unit_minor) * u128::from(item.qty);
-                    if line_gross > 0 { *raw_buckets.entry(u64::from(item.vat_bps)).or_insert(0) += line_gross; }
+            let (redeemed_minor, sp_bps) = voucher_to_redeem.as_ref().map_or((0, 0), |(_, r, b)| (*r, *b));
+            let (exp_v19, exp_v7, exp_v0) = if sp_bps == 1900 && redeemed_minor > 0 {
+                let sh = redeemed_minor.min(raw_19);
+                (raw_19.saturating_sub(sh), raw_7, raw_0.saturating_add(sh).saturating_add(raw_pfand).saturating_add(tip_minor))
+            } else if sp_bps == 700 && redeemed_minor > 0 {
+                let sh = redeemed_minor.min(raw_7);
+                (raw_19, raw_7.saturating_sub(sh), raw_0.saturating_add(sh).saturating_add(raw_pfand).saturating_add(tip_minor))
+            } else {
+                (raw_19, raw_7, raw_0.saturating_add(raw_pfand).saturating_add(tip_minor))
+            };
+            let eff_mode = if db.is_latched_de_prod()? { FiscalMode::DeProd } else { fiscal_mode };
+            let (is_german_fiscal, resolved_stamp, verified_tok) = match eff_mode {
+                FiscalMode::DeProd => {
+                    let Some(stamp) = certified_tse else { return Err(StoreError::Forbidden("German KassenSichV de_prod mode requires a certified BSI TSE stamp (Fiskaly Cloud v2 or Swissbit USB)".to_owned())); };
+                    let tok = db.verify_and_consume_certified_tse_stamp(company_id, &stamp, gross_before_voucher, Some((exp_v19, exp_v7, exp_v0)), Some(&table.venue_name))?;
+                    (true, stamp, Some(tok))
                 }
-                let total_raw: u128 = raw_buckets.values().copied().sum();
-                let mut scaled: Vec<(u64, u64)> = Vec::new();
-                if food_payable > 0 && total_raw > 0 {
-                    let mut allocated = 0_u64;
-                    let keys: Vec<u64> = raw_buckets.keys().copied().collect();
-                    for (idx, bps) in keys.iter().enumerate() {
-                        let part = if idx + 1 == keys.len() { food_payable.saturating_sub(allocated) } else {
-                            (raw_buckets[bps] * u128::from(food_payable)).checked_div(total_raw).and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
-                        };
-                        allocated = allocated.saturating_add(part);
-                        if part > 0 { scaled.push((*bps, part)); }
+                FiscalMode::DevSandbox => {
+                    let stamp = certified_tse.unwrap_or_else(|| {
+                        let serial = format!("SANDBOX-UNVERIFIED-{}", table.venue_name.chars().filter(char::is_ascii_alphanumeric).take(4).collect::<String>().to_ascii_uppercase());
+                        TseStamp { provider: TseProviderKind::SandboxUnverified, tse_serial: serial.clone(), transaction_number: now_ms, signature_counter: now_ms, signature_value: sha3_256_hex(format!("sandbox|{table_id}|{now_ms}|{serial}").as_bytes()), certified_bsi: false }
+                    });
+                    (false, stamp, None)
+                }
+            };
+            let open_session_id = match db.list_pos_sessions(company_id)?.into_iter().find(|s| s.state == SessionState::Opened) {
+                Some(open) => open.id,
+                None => db.open_pos_session(company_id, 20_000)?.id,
+            };
+            let sp = if sp_bps == 1900 {
+                let v19 = redeemed_minor.min(raw_19);
+                crate::slice8::PosTenderSplit { v_0: 0, v_7: 0, v_19: v19, v_tip: 0, pay_0: raw_0, pay_7: raw_7, pay_19: raw_19.saturating_sub(v19), pay_tip: tip_minor }
+            } else if sp_bps == 700 {
+                let v7 = redeemed_minor.min(raw_7);
+                crate::slice8::PosTenderSplit { v_0: 0, v_7: v7, v_19: 0, v_tip: 0, pay_0: raw_0, pay_7: raw_7.saturating_sub(v7), pay_19: raw_19, pay_tip: tip_minor }
+            } else {
+                crate::slice8::split_pos_voucher_and_tender(raw_0, raw_7, raw_19, tip_minor, redeemed_minor.min(raw_0 + raw_7 + raw_19 + tip_minor))
+            };
+            let v_pfand = if sp_bps > 0 { 0 } else { redeemed_minor.saturating_sub(sp.v_0 + sp.v_7 + sp.v_19 + sp.v_tip).min(raw_pfand) };
+            let pay_pfand = raw_pfand.saturating_sub(v_pfand);
+            if let Some((vcode, expected_r, _)) = voucher_to_redeem {
+                let v_non_pfand = sp.v_0 + sp.v_7 + sp.v_19 + sp.v_tip;
+                if v_non_pfand.saturating_add(v_pfand) != expected_r || expected_r == 0 {
+                    return Err(StoreError::Conflict(format!("Gift voucher '{vcode}' effective redemption mismatch")));
+                }
+                if v_non_pfand > 0 {
+                    let vres = db.redeem_gift_voucher_detailed(company_id, current_period_id(), &vcode, sp.v_7, sp.v_19, sp.v_0, sp.v_tip, &table.venue_name)?;
+                    if !matches!(vres.outcome, statera_core::hospitality::VoucherRedeemOutcome::Redeemed { .. }) {
+                        return Err(StoreError::Conflict(format!("Gift voucher '{vcode}' could not be redeemed concurrently ({:?})", vres.outcome)));
                     }
                 }
-                if food_payable > 0 && scaled.is_empty() { scaled.push((1900, food_payable)); }
-                primary_vat = scaled.iter().max_by_key(|(_, amt)| *amt).map_or(if tip_payable > 0 { 0 } else { 1900 }, |(bps, _)| *bps);
+                if v_pfand > 0 { db.redeem_voucher_for_pfand(company_id, current_period_id(), &vcode, v_pfand, &table.venue_name)?; }
+            }
+            if pay_pfand > 0 {
+                let pf_key = format!("pos-table-{table_id}-{now_ms}-{nonce}-pfand");
+                let (_sess, outcome) = db.record_pos_pfand_sale_verified(open_session_id, &pf_key, &PosReceiptInput { amount_minor: pay_pfand, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) }, verified_tok.as_ref())?;
+                if outcome != statera_core::pos::PosOutcome::Recorded { return Err(StoreError::Integrity(format!("POS Pfand rejected by register safety rule: {outcome:?}"))); }
+            }
+            let primary_vat: u64 = if payable > 0 {
+                let mut scaled: Vec<(u64, u64)> = Vec::new();
+                if sp.pay_0 > 0 { scaled.push((0, sp.pay_0)); }
+                if sp.pay_7 > 0 { scaled.push((700, sp.pay_7)); }
+                if sp.pay_19 > 0 { scaled.push((1900, sp.pay_19)); }
+                let pv = scaled.iter().max_by_key(|(_, amt)| *amt).map_or(if sp.pay_tip > 0 { 0 } else { 1900 }, |(bps, _)| *bps);
                 for (idx, (bps, bucket_minor)) in scaled.into_iter().enumerate() {
                     let key = format!("pos-table-{table_id}-{now_ms}-{nonce}-vat{bps}-{idx}");
-                    let (_sess, outcome) = db.record_pos_sale(
-                        open_session_id, &key, bps,
-                        &PosReceiptInput { amount_minor: bucket_minor, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) },
-                    )?;
-                    if outcome != statera_core::pos::PosOutcome::Recorded { return Err(StoreError::Integrity(format!("POS sale rejected by Lean invariant: {outcome:?}"))); }
+                    let (_sess, outcome) = db.record_pos_sale_verified(open_session_id, &key, bps, &PosReceiptInput { amount_minor: bucket_minor, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) }, verified_tok.as_ref())?;
+                    if outcome != statera_core::pos::PosOutcome::Recorded { return Err(StoreError::Integrity(format!("POS sale rejected by register safety rule: {outcome:?}"))); }
                 }
-                if tip_payable > 0 {
+                if sp.pay_tip > 0 {
                     let tip_key = format!("pos-table-{table_id}-{now_ms}-{nonce}-tip");
-                    let (_sess, outcome) = db.record_pos_tip_sale(open_session_id, &tip_key, &PosReceiptInput { amount_minor: tip_payable, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) })?;
-                    if outcome != statera_core::pos::PosOutcome::Recorded { return Err(StoreError::Integrity(format!("POS tip rejected by Lean invariant: {outcome:?}"))); }
+                    let (_sess, outcome) = db.record_pos_tip_sale_verified(open_session_id, &tip_key, &PosReceiptInput { amount_minor: sp.pay_tip, method, is_german_fiscal, tse: Some(resolved_stamp.clone()) }, verified_tok.as_ref())?;
+                    if outcome != statera_core::pos::PosOutcome::Recorded { return Err(StoreError::Integrity(format!("POS tip rejected by register safety rule: {outcome:?}"))); }
                 }
-            }
+                if redeemed_minor > 0 {
+                    let vkey = format!("pos-table-{table_id}-{now_ms}-{nonce}-voucher");
+                    db.record_pos_voucher_receipt_verified(open_session_id, &vkey, pv, redeemed_minor, &resolved_stamp, verified_tok.as_ref())?;
+                }
+                pv
+            } else {
+                let pv = [(1900_u64, raw_19), (700_u64, raw_7), (0_u64, raw_0)].into_iter().max_by_key(|(_, a)| *a).map_or(1900, |(b, _)| b);
+                let vkey = format!("pos-table-{table_id}-{now_ms}-{nonce}-voucher");
+                db.record_pos_voucher_receipt_verified(open_session_id, &vkey, pv, gross_before_voucher, &resolved_stamp, verified_tok.as_ref())?;
+                pv
+            };
             let closed_at = Utc::now().to_rfc3339();
             db.conn_ref().execute(
                 "UPDATE pos_kitchen_tickets SET status = 'closed', updated_at = ?1 WHERE company_id = ?2 AND table_id = ?3 AND status != 'closed'",
                 params![closed_at, to_i64(company_id)?, to_i64(table_id)?],
             )?;
             db.save_pos_table_check_for_checkout(company_id, table_id, 0, "", &[])?;
-            Ok(primary_vat)
-        })?;
-        let (today, now_hhmm) = berlin_today_and_hhmm();
-        let active_rows: Vec<(i64, i64, String)> = {
-            let mut stmt = self.conn_ref().prepare(
-                "SELECT id, table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
-                 WHERE company_id = ?1 AND (status = 'seated' OR (status = 'booked' AND res_date = ?2 AND start_time <= ?3))",
-            )?;
-            stmt.query_map(params![to_i64(company_id)?, today, now_hhmm], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let tid_i = to_i64(table_id)?;
-        for (res_id, primary_tid, cj) in active_rows {
-            let mut ids: Vec<u64> = serde_json::from_str(&cj).unwrap_or_default();
-            if primary_tid != tid_i && !ids.contains(&table_id) { continue; }
-            if let Ok(p) = to_u64(primary_tid) && !ids.contains(&p) { ids.push(p); }
-            // Never wipe unpaid items on partner combined tables; only complete the combined reservation once all partner tables are settled.
-            let mut any_partner_open = false;
-            for partner_tid in ids.iter().copied().filter(|&id| id != table_id) {
-                let items_j: String = self.conn_ref().query_row(
-                    "SELECT COALESCE(items_json, '[]') FROM pos_table_checks WHERE company_id = ?1 AND table_id = ?2",
-                    params![to_i64(company_id)?, to_i64(partner_tid)?], |r| r.get(0),
-                ).optional()?.unwrap_or_else(|| "[]".to_owned());
-                let partner_items: Vec<serde_json::Value> = serde_json::from_str(&items_j).unwrap_or_default();
-                if partner_items.is_empty() {
-                    self.save_pos_table_check_for_checkout(company_id, partner_tid, 0, "", &[])?;
-                } else {
-                    any_partner_open = true;
+            let (today_tx, now_hhmm_tx) = berlin_today_and_hhmm();
+            let active_rows: Vec<(i64, i64, String)> = {
+                let mut stmt = db.conn_ref().prepare(
+                    "SELECT id, table_id, COALESCE(combined_table_ids_json, '[]') FROM pos_table_reservations
+                     WHERE company_id = ?1 AND (status = 'seated' OR (status = 'booked' AND res_date = ?2 AND start_time <= ?3))",
+                )?;
+                stmt.query_map(params![to_i64(company_id)?, today_tx, now_hhmm_tx], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let tid_i = to_i64(table_id)?;
+            for (res_id, primary_tid, cj) in active_rows {
+                let mut ids: Vec<u64> = serde_json::from_str(&cj).unwrap_or_default();
+                if primary_tid != tid_i && !ids.contains(&table_id) { continue; }
+                if let Ok(p) = to_u64(primary_tid) && !ids.contains(&p) { ids.push(p); }
+                let mut any_partner_open = false;
+                for partner_tid in ids.iter().copied().filter(|&id| id != table_id) {
+                    let items_j: String = db.conn_ref().query_row(
+                        "SELECT COALESCE(items_json, '[]') FROM pos_table_checks WHERE company_id = ?1 AND table_id = ?2",
+                        params![to_i64(company_id)?, to_i64(partner_tid)?], |r| r.get(0),
+                    ).optional()?.unwrap_or_else(|| "[]".to_owned());
+                    let partner_items: Vec<serde_json::Value> = serde_json::from_str(&items_j).unwrap_or_default();
+                    if partner_items.is_empty() { db.save_pos_table_check_for_checkout(company_id, partner_tid, 0, "", &[])?; } else { any_partner_open = true; }
+                }
+                if !any_partner_open {
+                    db.conn_ref().execute("UPDATE pos_table_reservations SET status = 'completed', dining_stage = 'completed' WHERE id = ?1 AND company_id = ?2", params![res_id, to_i64(company_id)?])?;
                 }
             }
-            if !any_partner_open {
-                self.conn_ref().execute(
-                    "UPDATE pos_table_reservations SET status = 'completed', dining_stage = 'completed' WHERE id = ?1 AND company_id = ?2",
-                    params![res_id, to_i64(company_id)?],
-                )?;
-            }
+            Ok((open_session_id, payable, primary_vat, is_german_fiscal, resolved_stamp, table.venue_name))
+        })?;
+        let _ = table_venue_name;
+        let (today, _) = berlin_today_and_hhmm();
+        let venue_for_wl: String = self.conn_ref().query_row("SELECT venue_name FROM pos_tables WHERE company_id = ?1 AND id = ?2", params![to_i64(company_id)?, to_i64(table_id)?], |r| r.get(0))?;
+        if let Err(e) = self.auto_promote_next_waitlist_for_table(company_id, table_id, &today, &venue_for_wl) {
+            eprintln!("[statera][pos] waitlist auto-promote after committed checkout failed (company={company_id}, table={table_id}): {e}");
         }
-        let venue_for_wl: String = self.conn_ref().query_row(
-            "SELECT venue_name FROM pos_tables WHERE company_id = ?1 AND id = ?2",
-            params![to_i64(company_id)?, to_i64(table_id)?], |r| r.get(0),
-        )?;
-        let _ = self.auto_promote_next_waitlist_for_table(company_id, table_id, &today, &venue_for_wl)?;
-        let real_receipt_id: u64 = if payable > 0 {
-            let prefix = format!("pos-table-{table_id}-{now_ms}-{nonce}-%");
-            self.conn_ref().query_row(
-                "SELECT id FROM pos_receipts WHERE session_id = ?1 AND idempotency_key LIKE ?2 ORDER BY is_tip ASC, id DESC LIMIT 1",
-                params![to_i64(open_session_id)?, prefix], |r| r.get::<_, i64>(0),
-            ).optional()?.and_then(|v| to_u64(v).ok()).unwrap_or(now_ms)
-        } else {
-            now_ms
-        };
-        if let Err(e) = self.fire_omarchy_workflows_for_event(
-            company_id,
-            "pos.checkout.completed",
-            &serde_json::json!({ "table_id": table_id, "receipt_id": real_receipt_id, "amount_minor": payable, "venue_name": venue_for_wl }),
-        ) {
+        let prefix = format!("pos-table-{table_id}-{now_ms}-{nonce}-%");
+        let real_receipt_id: u64 = self.conn_ref().query_row("SELECT id FROM pos_receipts WHERE session_id = ?1 AND idempotency_key LIKE ?2 ORDER BY is_tip ASC, id DESC LIMIT 1", params![to_i64(open_session_id)?, prefix], |r| r.get::<_, i64>(0)).optional()?.and_then(|v| to_u64(v).ok()).unwrap_or(now_ms);
+        if let Err(e) = self.fire_omarchy_workflows_for_event(company_id, "pos.checkout.completed", &serde_json::json!({ "table_id": table_id, "receipt_id": real_receipt_id, "amount_minor": payable, "venue_name": venue_for_wl })) {
             eprintln!("[statera][workflow] pos.checkout.completed dispatch failed (company={company_id}): {e}");
         }
         Ok(crate::slice34::PosReceiptRow {
-            id: real_receipt_id,
-            session_id: open_session_id,
-            amount_minor: payable,
-            method,
-            vat_rate_bps: primary_vat_bps,
+            id: real_receipt_id, session_id: open_session_id, amount_minor: payable, method, vat_rate_bps: primary_vat_bps,
             tse_serial: if payable == 0 && !is_german_fiscal { "VOUCHER-SETTLED".to_owned() } else { resolved_stamp.tse_serial },
-            tse_tx_number: resolved_stamp.transaction_number,
-            tse_sig_counter: resolved_stamp.signature_counter,
-            tse_sig_value: resolved_stamp.signature_value,
-            certified_bsi: resolved_stamp.certified_bsi,
-            created_at: Utc::now().to_rfc3339(),
+            tse_tx_number: resolved_stamp.transaction_number, tse_sig_counter: resolved_stamp.signature_counter,
+            tse_sig_value: resolved_stamp.signature_value, certified_bsi: resolved_stamp.certified_bsi, created_at: Utc::now().to_rfc3339(),
         })
     }
 }
 
 /// Convert a UTC instant into exact EU Central European Time (`CET` UTC+1 / `CEST` UTC+2) wall-clock components.
 pub(crate) fn utc_to_berlin(utc: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
-    let last_sun = |y: i32, m: u32| -> u32 {
-        let d = chrono::NaiveDate::from_ymd_opt(y, m, 31).unwrap_or_else(|| utc.date_naive());
-        31_u32.saturating_sub(d.weekday().num_days_from_sunday())
-    };
+    let last_sun = |y: i32, m: u32| -> u32 { 31_u32.saturating_sub(chrono::NaiveDate::from_ymd_opt(y, m, 31).unwrap_or_else(|| utc.date_naive()).weekday().num_days_from_sunday()) };
     let (y, m, day, h) = (utc.year(), utc.month(), utc.day(), utc.hour());
-    let cest = matches!(m, 4..=9)
-        || (m == 3 && { let s = last_sun(y, 3); day > s || (day == s && h >= 1) })
-        || (m == 10 && { let s = last_sun(y, 10); day < s || (day == s && h < 1) });
+    let cest = matches!(m, 4..=9) || (m == 3 && { let s = last_sun(y, 3); day > s || (day == s && h >= 1) }) || (m == 10 && { let s = last_sun(y, 10); day < s || (day == s && h < 1) });
     utc + chrono::Duration::hours(if cest { 2 } else { 1 })
 }
 
 /// Exact EU Central European Time (`CET` UTC+1 / `CEST` UTC+2) local date & `HH:MM`.
-pub fn berlin_today_and_hhmm() -> (String, String) {
-    let berlin = utc_to_berlin(Utc::now());
-    (berlin.format("%Y-%m-%d").to_string(), berlin.format("%H:%M").to_string())
-}
+pub fn berlin_today_and_hhmm() -> (String, String) { let b = utc_to_berlin(Utc::now()); (b.format("%Y-%m-%d").to_string(), b.format("%H:%M").to_string()) }
+
+pub(crate) use super::rfc3339_to_berlin_date;

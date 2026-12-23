@@ -13,7 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { BootstrapPayload, Contact } from '../types';
-import { downloadWithRole, postJson } from '../api';
+import { downloadWithRole, humanizeEnum, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
 import { ContactModals } from './contacts/ContactModals';
 
@@ -28,6 +28,11 @@ interface Props {
 type SmartList = 'all' | 'hot' | 'wedding' | 'corporate' | 'consent' | 'dnd';
 
 export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify }: Props) {
+  const enabledIds = data.modules?.enabled_ids;
+  const posEnabled = Boolean(enabledIds?.includes('hospitality-pos'));
+  const banquetEnabled = Boolean(enabledIds?.includes('banquet-events'));
+  const isHospitality = posEnabled || banquetEnabled;
+  const reviewsEnabled = Boolean(enabledIds?.includes('growth-automation') || enabledIds?.includes('reputation-reach'));
   const [segment, setSegment] = useState<SmartList>('all');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Contact | null>(null);
@@ -131,14 +136,16 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {[
             { id: 'all', label: `All (${data.contacts.length})` },
-            { id: 'hot', label: 'Hot Leads (≥70)' },
-            { id: 'wedding', label: 'Weddings' },
-            { id: 'corporate', label: 'Corporate' },
-            { id: 'consent', label: 'DSGVO Opt-In' },
+            { id: 'hot', label: 'Priority (≥70)' },
+            ...(banquetEnabled ? [{ id: 'wedding', label: 'Weddings' }] : []),
+            { id: 'corporate', label: isHospitality ? 'Corporate' : 'Organizations' },
+            { id: 'consent', label: 'Not DND (Transactional)' },
             { id: 'dnd', label: 'DND Locked' },
           ].map((s) => (
             <button
               key={s.id}
+              type="button"
+              aria-pressed={segment === s.id}
               className={`btn btn-sm ${segment === s.id ? 'btn-primary' : ''}`}
               onClick={() => setSegment(s.id as SmartList)}
             >
@@ -148,22 +155,22 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ink-muted)' }} />
+            <Search size={14} style={{ position: 'absolute', insetInlineStart: 10, top: 11, color: 'var(--ink-muted)' }} />
             <input
               className="input"
-              style={{ paddingLeft: 32, width: 200 }}
+              style={{ paddingInlineStart: 32, width: 200 }}
               aria-label="Search contacts & tags" placeholder="Search contacts & tags..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <button className="btn btn-sm" onClick={() => setShowMerge(true)}>
+          <button type="button" className="btn btn-sm" onClick={() => setShowMerge(true)}>
             <GitMerge size={13} /> Merge
           </button>
-          <button className="btn btn-sm" onClick={() => setShowImport(true)}>
-            <Upload size={13} /> Import GHL / CSV
+          <button type="button" className="btn btn-sm" onClick={() => setShowImport(true)}>
+            <Upload size={13} /> Import CSV / JSON
           </button>
-          <button
+          <button type="button"
             className="btn btn-sm"
             onClick={() =>
               void downloadWithRole('/api/v2/contacts/export.csv', 'statera-contacts.csv').catch((err) =>
@@ -173,7 +180,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
           >
             <Download size={13} /> Export CSV
           </button>
-          <button className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
             <Plus size={14} /> Add Contact
           </button>
         </div>
@@ -186,9 +193,9 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
               <tr>
                 <th>Name &amp; Segment</th>
                 <th>Email / Phone</th>
-                <th>Venue</th>
-                <th>Lead Score</th>
-                <th>Loyalty / Tags</th>
+                <th>{isHospitality ? 'Venue' : 'Location'}</th>
+                <th>{isHospitality ? 'Lead Score' : 'Score'}</th>
+                <th>{posEnabled ? 'Loyalty / Tags' : 'Tags'}</th>
                 <th>DSGVO / DND</th>
               </tr>
             </thead>
@@ -198,14 +205,17 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                 return (
                   <tr
                     key={c.id}
-                    role="button"
-                    tabIndex={0}
                     style={{ cursor: 'pointer' }}
                     onClick={() => openContact(c)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openContact(c); } }}
                   >
                     <td>
-                      <div style={{ fontWeight: 700 }}>{c.name}</div>
+                      <button
+                        type="button"
+                        className="row-link-btn"
+                        onClick={(e) => { e.stopPropagation(); openContact(c); }}
+                      >
+                        {c.name}
+                      </button>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                         {c.segment}{c.company_name ? ` · ${c.company_name}` : ''}
                       </div>
@@ -239,7 +249,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                       {c.global_dnd ? (
                         <span className="badge badge-danger"><Ban size={11} /> DND Locked</span>
                       ) : (
-                        <span className="badge badge-ok"><CheckCircle2 size={11} /> Opt-In OK</span>
+                        <span className="badge badge-neutral" title="Not on global Do-Not-Disturb; marketing broadcasts still require explicit DSGVO opt-in consent"><CheckCircle2 size={11} /> Not DND</span>
                       )}
                     </td>
                   </tr>
@@ -274,10 +284,10 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
         {selected && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
+              <button type="button" className="btn btn-sm" onClick={() => setEditing((v) => !v)}>
                 <Pencil size={13} /> {editing ? 'Cancel Edit' : 'Edit Profile'}
               </button>
-              <button
+              <button type="button"
                 className="btn btn-sm"
                 onClick={async () => {
                   try {
@@ -292,76 +302,89 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
               >
                 {selected.global_dnd ? 'Unlock Global DND' : 'Enable Global DND'}
               </button>
-              <button
-                className="btn btn-sm"
-                onClick={async () => {
-                  try {
-                    await postJson('/api/v2/loyalty/award', { contact_id: selected.id, stamps: 1, points: 50 });
-                    onNotify(`+1 loyalty stamp & +50 pts awarded to ${selected.name}`);
-                    await onRefresh();
-                  } catch (err) {
-                    onNotify(String(err), true);
-                  }
-                }}
-              >
-                <Award size={13} /> +1 Loyalty Stamp
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={async () => {
-                  try {
-                    const res = await postJson<{ ok: boolean; result?: { reason: string } }>('/api/v2/reviews/request', {
-                      contact_id: selected.id,
-                      channel: 'whatsapp',
-                      source_doc: `contact-${selected.id}-${Date.now()}`,
-                    });
-                    onNotify(res.ok ? 'Review request sent!' : `Blocked: ${res.result?.reason ?? 'denied'}`, !res.ok);
-                  } catch (err) {
-                    onNotify(String(err), true);
-                  }
-                }}
-              >
-                <Star size={13} /> Request Review
-              </button>
+              {posEnabled && (
+                <button type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      await postJson('/api/v2/loyalty/award', { contact_id: selected.id, stamps: 1, points: 50 });
+                      onNotify(`+1 loyalty stamp & +50 pts awarded to ${selected.name}`);
+                      await onRefresh();
+                    } catch (err) {
+                      onNotify(String(err), true);
+                    }
+                  }}
+                >
+                  <Award size={13} /> +1 Loyalty Stamp
+                </button>
+              )}
+              {reviewsEnabled && (
+                <button type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      const res = await postJson<{ ok: boolean; error?: string; result?: { reason: string } }>('/api/v2/reviews/request', {
+                        contact_id: selected.id,
+                        channel: 'whatsapp',
+                        source_doc: `contact-${selected.id}-${Date.now()}`,
+                      });
+                      const reason = res.result?.reason ?? '';
+                      if (res.ok && reason === 'recorded_no_destination') {
+                        onNotify('Review request recorded (no phone/email on contact — nothing sent)');
+                      } else if (res.ok && reason === 'queued_safe_draft') {
+                        onNotify('Review request saved as safe draft (transport is not live)');
+                      } else if (res.ok) {
+                        onNotify('Review request queued for live transport dispatch');
+                      } else {
+                        onNotify(res.error || `Blocked: ${humanizeEnum(reason || 'denied')}`, true);
+                      }
+                    } catch (err) {
+                      onNotify(String(err), true);
+                    }
+                  }}
+                >
+                  <Star size={13} /> Request Review
+                </button>
+              )}
             </div>
 
             {editing ? (
               <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
                 <div>
-                  <label className="field-label">Name</label>
-                  <input className="input" required value={edName} onChange={(e) => setEdName(e.target.value)} />
+                  <label htmlFor="ed-contact-name" className="field-label">Name</label>
+                  <input id="ed-contact-name" className="input" required value={edName} onChange={(e) => setEdName(e.target.value)} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <div>
-                    <label className="field-label">Email</label>
-                    <input className="input" value={edEmail} onChange={(e) => setEdEmail(e.target.value)} />
+                    <label htmlFor="ed-contact-email" className="field-label">Email</label>
+                    <input id="ed-contact-email" className="input" value={edEmail} onChange={(e) => setEdEmail(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">Phone</label>
-                    <input className="input" value={edPhone} onChange={(e) => setEdPhone(e.target.value)} />
+                    <label htmlFor="ed-contact-phone" className="field-label">Phone</label>
+                    <input id="ed-contact-phone" className="input" value={edPhone} onChange={(e) => setEdPhone(e.target.value)} />
                   </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 80px', gap: 8 }}>
                   <div>
-                    <label className="field-label">Venue</label>
-                    <input className="input" value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />
+                    <label htmlFor="ed-contact-venue" className="field-label">{isHospitality ? 'Venue' : 'Location'}</label>
+                    <input id="ed-contact-venue" className="input" value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">Segment</label>
-                    <input className="input" value={edSeg} onChange={(e) => setEdSeg(e.target.value)} />
+                    <label htmlFor="ed-contact-seg" className="field-label">Segment</label>
+                    <input id="ed-contact-seg" className="input" value={edSeg} onChange={(e) => setEdSeg(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">Score</label>
-                    <input className="input num" type="number" min={0} max={100} value={edScore} onChange={(e) => setEdScore(e.target.value)} />
+                    <label htmlFor="ed-contact-score" className="field-label">Score</label>
+                    <input id="ed-contact-score" className="input num" type="number" min={0} max={100} value={edScore} onChange={(e) => setEdScore(e.target.value)} />
                   </div>
                 </div>
                 <div>
-                  <label className="field-label">Tags (comma-separated)</label>
-                  <input className="input" value={edTags} onChange={(e) => setEdTags(e.target.value)} />
+                  <label htmlFor="ed-contact-tags" className="field-label">Tags (comma-separated)</label>
+                  <input id="ed-contact-tags" className="input" value={edTags} onChange={(e) => setEdTags(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">Notes</label>
-                  <textarea className="textarea" rows={2} value={edNotes} onChange={(e) => setEdNotes(e.target.value)} />
+                  <label htmlFor="ed-contact-notes" className="field-label">Notes</label>
+                  <textarea id="ed-contact-notes" className="textarea" rows={2} value={edNotes} onChange={(e) => setEdNotes(e.target.value)} />
                 </div>
                 <button type="submit" className="btn btn-primary btn-sm">
                   <Save size={13} /> Save Contact Profile

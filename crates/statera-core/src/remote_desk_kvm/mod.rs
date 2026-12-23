@@ -1,11 +1,11 @@
 //! Frontier Edge Ops Remote Desk & Hardware IP-KVM Kernel (`#![forbid(unsafe_code)]`).
 //!
 //! 1-to-1 mirror of `proof/RemoteDeskKvmSafety.lean` (12 kernel-checked Lean 4 theorems):
-//! - Replaces Parsec Warp, `TeamViewer`, `AnyDesk` & `UniFi` Remote via vendor-neutral sidecar adapters
+//! - Vendor-neutral remote desktop & KVM via vendor-neutral sidecar adapters
 //!   (zero GPL/AGPL/MPL linking into Statera's MIT/Apache-2.0 binary):
 //!   - **GPU Streaming (4K/5K2K 120-240Hz, 10-bit HDR10 Rec.2020, YUV 4:4:4, AV1/HEVC/H.264,
 //!     dynamic virtual displays, 5.1/7.1 Opus, stylus/gamepad):** `Apollo`, `Sunshine`, `Wolf`
-//!   - **Zero-Install Browser WebRTC:** `Selkies`, `Moonlight Web`
+//!   - **Zero-Install Browser WebRTC:** `TailRemote` (`tailremote.com`, 0.5 MB pure-C host over Tailscale/LAN `:7443`), `Selkies`, `Moonlight Web`
 //!   - **Cross-Platform Unattended Support:** self-hosted `RustDesk` (`hbbs`/`hbbr` over Tailscale/WG)
 //!   - **Out-of-Band Hardware IP-KVM (BIOS/Dead OS/ATX/ISO/Serial):** `JetKVM`, `PiKVM`, `NanoKVM`,
 //!     `UniFi KVM`, `IPMI/Redfish`
@@ -221,9 +221,35 @@ mod tests {
         );
         assert!(eval_stream_capability_bounds(3840, 2160, 240, 10, true, true, true, true));
         assert!(!eval_stream_capability_bounds(3840, 2160, 240, 8, true, true, true, true));
-        assert!(validate_remote_endpoint("100.72.181.116:47990").is_ok());
+        assert!(validate_remote_endpoint("100.64.0.10:47990").is_ok());
+        assert!(validate_remote_endpoint("fd7a:115c:a1e0::1").is_ok());
         assert!(validate_remote_endpoint("http://169.254.169.254/latest").is_err());
+        assert!(validate_remote_endpoint("http://169.254.169.254./latest").is_err());
+        assert!(validate_remote_endpoint("169.254.169.254.").is_err());
+        assert!(validate_remote_endpoint("169.254.170.2.").is_err());
+        assert!(validate_remote_endpoint("100.100.100.200.").is_err());
+        assert!(validate_remote_endpoint("169.254.169.254.:80").is_err());
+        assert!(validate_remote_endpoint(".example.com").is_err());
+        assert!(validate_remote_endpoint("169.254.170.2").is_err());
+        assert!(validate_remote_endpoint("[fd00:ec2::254]").is_err());
+        assert!(validate_remote_endpoint("100.100.100.200").is_err());
+        assert!(validate_remote_endpoint("[::ffff:a9fe:a9fe]").is_err());
+        assert!(validate_remote_endpoint("2852039166").is_err());
+        assert!(validate_remote_endpoint("0xa9fea9fe").is_err());
+        assert!(validate_remote_endpoint("0251.0376.0251.0376").is_err());
+        assert!(validate_remote_endpoint("vbscript:alert(1)").is_err());
+        assert!(validate_remote_endpoint("smb://evil.host").is_err());
+        assert!(validate_remote_endpoint("user@omarchy.ts.net:7443").is_err());
         assert!(find_remote_adapter("apollo").is_some_and(|a| a.supports_hdr10 && a.max_refresh_hz == 240));
+        assert!(find_remote_adapter("tailremote").is_some_and(|a| a.default_port == 7443 && a.supports_hdr10 && a.supports_virtual_display && a.max_refresh_hz == 120));
+        assert_eq!(build_remote_launch_uri("tailremote", "omarchy-desk.ts.net"), "https://omarchy-desk.ts.net:7443");
+        assert_eq!(build_remote_launch_uri("tailremote", "omarchy-desk.ts.net/live"), "https://omarchy-desk.ts.net:7443/live");
+        assert_eq!(build_remote_launch_uri("tailremote", "HTTPS://omarchy-desk.ts.net"), "https://omarchy-desk.ts.net");
+        assert_eq!(build_remote_launch_uri("tailremote", "fd7a:115c:a1e0::1"), "https://[fd7a:115c:a1e0::1]:7443");
+        let (tr_file, tr_bundle) = render_remote_adapter_bundle("tailremote", "Desk\nrm -rf /", "omarchy-desk.ts.net");
+        assert_eq!(tr_file, "tailremote-setup.sh");
+        assert!(!tr_bundle.contains("\nrm -rf /"));
+        assert!(tr_bundle.contains("LewisOrton/tailremote") && tr_bundle.contains("tailremote-host.service") && tr_bundle.contains("SHA256SUMS.txt"));
         assert!(find_remote_adapter("jetkvm").is_some_and(|a| a.supports_out_of_band_kvm));
     }
 }

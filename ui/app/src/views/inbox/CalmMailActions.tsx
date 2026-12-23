@@ -46,9 +46,9 @@ export function CalmMailActions({
         borderBottom: '1px solid var(--border)',
         background:
           currentBucket === 'probable_spam'
-            ? 'rgba(217, 119, 6, 0.08)'
+            ? 'var(--warn-soft)'
             : currentBucket === 'spam'
-              ? 'rgba(220, 38, 38, 0.08)'
+              ? 'var(--danger-soft)'
               : 'var(--surface-2)',
       }}
     >
@@ -120,6 +120,7 @@ export function CalmMailActions({
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           <button
             type="button"
+            aria-pressed={currentFlag === 'reply_later'}
             className={`btn btn-sm ${currentFlag === 'reply_later' ? 'btn-primary' : ''}`}
             style={{ minHeight: 26, padding: '2px 8px', fontSize: 11.5 }}
             disabled={busy}
@@ -130,6 +131,7 @@ export function CalmMailActions({
           </button>
           <button
             type="button"
+            aria-pressed={currentFlag === 'set_aside'}
             className={`btn btn-sm ${currentFlag === 'set_aside' ? 'btn-primary' : ''}`}
             disabled={busy}
             data-testid="calm-wf-set-aside"
@@ -139,6 +141,7 @@ export function CalmMailActions({
           </button>
           <button
             type="button"
+            aria-pressed={currentFlag === 'bubble_up'}
             className={`btn btn-sm ${currentFlag === 'bubble_up' ? 'btn-primary' : ''}`}
             disabled={busy}
             data-testid="calm-wf-bubble-up"

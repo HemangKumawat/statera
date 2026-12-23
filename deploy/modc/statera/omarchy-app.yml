@@ -1,34 +1,21 @@
 manifestVersion: 1
 id: statera
 name: "Statera"
-tagline: "Formally verified Rust ERP & Growth CRM (Odoo + GoHighLevel, Omarchy native)"
-icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.png
+tagline: "Local-first, modular, AI-native operating system for organizations"
+icon: https://raw.githubusercontent.com/statera-os/statera/main/assets/icon.png
 category: finance
-version: "0.8.2"
+version: "0.12.0"
 port: 8432
 web:
   service: web
   port: 8080
 description: >-
-  Statera is a single-container, post-quantum (TLS 1.3 X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024
-  + age1pq1), 357-theorem (46-module) Lean 4 verified Rust ERP, POS, Delivery, Science Lab & Growth
-  CRM uniting Odoo 19/20 Enterprise parity (HGB § 290/§ 311 consolidation, Soll/Ist VAT, German
-  Betriebsprüfung & ELSTER cockpit, XRechnung/ZUGFeRD/PEPPOL, DATEV EXTF/LODAS, GoBD Z1/Z3,
-  FinTS/EBICS/CAMT, multi-TSE Fiskaly/Swissbit POS, AVCO/FIFO WMS, BoM/Recipes/HACCP,
-  ArbZG/Minijob, WASM sandbox & Postgres SERIALIZABLE), GoHighLevel CRM parity (58/77 workflows,
-  AI Support Desk /w.js + 6-digit OTP, SIP/CalDAV, LiveChat, Multi-Tenant Signed Snapshots),
-  Zenchef-replacement Reservations (/book + /reserve.js), Zero-Middleware Delivery Aggregators
-  (Lieferando, Wolt, Uber Eats, Foodora, DISH, Glovo, Bolt, Deliveroo & Direct €0 /order),
-  Science & Research Lab OS (ELN/LIMS/FAIR), DSGVO Local CCTV & Multi-Venue Wi-Fi Edge Ops,
-  Passkey-Only WebAuthn with auto-expiring Temp/Contractor Leases & Opt-In Break-Glass
-  Diagnostics, IWinter ML-DSA-65 OTA Patch Rollouts with Canary Rings & A/B Auto-Rollback, and
-  Omarchy-Style Custom Workflows (*.toml overlays).
-
-  Modular Ring-0/1/2 toggles + 14 one-click vertical profiles (Hospitality, Ghost Kitchen, Fine
-  Dining, NGO/SevaHub SKR42, University Labs Drittmittel, Agency, Retail, Trades, Manufacturing,
-  Property, Minimal Books), 50 ML-DSA-65 signed cartridges, Stark Varg Adaptive UI, zero root,
-  persistent SQLite WAL under APP_DATA_DIR, Odoo /json/2/ API parity, and 38-tool MCP.
-developer: "Hemang Kumawat"
-website: https://github.com/HemangKumawat/statera
-repo: https://github.com/HemangKumawat/statera
-submitter: "HemangKumawat"
+  Statera is a single-container, formally verified Rust operating system for organizations
+  (Hospitality, Nonprofits, University Labs, Agencies, Retail, and Trades) with 31 toggleable
+  workspace modules, 15 one-click organization profiles, 50 signed extension packs, an 82-tool
+  MCP interface, GoBD/DATEV/ELSTER/XRechnung/ZUGFeRD accounting, BSI TSE POS, Calm Mail,
+  Passkey-only WebAuthn, and full encrypted Disaster Recovery backups.
+developer: "Statera Contributors"
+website: https://statera-os.org
+repo: https://github.com/statera-os/statera
+submitter: "statera-os"

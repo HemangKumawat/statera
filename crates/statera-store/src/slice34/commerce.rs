@@ -14,6 +14,18 @@ use crate::german::DeInvoiceSpec;
 use super::{NewProduct, NewSalesOrder, OrderActionResult, OrderRow, ProductRow};
 
 impl StateraDb {
+    pub fn order_created_date(&self, company_id: CompanyId, order_id: u64) -> Option<String> {
+        self.conn_ref()
+            .query_row(
+                "SELECT created_at FROM sales_orders WHERE id = ?1 AND company_id = ?2",
+                params![to_i64(order_id).ok()?, to_i64(company_id).ok()?],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .map(|ts| crate::slice9::rfc3339_to_berlin_date(&ts))
+            .filter(|d| d.len() >= 10)
+    }
+
     pub fn create_product(&mut self, spec: &NewProduct<'_>) -> Result<ProductRow, StoreError> {
         crate::db::ledger::validate_de_vat_rate_bps(spec.vat_rate_bps)?;
         self.conn_ref().execute(
@@ -139,12 +151,14 @@ impl StateraDb {
             delivered: i64,
             invoiced: i64,
             inv_mid: Option<i64>,
+            ku_exempt: i64,
         }
         let row: Option<RawOrder> = self
             .conn_ref()
             .query_row(
                 "SELECT company_id, reference, buyer_name, buyer_vat, product_id, qty, unit_net_minor,
-                        vat_rate_bps, gross_total_minor, state, delivered, invoiced, invoice_move_id
+                        vat_rate_bps, gross_total_minor, state, delivered, invoiced, invoice_move_id,
+                        COALESCE(kleinunternehmer_exempt, 0)
                  FROM sales_orders WHERE id = ?1",
                 params![to_i64(order_id)?],
                 |r| {
@@ -162,6 +176,7 @@ impl StateraDb {
                         delivered: r.get(10)?,
                         invoiced: r.get(11)?,
                         inv_mid: r.get(12)?,
+                        ku_exempt: r.get(13)?,
                     })
                 },
             )
@@ -169,8 +184,8 @@ impl StateraDb {
         let raw = row.ok_or_else(|| StoreError::NotFound(format!("sales order #{order_id}")))?;
         let state = match raw.state.as_str() {
             "sent" => OrderState::Sent,
-            "confirmed" => OrderState::Confirmed,
-            "cancelled" => OrderState::Cancelled,
+            "confirmed" | "paid" | "partially_paid" => OrderState::Confirmed,
+            "cancelled" | "credited" => OrderState::Cancelled,
             _ => OrderState::Draft,
         };
         Ok(OrderRow {
@@ -188,6 +203,7 @@ impl StateraDb {
             delivered: raw.delivered != 0,
             invoiced: raw.invoiced != 0,
             invoice_move_id: raw.inv_mid.map(to_u64).transpose()?,
+            kleinunternehmer_exempt: raw.ku_exempt != 0,
         })
     }
 
@@ -241,12 +257,15 @@ impl StateraDb {
             let tx = self
                 .conn_mut()
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(
-                "UPDATE sales_orders SET state = 'confirmed' WHERE id = ?1",
+            let updated = tx.execute(
+                "UPDATE sales_orders SET state = 'confirmed' WHERE id = ?1 AND state IN ('draft', 'sent')",
                 params![to_i64(order_id)?],
             )?;
+            if updated == 0 {
+                return Err(StoreError::Conflict(format!("sales order #{order_id} cannot be confirmed in its current state")));
+            }
             let payload = format!("order.confirm|id={order_id}|gross={}", row.gross_total_minor);
-            signer.append_tx(&tx, "order.confirm", payload.as_bytes())?;
+            signer.append_tx_company(&tx, row.company_id, "order.confirm", payload.as_bytes())?;
             tx.commit()?;
         }
         Ok(OrderActionResult {
@@ -327,46 +346,41 @@ impl StateraDb {
         }
         let company = self.get_company(row.company_id)?;
         let mut stmt = self.conn_ref().prepare(
-            "SELECT description, line_net_minor, vat_rate_bps FROM order_lines WHERE order_id = ?1 ORDER BY id ASC",
+            "SELECT description, qty, line_net_minor, vat_rate_bps FROM order_lines WHERE order_id = ?1 ORDER BY id ASC",
         )?;
-        let stored_lines: Vec<InvoiceLine> = stmt
+        let stored_rows: Vec<(InvoiceLine, u64)> = stmt
             .query_map(params![to_i64(order_id)?], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
             })?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .map(|(desc, net, vat)| {
-                Ok(InvoiceLine {
-                    description: desc,
-                    net_minor: to_u64(net)?,
-                    rate_bps: to_u64(vat)?,
-                })
+            .map(|(desc, qty, net, vat)| {
+                Ok((InvoiceLine { description: desc, net_minor: to_u64(net)?, rate_bps: to_u64(vat)? }, to_u64(qty)?.max(1)))
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
         drop(stmt);
 
-        let lines = if stored_lines.is_empty() {
-            vec![InvoiceLine {
-                description: format!(
-                    "Order {} (prod #{}, qty {})",
-                    row.reference, row.product_id, row.qty
-                ),
-                net_minor: row.unit_net_minor.saturating_mul(row.qty),
-                rate_bps: row.vat_rate_bps,
-            }]
+        let (lines, line_quantities) = if stored_rows.is_empty() {
+            (
+                vec![InvoiceLine {
+                    description: format!("Order {} (prod #{}, qty {})", row.reference, row.product_id, row.qty),
+                    net_minor: row.unit_net_minor.saturating_mul(row.qty),
+                    rate_bps: row.vat_rate_bps,
+                }],
+                vec![row.qty.max(1)],
+            )
         } else {
-            stored_lines
+            let qtys = stored_rows.iter().map(|(_, q)| *q).collect();
+            let ls = stored_rows.into_iter().map(|(l, _)| l).collect();
+            (ls, qtys)
         };
 
+        let fallback_issue_date = crate::slice9::berlin_today_and_hhmm().0;
         let spec = DeInvoiceSpec {
-            invoice_number: format!("INV-{}", row.reference),
-            issue_date: Utc::now().format("%Y-%m-%d").to_string(),
-            seller_name: company.name,
-            seller_vat_id: company.vat_id,
+            invoice_number: row.reference.clone(),
+            issue_date: fallback_issue_date,
+            seller_name: company.name.clone(),
+            seller_vat_id: company.vat_id.clone(),
             buyer_name: row.buyer_name.clone(),
             buyer_vat_id: row.buyer_vat.clone(),
             buyer_reference: row.reference.clone(),
@@ -374,16 +388,73 @@ impl StateraDb {
         };
         let idem_key = format!("order:invoice:{order_id}");
         self.run_atomic_tx("invoice_sales_order", |db| {
-            let (post_res, xml) = db.post_de_invoice(&idem_key, row.company_id, period_id, &spec)?;
+            let (mut eff_spec, is_ku) = db.enforce_kleinunternehmer_invoice_for_period(row.company_id, period_id, &spec)?;
+            let eff_gross = summarize_de_invoice(&eff_spec.lines).gross_total;
+            let pre_dp = db.order_down_payments_minor(row.company_id, &row.reference)?;
+            let (post_res, _) = db.post_de_invoice(&idem_key, row.company_id, period_id, &spec)?;
+            let mut cleared_dp = pre_dp;
             if let Some(mid) = post_res.move_id {
-                db.conn_ref().execute(
-                    "UPDATE sales_orders SET invoiced = 1, invoice_move_id = ?1 WHERE id = ?2",
-                    params![to_i64(mid)?, to_i64(order_id)?],
-                )?;
+                if let Some(bdate) = db.journal_move_booking_dates(row.company_id)?.get(&mid).filter(|d| d.len() >= 10) {
+                    eff_spec.issue_date.clone_from(bdate);
+                }
+                cleared_dp = db.clear_down_payments_for_order_tx(row.company_id, &row.reference, period_id)?.max(pre_dp);
+                if is_ku {
+                    db.conn_ref().execute(
+                        "UPDATE sales_orders SET invoiced = 1, invoice_move_id = ?1, vat_rate_bps = 0, gross_total_minor = ?2, kleinunternehmer_exempt = 1 WHERE id = ?3",
+                        params![to_i64(mid)?, to_i64(eff_gross)?, to_i64(order_id)?],
+                    )?;
+                    db.conn_ref().execute(
+                        "UPDATE order_lines SET vat_rate_bps = 0, line_gross_minor = line_net_minor WHERE order_id = ?1",
+                        params![to_i64(order_id)?],
+                    )?;
+                } else {
+                    db.conn_ref().execute(
+                        "UPDATE sales_orders SET invoiced = 1, invoice_move_id = ?1, kleinunternehmer_exempt = 0 WHERE id = ?2",
+                        params![to_i64(mid)?, to_i64(order_id)?],
+                    )?;
+                }
             }
+            let due = chrono::NaiveDate::parse_from_str(&eff_spec.issue_date, "%Y-%m-%d")
+                .map_or_else(|_| eff_spec.issue_date.clone(), |d| (d + chrono::Duration::days(14)).format("%Y-%m-%d").to_string());
+            let mut ext = crate::german::DeInvoiceExtended::from_base(eff_spec);
+            ext.due_date = due;
+            ext.line_quantities.clone_from(&line_quantities);
+            if is_ku { ext.zero_vat_category = crate::german::ZeroVatCategory::KleinunternehmerE; }
+            else if statera_core::hospitality::is_eu_non_de_vat_id(&ext.base.buyer_vat_id) && ext.base.lines.iter().all(|l| l.rate_bps == 0) {
+                ext.zero_vat_category = crate::german::ZeroVatCategory::IntraEuK;
+            }
+            if !company.street.trim().is_empty() { company.street.trim().clone_into(&mut ext.seller_street); }
+            if !company.postal_code.trim().is_empty() { company.postal_code.trim().clone_into(&mut ext.seller_postal_code); }
+            if !company.city.trim().is_empty() { company.city.trim().clone_into(&mut ext.seller_city); }
+            if !company.country.trim().is_empty() { company.country.trim().clone_into(&mut ext.seller_country); }
+            if !company.iban.trim().is_empty() { ext.seller_iban = company.iban.trim().replace(' ', ""); }
+            if !company.phone.trim().is_empty() { company.phone.trim().clone_into(&mut ext.seller_contact_phone); }
+            if !company.email.trim().is_empty() { company.email.trim().clone_into(&mut ext.seller_contact_email); }
+            company.steuernummer.trim().clone_into(&mut ext.seller_tax_number);
+            if !company.hrb_ref.trim().is_empty() { company.hrb_ref.trim().clone_into(&mut ext.seller_legal_id); }
+            if ext.base.seller_vat_id.trim().is_empty() && ext.seller_legal_id.trim().is_empty() { ext.seller_id = format!("STATERA-CO-{}", company.id); }
+            if let Ok(contacts) = db.list_crm_contacts(row.company_id)
+                && let Some(c) = contacts.into_iter().find(|c| c.name.eq_ignore_ascii_case(&ext.base.buyer_name))
+            {
+                if !c.email_lower.trim().is_empty() { ext.buyer_email = c.email_lower; }
+                if let Ok(metas) = db.list_contact_metas()
+                    && let Some(meta) = metas.into_iter().find(|m| m.contact_id == c.id)
+                    && let Ok(cf) = serde_json::from_str::<serde_json::Value>(&meta.custom_fields_json)
+                {
+                    if let Some(s) = cf.get("street").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_street); }
+                    if let Some(s) = cf.get("city").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_city); }
+                    if let Some(s) = cf.get("postal_code").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) { s.trim().clone_into(&mut ext.buyer_postal_code); }
+                }
+            }
+            ext.prepaid_minor = cleared_dp.min(eff_gross);
+            let xrechnung_xml = match crate::german::validate_xrechnung_br_de(&ext) {
+                Ok(()) => Some(crate::german::render_xrechnung_ubl_extended(&ext)),
+                Err(msg) if db.is_latched_de_prod()? => return Err(StoreError::Integrity(msg)),
+                Err(_) => None,
+            };
             Ok(OrderActionResult {
                 order_id, outcome: OrderOutcome::Transitioned, state: next.state,
-                linked_move_id: post_res.move_id, xrechnung_xml: Some(xml),
+                linked_move_id: post_res.move_id, xrechnung_xml,
             })
         })
     }

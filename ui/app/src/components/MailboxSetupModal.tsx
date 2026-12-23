@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, Lock, Mail, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Lock, Mail, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
 import { getJson, postJson } from '../api';
 
 interface Props {
@@ -78,8 +78,11 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
   const [backfillDays, setBackfillDays] = useState(30);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [testResult, setTestResult] = useState<TestResp | null>(null);
   const [testError, setTestError] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+  const [loadSeq, setLoadSeq] = useState(0);
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +95,9 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
 
   useEffect(() => {
     if (!open) return;
+    const ac = new AbortController();
+    setLoading(true);
+    setLoadErr('');
     setTestResult(null);
     setTestError('');
     setPassword('');
@@ -108,9 +114,9 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
     setLiveSend(false);
     setAutoSync(true);
     setBackfillDays(30);
-    getJson<MailStatusResp>('/api/v3/transports/email/status')
+    getJson<MailStatusResp>('/api/v3/transports/email/status', { signal: ac.signal })
       .then((res) => {
-        if (!res.ok) return;
+        if (ac.signal.aborted || !res.ok) return;
         setPreset(res.provider_preset || 'ionos');
         setEmailAddress(res.email_address ?? '');
         setUsername(res.username ?? '');
@@ -125,8 +131,15 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
         setBackfillDays(res.backfill_days || 30);
         setHasSavedPassword(Boolean(res.has_password));
       })
-      .catch(() => {});
-  }, [open]);
+      .catch((e) => {
+        if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+        setLoadErr(e instanceof Error ? e.message : 'Failed to load current mailbox configuration');
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLoading(false);
+      });
+    return () => ac.abort();
+  }, [open, loadSeq]);
 
   if (!open) return null;
 
@@ -169,18 +182,8 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
     setTestError('');
     setTestResult(null);
     try {
-      const resp = await fetch('/api/v3/transports/email/test', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload()),
-      });
-      const body = (await resp.json().catch(() => ({}))) as TestResp;
-      if (!resp.ok) {
-        setTestError(body.error || `Connection test failed (HTTP ${resp.status})`);
-      } else {
-        setTestResult(body);
-      }
+      const body = await postJson<TestResp>('/api/v3/transports/email/test', payload());
+      setTestResult(body);
     } catch (err) {
       setTestError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -190,7 +193,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
 
   const handleSaveAndSync = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!emailAddress.trim() || !imapHost.trim()) return;
+    if (loading || loadErr || !emailAddress.trim() || !imapHost.trim()) return;
     setSaving(true);
     try {
       await postJson('/api/v3/transports/email/setup', payload());
@@ -247,6 +250,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
                 <button
                   key={p.id}
                   type="button"
+                  aria-pressed={preset === p.id}
                   data-testid={`mail-preset-${p.id}`}
                   className={`btn btn-sm ${preset === p.id ? 'btn-primary' : ''}`}
                   onClick={() => selectPreset(p)}
@@ -365,12 +369,18 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
             </div>
           </div>
 
+          {loadErr && (
+            <div role="alert" className="consequence-strip blocked" style={{ justifyContent: 'space-between' }}>
+              <span>Could not load saved mailbox settings: {loadErr}</span>
+              <button type="button" className="btn btn-sm" onClick={() => setLoadSeq((n) => n + 1)}>Retry</button>
+            </div>
+          )}
           {testError && (
-            <div className="consequence-strip blocked">{testError}</div>
+            <div role="alert" className="consequence-strip blocked">{testError}</div>
           )}
           {testResult && (
-            <div className={`consequence-strip ${testResult.ok ? 'live' : 'blocked'}`} data-testid="mail-test-result">
-              <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+            <div role={testResult.ok ? 'status' : 'alert'} className={`consequence-strip ${testResult.ok ? 'live' : 'blocked'}`} data-testid="mail-test-result">
+              {testResult.ok ? <CheckCircle2 size={15} style={{ flexShrink: 0 }} /> : <AlertCircle size={15} style={{ flexShrink: 0 }} />}
               <span>
                 IMAP: {testResult.imap?.ok ? (testResult.imap.detail || 'Connected') : (testResult.imap?.error || 'Failed')}
                 {testResult.smtp ? ` · ${smtpSummary}` : ''}
@@ -380,13 +390,13 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ink-muted)' }}>
-              <Lock size={12} /> Password sealed in local 0600 encrypted vault
+              <Lock size={12} /> Password stored in local owner-only encrypted vault
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="btn" disabled={testing || !imapHost.trim()} onClick={() => void handleTest()} data-testid="mail-test-btn">
                 <Wifi size={14} /> {testing ? 'Testing…' : 'Test Connection'}
               </button>
-              <button type="submit" className={`btn ${liveSend ? 'btn-primary' : 'btn-draft'}`} disabled={saving || !emailAddress.trim()} data-testid="mail-save-btn">
+              <button type="submit" className={`btn ${liveSend ? 'btn-primary' : 'btn-draft'}`} disabled={saving || loading || Boolean(loadErr) || !emailAddress.trim()} data-testid="mail-save-btn">
                 <RefreshCw size={14} /> {saving ? 'Connecting…' : 'Save & Sync Now'}
               </button>
             </div>

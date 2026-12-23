@@ -1,0 +1,13 @@
+id = "growth-whatsapp-campaigns"
+name = "Community & Media WhatsApp Campaign Engine (WhatsApp Groups)"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Media / Agency Ops"
+profile = "agency-crm"
+summary = "Bilingual WhatsApp campaign engine with 250/day cap, 8-25s jitter, 30-send cool-down, 23:00-07:00 quiet hours, immutable STOP blacklist & official Cloud API default."
+provides_model = "x_wa.campaign"
+chart_of_accounts = ["SKR03"]
+custom_objects = ["x_wa.campaign"]
+fields = ["campaign_name", "group_slug", "transport_mode", "daily_cap_250", "jitter_sec_range", "quiet_hours_23_07", "bilingual_divider", "stop_blacklist_count", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -41,7 +41,11 @@ pub async fn api_order_embed_js() -> impl IntoResponse {
 })();";
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::HeaderName::from_static("cross-origin-resource-policy"), "cross-origin"),
+        ],
         js,
     )
 }
@@ -115,17 +119,11 @@ pub async fn api_delivery_webhook_ingest(
     }) {
         Ok((order, duplicate)) => {
             if !duplicate {
-                st.emit_for(
+                st.emit_for_venue(
                     order.company_id,
+                    &order.venue_name,
                     "delivery",
-                    &format!(
-                        "New {} order {} (€{},{:02}) for {}",
-                        order.platform.to_uppercase(),
-                        order.display_code,
-                        order.gross_total_minor / 100,
-                        order.gross_total_minor % 100,
-                        order.customer_name
-                    ),
+                    &format!("New {} order {}", order.platform.to_uppercase(), order.display_code),
                 );
             }
             (
@@ -154,6 +152,9 @@ pub async fn api_public_order_menu(
     State(st): State<AppState>,
     Query(q): Query<PublicMenuQuery>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["delivery-aggregators", "hospitality-pos"]) {
+        return r;
+    }
     match st.pool.read(|db| {
         let comp = db.get_company(1).ok();
         let channels = db.list_delivery_channels(1)?;
@@ -205,22 +206,28 @@ pub async fn api_public_order_place(
     State(st): State<AppState>,
     Json(req): Json<DirectOrderReq>,
 ) -> impl IntoResponse {
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["delivery-aggregators", "hospitality-pos"]) {
+        return r;
+    }
     let fiscal = st.fiscal_mode;
     match st
         .pool
         .write(|db| db.place_direct_delivery_order(1, &req, fiscal))
     {
         Ok(order) => {
-            st.emit_for(
+            let checkout_token = order.external_order_id.clone();
+            st.emit_for_venue(
                 order.company_id,
+                &order.venue_name,
                 "delivery",
-                &format!("New DIRECT €0 order {} from {}", order.display_code, order.customer_name),
+                &format!("New DIRECT €0 order {}", order.display_code),
             );
             (
                 StatusCode::OK,
                 Json(json!({
                     "ok": true,
                     "order": order,
+                    "checkout_token": checkout_token,
                     "commission_saved_minor": u64::try_from((u128::from(order.gross_total_minor) * 3000 + 5000) / 10_000).unwrap_or(u64::MAX),
                 })),
             )
@@ -232,7 +239,7 @@ pub async fn api_public_order_place(
 
 pub fn attach_delivery_public_routes(router: Router<AppState>) -> Router<AppState> {
     router
-        .route("/order", get(crate::v2_api::serve_spa_index))
+        .route("/order", get(crate::v2_api::serve_embeddable_spa_index))
         .route("/order.js", get(api_order_embed_js))
         .route("/api/v3/webhooks/delivery/alive", get(api_delivery_webhook_alive))
         .route(

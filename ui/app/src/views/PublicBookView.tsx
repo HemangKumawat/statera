@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, Clock, Send, Star, Users, UtensilsCrossed } from 'lucide-react';
-import { postJson } from '../api';
+import { postPublicJson } from '../api';
 import { PublicLegalFooter } from '../components/PublicLegalFooter';
 
-interface ZenchefSlot {
+interface BookingSlot {
   service_name: string;
   date: string;
   start: string;
@@ -33,6 +33,15 @@ interface BanquetSlotItem {
 
 const TODAY_ISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
 const DIETARY_CHIPS = ['Vegan', 'Vegetarisch', 'Glutenfrei', 'Nussallergie', 'Kinderstuhl', 'Geburtstag', 'Fensterplatz'];
+const formatSlotOutcome = (raw: string) =>
+  ({
+    available: 'Available',
+    waitlist_only: 'Waitlist Only',
+    full: 'Fully Booked',
+    no_table_fit: 'No Matching Table',
+    outside_service: 'Outside Service Hours',
+    closed: 'Closed',
+  }[raw] ?? raw.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
 
 export function PublicBookView() {
   const qsInit = new URLSearchParams(window.location.search);
@@ -43,10 +52,10 @@ export function PublicBookView() {
 
   const [tableVenues, setTableVenues] = useState<string[]>([]);
   const [tableVenue, setTableVenue] = useState(qsInit.get('venue') ?? '');
-  const [slots, setSlots] = useState<ZenchefSlot[]>([]);
+  const [slots, setSlots] = useState<BookingSlot[]>([]);
   const [rating, setRating] = useState<{ avg: number; count: number } | null>(null);
   const [occupancy, setOccupancy] = useState<{ guests_inside_now: number; total_seats: number } | null>(null);
-  const [selSlot, setSelSlot] = useState<ZenchefSlot | null>(null);
+  const [selSlot, setSelSlot] = useState<BookingSlot | null>(null);
   const [waitlistMode, setWaitlistMode] = useState(false);
 
   const [banquetVenues, setBanquetVenues] = useState<string[]>([]);
@@ -65,23 +74,34 @@ export function PublicBookView() {
   const [managePath, setManagePath] = useState('');
   const [icsPath, setIcsPath] = useState('');
   const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (mode !== 'table') return;
+    const controller = new AbortController();
+    setSlots([]);
+    setSelSlot(null);
+    setError('');
     const qs = new URLSearchParams({ date, party_size: partySize });
     if (tableVenue) qs.set('venue', tableVenue);
-    void fetch(`/api/v3/public/reservations/availability?${qs.toString()}`)
-      .then((r) => r.json())
+    void fetch(`/api/v3/public/reservations/availability?${qs.toString()}`, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: {
         venues?: string[];
         venue?: string;
-        slots?: ZenchefSlot[];
+        slots?: BookingSlot[];
         rating?: { avg: number; count: number };
         live_occupancy?: { guests_inside_now: number; total_seats: number };
       }) => {
+        if (controller.signal.aborted) return;
         if (d.venues && d.venues.length > 0) {
           setTableVenues(d.venues);
-          if (!tableVenue && d.venue) setTableVenue(d.venue);
+          if (!tableVenue || !d.venues.includes(tableVenue)) {
+            setTableVenue(d.venue && d.venues.includes(d.venue) ? d.venue : d.venues[0]);
+          }
         }
         setSlots(d.slots ?? []);
         setRating(d.rating ?? null);
@@ -89,25 +109,45 @@ export function PublicBookView() {
         setSelSlot(null);
         setWaitlistMode(false);
       })
-      .catch(() => setSlots([]));
-  }, [mode, date, tableVenue, partySize]);
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSlots([]);
+          setError('Could not load available table slots. Please try again.');
+        }
+      });
+    return () => controller.abort();
+  }, [mode, date, tableVenue, partySize, reloadKey]);
 
   useEffect(() => {
     if (mode !== 'banquet') return;
+    const controller = new AbortController();
+    setBanquetSlots([]);
+    setSelBanquet(null);
+    setError('');
     const qs = new URLSearchParams({ date });
     if (banquetVenue) qs.set('venue', banquetVenue);
-    void fetch(`/api/v2/public/slots?${qs.toString()}`)
-      .then((r) => r.json())
+    void fetch(`/api/v2/public/slots?${qs.toString()}`, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: { venues?: string[]; slots?: BanquetSlotItem[] }) => {
+        if (controller.signal.aborted) return;
         if (d.venues && d.venues.length > 0) {
           setBanquetVenues(d.venues);
-          if (!banquetVenue) setBanquetVenue(d.venues[0]);
+          if (!banquetVenue || !d.venues.includes(banquetVenue)) setBanquetVenue(d.venues[0]);
         }
         setBanquetSlots(d.slots ?? []);
         setSelBanquet(null);
       })
-      .catch(() => setBanquetSlots([]));
-  }, [mode, date, banquetVenue]);
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setBanquetSlots([]);
+          setError('Could not load available event spaces. Please try again.');
+        }
+      });
+    return () => controller.abort();
+  }, [mode, date, banquetVenue, reloadKey]);
 
   const toggleTag = (tag: string) => {
     setSelectedTags((cur) => (cur.includes(tag) ? cur.filter((x) => x !== tag) : [...cur, tag]));
@@ -119,7 +159,7 @@ export function PublicBookView() {
     setError('');
     try {
       if (waitlistMode || !selSlot.available) {
-        await postJson('/api/v3/public/waitlist', {
+        await postPublicJson('/api/v3/public/waitlist', {
           venue_name: tableVenue || tableVenues[0] || '',
           res_date: selSlot.date,
           desired_time: selSlot.start,
@@ -134,7 +174,7 @@ export function PublicBookView() {
           `You are on the priority Waitlist for ${selSlot.date} at ${selSlot.start} (${partySize} guests). As soon as a table pays & clears, the host can seat you immediately.`
         );
       } else {
-        const res = await postJson<{ manage_path?: string; ics_path?: string; reservation?: { table_label: string } }>(
+        const res = await postPublicJson<{ manage_path?: string; ics_path?: string; reservation?: { table_label: string } }>(
           '/api/v3/public/reservations/book',
           {
             venue_name: tableVenue || tableVenues[0] || '',
@@ -165,7 +205,7 @@ export function PublicBookView() {
     if (!selBanquet) return;
     setError('');
     try {
-      await postJson('/api/v2/public/enquiry', {
+      await postPublicJson('/api/v2/public/enquiry', {
         name: name.trim(),
         email: email.trim(),
         phone: phone.trim(),
@@ -210,16 +250,15 @@ export function PublicBookView() {
                 <Star size={12} /> {rating.avg.toFixed(1)} ({rating.count} verified)
               </span>
             )}
-            {!isEmbed && <a className="btn btn-sm" href="/">Staff Sign-In</a>}
           </div>
         </div>
 
         <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="tabs" style={{ marginBottom: 0 }}>
-            <button type="button" className={`tab-btn ${mode === 'table' ? 'active' : ''}`} onClick={() => { setMode('table'); setSubmittedMsg(''); setError(''); }}>
+          <div className="tabs" role="tablist" aria-label="Booking type" style={{ marginBottom: 0 }}>
+            <button type="button" role="tab" aria-selected={mode === 'table'} className={`tab-btn ${mode === 'table' ? 'active' : ''}`} onClick={() => { setMode('table'); setSubmittedMsg(''); setError(''); }}>
               <UtensilsCrossed size={14} /> Reserve Dining Table
             </button>
-            <button type="button" className={`tab-btn ${mode === 'banquet' ? 'active' : ''}`} onClick={() => { setMode('banquet'); setSubmittedMsg(''); setError(''); }}>
+            <button type="button" role="tab" aria-selected={mode === 'banquet'} className={`tab-btn ${mode === 'banquet' ? 'active' : ''}`} onClick={() => { setMode('banquet'); setSubmittedMsg(''); setError(''); }}>
               <CalendarDays size={14} /> Banquet &amp; Event Halls
             </button>
           </div>
@@ -257,17 +296,17 @@ export function PublicBookView() {
               <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 130px', gap: 12 }}>
                 <div>
                   <label className="field-label">Restaurant / Venue</label>
-                  <select className="select" value={tableVenue} onChange={(e) => setTableVenue(e.target.value)}>
+                  <select className="select" aria-label="Restaurant or venue" value={tableVenue} onChange={(e) => setTableVenue(e.target.value)}>
                     {tableVenues.map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Date</label>
-                  <input type="date" className="input num" value={date} onChange={(e) => setDate(e.target.value)} />
+                  <input type="date" aria-label="Booking date" className="input num" value={date} onChange={(e) => setDate(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Party Size</label>
-                  <select className="select num" value={partySize} onChange={(e) => setPartySize(e.target.value)}>
+                  <select className="select num" aria-label="Party size" value={partySize} onChange={(e) => setPartySize(e.target.value)}>
                     {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map((n) => (
                       <option key={n} value={String(n)}>{n} {n === 1 ? 'guest' : 'guests'}</option>
                     ))}
@@ -285,6 +324,7 @@ export function PublicBookView() {
                         <button
                           key={`${s.service_name}-${s.start}`}
                           type="button"
+                          aria-pressed={isSel}
                           disabled={!s.available && !s.waitlist_available}
                           onClick={() => {
                             setSelSlot(s);
@@ -296,7 +336,7 @@ export function PublicBookView() {
                             flexDirection: 'column',
                             alignItems: 'flex-start',
                             padding: '9px 11px',
-                            textAlign: 'left',
+                            textAlign: 'start',
                             opacity: s.available ? 1 : s.waitlist_available ? 0.8 : 0.4,
                             borderColor: isSel ? 'var(--brand)' : undefined,
                             background: isSel ? 'var(--brand-soft)' : undefined,
@@ -310,7 +350,7 @@ export function PublicBookView() {
                               ? s.assigned_table_label || `${s.turn_duration_mins}m table`
                               : s.waitlist_available
                                 ? 'Full · Join Waitlist'
-                                : s.outcome}
+                                : formatSlotOutcome(s.outcome)}
                           </div>
                         </button>
                       );
@@ -318,6 +358,13 @@ export function PublicBookView() {
                   </div>
                 </div>
               ))}
+
+              {error && !selSlot && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 13 }}>
+                  <span>{error}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setReloadKey((k) => k + 1)}>Retry</button>
+                </div>
+              )}
 
               {selSlot && (
                 <form onSubmit={(e) => void handleBookTable(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--brand)' }}>
@@ -329,7 +376,7 @@ export function PublicBookView() {
                       <span className="badge badge-warn">Free cancel up to 2h before · No-show €{(selSlot.no_show_fee_minor / 100).toFixed(0)}</span>
                     )}
                   </div>
-                  {error && <div className="badge badge-danger">{error}</div>}
+                  {error && <div role="alert" className="badge badge-danger">{error}</div>}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
                     <input className="input" required aria-label="Full Name *" placeholder="Full Name *" value={name} onChange={(e) => setName(e.target.value)} />
                     <input className="input" required type="email" aria-label="Email (for confirmation link) *" placeholder="Email (for confirmation link) *" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -341,6 +388,7 @@ export function PublicBookView() {
                       <button
                         key={tag}
                         type="button"
+                        aria-pressed={selectedTags.includes(tag)}
                         className={`btn btn-sm ${selectedTags.includes(tag) ? 'btn-primary' : ''}`}
                         onClick={() => toggleTag(tag)}
                       >
@@ -364,13 +412,13 @@ export function PublicBookView() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
                   <label className="field-label">Venue</label>
-                  <select className="select" value={banquetVenue} onChange={(e) => setBanquetVenue(e.target.value)}>
+                  <select className="select" aria-label="Banquet venue" value={banquetVenue} onChange={(e) => setBanquetVenue(e.target.value)}>
                     {banquetVenues.map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Event Date</label>
-                  <input type="date" className="input num" value={date} onChange={(e) => setDate(e.target.value)} />
+                  <input type="date" aria-label="Booking date" className="input num" value={date} onChange={(e) => setDate(e.target.value)} />
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
@@ -378,11 +426,12 @@ export function PublicBookView() {
                   <button
                     key={idx}
                     type="button"
+                    aria-pressed={selBanquet === s}
                     disabled={!s.available}
                     onClick={() => setSelBanquet(s)}
                     className="btn"
                     style={{
-                      height: 'auto', flexDirection: 'column', alignItems: 'flex-start', padding: 12, textAlign: 'left',
+                      height: 'auto', flexDirection: 'column', alignItems: 'flex-start', padding: 12, textAlign: 'start',
                       opacity: s.available ? 1 : 0.45,
                       borderColor: selBanquet === s ? 'var(--brand)' : undefined,
                       background: selBanquet === s ? 'var(--brand-soft)' : undefined,
@@ -397,10 +446,16 @@ export function PublicBookView() {
                   </button>
                 ))}
               </div>
+              {error && !selBanquet && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 13 }}>
+                  <span>{error}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setReloadKey((k) => k + 1)}>Retry</button>
+                </div>
+              )}
               {selBanquet && (
                 <form onSubmit={(e) => void handleBookBanquet(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
                   <div style={{ fontWeight: 700 }}>Hall: {selBanquet.room_name} · {selBanquet.date} ({selBanquet.start}–{selBanquet.end})</div>
-                  {error && <div className="badge badge-danger">{error}</div>}
+                  {error && <div role="alert" className="badge badge-danger">{error}</div>}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                     <input className="input" required aria-label="Your Name" placeholder="Your Name" value={name} onChange={(e) => setName(e.target.value)} />
                     <input className="input" required type="email" aria-label="Email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -420,7 +475,7 @@ export function PublicBookView() {
           )}
         </div>
       </div>
-      {!isEmbed && <PublicLegalFooter />}
+      <PublicLegalFooter />
     </main>
   );
 }

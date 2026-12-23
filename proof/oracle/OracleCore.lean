@@ -221,7 +221,7 @@ def checkPonsJson2 (tokenValid tokenReadonly methodMutates : Bool) : String :=
   | .denyUnauthorized => "deny_unauthorized"
   | .denyReadonlyScope => "deny_readonly_scope"
 
-def checkGhlSend (globalDnd chPerm promo hasConsent inQuiet knownPrice : Bool) : String :=
+def checkCrmSend (globalDnd chPerm promo hasConsent inQuiet knownPrice : Bool) : String :=
   let ch : Statera.Growth.DndStatus := if chPerm then .permanent else .inactive
   let purpose : Statera.Growth.SendPurpose := if promo then .promo else .transactional
   match Statera.Growth.evaluateSendIntent globalDnd ch purpose hasConsent inQuiet knownPrice with
@@ -230,7 +230,7 @@ def checkGhlSend (globalDnd chPerm promo hasConsent inQuiet knownPrice : Bool) :
   | .holdNeedsCarrierPrice => "hold_needs_carrier_price"
   | .denyBlockedDndOrConsent => "deny_blocked_dnd_or_consent"
 
-def checkGhlGoto (visits maxVisits : Nat) : String :=
+def checkCrmGoto (visits maxVisits : Nat) : String :=
   if !Statera.Growth.admitWorkflowEdge true maxVisits then "rejected_zero_budget"
   else
     match (Statera.Growth.evalGotoStep visits maxVisits).2 with
@@ -238,7 +238,7 @@ def checkGhlGoto (visits maxVisits : Nat) : String :=
     | .stoppedBudget => "stopped_budget"
     | .duplicateNoop => "duplicate_noop"
 
-def checkGhlSnapshot (destVer expectedVer : Nat) (explicitOverride : Bool) : String :=
+def checkCrmSnapshot (destVer expectedVer : Nat) (explicitOverride : Bool) : String :=
   let v : Statera.Growth.VaultState := { operationalRows := 10, assetVersion := destVer }
   match (Statera.Growth.applySnapshotAsset v expectedVer (expectedVer + 1) explicitOverride).2 with
   | .applied => "applied"

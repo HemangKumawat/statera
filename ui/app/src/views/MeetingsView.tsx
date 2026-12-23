@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarDays, CheckSquare, GitBranch, Mic, Plus, Search, ShieldCheck, Upload } from 'lucide-react';
 import type { MeetingsOverviewPayload } from '../types';
 import { getJson, postJson } from '../api';
@@ -9,33 +9,49 @@ import { MeetingListDetailTab } from './meetings/MeetingListDetailTab';
 import { MeetingPromisesTab } from './meetings/MeetingPromisesTab';
 
 interface Props {
+  fiscalMode?: string;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
 type MeetingsTab = 'brief' | 'meetings' | 'promises' | 'ask';
 
-export function MeetingsView({ onRefresh, onNotify }: Props) {
+export function MeetingsView({ fiscalMode = 'de_prod', onRefresh, onNotify }: Props) {
   const [tab, setTab] = useState<MeetingsTab>('brief');
   const [overview, setOverview] = useState<MeetingsOverviewPayload | null>(null);
   const [selectedMeetingId, setSelectedMeetingId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [err, setErr] = useState('');
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (externalSignal?: AbortSignal) => {
+    ctrlRef.current?.abort();
+    const localCtrl = externalSignal ? null : new AbortController();
+    ctrlRef.current = localCtrl;
+    const signal = externalSignal ?? localCtrl?.signal;
+    const reqId = ++reqIdRef.current;
     try {
-      const res = await getJson<MeetingsOverviewPayload>('/api/v3/meetings/overview');
+      const res = await getJson<MeetingsOverviewPayload>('/api/v3/meetings/overview', { signal });
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
       setOverview(res);
       setErr('');
       setSelectedMeetingId((cur) => cur ?? res.meetings[0]?.id ?? null);
     } catch (e) {
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
       setErr(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const ac = new AbortController();
+    void load(ac.signal);
+    return () => {
+      reqIdRef.current += 1;
+      ac.abort();
+      ctrlRef.current?.abort();
+    };
   }, [load]);
 
   const seedSamples = async () => {
@@ -58,8 +74,9 @@ export function MeetingsView({ onRefresh, onNotify }: Props) {
 
   if (err) {
     return (
-      <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
-        <strong>Meeting CRM unavailable:</strong> {err}
+      <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <span><strong>Meeting CRM unavailable:</strong> {err}</span>
+        <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
       </div>
     );
   }
@@ -153,9 +170,9 @@ export function MeetingsView({ onRefresh, onNotify }: Props) {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span className="badge badge-ok" title="Private sessions stay strictly local and out of search, briefs, recaps, and MCP">
-            <ShieldCheck size={12} /> Local-first SQLite
+            <ShieldCheck size={12} /> Stored locally on your server
           </span>
-          {overview.meetings.length === 0 && (
+          {overview.meetings.length === 0 && fiscalMode === 'dev_sandbox' && (
             <button type="button" className="btn btn-sm" disabled={seeding} onClick={() => void seedSamples()}>
               <Plus size={13} /> {seeding ? 'Loading samples' : 'Load sample calls'}
             </button>
@@ -220,7 +237,7 @@ export function MeetingsView({ onRefresh, onNotify }: Props) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
         <GitBranch size={13} />
         <span>
-          Meeting Intelligence & Promise CRM is an optional local-first plugin. Connect Wispr Flow or any call recorder via MCP tool statera_meeting_ingest.
+          Meeting Intelligence & Promise CRM is an optional local-first plugin. Connect Wispr Flow or any call recorder via the built-in meeting sync integration.
         </span>
       </div>
     </div>

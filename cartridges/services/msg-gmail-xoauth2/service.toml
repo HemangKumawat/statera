@@ -1,0 +1,11 @@
+slug = "msg-gmail-xoauth2"
+name = "Gmail & Google Workspace Mail (App Password / TLS 1.3)"
+category = "messaging"
+auth_mode = "smtp_credentials"
+version = "1.0.0"
+cli_binary = ""
+endpoint_url = "https://gmail.googleapis.com/gmail/v1"
+default_model = ""
+config_fields = ["email_address", "app_password"]
+notes = "First-class Gmail / Google Workspace connector over encrypted IMAP/SMTP using a Google App Password."
+github_path = "cartridges/services/msg-gmail-xoauth2/service.toml"

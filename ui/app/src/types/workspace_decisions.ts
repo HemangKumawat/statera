@@ -96,7 +96,7 @@ export interface DriveGuidePayload {
   privacy: boolean;
 }
 
-export type DecisionPack = 'aol' | 'hospitality' | 'lab' | 'personal';
+export type DecisionPack = 'community' | 'hospitality' | 'lab' | 'personal';
 
 export type DecisionVerdict =
   | 'approve'
@@ -180,7 +180,7 @@ export interface DecisionInboxPayload {
   taste_rules: TasteRuleItem[];
 }
 
-export type PromptSensitivity = 'public_seva' | 'internal_team' | 'personal_pii' | 'art9_health_belief' | 'gurudev_t1';
+export type PromptSensitivity = 'public_community' | 'internal_team' | 'personal_pii' | 'art9_health_belief' | 'tier1_strict';
 
 export interface PromptDonorConfig {
   user_id: number;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Code2,
@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { postJson } from '../api';
+import { getJson, humanizeEnum, postJson } from '../api';
 
 interface WorkflowSpec {
   slug: string;
@@ -79,26 +79,26 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const STARTER_CUSTOM_TOML = `# Omarchy-Style Statera Custom Workflow Overlay
+const STARTER_CUSTOM_TOML = `# Statera Custom Workflow Recipe
 slug = "my-custom-workflow"
-name = "My Custom Business Rule"
+name = "My Custom Workspace Rule"
 version = "1.0.0"
-author = "My Business"
+author = "Workspace Admin"
 category = "custom"
-trigger = "delivery.order.received"
-required_module = "delivery-aggregators"
+trigger = "invoice.posted"
+required_module = "core-ledger"
 enabled = true
-description = "Runs automatically whenever an order arrives: edit freely or share on GitHub."
+description = "Runs automatically whenever an invoice is posted: edit freely or share on GitHub."
 
 [[conditions]]
-field = "gross_total_minor"
+field = "order_id"
 op = "gte"
-value = "3000"
+value = "1"
 
 [[actions]]
 kind = "notify_staff"
-target = "kitchen"
-template = "Custom rule fired for {{display_code}} ({{customer_name}})"
+target = "ops"
+template = "Custom rule fired for order #{{order_id}} (period {{period_id}})"
 `;
 
 export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
@@ -109,20 +109,36 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
   const [saving, setSaving] = useState(false);
   const [installingUrl, setInstallingUrl] = useState(false);
   const [lastDryRun, setLastDryRun] = useState<WorkflowRun | null>(null);
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (externalSignal?: AbortSignal) => {
+    ctrlRef.current?.abort();
+    const localCtrl = externalSignal ? null : new AbortController();
+    ctrlRef.current = localCtrl;
+    const signal = externalSignal ?? localCtrl?.signal;
+    const reqId = ++reqIdRef.current;
     try {
-      const res = await fetch('/api/v3/omarchy/workflows', { credentials: 'same-origin' });
-      if (!res.ok) throw new Error(`Omarchy workflows unavailable (${res.status})`);
-      setData((await res.json()) as WorkflowsRes);
+      const body = await getJson<WorkflowsRes>('/api/v3/omarchy/workflows', { signal });
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
+      setData(body);
       setLoadErr('');
     } catch (e) {
-      setLoadErr(e instanceof Error ? e.message : String(e));
+      if (signal?.aborted || reqId !== reqIdRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadErr(msg);
+      onNotify(msg, true);
     }
-  }, []);
+  }, [onNotify]);
 
   useEffect(() => {
-    void load();
+    const ac = new AbortController();
+    void load(ac.signal);
+    return () => {
+      reqIdRef.current += 1;
+      ac.abort();
+      ctrlRef.current?.abort();
+    };
   }, [load]);
 
   const saveToml = async (e: React.FormEvent) => {
@@ -158,7 +174,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
         dry_run: dryRun,
       });
       setLastDryRun(res.run);
-      onNotify(`${slug}: ${res.run.outcome} (${res.run.actions_executed.length} actions)`);
+      onNotify(`${slug}: ${humanizeEnum(res.run.outcome)} (${res.run.actions_executed.length} actions)`);
       await load();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -174,7 +190,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
         url: githubUrl.trim(),
       });
       setGithubUrl('');
-      onNotify(`Installed '${res.workflow.slug}' from GitHub over PQC TLS 1.3`);
+      onNotify(`Installed '${res.workflow.slug}' from GitHub over HTTPS`);
       await Promise.all([load(), onRefresh()]);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -186,7 +202,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
   const deleteWf = async (slug: string) => {
     try {
       await postJson(`/api/v3/omarchy/workflows/${slug}/delete`, {});
-      onNotify(`Removed custom workflow '${slug}' (zero Ring-0 trace)`);
+      onNotify(`Removed custom workflow '${slug}' (core ledger unaffected)`);
       await load();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -195,7 +211,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
 
   if (loadErr && !data) {
     return (
-      <div className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+      <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
         <span><strong>Omarchy Workflows error:</strong> {loadErr}</span>
         <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
       </div>
@@ -213,15 +229,21 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {loadErr && (
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <span><strong>Omarchy Workflows error:</strong> {loadErr}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
       <div className="card card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Code2 size={18} style={{ color: 'var(--brand)' }} />
             <strong style={{ fontSize: 15 }}>Omarchy-Style Custom Workflows &amp; Business Overlays (*.toml)</strong>
-            <span className="badge badge-ok"><ShieldCheck size={12} /> 8 Lean 4 Safety Theorems</span>
+            <span className="badge badge-ok"><ShieldCheck size={12} /> Verified Workflow Guardrails</span>
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-            Build, fork, share on GitHub, or drop plain-text <code>workflow.toml</code> overlays on top of Statera. Ring-0 ledger/TSE/audit tables stay strictly immutable.
+            Build, fork, share on GitHub, or drop plain-text <code>workflow.toml</code> automations on top of Statera. Core accounting, fiscal, and audit records stay strictly protected.
           </div>
         </div>
         <span className="badge badge-info">{data.workflows.length} installed · {data.runs.length} recent runs</span>
@@ -265,7 +287,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
                       <a className="btn btn-sm" href={`/api/v3/omarchy/workflows/${wf.slug}/export.toml`} target="_blank" rel="noreferrer">
                         <Download size={12} /> .toml
                       </a>
-                      <button type="button" className="btn btn-sm" onClick={() => void deleteWf(wf.slug)}>
+                      <button type="button" className="btn btn-sm" aria-label={`Delete workflow ${wf.slug}`} onClick={() => void deleteWf(wf.slug)}>
                         <Trash2 size={12} />
                       </button>
                     </div>
@@ -276,12 +298,12 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
           </div>
 
           <div className="card card-pad">
-            <h3 className="card-title" style={{ marginBottom: 8 }}>Install from GitHub URL (PQC TLS 1.3 · Lean-Validated)</h3>
+            <h3 className="card-title" style={{ marginBottom: 8 }}>Install from GitHub URL (HTTPS · Validated)</h3>
             <form onSubmit={(e) => void installFromUrl(e)} style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
               <input
                 className="input mono"
                 style={{ fontSize: 11.5 }}
-                aria-label="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml" placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
+                aria-label="GitHub workflow TOML URL" placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
                 value={githubUrl}
                 onChange={(e) => setGithubUrl(e.target.value)}
               />
@@ -329,6 +351,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
             </div>
             <textarea
               className="input mono"
+              aria-label="Workflow TOML source"
               rows={15}
               value={toml}
               onChange={(e) => setToml(e.target.value)}
@@ -342,14 +365,14 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
           </form>
 
           {lastDryRun && (
-            <div className="card card-pad" style={{ borderLeft: '4px solid var(--brand)' }}>
+            <div className="card card-pad" style={{ borderInlineStart: '4px solid var(--brand)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <strong><CheckCircle2 size={14} /> Dry-Run Preview: {lastDryRun.workflow_slug}</strong>
-                <span className="badge badge-info">{lastDryRun.outcome}</span>
+                <span className="badge badge-info">{humanizeEnum(lastDryRun.outcome)}</span>
               </div>
               {lastDryRun.actions_executed.map((a, i) => (
                 <div key={i} className="mono" style={{ fontSize: 11.5, padding: '4px 0' }}>
-                  [{a.kind} → {a.target}] {a.rendered}
+                  [{humanizeEnum(a.kind)} → {a.target}] {a.rendered}
                 </div>
               ))}
             </div>
@@ -363,7 +386,7 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                     <strong>{r.workflow_slug}</strong>
                     <span className={`badge ${r.outcome === 'executed' || r.outcome === 'dry_run_ok' ? 'badge-ok' : 'badge-warn'}`}>
-                      {r.dry_run ? `DRY · ${r.outcome}` : r.outcome}
+                      {r.dry_run ? `Dry Run · ${humanizeEnum(r.outcome)}` : humanizeEnum(r.outcome)}
                     </span>
                   </div>
                   <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>

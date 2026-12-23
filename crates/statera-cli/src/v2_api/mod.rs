@@ -47,6 +47,19 @@ pub async fn serve_spa_index() -> impl IntoResponse {
         .into_response()
 }
 
+/// Public embeddable SPA shell (`/book`, `/order`, `/gutschein`) allowing external host iframes
+/// from `/reserve.js`, `/order.js`, and `/gutschein.js` while keeping `/app/*` & `/sign/*` locked to `frame-ancestors 'none'`.
+pub async fn serve_embeddable_spa_index() -> impl IntoResponse {
+    let mut resp = serve_spa_index().await.into_response();
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("content-security-policy"),
+        header::HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors *",
+        ),
+    );
+    resp
+}
+
 pub async fn serve_spa_asset(AxumPath(path): AxumPath<String>) -> impl IntoResponse {
     let clean = path.trim_start_matches('/');
     if clean.contains("..") {
@@ -78,7 +91,13 @@ pub fn attach_v2_public_routes(router: Router<AppState>) -> Router<AppState> {
     router
         .route("/assets/{*path}", get(serve_spa_asset))
         .route("/sign/{token}", get(serve_spa_index))
+        .route("/forms", get(serve_spa_index))
+        .route("/forms/", get(serve_spa_index))
         .route("/forms/{slug}", get(serve_spa_index))
+        .route("/book/", get(serve_embeddable_spa_index))
+        .route("/order/", get(serve_embeddable_spa_index))
+        .route("/gutschein/", get(serve_embeddable_spa_index))
+        .route("/widerruf/", get(serve_embeddable_spa_index))
         .route("/app/{*rest}", get(serve_spa_index))
         .route(
             "/favicon.svg",

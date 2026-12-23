@@ -401,8 +401,8 @@ pub fn encode_qr_matrix(text: &str) -> Option<Vec<Vec<bool>>> {
     Some(best_mat)
 }
 
-/// Render a crisp, high-contrast SVG QR code (`4`-module quiet zone).
-pub fn render_qr_svg(text: &str, size_px: u32) -> Option<String> {
+/// Render a crisp, high-contrast SVG QR code (`4`-module quiet zone) with custom `aria-label`.
+pub fn render_qr_svg_with_label(text: &str, size_px: u32, aria_label: &str) -> Option<String> {
     let mat = encode_qr_matrix(text)?;
     let n = mat.len();
     let quiet = 4usize;
@@ -415,7 +415,26 @@ pub fn render_qr_svg(text: &str, size_px: u32) -> Option<String> {
             }
         }
     }
+    let mut safe_label = String::with_capacity(aria_label.len());
+    for ch in aria_label.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '&' => safe_label.push_str("&amp;"),
+            '"' => safe_label.push_str("&quot;"),
+            '\'' => safe_label.push_str("&apos;"),
+            '<' => safe_label.push_str("&lt;"),
+            '>' => safe_label.push_str("&gt;"),
+            _ => safe_label.push(ch),
+        }
+    }
     Some(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vb} {vb}\" width=\"{size_px}\" height=\"{size_px}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"SEPA GiroCode QR\"><rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\"/><path d=\"{path}\" fill=\"#09090B\"/></svg>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vb} {vb}\" width=\"{size_px}\" height=\"{size_px}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"{safe_label}\"><title>{safe_label}</title><rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\"/><path d=\"{path}\" fill=\"#09090B\"/></svg>"
     ))
+}
+
+/// Render a crisp, high-contrast SVG QR code (`4`-module quiet zone).
+pub fn render_qr_svg(text: &str, size_px: u32) -> Option<String> {
+    render_qr_svg_with_label(text, size_px, "SEPA GiroCode QR")
 }
