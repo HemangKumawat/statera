@@ -238,13 +238,9 @@ fn is_obfuscated_ipv4_host(host: &str) -> bool {
     let low = host.to_ascii_lowercase();
     if low.starts_with("0x") { return true; }
     let parts: Vec<&str> = low.split('.').collect();
-    if (2..=4).contains(&parts.len())
+    (2..=4).contains(&parts.len())
         && parts.iter().all(|p| !p.is_empty() && (p.starts_with("0x") || p.bytes().all(|b| b.is_ascii_digit())))
         && (parts.len() != 4 || parts.iter().any(|p| p.starts_with("0x") || (p.len() > 1 && p.starts_with('0'))))
-    {
-        return true;
-    }
-    false
 }
 
 /// Validate a remote endpoint address (LAN IP, Tailscale IP/DNS, or safe `http(s)://` URL) and block
