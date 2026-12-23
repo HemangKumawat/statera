@@ -204,7 +204,7 @@
 }
 
 .react-grid-item {
-  transition: transform var(--dur-move) var(--ease-enter), opacity var(--dur-micro) var(--ease-enter);
+  transition: left var(--dur-move) var(--ease-enter), top var(--dur-move) var(--ease-enter), width var(--dur-move) var(--ease-enter), height var(--dur-move) var(--ease-enter), transform var(--dur-move) var(--ease-enter), opacity var(--dur-micro) var(--ease-enter);
 }
 
 .react-grid-item.react-draggable-dragging,
@@ -228,20 +228,23 @@
   transition-duration: 120ms;
 }
 
-.react-grid-item > .react-resizable-handle {
+.react-grid-item > .react-resizable-handle.react-resizable-handle-se,
+.react-grid-item > .react-resizable-handle.react-resizable-handle-sw {
   width: 22px;
   height: 22px;
-  right: 2px;
+  inset-inline: auto 2px;
   bottom: 2px;
   opacity: 0.55;
+  transform: none;
 }
 
 .react-grid-item > .react-resizable-handle::after {
-  border-right: 2px solid var(--ink-muted);
+  inset-inline: auto 5px;
+  border-inline: 0;
+  border-inline-end: 2px solid var(--ink-muted);
   border-bottom: 2px solid var(--ink-muted);
   width: 7px;
   height: 7px;
-  right: 5px;
   bottom: 5px;
 }
 
@@ -364,9 +367,8 @@
   }
 }
 
-/* Keep toast strictly clear of the bottom-right floating mic pill */
 .toast {
-  bottom: 76px;
+  bottom: 24px;
 }
 
 /* Mobile portrait zero-overflow hygiene (360px - 640px) */
@@ -409,14 +411,13 @@
     padding: 8px 10px;
   }
   .toast {
-    left: 12px;
-    right: 12px;
-    bottom: 78px;
+    inset-inline: 12px;
+    bottom: 20px;
     max-width: none;
   }
 }
 
-/* Fail-Closed Write Lock & Read-Only Safe Mode Banner / Strict Lock Overlay */
+/* Write Lock & Read-Only Safe Mode Banner / Strict Lock Overlay */
 .sync-lock-banner {
   display: flex;
   align-items: center;
@@ -427,7 +428,7 @@
   font-size: 12.5px;
   border-bottom: 1px solid var(--border);
   position: sticky;
-  top: calc(var(--quick-dock-h, 34px) + 56px);
+  top: 58px;
   z-index: 25;
 }
 

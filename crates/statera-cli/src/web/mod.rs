@@ -5,6 +5,8 @@ pub mod auth;
 pub mod blackbox_ring;
 pub mod google_sso;
 pub mod live;
+pub mod module_gate;
+pub mod origin_security;
 pub mod passkey_routes;
 pub mod staff_passkey_api;
 pub mod tls;
@@ -23,7 +25,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
-use statera_core::banking::{Action, Role};
+use statera_core::banking::Action;
 use statera_core::connectors::{ThreadWebhookEvent, WebhookOutcome, default_dhh_connector_suite};
 use statera_store::pool::DbPool;
 use statera_store::slice9::FiscalMode;
@@ -46,6 +48,8 @@ pub struct AppState {
     pub tx_live: broadcast::Sender<LiveEvent>,
     pub blackbox_ring: blackbox_ring::BlackboxRing,
     pub eric_sidecar_url: Option<Arc<String>>,
+    pub elster_hersteller_id: Option<Arc<String>>,
+    pub mock_bank_loopback_port: Option<u16>,
     pub google_sso: Option<Arc<google_sso::GoogleSsoConfig>>,
     pub google_sso_states: google_sso::GoogleSsoStateStore,
 }
@@ -58,6 +62,16 @@ impl AppState {
         tls_enabled: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let pool = DbPool::open(&db_path, 4)?;
+        pool.write(|db| {
+            db.verify_audit_key_if_initialized()?;
+            let (tip_ok, _) = db.verify_tip_fast()?;
+            if !tip_ok {
+                return Err(statera_store::db::StoreError::Integrity(
+                    "audit_chain tip cryptographic verification failed at startup".to_owned(),
+                ));
+            }
+            db.enforce_and_record_fiscal_mode(fiscal_mode == FiscalMode::DeProd)
+        })?;
         let (tx_live, _) = broadcast::channel(256);
         Ok(Self {
             db_path: Arc::new(db_path),
@@ -72,7 +86,12 @@ impl AppState {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(Arc::new),
-            google_sso: google_sso::GoogleSsoConfig::from_env().map(Arc::new),
+            elster_hersteller_id: std::env::var("STATERA_ELSTER_HERSTELLER_ID")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(Arc::new),
+            mock_bank_loopback_port: None,
+            google_sso: google_sso::GoogleSsoConfig::from_env_for_mode(fiscal_mode).map(Arc::new),
             google_sso_states: google_sso::GoogleSsoStateStore::default(),
         })
     }
@@ -150,7 +169,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
     };
     (StatusCode::OK, Json(json!({
         "product": "Statera",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": statera_core::ota_update::compiled_release_version(),
         "fiscal_mode": st.fiscal_mode.as_str(),
         "once_compatible": true,
         "omarchy_server_door": "statera door",
@@ -162,7 +181,7 @@ async fn api_describe(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> 
             "POST /api/v3/auth/webauthn/verify", "POST /api/v3/auth/totp/stepup"
         ],
         "stream_route": "GET /api/v3/stream",
-        "odoo_json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
+        "json_2_route": "POST /json/2/{model}/{method} (Authorization: bearer <token>)",
         "web_version_route": "GET /web/version",
         "lean_theorems": statera_core::LEAN_THEOREMS,
         "verification": rep,
@@ -207,9 +226,7 @@ async fn thread_webhook_ingest(
 
 async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
-    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Global webhook thread audit requires unscoped Owner role");
-    }
+    if let Err(resp) = crate::v3_api::backup_onboarding_api::require_full_instance_owner(&st, &session) { return resp; }
     match st.pool.read(statera_store::db::StateraDb::list_thread_events) {
         Ok(rows) => (StatusCode::OK, Json(json!(rows))).into_response(),
         Err(e) => store_err_response(&e),
@@ -217,6 +234,9 @@ async fn api_threads(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> i
 }
 
 async fn api_approvals(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot access company workflow approvals");
+    }
     if let Err(resp) = auth::deny_external_fiscal(&session, "workflow approvals") { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "workflow approvals") { return resp; }
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
@@ -241,17 +261,20 @@ async fn api_approve_proposal(
     }
 }
 
-async fn odoo_json1_moves(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_moves(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 journal moves") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_journal_moves(cid)) {
-        Ok(moves) => (StatusCode::OK, Json(json!({ "model": "account.move", "count": moves.len(), "records": moves }))).into_response(),
+        Ok(mut moves) => {
+            if session.role == statera_core::banking::Role::AiAgent { moves.iter_mut().for_each(crate::json2::redact_ai_journal_move); }
+            (StatusCode::OK, Json(json!({ "model": "account.move", "count": moves.len(), "records": moves }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_trial_balance(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_trial_balance(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 trial balance") { return resp; }
     let cid = session.active_company_id;
@@ -261,9 +284,12 @@ async fn odoo_json1_trial_balance(State(st): State<AppState>, AuthCtx(session): 
     }
 }
 
-async fn odoo_json1_products(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_products(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 products") { return resp; }
+    if matches!(session.role, statera_core::banking::Role::Betriebspruefer | statera_core::banking::Role::TaxAdvisor | statera_core::banking::Role::AiAgent) {
+        return json_err(StatusCode::FORBIDDEN, "External fiscal / AI agent scope excludes operational product inventory");
+    }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_products(cid)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "model": "product.product", "count": rows.len(), "records": rows }))).into_response(),
@@ -271,19 +297,25 @@ async fn odoo_json1_products(State(st): State<AppState>, AuthCtx(session): AuthC
     }
 }
 
-async fn odoo_json1_orders(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_orders(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_sales_orders(cid)) {
-        Ok(rows) => (StatusCode::OK, Json(json!({ "model": "sale.order", "count": rows.len(), "records": rows }))).into_response(),
+        Ok(mut rows) => {
+            if session.role == statera_core::banking::Role::AiAgent { for o in &mut rows { crate::json2::redact_ai_order(o); } }
+            (StatusCode::OK, Json(json!({ "model": "sale.order", "count": rows.len(), "records": rows }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
 
-async fn odoo_json1_pos_sessions(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_pos_sessions(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 POS sessions") { return resp; }
+    if matches!(session.role, statera_core::banking::Role::AiAgent) {
+        return json_err(StatusCode::FORBIDDEN, "AI agent scope excludes operational POS sessions");
+    }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_pos_sessions(cid)) {
         Ok(rows) => (StatusCode::OK, Json(json!({ "model": "pos.session", "count": rows.len(), "records": rows }))).into_response(),
@@ -291,9 +323,12 @@ async fn odoo_json1_pos_sessions(State(st): State<AppState>, AuthCtx(session): A
     }
 }
 
-async fn odoo_json1_stock_quant(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
+async fn erp_json1_stock_quant(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = auth::deny_venue_scoped(&session, "JSON-1 stock quants") { return resp; }
+    if matches!(session.role, statera_core::banking::Role::Betriebspruefer | statera_core::banking::Role::TaxAdvisor | statera_core::banking::Role::AiAgent) {
+        return json_err(StatusCode::FORBIDDEN, "External fiscal / AI agent scope excludes operational stock quantities");
+    }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.list_stock_quants(cid)) {
         Ok(rows) => {
@@ -314,7 +349,7 @@ pub fn build_router(state: AppState) -> Router {
         crate::v3_api::blackbox_api::attach_pwa_public_routes(
         crate::v3_api::delivery_api::attach_delivery_public_routes(
         crate::web::passkey_routes::attach_passkey_public_routes(
-        crate::v3_api::zenchef_api::attach_zenchef_public_routes(
+        crate::v3_api::reservations_api::attach_reservations_public_routes(
             crate::support_api::attach_support_public_routes(
                 crate::growth_v4_api::attach_growth_v4_public_routes(
                     crate::ops_api::attach_ops_public_routes(
@@ -358,7 +393,7 @@ pub fn build_router(state: AppState) -> Router {
     let protected = crate::v3_api::omarchy_workflows_api::attach_omarchy_workflow_routes(
         crate::v3_api::delivery_api::attach_delivery_protected_routes(
         crate::web::passkey_routes::attach_passkey_protected_routes(
-        crate::v3_api::zenchef_api::attach_zenchef_protected_routes(
+        crate::v3_api::reservations_api::attach_reservations_protected_routes(
         crate::support_api::attach_support_protected_routes(
         crate::growth_v4_api::attach_growth_v4_protected_routes(
         crate::enterprise_api::attach_enterprise_protected_routes(
@@ -399,12 +434,12 @@ pub fn build_router(state: AppState) -> Router {
                     "/api/v1/export/datev.csv",
                     get(crate::s8_web::api_export_datev_csv),
                 )
-                .route("/json/1/account.move", get(odoo_json1_moves))
-                .route("/json/1/account.trial_balance", get(odoo_json1_trial_balance))
-                .route("/json/1/stock.quant", get(odoo_json1_stock_quant))
-                .route("/json/1/product.product", get(odoo_json1_products))
-                .route("/json/1/sale.order", get(odoo_json1_orders))
-                                        .route("/json/1/pos.session", get(odoo_json1_pos_sessions)),
+                .route("/json/1/account.move", get(erp_json1_moves))
+                .route("/json/1/account.trial_balance", get(erp_json1_trial_balance))
+                .route("/json/1/stock.quant", get(erp_json1_stock_quant))
+                .route("/json/1/product.product", get(erp_json1_products))
+                .route("/json/1/sale.order", get(erp_json1_orders))
+                                        .route("/json/1/pos.session", get(erp_json1_pos_sessions)),
                                 ),
                             ),
                         ),
@@ -418,7 +453,7 @@ pub fn build_router(state: AppState) -> Router {
     public
         .merge(protected)
         .layer(middleware::from_fn_with_state(state.clone(), blackbox_ring::blackbox_ring_layer))
-        .layer(middleware::from_fn(security_and_csrf_layer))
+        .layer(middleware::from_fn_with_state(state.clone(), security_and_csrf_layer))
         .with_state(state)
 }
 
@@ -432,10 +467,16 @@ pub async fn run_server(
     tls_cert: Option<&Path>,
     tls_key: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if tls_cert.is_some() != tls_key.is_some() {
+        return Err("both --tls-cert and --tls-key must be provided together".into());
+    }
+    if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
+        let _ = statera_pqc::build_tls13_pqc_server_config(cert, key)?;
+    }
     let tls_enabled = tls_cert.is_some() && tls_key.is_some();
     let state = AppState::open(db_path, webhook_secret, fiscal_mode, tls_enabled)?;
     crate::transports::dispatcher::spawn_background_workers(state.clone());
-    let app = build_router(state);
+    let app = build_router(state).into_make_service_with_connect_info::<tls::PeerAddr>();
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
 
     match (tls_cert, tls_key) {

@@ -51,7 +51,7 @@ impl StateraDb {
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let payload = format!("asset.create|id={id}|base={base}|periods={periods_total}");
-        signer.append_tx(&tx, "asset.create", payload.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "asset.create", payload.as_bytes())?;
         tx.commit()?;
         self.get_fixed_asset(id)
     }

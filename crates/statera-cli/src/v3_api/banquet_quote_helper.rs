@@ -65,7 +65,19 @@ pub(crate) fn apply_company_letterhead(ext: &mut DeInvoiceExtended, c: &CompanyR
     if !c.city.trim().is_empty() { c.city.clone_into(&mut ext.seller_city); }
     if !c.phone.trim().is_empty() { c.phone.clone_into(&mut ext.seller_contact_phone); }
     if !c.email.trim().is_empty() { c.email.clone_into(&mut ext.seller_contact_email); }
+    if !c.steuernummer.trim().is_empty() { c.steuernummer.clone_into(&mut ext.seller_tax_number); }
+    if !c.hrb_ref.trim().is_empty() { c.hrb_ref.trim().clone_into(&mut ext.seller_legal_id); }
+    if ext.base.seller_vat_id.trim().is_empty() && ext.seller_legal_id.trim().is_empty() && ext.seller_id.trim().is_empty() {
+        ext.seller_id = format!("STATERA-CO-{}", c.id);
+    }
     let mut legal_parts = Vec::new();
+    // § 35a GmbHG / § 37a HGB mandatory business-letter disclosures: Rechtsform, Sitz, Registergericht, HRB, Geschäftsführer.
+    if !c.legal_form.trim().is_empty() {
+        legal_parts.push(format!("{} ({})", c.name.trim(), c.legal_form.trim()));
+    }
+    if !c.city.trim().is_empty() {
+        legal_parts.push(format!("Sitz: {}", c.city.trim()));
+    }
     if !c.managing_director.trim().is_empty() {
         legal_parts.push(format!("Geschäftsführer: {}", c.managing_director.trim()));
     }
@@ -77,6 +89,8 @@ pub(crate) fn apply_company_letterhead(ext: &mut DeInvoiceExtended, c: &CompanyR
     }
     if !c.vat_id.trim().is_empty() {
         legal_parts.push(format!("USt-IdNr.: {}", c.vat_id.trim()));
+    } else if !c.steuernummer.trim().is_empty() {
+        legal_parts.push(format!("St.-Nr.: {}", c.steuernummer.trim()));
     }
     ext.seller_legal_footer = legal_parts.join(" · ");
 }

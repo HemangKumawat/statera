@@ -1,11 +1,11 @@
 id = "sci-eln-experiments"
 name = "Science OS Electronic Lab Notebook (eLabFTW / .eln Compatible)"
-version = "0.6.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Statera Science OS"
 profile = "university-lab-de"
-summary = "Immutable SHA3-256 + ML-DSA-65 witnessed Electronic Lab Notebook for patent/IP & DFG GWP compliance, linked to samples & raw datasets."
+summary = "Immutable SHA3-256 + cryptographically signed witnessed Electronic Lab Notebook for patent/IP & DFG GWP compliance, linked to samples & raw datasets."
 provides_model = "x_sci.experiment"
 chart_of_accounts = ["Drittmittel"]
 custom_objects = ["x_sci.experiment"]

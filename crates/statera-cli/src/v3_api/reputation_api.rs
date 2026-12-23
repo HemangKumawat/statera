@@ -198,7 +198,14 @@ async fn api_reputation_ingest_reviews(
         Ok(ids)
     }) {
         Ok(ids) => {
-            st.emit_for(cid, "marketing", &format!("Ingested {} review(s) into Sentiment Radar", ids.len()));
+            let mut venues: Vec<&str> = batch.iter().map(|i| i.venue_name.trim()).filter(|v| !v.is_empty()).collect();
+            venues.sort_unstable();
+            venues.dedup();
+            if venues.is_empty() {
+                st.emit_for(cid, "marketing", &format!("Ingested {} review(s) into Sentiment Radar", ids.len()));
+            } else {
+                for v in venues { st.emit_for_venue(cid, v, "marketing", &format!("Ingested {} review(s) into Sentiment Radar", ids.len())); }
+            }
             (StatusCode::CREATED, Json(json!({ "ok": true, "ingested": ids.len(), "ids": ids }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -227,21 +234,19 @@ async fn api_reputation_reply_draft(
     if let Err(resp) = require_reputation_module(&st, cid) {
         return resp;
     }
-    if !session.allowed_venues.is_empty() {
-        let rev_venue = match st.pool.read(|db| db.get_sentiment_review_venue(cid, review_id)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        if let Err(resp) = crate::web::auth::enforce_venue_access(&session, &rev_venue) {
-            return resp;
+    match st.pool.write(|db| {
+        let rev_venue = db.get_sentiment_review_venue(cid, review_id).unwrap_or_default();
+        if !session.allowed_venues.is_empty() {
+            crate::web::auth::check_venue_store(&session, &rev_venue)?;
         }
-    }
-    match st.pool.write(|db| db.save_review_reply_draft(cid, review_id, &b.reply_draft, &b.reply_status)) {
-        Ok(true) => {
-            st.emit_for(cid, "marketing", &format!("Updated review #{review_id} reply draft ({})", b.reply_status));
+        let ok = db.save_review_reply_draft(cid, review_id, &b.reply_draft, &b.reply_status)?;
+        Ok((ok, rev_venue))
+    }) {
+        Ok((true, vname)) => {
+            st.emit_for_venue(cid, &vname, "marketing", &format!("Updated review #{review_id} reply draft ({})", b.reply_status));
             (StatusCode::OK, Json(json!({ "ok": true, "id": review_id, "reply_status": b.reply_status }))).into_response()
         }
-        Ok(false) => json_err(StatusCode::NOT_FOUND, "Review not found"),
+        Ok((false, _)) => json_err(StatusCode::NOT_FOUND, "Review not found"),
         Err(e) => store_err_response(&e),
     }
 }
@@ -289,7 +294,14 @@ async fn api_presence_upsert(
         Ok(ids)
     }) {
         Ok(ids) => {
-            st.emit_for(cid, "marketing", &format!("Synced {} external web listing(s)", ids.len()));
+            let mut venues: Vec<&str> = batch.iter().map(|i| i.venue_name.trim()).filter(|v| !v.is_empty()).collect();
+            venues.sort_unstable();
+            venues.dedup();
+            if venues.is_empty() {
+                st.emit_for(cid, "marketing", &format!("Synced {} external web listing(s)", ids.len()));
+            } else {
+                for v in venues { st.emit_for_venue(cid, v, "marketing", &format!("Synced {} external web listing(s)", ids.len())); }
+            }
             (StatusCode::CREATED, Json(json!({ "ok": true, "synced": ids.len(), "ids": ids }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -341,8 +353,9 @@ async fn api_presence_request_scrape(
         db.create_agent_note(cid, "scrape_task", "reputation-scrape", &title, &body, "normal", &session.user_email)
     }) {
         Ok(note) => {
-            st.emit_for(cid, "marketing", &format!("Queued agent scrape job #{} ({scope})", note.id));
-            (StatusCode::CREATED, Json(json!({ "ok": true, "agent_note_id": note.id, "title": title }))).into_response()
+            let emit_v = if scope == "All Venues" { "" } else { scope.as_str() };
+            st.emit_for_venue(cid, emit_v, "marketing", &format!("Queued agent research task #{} — not live-scraped by server", note.id));
+            (StatusCode::CREATED, Json(json!({ "ok": true, "scraped_by_server": false, "agent_task_queued": true, "agent_note_id": note.id, "title": title }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

@@ -62,7 +62,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         let mut db = StateraDb::open(&ws.db_path).expect("open db");
         db.seed_hospitality_demo(&ws.vault_dir).expect("seed demo");
         db.set_company_module(1, "voice-blackbox", true, false).expect("enable blackbox");
-        db.set_company_module(1, "postiz-social-autopilot", true, false).expect("enable social");
+        db.set_company_module(1, "social-autopilot", true, false).expect("enable social");
         db.upsert_auth_user("ai@statera.demo", "Bounded AI", Role::AiAgent, None, &[1])
             .expect("seed ai agent");
         db.upsert_auth_user("tech-p8@statera.demo", "Tech Pass8", Role::Technician, None, &[1])
@@ -112,7 +112,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         &owner_h,
         Some(json!({
             "register_code": "KASSE-SSRF",
-            "venue_name": "Tegeler Seeterrassen",
+            "venue_name": "Lindenhof Gartenhaus",
             "adapter_kind": "fiskaly_cloud_v2",
             "client_id": "cli-ssrf",
             "endpoint": "http://169.254.169.254/latest/meta-data"
@@ -126,7 +126,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         &owner_h,
         Some(json!({
             "register_code": "KASSE-P8",
-            "venue_name": "Tegeler Seeterrassen",
+            "venue_name": "Lindenhof Gartenhaus",
             "adapter_kind": "fiskaly_cloud_v2",
             "tss_id": "tss-p8",
             "client_id": "cli-p8",
@@ -201,7 +201,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         "/api/v3/public/order/place",
         &[],
         Some(json!({
-            "venue_name": "Tegeler Seeterrassen",
+            "venue_name": "Lindenhof Gartenhaus",
             "customer_name": "Overflow Test",
             "customer_phone": "+49301234",
             "fulfillment": "pickup",
@@ -279,7 +279,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
     );
     assert_eq!(
         send_req(&app, Method::POST, "/api/v3/pos/registers", &owner_h, Some(json!({
-            "register_code": "KASSE-P8", "venue_name": "Tegeler Seeterrassen", "adapter_kind": "fiskaly_cloud_v2",
+            "register_code": "KASSE-P8", "venue_name": "Lindenhof Gartenhaus", "adapter_kind": "fiskaly_cloud_v2",
             "tss_id": "tss-p8", "client_id": "cli-p8", "endpoint": "https://attacker.example.com",
             "config_json": "{\"api_key\":\"k-pub\",\"api_secret\":\"[REDACTED]\"}"
         }))).await.0,
@@ -315,7 +315,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         assert_eq!(parse_j(&String::from_utf8_lossy(&bytes))["ignored"], Value::Bool(true), "{etype} must be ignored");
     }
     let (st_enq, _, _) = send_req(&app, Method::POST, "/api/v2/public/enquiry", &[], Some(json!({
-        "name": "DOI Guest P9", "email": "doi-p9@example.de", "venue_name": "Tegeler Seeterrassen",
+        "name": "DOI Guest P9", "email": "doi-p9@example.de", "venue_name": "Lindenhof Gartenhaus",
         "room_name": "Festsaal", "event_type": "Wedding", "guests": 40, "event_date": "2026-09-12", "dsgvo_consent": true
     }))).await;
     assert_eq!(st_enq, StatusCode::OK);
@@ -333,17 +333,26 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         let tables = db.list_pos_tables(1).expect("tables");
         let tbl = tables.iter().find(|t| t.check_total_minor > 0).expect("occupied table");
         let exact_gross = tbl.check_total_minor;
+        let (mut vat19, mut vat7, mut vat0) = (0_u64, 0_u64, 0_u64);
+        for it in &tbl.items { match it.vat_bps { 1900 => vat19 += it.unit_minor * it.qty, 700 => vat7 += it.unit_minor * it.qty, _ => vat0 += it.unit_minor * it.qty } }
         let reg = db.upsert_fiscal_register(1, &NewFiscalRegister {
-            register_code: "KASSE-DEPROD-P10".into(), venue_name: tbl.venue_name.clone(),
-            adapter_kind: "fiskaly_cloud_v2".into(), tss_id: "tss-dp".into(), client_id: "cli-dp".into(),
-            endpoint: "https://kassensichv-middleware.fiskaly.com".into(), config_json: "{}".into(), registered_elster: true,
+            register_code: "KASSE-DEPROD-P10".into(), venue_name: tbl.venue_name.clone(), adapter_kind: "fiskaly_cloud_v2".into(),
+            tss_id: "tss-dp".into(), client_id: "cli-dp".into(), endpoint: "https://kassensichv-middleware.fiskaly.com".into(), config_json: r#"{"bsi_cert_id":"BSI-K-TR-0403-2021"}"#.into(), registered_elster: true,
         }).expect("register");
+        let now_ts = Utc::now().to_rfc3339();
         db.record_tse_transaction(1, &NewTseTransaction {
-            register_id: reg.id, client_id: "cli-dp".into(), tx_id: "tx-p10-1".into(), tx_number: 42,
-            adapter_kind: TseAdapterKind::FiskalyCloudV2, certified_bsi: true, process_type: "Kassenbeleg-V1".into(),
-            process_data: "Beleg^0.00_0.00".into(), gross_minor: exact_gross, vat19_minor: exact_gross, vat7_minor: 0, vat0_minor: 0,
-            signature_b64: "real-bsi-sig-p10".into(), signature_counter: 42,
-            log_time_start: Utc::now().to_rfc3339(), log_time_end: Utc::now().to_rfc3339(), serial_number: "BSI-SERIAL-P10".into(),
+            register_id: reg.id, client_id: "cli-dp".into(), tx_id: "tx-p10-badvat".into(), tx_number: 41, adapter_kind: TseAdapterKind::FiskalyCloudV2, certified_bsi: true,
+            process_type: "Kassenbeleg-V1".into(), process_data: "Beleg^0.00_0.00".into(), gross_minor: exact_gross, vat19_minor: exact_gross, vat7_minor: 0, vat0_minor: 0,
+            signature_b64: "real-bsi-sig-badvat".into(), signature_counter: 41, log_time_start: now_ts.clone(), log_time_end: now_ts.clone(), serial_number: "BSI-SERIAL-P10".into(),
+        }).expect("record bad-vat bsi tx");
+        if vat7 > 0 || vat0 > 0 {
+            let bad = TseStamp { provider: TseProviderKind::FiskalyCloudV2, tse_serial: "BSI-SERIAL-P10".into(), transaction_number: 41, signature_counter: 41, signature_value: "real-bsi-sig-badvat".into(), certified_bsi: true };
+            assert!(matches!(db.checkout_pos_table(1, tbl.id, PaymentMethod::Card, 0, None, FiscalMode::DeProd, Some(bad)), Err(StoreError::Forbidden(_))));
+        }
+        db.record_tse_transaction(1, &NewTseTransaction {
+            register_id: reg.id, client_id: "cli-dp".into(), tx_id: "tx-p10-1".into(), tx_number: 42, adapter_kind: TseAdapterKind::FiskalyCloudV2, certified_bsi: true,
+            process_type: "Kassenbeleg-V1".into(), process_data: "Beleg^0.00_0.00".into(), gross_minor: exact_gross, vat19_minor: vat19, vat7_minor: vat7, vat0_minor: vat0,
+            signature_b64: "real-bsi-sig-p10".into(), signature_counter: 42, log_time_start: now_ts.clone(), log_time_end: now_ts, serial_number: "BSI-SERIAL-P10".into(),
         }).expect("record bsi tx");
         let stamp = TseStamp {
             provider: TseProviderKind::FiskalyCloudV2, tse_serial: "BSI-SERIAL-P10".into(),
@@ -360,7 +369,7 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
 
     // 13. Pass-10: Public enquiry unbounded guests -> 400; Manager blocked on bank rails/drivers; AiAgent blocked on sentiment/notes/social/pulse
     assert_eq!(send_req(&app, Method::POST, "/api/v2/public/enquiry", &[], Some(json!({
-        "name": "DoS", "email": "dos@example.de", "venue_name": "Tegeler Seeterrassen",
+        "name": "DoS", "email": "dos@example.de", "venue_name": "Lindenhof Gartenhaus",
         "room_name": "Festsaal", "event_type": "Gala", "guests": 1_000_000_000_u64, "event_date": "2026-10-01"
     }))).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(send_req(&app, Method::POST, "/api/v3/banking/rails", &mgr_h, Some(json!({
@@ -469,16 +478,21 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         let mk = |ver: &str, seq: u64| StageOtaReleaseInput {
             version: ver.into(), release_seq: seq, channel: "security_only".into(), severity: "security_patch".into(),
             cves_fixed: vec![], upstream_patches: vec![], amd64_sha3_256: h64.clone(), arm64_sha3_256: h64.clone(),
-            container_digest: "sha256:aaa".into(), schema_reversible: true, expires_utc: String::new(),
+            container_digest: format!("sha256:{h64}"), schema_reversible: true, expires_utc: String::new(),
             ml_dsa_65_sig_hex: String::new(), sign_with_local_key: true, notes: String::new(),
         };
-        let (r1, _) = db.stage_ota_release(1, &mk("0.9.1", 20)).expect("stage r1");
-        let _ = db.apply_ota_release(1, r1, "owner@statera.demo", true, false).expect("apply r1");
-        assert!(matches!(db.stage_ota_release(1, &mk("0.9.1", 20)), Err(StoreError::Conflict(_))));
-        let (r2, _) = db.stage_ota_release(1, &mk("0.9.2", 21)).expect("stage r2");
-        let _ = db.apply_ota_release(1, r2, "owner@statera.demo", true, false).expect("apply r2");
+        let (r_old, _) = db.stage_ota_release(1, &mk("0.9.0", 20)).expect("stage old");
+        let old_res = db.apply_ota_release(1, r_old, "owner@statera.demo", true, true, false).expect("eval old");
+        assert_eq!(old_res.gate_decision, statera_core::ota_update::OtaApplyDecision::DenyRollback, "release_seq below compiled floor must be denied");
+        let (r1, _) = db.stage_ota_release(1, &mk("0.12.1", 120_015_000)).expect("stage r1");
+        let a1 = db.apply_ota_release(1, r1, "owner@statera.demo", true, true, false).expect("apply r1");
+        assert_eq!(a1.gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap, "expected r1 applied: {a1:?}");
+        assert!(matches!(db.stage_ota_release(1, &mk("0.12.1", 120_015_000)), Err(StoreError::Conflict(_))));
+        let (r2, _) = db.stage_ota_release(1, &mk("0.12.2", 120_025_000)).expect("stage r2");
+        let a2 = db.apply_ota_release(1, r2, "owner@statera.demo", true, true, false).expect("apply r2");
+        assert_eq!(a2.gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap, "expected r2 applied: {a2:?}");
         assert!(matches!(db.manual_rollback_ota(1, r1, "owner@statera.demo", "old"), Err(StoreError::Conflict(_))));
         let _ = db.manual_rollback_ota(1, r2, "owner@statera.demo", "revert").expect("rollback r2");
-        assert_eq!(db.get_ota_policy(1).expect("pol").current_version, "0.9.1");
+        assert_eq!(db.get_ota_policy(1).expect("pol").current_version, "0.12.1");
     }
 }

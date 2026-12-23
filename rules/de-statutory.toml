@@ -1,6 +1,6 @@
 # Statera Canonical Signed Statutory Rulepack — Germany & EU (DE/EU)
 # Single source of truth for effective-dated tax, wage, invoicing, retention, and consumer law rules.
-# Signed with Statera's canonical ML-DSA-65 root key (`rules/signature.hex`) and polled via
+# Signed with Statera's canonical release root key (`rules/signature.hex`) and polled via
 # `statera rules sync` + `.github/workflows/regulatory-rate-watch.yml`.
 
 schema_version = 1
@@ -105,7 +105,7 @@ grundfreibetrag_eur = 12564
 zone2_end_eur = 18100
 zone3_end_eur = 71000
 zone4_end_eur = 277825
-source = "EStG 2027 Grundfreibetrag schedule"
+source = "Provisional estimate — pending Bundesgesetzblatt § 32a EStG 2027 legislation"
 
 [[est_grundfreibetrag_schedule]]
 effective_from = "2028-01-01"
@@ -113,4 +113,4 @@ grundfreibetrag_eur = 12900
 zone2_end_eur = 18500
 zone3_end_eur = 72000
 zone4_end_eur = 277825
-source = "EStG 2028 Grundfreibetrag schedule"
+source = "Provisional estimate — pending Bundesgesetzblatt § 32a EStG 2028 legislation"

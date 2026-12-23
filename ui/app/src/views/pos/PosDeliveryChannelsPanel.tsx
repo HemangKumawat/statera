@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy, Plus, UploadCloud } from 'lucide-react';
-import { fmtEur, parseEurToMinor, postJson } from '../../api';
+import { fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 
 export interface DeliveryDriverSpec {
   slug: string;
@@ -89,13 +89,19 @@ export function PosDeliveryChannelsPanel({
   onNotify,
 }: ChannelsProps) {
   const [showAdd, setShowAdd] = useState(false);
-  const [chPlat, setChPlat] = useState('glovo');
-  const [chVenue, setChVenue] = useState(venueOptions[0] ?? 'Seeblick Pavillon');
+  const [chPlat, setChPlat] = useState(drivers[0]?.slug ?? 'glovo');
+  const [chVenue, setChVenue] = useState(venueOptions[0] ?? 'Main Venue');
   const [chStoreId, setChStoreId] = useState('');
   const [chComm, setChComm] = useState('28');
   const [chMarkup, setChMarkup] = useState('15');
+  useEffect(() => {
+    if (drivers.length > 0 && !drivers.some((d) => d.slug === chPlat)) setChPlat(drivers[0].slug);
+  }, [drivers, chPlat]);
+  useEffect(() => {
+    if (venueOptions.length > 0 && !venueOptions.includes(chVenue)) setChVenue(venueOptions[0]);
+  }, [venueOptions, chVenue]);
   const baseOrigin = window.location.origin;
-  const orderEmbed = `<script src="${baseOrigin}/order.js" data-venue="${venueOptions[0] ?? 'Seeblick Pavillon'}"></script>`;
+  const orderEmbed = `<script src="${baseOrigin}/order.js" data-venue="${venueOptions[0] ?? 'Main Venue'}"></script>`;
 
   const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +109,7 @@ export function PosDeliveryChannelsPanel({
       await postJson('/api/v3/delivery/channels', {
         platform: chPlat,
         venue_name: chVenue,
-        external_store_id: chStoreId.trim() || `seeblick-${chPlat}-01`,
+        external_store_id: chStoreId.trim() || `venue-${chPlat}-01`,
         enabled: true,
         auto_accept: false,
         commission_bps: Math.round((Number(chComm) || 25) * 100),
@@ -141,7 +147,7 @@ export function PosDeliveryChannelsPanel({
           </label>
           <label style={{ fontSize: 12 }}>
             Store ID
-            <input className="input" placeholder="e.g. berlin-seeblick-1" value={chStoreId} onChange={(e) => setChStoreId(e.target.value)} />
+            <input className="input" placeholder="e.g. berlin-store-1" value={chStoreId} onChange={(e) => setChStoreId(e.target.value)} />
           </label>
           <label style={{ fontSize: 12 }}>
             Commission %
@@ -170,13 +176,14 @@ export function PosDeliveryChannelsPanel({
                 </div>
               </div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                {ch.venue_name}, Fee {(ch.commission_bps / 100).toFixed(0)}% ({ch.commission_tax_regime}), Menu Markup +{(ch.menu_markup_bps / 100).toFixed(0)}%
+                {ch.venue_name}, Fee {(ch.commission_bps / 100).toFixed(0)}% ({humanizeEnum(ch.commission_tax_regime)}), Menu Markup +{(ch.menu_markup_bps / 100).toFixed(0)}%
               </div>
               <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-                <input className="input mono" readOnly value={copyVal} style={{ fontSize: 10.5 }} />
+                <input className="input mono" aria-label={ch.platform === 'direct' ? 'Direct order embed snippet' : `${ch.display_name} webhook URL`} readOnly value={copyVal} style={{ fontSize: 10.5 }} />
                 <button
                   type="button"
                   className="btn btn-sm"
+                  aria-label={ch.platform === 'direct' ? 'Copy embed snippet' : `Copy ${ch.display_name} webhook URL`}
                   onClick={() => {
                     void navigator.clipboard?.writeText(copyVal);
                     onNotify(ch.platform === 'direct' ? 'Copied /order.js snippet' : 'Copied webhook URL');
@@ -253,11 +260,11 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
           {outbox.slice(0, 14).map((ob) => (
             <div key={ob.id} style={{ padding: 8, borderRadius: 6, border: '1px solid var(--border)', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
               <div>
-                <span className="badge badge-info" style={{ marginRight: 6 }}>{ob.platform.toUpperCase()}</span>
-                <strong>{ob.action}</strong>
+                <span className="badge badge-info" style={{ marginInlineEnd: 6 }}>{humanizeEnum(ob.platform)}</span>
+                <strong>{humanizeEnum(ob.action)}</strong>
                 <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{ob.target_url}</div>
               </div>
-              <span className={`badge ${ob.status === 'queued' || ob.status === 'pending' ? 'badge-warn' : ob.status === 'failed' ? 'badge-danger' : 'badge-ok'}`}>{ob.status}</span>
+              <span className={`badge ${ob.status === 'queued' || ob.status === 'pending' || ob.status === 'retrying' ? 'badge-warn' : ob.status === 'failed' || ob.status === 'dead_letter' ? 'badge-danger' : ob.status === 'sent' || ob.status === 'delivered' ? 'badge-ok' : 'badge-neutral'}`}>{humanizeEnum(ob.status)}</span>
             </div>
           ))}
         </div>
@@ -267,14 +274,14 @@ export function PosDeliverySyncPanel({ outbox, settlements, canReconcile, onActi
         <div className="card card-pad col-5">
           <h3 className="card-title" style={{ marginBottom: 10 }}>Payout Settlement Reconciliation</h3>
           <form onSubmit={(e) => void handleReconcile(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
-            <select className="input" value={recPlat} onChange={(e) => setRecPlat(e.target.value)}>
+            <select className="input" aria-label="Delivery platform for payout reconciliation" value={recPlat} onChange={(e) => setRecPlat(e.target.value)}>
               <option value="lieferando">Lieferando (SKR04 1361)</option>
               <option value="wolt">Wolt (SKR04 1362)</option>
               <option value="ubereats">Uber Eats (SKR04 1363)</option>
               <option value="direct">Direct €0 (SKR04 1360)</option>
             </select>
             <input className="input" aria-label="Exact Bank Payout EUR (e.g. 32.19)" placeholder="Exact Bank Payout EUR (e.g. 32.19)" value={recBankEur} onChange={(e) => setRecBankEur(e.target.value)} required />
-            <button type="submit" className="btn btn-sm btn-primary">Reconcile Bank Payout (Lean Exact-Cent)</button>
+            <button type="submit" className="btn btn-sm btn-primary">Reconcile Bank Payout (Exact-Cent)</button>
           </form>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {settlements.map((s) => (

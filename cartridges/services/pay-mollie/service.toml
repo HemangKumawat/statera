@@ -7,5 +7,5 @@ cli_binary = ""
 endpoint_url = "https://api.mollie.com/v2"
 default_model = ""
 config_fields = ["api_key", "webhook_secret"]
-notes = "European payment rail ideal for German/DACH hospitality deposits and ticketing."
+notes = "European payment rail ideal for German/DACH online payments, invoices, vouchers, and event ticketing."
 github_path = "cartridges/services/pay-mollie/service.toml"

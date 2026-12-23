@@ -124,13 +124,19 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
     {
         return DocCategory::PosZReport;
     }
+    let fn_low = original_filename.to_ascii_lowercase();
+    let head_end = low.len().min(480);
+    let mut head_bound = head_end;
+    while head_bound > 0 && !low.is_char_boundary(head_bound) {
+        head_bound -= 1;
+    }
+    let head_low = &low[..head_bound];
+
     if low.contains("finanzamt")
         || low.contains("ustva")
         || low.contains("umsatzsteuer-voranmeldung")
-        || low.contains("umsatzsteuer")
         || low.contains("steuerbescheid")
         || low.contains("steuerberater")
-        || low.contains("steuernummer")
         || low.contains("datev")
         || low.contains("elster")
         || low.contains("betriebswirtschaftliche auswertung")
@@ -138,10 +144,21 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
         || low.contains("gewinn- und verlust")
         || low.contains("jahresabschluss")
         || low.contains("bilanz")
-        || original_filename.to_ascii_lowercase().contains("bwa")
-        || original_filename.to_ascii_lowercase().contains("susa")
+        || fn_low.contains("bwa")
+        || fn_low.contains("susa")
     {
         return DocCategory::TaxNotice;
+    }
+    let strong_invoice = low.contains("<invoice")
+        || low.contains("xrechnung")
+        || fn_low.contains("rechnung")
+        || fn_low.contains("invoice")
+        || fn_low.contains("quittung")
+        || head_low.contains("rechnungsnummer")
+        || head_low.contains("rechnung nr")
+        || head_low.contains("invoice no");
+    if strong_invoice {
+        return classify_invoice_direction(text, &low, default_venue);
     }
     if low.contains("lohnabrechnung")
         || low.contains("gehaltsabrechnung")
@@ -166,29 +183,25 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
         || low.contains("liefervertrag")
         || low.contains("bierlieferungsvertrag")
         || low.contains("kooperationsvertrag")
-        || low.contains("vertrag")
         || low.contains("nachtrag")
         || low.contains("vereinbarung")
         || low.contains("absichtserklaerung")
         || low.contains("absichtserklärung")
         || low.contains("letter of intent")
         || low.contains("handelsregister")
-        || low.contains("hrb ")
-        || low.contains("hrb-")
-        || low.contains("hrb_")
+        || fn_low.contains("hrb")
         || low.contains("gesellschaftsvertrag")
         || low.contains("satzung")
         || low.contains("vollmacht")
         || low.contains("uebernahme")
         || low.contains("übernahme")
         || low.contains("kaufvertrag")
-        || low.contains("agb")
-        || low.contains("allgemeine geschaeftsbedingungen")
-        || low.contains("allgemeine geschäftsbedingungen")
+        || fn_low.contains("vertrag")
+        || fn_low.contains("agb")
+        || head_low.contains("allgemeine geschaeftsbedingungen")
+        || head_low.contains("allgemeine geschäftsbedingungen")
         || low.contains("ihk-bescheinigung")
-        || low.contains("ihk ")
-        || low.contains("ihk-")
-        || low.contains("ihk_")
+        || fn_low.contains("ihk")
         || low.contains("gewerbeanmeldung")
         || low.contains("gewerbeerlaubnis")
         || low.contains("gaststaettenerlaubnis")
@@ -231,35 +244,37 @@ fn detect_category(original_filename: &str, text: &str, default_venue: &str) -> 
     {
         return DocCategory::EventBanquet;
     }
-    let is_invoice = low.contains("<invoice")
-        || low.contains("xrechnung")
-        || low.contains("rechnung")
+    let is_invoice = low.contains("rechnung")
         || low.contains("invoice")
         || low.contains("quittung")
         || low.contains("beleg");
     if is_invoice {
-        if let Some(sup) =
-            extract_xml_tag_in_block(text, "cac:AccountingSupplierParty", "cbc:RegistrationName")
-            && !default_venue.trim().is_empty()
-            && sup
-                .to_ascii_lowercase()
-                .contains(&default_venue.trim().to_ascii_lowercase())
-        {
-            return DocCategory::OutgoingInvoice;
-        }
-        if low.contains("ausgangsrechnung")
-            || low.contains("rechnungsausgang")
-            || low.contains("wir berechnen ihnen")
-            || low.contains("vielen dank fuer ihren besuch")
-            || low.contains("vielen dank für ihren besuch")
-            || low.contains("bitte ueberweisen sie auf unser konto")
-            || low.contains("bitte überweisen sie auf unser konto")
-        {
-            return DocCategory::OutgoingInvoice;
-        }
-        return DocCategory::IncomingInvoice;
+        return classify_invoice_direction(text, &low, default_venue);
     }
     DocCategory::General
+}
+
+fn classify_invoice_direction(text: &str, low: &str, default_venue: &str) -> DocCategory {
+    if let Some(sup) =
+        extract_xml_tag_in_block(text, "cac:AccountingSupplierParty", "cbc:RegistrationName")
+        && !default_venue.trim().is_empty()
+        && sup
+            .to_ascii_lowercase()
+            .contains(&default_venue.trim().to_ascii_lowercase())
+    {
+        return DocCategory::OutgoingInvoice;
+    }
+    if low.contains("ausgangsrechnung")
+        || low.contains("rechnungsausgang")
+        || low.contains("wir berechnen ihnen")
+        || low.contains("vielen dank fuer ihren besuch")
+        || low.contains("vielen dank für ihren besuch")
+        || low.contains("bitte ueberweisen sie auf unser konto")
+        || low.contains("bitte überweisen sie auf unser konto")
+    {
+        return DocCategory::OutgoingInvoice;
+    }
+    DocCategory::IncomingInvoice
 }
 
 fn detect_venue(text: &str, known_venues: &[String], default_venue: &str) -> String {
@@ -409,14 +424,14 @@ mod tests {
     #[test]
     fn auto_classifies_and_renames_messy_hospitality_docs() {
         let venues = vec![
-            "Seeblick Pavillon".to_owned(),
+            "North Hall".to_owned(),
             "Kaminhaus Bistro".to_owned(),
             "Ecklokal Nord".to_owned(),
         ];
 
         let plan_inv = classify_and_plan_document(
             "IMG_4921.txt",
-            "Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nLieferung an Seeblick Pavillon\nGesamtbetrag Brutto: 1.482,50 EUR",
+            "Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nLieferung an North Hall\nGesamtbetrag Brutto: 1.482,50 EUR",
             "abcdef1234567890",
             &venues,
             "Alpine Gastro Group",
@@ -424,7 +439,7 @@ mod tests {
             None,
         );
         assert_eq!(plan_inv.category, DocCategory::IncomingInvoice);
-        assert_eq!(plan_inv.venue_slug, "Seeblick-Pavillon");
+        assert_eq!(plan_inv.venue_slug, "North-Hall");
         assert_eq!(plan_inv.doc_date, "2026-11-14");
         assert_eq!(plan_inv.amount_minor, 148_250);
         assert_eq!(plan_inv.retention_years, 8);
@@ -432,7 +447,7 @@ mod tests {
         assert!(
             plan_inv
                 .canonical_rel_path
-                .starts_with("2026/01_Eingangsrechnungen/2026-11-14_Seeblick-Pavillon_")
+                .starts_with("2026/01_Eingangsrechnungen/2026-11-14_North-Hall_")
         );
 
         let plan_event = classify_and_plan_document(
@@ -476,5 +491,7 @@ mod tests {
             let p = classify_and_plan_document(fname, "", "0123456789abcdef", &venues, "Venue", "2026-12-20", None);
             assert_eq!(p.category, expected, "filename {fname} misclassified as {:?}", p.category);
         }
+        let inv = classify_and_plan_document("Rechnung_1001.pdf", "Rechnung Nr. RE-2026-1\nSteuernummer: 12/345/67890\nzzgl. 19% Umsatzsteuer\nHRB 12345 B\nEs gelten unsere AGB", "0123456789abcdef", &venues, "Venue", "2026-12-20", None);
+        assert_eq!(inv.category, DocCategory::IncomingInvoice);
     }
 }

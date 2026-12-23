@@ -4,7 +4,7 @@
 # Evaluation (`Forbid` Overrides `Permit`, Default Deny), and `WebAuthn` Passkey
 # Monotonic Sign-Count Anti-Replay.
 
-All 15 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
+All 17 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
 
 namespace Statera.BankingAndSecurity
@@ -159,7 +159,7 @@ def checkPasskeySignCount (storedCount newCount : Nat) : Bool :=
   newCount > storedCount
 
 -- ============================================================================
--- 14 Kernel-Checked Theorems (Zero sorryAx)
+-- 17 Kernel-Checked Theorems (Zero sorryAx)
 -- ============================================================================
 
 theorem bank_import_idempotent (amt : Nat) (hPos : amt > 0) :

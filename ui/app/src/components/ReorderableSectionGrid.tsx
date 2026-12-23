@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowDown, ArrowUp, GripVertical, RotateCcw } from 'lucide-react';
 import { getJson, putJson } from '../api';
+import { getUiStorageScope, subscribeUiStorageScope } from '../views/inbox/inboxDrafts';
 import { isSyncWriteLocked } from '../sync/syncGuard';
 
 export interface ReorderableBox {
@@ -19,11 +20,12 @@ interface Props {
 
 export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false }: Props) {
   const defaultOrder = boxes.map((b) => b.id);
-  const storageKey = `statera_card_order:${scopeKey}`;
+  const uiScope = useSyncExternalStore(subscribeUiStorageScope, getUiStorageScope, getUiStorageScope);
+  const storageKey = `statera_card_order:${uiScope}:${scopeKey}`;
   const [syncRev, setSyncRev] = useState(0);
-  const [order, setOrder] = useState<string[]>(() => {
+  const readLocalOrder = useCallback((key: string, fallback: string[]) => {
     try {
-      const raw = localStorage.getItem(storageKey);
+      const raw = localStorage.getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw) as string[];
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -31,17 +33,28 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
     } catch {
       // ignore
     }
-    return defaultOrder;
-  });
+    return fallback;
+  }, []);
+  const [order, setOrder] = useState<string[]>(() => readLocalOrder(storageKey, defaultOrder));
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const saveRef = useRef<number | null>(null);
+  const defaultOrderRef = useRef<string[]>(defaultOrder);
+  defaultOrderRef.current = defaultOrder;
 
   useEffect(() => {
+    if (saveRef.current) {
+      window.clearTimeout(saveRef.current);
+      saveRef.current = null;
+    }
+    setOrder(readLocalOrder(storageKey, defaultOrderRef.current));
     return () => {
-      if (saveRef.current) window.clearTimeout(saveRef.current);
+      if (saveRef.current) {
+        window.clearTimeout(saveRef.current);
+        saveRef.current = null;
+      }
     };
-  }, []);
+  }, [storageKey, readLocalOrder]);
 
   useEffect(() => {
     const onTopic = (ev: Event) => {
@@ -53,19 +66,20 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
   }, []);
 
   useEffect(() => {
-    let alive = true;
+    const ac = new AbortController();
     getJson<{ surface?: { surface?: { order?: string[] } } | null }>(
-      `/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`
+      `/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`,
+      { signal: ac.signal }
     )
       .then((res) => {
         const ord = res.surface?.surface?.order;
-        if (alive && Array.isArray(ord) && ord.length > 0) {
+        if (!ac.signal.aborted && Array.isArray(ord) && ord.length > 0) {
           setOrder(ord);
         }
       })
       .catch(() => {});
-    return () => { alive = false; };
-  }, [scopeKey, syncRev]);
+    return () => { ac.abort(); };
+  }, [scopeKey, syncRev, uiScope]);
 
   const persistOrder = useCallback(
     (next: string[]) => {

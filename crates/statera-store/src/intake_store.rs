@@ -33,35 +33,16 @@ pub const ALLOWED_INTAKE_DOMAINS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntakeItemRow {
-    pub id: u64,
-    pub company_id: CompanyId,
-    pub batch_key: String,
-    pub source_kind: String,
-    pub source_path: String,
-    pub source_sha3_256: String,
-    pub target_domain: String,
-    pub title: String,
-    pub summary: String,
-    pub confidence_bps: u32,
-    pub reasoning: String,
-    pub proposed_payload_json: String,
-    pub raw_excerpt: String,
-    pub status: String,
-    pub committed_entity_type: String,
-    pub committed_entity_id: Option<u64>,
-    pub created_by: String,
-    pub reviewed_by: String,
-    pub created_at: String,
-    pub updated_at: String,
+    pub id: u64, pub company_id: CompanyId, pub batch_key: String, pub source_kind: String, pub source_path: String,
+    pub source_sha3_256: String, pub target_domain: String, pub title: String, pub summary: String, pub confidence_bps: u32,
+    pub reasoning: String, pub proposed_payload_json: String, pub raw_excerpt: String, pub status: String,
+    pub committed_entity_type: String, pub committed_entity_id: Option<u64>, pub created_by: String,
+    pub reviewed_by: String, pub created_at: String, pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntakeSummary {
-    pub staged: u64,
-    pub high_confidence: u64,
-    pub needs_review: u64,
-    pub committed: u64,
-    pub rejected: u64,
+    pub staged: u64, pub high_confidence: u64, pub needs_review: u64, pub committed: u64, pub rejected: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,61 +128,59 @@ impl StateraDb {
         status_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<IntakeItemRow>, StoreError> {
-        let lim = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+        let cap = limit.clamp(1, 500);
+        let enabled = self.list_company_modules(company_id)?.enabled_ids;
         let status = status_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
-        if let Some(st) = status {
-            let sql = format!(
-                "SELECT {SELECT_INTAKE_COLS} FROM intake_items
-                 WHERE company_id = ?1 AND status = ?2
-                 ORDER BY id DESC LIMIT ?3"
-            );
+        let rows: Vec<IntakeItemRow> = if let Some(st) = status {
+            let sql = format!("SELECT {SELECT_INTAKE_COLS} FROM intake_items WHERE company_id = ?1 AND status = ?2 ORDER BY id DESC");
             let mut stmt = self.conn_ref().prepare(&sql)?;
-            let rows = stmt
-                .query_map(params![to_i64(company_id)?, st, lim], map_intake_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+            stmt.query_map(params![to_i64(company_id)?, st], map_intake_row)?.collect::<Result<Vec<_>, _>>()?
         } else {
-            let sql = format!(
-                "SELECT {SELECT_INTAKE_COLS} FROM intake_items
-                 WHERE company_id = ?1 ORDER BY id DESC LIMIT ?2"
-            );
+            let sql = format!("SELECT {SELECT_INTAKE_COLS} FROM intake_items WHERE company_id = ?1 ORDER BY id DESC");
             let mut stmt = self.conn_ref().prepare(&sql)?;
-            let rows = stmt
-                .query_map(params![to_i64(company_id)?, lim], map_intake_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        }
+            stmt.query_map(params![to_i64(company_id)?], map_intake_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows
+            .into_iter()
+            .filter(|r| intake_domain_required_module(&r.target_domain).is_none_or(|m| enabled.iter().any(|e| e == m)))
+            .take(cap)
+            .collect())
     }
 
     pub fn intake_summary(&self, company_id: CompanyId) -> Result<IntakeSummary, StoreError> {
-        let cid = to_i64(company_id)?;
-        let q = |cond: &str| -> Result<u64, StoreError> {
-            let sql = format!("SELECT COUNT(*) FROM intake_items WHERE company_id = ?1 AND {cond}");
-            let n: i64 = self.conn_ref().query_row(&sql, params![cid], |r| r.get(0))?;
-            to_u64(n)
-        };
-        Ok(IntakeSummary {
-            staged: q("status = 'staged'")?,
-            high_confidence: q("status = 'staged' AND confidence_bps >= 9000")?,
-            needs_review: q("status = 'staged' AND confidence_bps < 9000")?,
-            committed: q("status = 'committed'")?,
-            rejected: q("status = 'rejected'")?,
-        })
+        let enabled = self.list_company_modules(company_id)?.enabled_ids;
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT target_domain, status, confidence_bps FROM intake_items WHERE company_id = ?1",
+        )?;
+        let mut out = IntakeSummary { staged: 0, high_confidence: 0, needs_review: 0, committed: 0, rejected: 0 };
+        for row in stmt.query_map(params![to_i64(company_id)?], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })? {
+            let (domain, status, conf) = row?;
+            if let Some(m) = intake_domain_required_module(&domain) && !enabled.iter().any(|e| e == m) {
+                continue;
+            }
+            match status.as_str() {
+                "staged" => {
+                    out.staged += 1;
+                    if conf >= 9000 { out.high_confidence += 1; } else { out.needs_review += 1; }
+                }
+                "committed" => out.committed += 1,
+                "rejected" => out.rejected += 1,
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Idempotently stage a classified raw-data item for review or auto-commit.
-    pub fn stage_intake_item(
-        &mut self,
-        company_id: CompanyId,
-        inp: &StageIntakeInput,
-        created_by: &str,
-    ) -> Result<StageIntakeResult, StoreError> {
+    pub fn stage_intake_item(&mut self, company_id: CompanyId, inp: &StageIntakeInput, created_by: &str) -> Result<StageIntakeResult, StoreError> {
         let domain = inp.target_domain.trim().to_ascii_lowercase();
         if !ALLOWED_INTAKE_DOMAINS.contains(&domain.as_str()) {
-            return Err(StoreError::Integrity(format!(
-                "Unsupported intake target_domain '{domain}' (allowed: {})",
-                ALLOWED_INTAKE_DOMAINS.join(", ")
-            )));
+            return Err(StoreError::Integrity(format!("Unsupported intake target_domain '{domain}' (allowed: {})", ALLOWED_INTAKE_DOMAINS.join(", "))));
+        }
+        if let Some(req_mod) = intake_domain_required_module(&domain) && !self.is_module_enabled(company_id, req_mod)? {
+            return Err(StoreError::Forbidden(format!("Module '{req_mod}' is disabled; cannot stage intake domain '{domain}'")));
         }
         let title = inp.title.trim();
         if title.is_empty() {
@@ -251,6 +230,14 @@ impl StateraDb {
         reviewer: &str,
     ) -> Result<IntakeItemRow, StoreError> {
         let item = self.get_intake_item(company_id, id)?;
+        if let Some(req_mod) = intake_domain_required_module(&item.target_domain)
+            && !self.is_module_enabled(company_id, req_mod)?
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Module '{req_mod}' is disabled; cannot reject intake domain '{}'",
+                item.target_domain
+            )));
+        }
         if item.status == "committed" {
             return Err(StoreError::Conflict(format!("intake item #{id} is already committed")));
         }
@@ -272,6 +259,14 @@ impl StateraDb {
         reviewer: &str,
     ) -> Result<IntakeItemRow, StoreError> {
         let item = self.get_intake_item(from_company_id, id)?;
+        if let Some(req_mod) = intake_domain_required_module(&item.target_domain)
+            && !self.is_module_enabled(from_company_id, req_mod)?
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Module '{req_mod}' is disabled for source entity #{from_company_id}; cannot reassign '{}'",
+                item.target_domain
+            )));
+        }
         if item.status != "staged" {
             return Err(StoreError::Conflict(format!(
                 "only staged intake items can be reassigned (status={})",
@@ -279,6 +274,14 @@ impl StateraDb {
             )));
         }
         let _ = self.get_company(to_company_id)?;
+        if let Some(req_mod) = intake_domain_required_module(&item.target_domain)
+            && !self.is_module_enabled(to_company_id, req_mod)?
+        {
+            return Err(StoreError::Forbidden(format!(
+                "Module '{req_mod}' is disabled for target entity #{to_company_id}; cannot reassign '{}'",
+                item.target_domain
+            )));
+        }
         let dup: Option<i64> = self.conn_ref().query_row(
             "SELECT id FROM intake_items WHERE company_id = ?1 AND source_sha3_256 = ?2 AND target_domain = ?3",
             params![to_i64(to_company_id)?, item.source_sha3_256, item.target_domain],
@@ -296,7 +299,7 @@ impl StateraDb {
         self.get_intake_item(to_company_id, id)
     }
 
-    /// Commit a staged raw-data item into its canonical Statera domain table and seal the audit log.
+    /// Commit a staged raw-data item atomically into its canonical Statera domain table and seal the audit log.
     pub fn commit_intake_item(
         &mut self,
         company_id: CompanyId,
@@ -304,62 +307,38 @@ impl StateraDb {
         vault_root: Option<&Path>,
         reviewer: &str,
     ) -> Result<CommitIntakeResult, StoreError> {
-        let item = self.get_intake_item(company_id, id)?;
-        if item.status == "committed" {
-            return Ok(CommitIntakeResult {
-                entity_type: item.committed_entity_type.clone(),
-                entity_id: item.committed_entity_id.unwrap_or(0),
-                item,
-            });
-        }
-        if item.status != "staged" {
-            return Err(StoreError::Conflict(format!("intake item #{id} cannot be committed (status={})", item.status)));
-        }
-        let now = Utc::now().to_rfc3339();
-        let claimed = self.conn_mut().execute(
-            "UPDATE intake_items SET status = 'committing', updated_at = ?1 WHERE company_id = ?2 AND id = ?3 AND status = 'staged'",
-            params![now, to_i64(company_id)?, to_i64(id)?],
-        )?;
-        if claimed != 1 {
-            return Err(StoreError::Conflict(format!("intake item #{id} already claimed")));
-        }
-        let p: Value = match serde_json::from_str(&item.proposed_payload_json) {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = self.conn_mut().execute(
-                    "UPDATE intake_items SET status = 'staged' WHERE company_id = ?1 AND id = ?2 AND status = 'committing'",
-                    params![to_i64(company_id)?, to_i64(id)?],
-                );
-                return Err(e.into());
+        self.run_atomic_tx("sp_commit_intake", |db| {
+            let item = db.get_intake_item(company_id, id)?;
+            if item.status == "committed" {
+                return Ok(CommitIntakeResult {
+                    entity_type: item.committed_entity_type.clone(),
+                    entity_id: item.committed_entity_id.unwrap_or(0),
+                    item,
+                });
             }
-        };
-        let (entity_type, entity_id) = match self.dispatch_intake_commit(company_id, &item, &p, vault_root) {
-            Ok(res) => res,
-            Err(e) => {
-                let _ = self.conn_mut().execute(
-                    "UPDATE intake_items SET status = 'staged' WHERE company_id = ?1 AND id = ?2 AND status = 'committing'",
-                    params![to_i64(company_id)?, to_i64(id)?],
-                );
-                return Err(e);
+            if item.status != "staged" {
+                return Err(StoreError::Conflict(format!("intake item #{id} cannot be committed (status={})", item.status)));
             }
-        };
-        let done_at = Utc::now().to_rfc3339();
-        self.conn_mut().execute(
-            "UPDATE intake_items SET status = 'committed', committed_entity_type = ?1,
-             committed_entity_id = ?2, reviewed_by = ?3, updated_at = ?4 WHERE company_id = ?5 AND id = ?6",
-            params![entity_type, to_i64(entity_id)?, reviewer.trim(), done_at, to_i64(company_id)?, to_i64(id)?],
-        )?;
-        let updated = self.get_intake_item(company_id, id)?;
-        Ok(CommitIntakeResult { item: updated, entity_type: entity_type.to_owned(), entity_id })
+            let p: Value = serde_json::from_str(&item.proposed_payload_json)?;
+            let (entity_type, entity_id) = db.dispatch_intake_commit(company_id, &item, &p, vault_root)?;
+            let done_at = Utc::now().to_rfc3339();
+            let updated_rows = db.conn_mut().execute(
+                "UPDATE intake_items SET status = 'committed', committed_entity_type = ?1,
+                 committed_entity_id = ?2, reviewed_by = ?3, updated_at = ?4 WHERE company_id = ?5 AND id = ?6 AND status = 'staged'",
+                params![entity_type, to_i64(entity_id)?, reviewer.trim(), done_at, to_i64(company_id)?, to_i64(id)?],
+            )?;
+            if updated_rows != 1 {
+                return Err(StoreError::Conflict(format!("intake item #{id} already claimed")));
+            }
+            let updated = db.get_intake_item(company_id, id)?;
+            Ok(CommitIntakeResult { item: updated, entity_type: entity_type.to_owned(), entity_id })
+        })
     }
 
-    fn dispatch_intake_commit(
-        &mut self,
-        cid: CompanyId,
-        item: &IntakeItemRow,
-        p: &Value,
-        vault_root: Option<&Path>,
-    ) -> Result<(&'static str, u64), StoreError> {
+    fn dispatch_intake_commit(&mut self, cid: CompanyId, item: &IntakeItemRow, p: &Value, vault_root: Option<&Path>) -> Result<(&'static str, u64), StoreError> {
+        if let Some(req_mod) = intake_domain_required_module(item.target_domain.as_str()) && !self.is_module_enabled(cid, req_mod)? {
+            return Err(StoreError::Forbidden(format!("Module '{req_mod}' is disabled; cannot commit intake domain '{}'", item.target_domain)));
+        }
         match item.target_domain.as_str() {
             "document" => {
                 let filename = str_field(p, "original_filename")
@@ -418,7 +397,8 @@ impl StateraDb {
                 }
                 let (contact, _) = self.find_or_create_public_crm_contact(cid, &from_name, &from_email, "", "intake")?;
                 let full_body = if subject.is_empty() { body } else { format!("[{subject}] {body}") };
-                let row = self.ingest_inbox_message(cid, contact.id, SixChannel::Email, "email_inbound", &full_body, &ext_ref)?;
+                let meta = crate::slice7::InboundEmailMeta { subject, ..Default::default() };
+                let row = self.ingest_inbox_email_rich_with_vault(cid, contact.id, SixChannel::Email, "email_inbound", &full_body, &ext_ref, &meta, vault_root)?;
                 Ok(("crm_inbox_messages", row.id))
             }
             "contact" => {
@@ -459,10 +439,7 @@ impl StateraDb {
                 Ok(("banquet_bookings", row.id))
             }
             "menu_item" => {
-                let mode = match str_field(p, "dining_mode").as_deref() {
-                    Some("takeaway" | "delivery") => DiningMode::Takeaway,
-                    _ => DiningMode::DineIn,
-                };
+                let mode = DiningMode::parse(str_field(p, "dining_mode").as_deref().unwrap_or("dine_in"));
                 let spec = NewMenuItem {
                     venue_name: str_field(p, "venue_name").unwrap_or_else(|| "Main Venue".to_owned()),
                     category: str_field(p, "category").unwrap_or_else(|| "Speisen".to_owned()),
@@ -486,6 +463,16 @@ impl StateraDb {
             }
             other => Err(StoreError::Integrity(format!("unknown intake domain: {other}"))),
         }
+    }
+}
+
+pub fn intake_domain_required_module(domain: &str) -> Option<&'static str> {
+    match domain {
+        "email" | "contact" | "opportunity" => Some("inbox-crm"),
+        "banquet_booking" => Some("banquet-events"),
+        "menu_item" => Some("hospitality-pos"),
+        "property_lease" | "contract" => Some("compliance-estate"),
+        _ => None,
     }
 }
 

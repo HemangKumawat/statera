@@ -16,7 +16,7 @@ pub(crate) fn decision_inbox_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "statera_raise_decision",
-            "description": "Propose a typed decision card. dedupe_key is idempotent. Consequence is mandatory. Tier-1 Strict (gurudev_t1) and GDPR Art. 9 refuse disallowed draft verbs.",
+            "description": "Propose a typed decision card. dedupe_key is idempotent. Consequence is mandatory. Tier-1 Strict (tier1_strict) and GDPR Art. 9 refuse disallowed draft verbs.",
             "inputSchema": {
                 "type": "object",
                 "required": ["source_kind", "dedupe_key", "title", "why", "consequence"],
@@ -119,7 +119,7 @@ fn require_decision_mcp(
 ) -> Result<(), Value> {
     if write && !cap.allow_live_commit {
         return Err(err_text(
-            "AgentGate: read-only session cannot mutate Decision Inbox",
+            "Authorization guard: read-only session cannot mutate Decision Inbox",
         ));
     }
     let resolved = match resolve_http_mcp_role(db, cap, cid) {
@@ -157,17 +157,14 @@ fn require_decision_mcp(
 }
 
 fn resolve_actor(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
-    if let Some(id) = arg_u64(args, "actor_id") {
-        return Ok(id);
+    if let Some(email) = cap.agent_id.strip_prefix("http-mcp:") {
+        return match db.get_auth_user_by_email(email) {
+            Ok(Some(user)) if user.active => Ok(user.id),
+            Ok(_) => Err(err_text("Forbidden: authenticated MCP user record missing or inactive")),
+            Err(e) => Err(err_text(e.to_string())),
+        };
     }
-    let Some(email) = cap.agent_id.strip_prefix("http-mcp:") else {
-        return Ok(0);
-    };
-    match db.get_auth_user_by_email(email) {
-        Ok(Some(user)) => Ok(user.id),
-        Ok(None) => Ok(0),
-        Err(e) => Err(err_text(e.to_string())),
-    }
+    Ok(arg_u64(args, "actor_id").unwrap_or(0))
 }
 
 fn require_text<'a>(args: &'a Value, key: &str) -> Result<&'a str, Value> {

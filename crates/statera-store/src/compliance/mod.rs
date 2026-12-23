@@ -282,41 +282,66 @@ impl StateraDb {
             |r| r.get(0),
         )?;
 
+        let km = self.build_kassenmeldung_report(company_id)?;
+        let comp = self.get_company(company_id)?;
+        let has_stnr = comp.steuernummer.chars().filter(char::is_ascii_digit).count() >= 10;
+        let org_subs: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM companies WHERE tax_group_parent_id = ?1",
+            params![to_i64(company_id)?], |r| r.get(0),
+        )?;
+        let dnd_contacts: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM crm_contacts WHERE company_id = ?1",
+            params![to_i64(company_id)?], |r| r.get(0),
+        )?;
+        let sop_count: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM sop_checklists WHERE company_id = ?1",
+            params![to_i64(company_id)?], |r| r.get(0),
+        )?;
+        let unsigned_pos: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM pos_receipts r JOIN pos_sessions s ON s.id = r.session_id WHERE s.company_id = ?1 AND r.certified_bsi = 0",
+            params![to_i64(company_id)?], |r| r.get(0),
+        )?;
+        let l2_pass = bsi_regs > 0 && km.overdue_count == 0 && unsigned_pos == 0;
+
         Ok(vec![
             ComplianceCard {
                 rule_id: "L1".to_owned(),
                 title: "GoBD (BMF 14.07.2025) & BEG IV Retention".to_owned(),
                 status: if ver.ok && ver.audit_private_key_external { "pass" } else { "warn" }.to_owned(),
-                detail: format!("ML-DSA-65 chain verified ({} entries), external key={}", ver.audit_entries_verified, ver.audit_private_key_external),
+                detail: format!("Signed audit chain verified ({} entries), external key={}", ver.audit_entries_verified, ver.audit_private_key_external),
             },
             ComplianceCard {
                 rule_id: "L2".to_owned(),
                 title: "KassenSichV / § 146a & § 146b AO".to_owned(),
-                status: if bsi_regs > 0 { "pass" } else { "warn" }.to_owned(),
-                detail: format!("{bsi_regs}/{} registers bound to BSI TSE adapters (DSFinV-K & § 146b pack ready)", regs.len()),
+                status: if l2_pass { "pass" } else { "warn" }.to_owned(),
+                detail: format!("{bsi_regs}/{} BSI TSE registers, {} Kassenmeldung overdue, {unsigned_pos} uncertified POS receipts", regs.len(), km.overdue_count),
             },
             ComplianceCard {
                 rule_id: "L3".to_owned(),
                 title: "Configurable Organschaft (§ 2 Abs. 2 Nr. 2 UStG)".to_owned(),
-                status: "pass".to_owned(),
-                detail: "Standalone and consolidated Organtraeger UStVA XML supported per entity".to_owned(),
+                status: if has_stnr { "pass" } else { "warn" }.to_owned(),
+                detail: if has_stnr {
+                    format!("Steuernummer configured; {org_subs} Organgesellschaft(en) linked for consolidated UStVA")
+                } else {
+                    "Configure 13-digit Steuernummer under Settings -> Letterhead & Tax IDs for ELSTER UStVA".to_owned()
+                },
             },
             ComplianceCard {
                 rule_id: "L4".to_owned(),
                 title: "§ 7 UWG & DSGVO Consent / DND / retire_answered".to_owned(),
-                status: "pass".to_owned(),
-                detail: "Lean-proved 6-channel DND, quiet hours, and automatic retire_answered active".to_owned(),
+                status: if dnd_contacts > 0 { "pass" } else { "not_verified" }.to_owned(),
+                detail: format!("6-channel DND & retire_answered guard active across {dnd_contacts} CRM contacts"),
             },
             ComplianceCard {
                 rule_id: "L5".to_owned(),
                 title: "§ 25 TDDDG Pre-Consent Telemetry Wall".to_owned(),
-                status: "pass".to_owned(),
-                detail: "/t.js enforces zero pre-consent storage; CMS linter blocks external Google Fonts".to_owned(),
+                status: if pub_sites > 0 { "pass" } else { "not_verified" }.to_owned(),
+                detail: format!("{pub_sites} published site(s) lint-checked for zero pre-consent cookies & local fonts"),
             },
             ComplianceCard {
                 rule_id: "L6".to_owned(),
                 title: "DSGVO Art. 12(3)/15/17/28/30".to_owned(),
-                status: if contracts.iter().any(|c| !c.has_avv) { "warn" } else { "pass" }.to_owned(),
+                status: if contracts.is_empty() { "not_verified" } else if contracts.iter().any(|c| !c.has_avv) { "warn" } else { "pass" }.to_owned(),
                 detail: format!("{} contracts tracked in AVV register", contracts.len()),
             },
             ComplianceCard {
@@ -334,20 +359,20 @@ impl StateraDb {
             ComplianceCard {
                 rule_id: "L12".to_owned(),
                 title: "Contract Register & AGB Trap Guard".to_owned(),
-                status: if trapped == 0 { "pass" } else { "warn" }.to_owned(),
+                status: if contracts.is_empty() { "not_verified" } else if trapped == 0 { "pass" } else { "warn" }.to_owned(),
                 detail: format!("{trapped}/{} contracts flagged with AGB/AVV/renewal traps", contracts.len()),
             },
             ComplianceCard {
                 rule_id: "L13".to_owned(),
                 title: "Property & Lease Register (Entity vs Personal)".to_owned(),
-                status: "pass".to_owned(),
+                status: if leases.is_empty() { "not_verified" } else { "pass" }.to_owned(),
                 detail: format!("{} leases tracked with strict entity vs personal_sole_trader separation", leases.len()),
             },
             ComplianceCard {
                 rule_id: "L14".to_owned(),
                 title: "Venue-Conditional Hospitality Ops (GastG/GEMA/Trinkgeld)".to_owned(),
-                status: "pass".to_owned(),
-                detail: "SOP checklists & Z-Bon tip/float separation available per applicable venue".to_owned(),
+                status: if sop_count > 0 { "pass" } else { "not_verified" }.to_owned(),
+                detail: format!("{sop_count} venue SOP checklist(s) configured; Z-Bon tip/float separation active"),
             },
         ])
     }

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { BookMarked, Lock, MessageCircle, PenLine, Send, ShieldCheck, StickyNote, Trash2, X } from 'lucide-react';
 import type { InboxSnippet, TransportsStatus } from '../../types';
-import type { ComposeMode } from './inboxDrafts';
+import type { ComposeMode, FocusRequest } from './inboxDrafts';
 
 interface Props {
   replyChannel: string;
@@ -11,7 +11,7 @@ interface Props {
   cc: string;
   toOverride: string;
   composeMode: ComposeMode;
-  focusSignal: number;
+  focusRequest: FocusRequest;
   hasSavedDraft: boolean;
   sending: boolean;
   aiDrafting: boolean;
@@ -45,7 +45,7 @@ export function InboxComposerForm({
   cc,
   toOverride,
   composeMode,
-  focusSignal,
+  focusRequest,
   hasSavedDraft,
   sending,
   aiDrafting,
@@ -72,34 +72,36 @@ export function InboxComposerForm({
 }: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
+  const targetRef = useRef(focusRequest.target);
+  const lastHandledSeqRef = useRef(focusRequest.seq);
+  targetRef.current = focusRequest.target;
 
+  // Trigger focus ONLY when focusRequest.seq advances while mounted — never steal Search focus on remount.
   useEffect(() => {
-    if (focusSignal > 0) {
-      if (composeMode === 'forward' && !toOverride.trim()) {
-        toRef.current?.focus();
-      } else {
-        inputRef.current?.focus();
-      }
+    if (focusRequest.seq <= 0 || focusRequest.seq === lastHandledSeqRef.current) return;
+    lastHandledSeqRef.current = focusRequest.seq;
+    if (targetRef.current === 'to' && toRef.current) {
+      toRef.current.focus();
+    } else {
+      inputRef.current?.focus();
     }
-  }, [focusSignal, composeMode, toOverride]);
+  }, [focusRequest.seq]);
 
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const next = Math.min(160, Math.max(54, el.scrollHeight));
+    const next = Math.min(116, Math.max(48, el.scrollHeight));
     el.style.height = `${next}px`;
   }, [draft]);
 
   const isEmail = !isInternalNote && replyChannel === 'email';
+  const effectiveForward = isEmail && composeMode === 'forward';
   const emailLiveSend = transports?.send_mode === 'live_send' && Boolean(transports?.smtp_configured);
   const isDraftEmail = isEmail && !emailLiveSend;
-  const missingForwardRecipient = isEmail && composeMode === 'forward' && !toOverride.trim();
-  const submitDisabled =
-    sending ||
-    !draft.trim() ||
-    missingForwardRecipient ||
-    (contactDnd && !isInternalNote && composeMode !== 'forward');
+  const missingForwardRecipient = effectiveForward && !toOverride.trim();
+  const blockedByDnd = contactDnd && !isInternalNote && !effectiveForward;
+  const submitDisabled = sending || !draft.trim() || missingForwardRecipient || blockedByDnd;
 
   let stripTone: 'draft' | 'live' | 'blocked' | '' = '';
   let stripText = '';
@@ -108,10 +110,10 @@ export function InboxComposerForm({
 
   if (isInternalNote) {
     stripTone = 'draft';
-    stripText = 'Private team note: saved inside Statera only, never sent to the guest.';
+    stripText = 'Private team note: saved inside Statera only, never sent externally.';
     submitLabel = 'Save Note';
     submitClass = 'btn btn-draft';
-  } else if (contactDnd && composeMode !== 'forward') {
+  } else if (blockedByDnd) {
     stripTone = 'blocked';
     stripText = `Do-Not-Disturb is active for ${contactName || 'this contact'}: outbound delivery is paused until unlocked.`;
     submitLabel = 'Paused (DND)';
@@ -124,13 +126,13 @@ export function InboxComposerForm({
   } else if (isDraftEmail) {
     stripTone = 'draft';
     stripText = 'Safe Draft Mode: saves your reply locally without sending externally. Enable Live Send in Mailbox Settings whenever ready.';
-    submitLabel = composeMode === 'forward' ? 'Save Forward Draft' : 'Save Draft';
+    submitLabel = effectiveForward ? 'Save Forward Draft' : 'Save Draft';
     submitClass = 'btn btn-draft';
   } else if (isEmail) {
-    const dest = composeMode === 'forward' && toOverride.trim() ? toOverride.trim() : (contactEmail || contactName || 'recipient');
+    const dest = effectiveForward && toOverride.trim() ? toOverride.trim() : (contactEmail || contactName || 'recipient');
     stripTone = 'live';
     stripText = `Sends live email to ${dest} via ${transports?.email_address || 'your connected mailbox'}.`;
-    submitLabel = composeMode === 'forward' ? 'Forward Email' : 'Send Email';
+    submitLabel = effectiveForward ? 'Forward Email' : 'Send Email';
     submitClass = 'btn btn-primary';
   } else {
     stripTone = '';
@@ -139,12 +141,24 @@ export function InboxComposerForm({
     submitClass = 'btn btn-primary';
   }
 
+  const preventHeaderSubmit = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      inputRef.current?.focus();
+    } else if (e.key === 'Escape' && composeMode !== 'reply') {
+      e.preventDefault();
+      onResetComposeMode();
+    }
+  };
+
   return (
     <form
       onSubmit={onSubmit}
       data-testid="inbox-composer-form"
       style={{
         flexShrink: 0,
+        maxHeight: 'min(330px, 56%)',
+        overflowY: 'auto',
         padding: '10px 14px',
         borderTop: '1px solid var(--border-strong)',
         background: 'var(--surface)',
@@ -155,26 +169,28 @@ export function InboxComposerForm({
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div className="seg-toggle">
+          <div className="seg-toggle" role="group" aria-label="Reply visibility">
             <button
               type="button"
+              aria-pressed={!isInternalNote}
               className={`seg-btn ${!isInternalNote ? 'active' : ''}`}
               onClick={() => onInternalNoteChange(false)}
             >
-              <MessageCircle size={12} style={{ marginRight: 4 }} />
-              {composeMode === 'forward' ? 'Forward' : composeMode === 'reply_all' ? 'Reply All' : 'Guest reply'}
+              <MessageCircle size={12} style={{ marginInlineEnd: 4 }} />
+              {effectiveForward ? 'Forward' : composeMode === 'reply_all' && isEmail ? 'Reply All' : 'Direct reply'}
             </button>
             <button
               type="button"
+              aria-pressed={isInternalNote}
               className={`seg-btn ${isInternalNote ? 'active' : ''}`}
               onClick={() => onInternalNoteChange(true)}
             >
-              <StickyNote size={12} style={{ marginRight: 4 }} />
+              <StickyNote size={12} style={{ marginInlineEnd: 4 }} />
               Team note
             </button>
           </div>
-          {composeMode !== 'reply' && !isInternalNote && (
-            <button type="button" className="btn btn-sm" onClick={onResetComposeMode} title="Reset to standard Reply">
+          {composeMode !== 'reply' && isEmail && (
+            <button type="button" className="btn btn-sm" data-testid="inbox-reset-mode-btn" onClick={onResetComposeMode} title="Reset to standard Reply">
               <X size={12} /> {composeMode === 'forward' ? 'Cancel forward' : 'Single reply'}
             </button>
           )}
@@ -227,8 +243,8 @@ export function InboxComposerForm({
       </div>
 
       {isEmail && (
-        <div style={{ display: 'grid', gridTemplateColumns: composeMode === 'forward' ? '1fr 1fr 1fr' : '1fr 1fr', gap: 6 }}>
-          {composeMode === 'forward' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 6 }}>
+          {effectiveForward && (
             <input
               ref={toRef}
               className="input"
@@ -237,15 +253,17 @@ export function InboxComposerForm({
               placeholder="To: recipient@example.de"
               value={toOverride}
               onChange={(e) => onToOverrideChange(e.target.value)}
+              onKeyDown={preventHeaderSubmit}
             />
           )}
           <input
             className="input"
             aria-label="Email subject"
             style={{ minHeight: 30, padding: '4px 8px', fontSize: 12 }}
-            placeholder="Subject (e.g. Re: Privatfeier)"
+            placeholder="Subject (e.g. Re: Proposal)"
             value={subject}
             onChange={(e) => onSubjectChange(e.target.value)}
+            onKeyDown={preventHeaderSubmit}
           />
           <input
             className="input"
@@ -254,6 +272,7 @@ export function InboxComposerForm({
             placeholder="Cc (optional, comma separated)"
             value={cc}
             onChange={(e) => onCcChange(e.target.value)}
+            onKeyDown={preventHeaderSubmit}
           />
         </div>
       )}
@@ -279,7 +298,7 @@ export function InboxComposerForm({
       )}
 
       <div className={`consequence-strip ${stripTone}`} data-testid="inbox-consequence-strip">
-        {contactDnd && !isInternalNote && composeMode !== 'forward' ? (
+        {blockedByDnd ? (
           <Lock size={14} style={{ color: 'var(--danger)', flexShrink: 0 }} />
         ) : (
           <ShieldCheck size={14} style={{ color: stripTone === 'live' ? 'var(--brand)' : 'var(--draft)', flexShrink: 0 }} />

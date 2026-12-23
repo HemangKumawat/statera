@@ -26,9 +26,9 @@ const PWA_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 </svg>"##;
 
 const PWA_MANIFEST_JSON: &str = r##"{
-  "name": "Statera — Verified Business & Hospitality OS",
+  "name": "Statera — Modular Self-Hosted Business OS",
   "short_name": "Statera",
-  "description": "Formally verified, post-quantum, real-time synced ERP, CRM, POS & Adaptive Workspace.",
+  "description": "Verified, self-hosted, real-time synced accounting, CRM, operations & adaptive workspace.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -157,6 +157,17 @@ async fn api_ui_surface_get(
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
+    if let Err(resp) = crate::web::auth::deny_external_fiscal(&session, "workspace adaptive surfaces") {
+        return resp;
+    }
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot read workspace adaptive surfaces");
+    }
+    if route.trim() == "__plugin_sources__"
+        && (session.role != Role::Owner || !session.allowed_venues.is_empty())
+    {
+        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may inspect saved plugin server sources");
+    }
     let cid = session.active_company_id;
     match st
         .pool
@@ -187,6 +198,12 @@ async fn api_ui_surface_put(
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
     }
+    if let Err(resp) = crate::web::auth::deny_external_fiscal(&session, "workspace adaptive surfaces") {
+        return resp;
+    }
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot mutate workspace UI layouts");
+    }
     let cid = session.active_company_id;
     let clean_route = route.trim();
     if clean_route == "__plugin_sources__" {
@@ -213,7 +230,7 @@ async fn api_ui_surface_put(
             st.emit_for(
                 cid,
                 "ui_surface",
-                &format!("Synced {} layout for '{clean_route}' ({})", saved.scope, session.user_email),
+                &format!("Synced {} layout for '{clean_route}'", saved.scope),
             );
             (StatusCode::OK, Json(json!({ "ok": true, "surface": saved }))).into_response()
         }
@@ -229,6 +246,12 @@ async fn api_ui_surface_delete(
 ) -> impl IntoResponse {
     if let Err(resp) = require_any_workspace_role(&session) {
         return resp;
+    }
+    if let Err(resp) = crate::web::auth::deny_external_fiscal(&session, "workspace adaptive surfaces") {
+        return resp;
+    }
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role cannot reset workspace UI layouts");
     }
     let cid = session.active_company_id;
     let clean_route = route.trim();
@@ -277,11 +300,13 @@ async fn api_sync_status(
         rest.split_once("]:").map(|(_, p)| p)
     } else {
         host_hdr.rsplit_once(':').map(|(_, p)| p)
-    };
+    }
+    .and_then(|p| p.trim().parse::<u16>().ok())
+    .map(|p| p.to_string());
     let (lan_urls, hostname_urls) = if is_admin {
         let ips: Vec<String> = discover_lan_ipv4s()
             .iter()
-            .map(|ip| match port_part {
+            .map(|ip| match port_part.as_deref() {
                 Some(p) => format!("{scheme}://{ip}:{p}"),
                 None => format!("{scheme}://{ip}"),
             })

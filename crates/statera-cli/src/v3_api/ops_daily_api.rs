@@ -12,7 +12,7 @@ use axum::response::{Html, IntoResponse};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use statera_core::banking::{Action, render_qr_svg};
+use statera_core::banking::{Action, render_qr_svg_with_label};
 use statera_core::pos::SessionState;
 use statera_store::slice2::current_period_id;
 
@@ -34,6 +34,9 @@ pub async fn api_v3_list_pos_receipts(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
 ) -> impl IntoResponse {
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AI agent scope excludes operational POS receipts");
+    }
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
     {
@@ -56,6 +59,9 @@ pub async fn api_v3_print_pos_receipt(
     AuthCtx(session): AuthCtx,
     AxumPath(id_str): AxumPath<String>,
 ) -> impl IntoResponse {
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AI agent scope excludes operational POS receipt printing");
+    }
     if enforce_cedar(&session, Action::ReadLedger, false).is_err()
         && enforce_cedar(&session, Action::RingPos, false).is_err()
     {
@@ -79,7 +85,7 @@ pub async fn api_v3_print_pos_receipt(
     let Ok((comp, Some(rec))) = fetched else {
         return (
             StatusCode::NOT_FOUND,
-            Html("<h1>No POS receipt found for this company yet.</h1>".to_owned()),
+            Html("<h1>Kein Kassenbeleg für diesen Mandanten gefunden.</h1>".to_owned()),
         )
             .into_response();
     };
@@ -100,7 +106,7 @@ pub async fn api_v3_print_pos_receipt(
         rec.created_at,
         sig_qr
     );
-    let qr_svg = render_qr_svg(&qr_payload, 140).unwrap_or_default();
+    let qr_svg = render_qr_svg_with_label(&qr_payload, 140, "KassenSichV TSE Beleg-QR").unwrap_or_default();
     let badge = if rec.certified_bsi {
         "<div class=\"ok\">✓ BSI-zertifizierte TSE-Signatur (KassenSichV)</div>"
     } else {
@@ -156,12 +162,23 @@ pub async fn api_v3_print_pos_receipt(
         vat_id = esc(if comp.vat_id.is_empty() { "—" } else { &comp.vat_id }),
         sid = rec.session_id,
         ts = esc(&rec.created_at),
-        method = esc(&rec.method.to_ascii_uppercase()),
+        method = esc(match rec.method.to_ascii_lowercase().as_str() {
+            "cash" => "Bar",
+            "card" => "EC / Karte",
+            "voucher" => "Gutschein",
+            "mixed" | "split" => "Gemischt",
+            other => other,
+        }),
         vat_pct = vat_pct,
         net = fmt_eur_minor(net_minor),
         vat = fmt_eur_minor(vat_minor),
         gross = fmt_eur_minor(rec.amount_minor),
-        prov = esc(&rec.tse_provider),
+        prov = esc(match rec.tse_provider.as_str() {
+            "fiskaly_cloud_v2" => "Fiskaly Cloud TSE v2",
+            "swissbit_local" => "Swissbit Hardware-TSE",
+            "sandbox_unverified" => "Sandbox (Testbetrieb)",
+            other => other,
+        }),
         ser = esc(&rec.tse_serial),
         tx_no = rec.tse_tx_number,
         sc = rec.tse_sig_counter,
@@ -238,13 +255,8 @@ pub async fn api_v3_pos_z_close(
         Ok((res, expected_drawer, variance_minor, next_sid)) => {
             st.emit_for(
                 cid,
-                "pos",
-                &format!(
-                    "Posted Z-Abschluss for session #{} (sales {}, variance {} ct)",
-                    res.session_id,
-                    fmt_eur_minor(res.total_sales_minor),
-                    variance_minor
-                ),
+                "accounting",
+                &format!("Posted Z-Abschluss for session #{}", res.session_id),
             );
             (
                 StatusCode::OK,
@@ -272,6 +284,9 @@ pub async fn api_v3_print_z_report(
     AuthCtx(session): AuthCtx,
     AxumPath(session_id): AxumPath<u64>,
 ) -> impl IntoResponse {
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AI agent scope excludes operational POS Z-reports");
+    }
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "POS Z-report print") { return resp; }
     let cid = session.active_company_id;
@@ -285,13 +300,13 @@ pub async fn api_v3_print_z_report(
         Ok((comp, ca, s))
     });
     let Ok((comp, ca, Some(s))) = data else {
-        return (StatusCode::NOT_FOUND, Html("<h1>POS session not found.</h1>".to_owned()))
+        return (StatusCode::NOT_FOUND, Html("<h1>Kassensitzung nicht gefunden.</h1>".to_owned()))
             .into_response();
     };
     let chart_label = match comp.preset.to_ascii_lowercase().as_str() {
         "skr04" | "gmbh_skr04" => "SKR04",
         "skr42" | "ngo_skr42" => "SKR42",
-        "uni_drittmittel" => "UNI_DRITTMITTEL",
+        "uni_drittmittel" => "Uni-Drittmittel",
         _ => "SKR03",
     };
     let posted_label = if s.z_report_posted {
@@ -317,7 +332,7 @@ pub async fn api_v3_print_z_report(
            <div style=\"text-align:center;font-size:11px;color:#444\">GoBD Kassen-Tagesabschluss (Z-Bon)</div>\
            <div class=\"hr\"></div>\
            <div class=\"row\"><span>Z-Sitzung</span><strong>#{id}</strong></div>\
-           <div class=\"row\"><span>Status</span><strong>{state:?}</strong></div>\
+           <div class=\"row\"><span>Status</span><strong>{state}</strong></div>\
            <div class=\"row\"><span>Anfangsbestand Kasse</span><span>{open}</span></div>\
            <div class=\"row\"><span>Bar-Umsatz ({chart} {cash_code})</span><span>{cash}</span></div>\
            <div class=\"row\"><span>EC/Karten-Umsatz ({chart} {bank_code})</span><span>{card}</span></div>\
@@ -326,11 +341,15 @@ pub async fn api_v3_print_z_report(
            <div class=\"row\"><span>Soll-Kassenbestand</span><strong>{expected}</strong></div>\
            <div class=\"row\"><span>Z-Buchung verbucht</span><span>{posted}</span></div>\
            <div class=\"hr\"></div>\
-           <div style=\"font-size:11px;color:#444\">Erzeugt: {now} · GoBD-Kette ML-DSA-65 gesichert</div>\
+           <div style=\"font-size:11px;color:#444\">Erzeugt: {now} · GoBD-Prüfkette kryptografisch signiert</div>\
          </div></body></html>",
         id = s.id,
         cname = esc(&comp.name),
-        state = s.state,
+        state = match s.state {
+            statera_core::pos::SessionState::Opened => "Geöffnet",
+            statera_core::pos::SessionState::Closed => "Abgeschlossen",
+            statera_core::pos::SessionState::OpeningControl => "Kassenöffnung",
+        },
         open = fmt_eur_minor(s.opening_cash_minor),
         chart = chart_label,
         cash_code = ca.cash,

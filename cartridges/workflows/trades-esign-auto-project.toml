@@ -1,4 +1,4 @@
-# Statera Omarchy Custom Workflow Recipe (Trades & Field Ops Example)
+# Statera Automation Workflow Recipe (Trades & Field Ops)
 slug = "trades-esign-auto-project"
 name = "Trades: E-Signed Quote -> Auto Field Dispatch Task"
 version = "1.0.0"
@@ -12,4 +12,4 @@ description = "Automatically logs a field-service dispatch checklist when a cust
 [[actions]]
 kind = "create_task"
 target = "field-dispatch"
-template = "Schedule installation for {{signer_name}} (document #{{doc_id}})"
+template = "Schedule installation for {{signer_name}} (request #{{request_id}})"

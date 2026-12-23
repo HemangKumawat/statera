@@ -1,4 +1,5 @@
 import type { AuthSession, RoleKey } from './types';
+import { postJson } from './api';
 
 export interface SandboxDemoAccount {
   email: string;
@@ -94,7 +95,7 @@ export async function signInWithPassword(
   if (!res.ok || out.ok === false || !out.session) {
     throw new Error(out.error ?? 'Sign-in refused');
   }
-  return { session: out.session, fiscal_mode: out.fiscal_mode ?? 'dev_sandbox' };
+  return { session: out.session, fiscal_mode: out.fiscal_mode ?? 'de_prod' };
 }
 
 /** Real FIDO2/WebAuthn Passkey Sign-In (`navigator.credentials.get`). */
@@ -103,7 +104,7 @@ export async function signInWithPasskey(
 ): Promise<{ session: AuthSession; fiscal_mode: string }> {
   if (!browserSupportsWebAuthn()) {
     throw new Error(
-      'Native browser Passkeys require HTTPS or localhost (window.isSecureContext). Use HTTPS in production or a Dev Sandbox Passkey card below.'
+      'Native browser Passkeys require HTTPS or localhost (window.isSecureContext). Open this workspace over HTTPS or localhost.'
     );
   }
   const optRes = await fetch('/api/v3/auth/passkey/login/options', {
@@ -134,7 +135,7 @@ export async function signInWithPasskey(
       challenge: b64urlToBytes(opt.challenge_b64url),
       rpId: opt.rp_id,
       timeout: opt.timeout_ms ?? 60_000,
-      userVerification: 'preferred',
+      userVerification: 'required',
       ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
     },
   })) as PublicKeyCredential | null;
@@ -213,7 +214,7 @@ export async function enrollPasskeyWithInvite(
       ],
       authenticatorSelection: {
         residentKey: 'preferred',
-        userVerification: 'preferred',
+        userVerification: 'required',
       },
       timeout: opt.timeout_ms ?? 60_000,
       attestation: 'none',
@@ -276,6 +277,83 @@ export async function signInWithSandboxPasskey(
   }
   return {
     session: data.session as AuthSession,
-    fiscal_mode: String(data.fiscal_mode ?? 'dev_sandbox'),
+    fiscal_mode: String(data.fiscal_mode ?? 'de_prod'),
   };
+}
+
+/** Mint a single-use Passkey (WebAuthn) step-up token bound to a sensitive action. */
+export async function requestPasskeyStepupToken(params: {
+  action: string;
+  payload_hash?: string;
+  remote_host_id?: number;
+  remote_action?: string;
+  sepa_msg_id?: string;
+  sepa_iban?: string;
+  sepa_amount_minor?: number;
+  sepa_vop_status?: string;
+  sepa_allow_close_match_override?: boolean;
+  contact_id?: number;
+  hard_delete?: boolean;
+  legal_hold?: boolean;
+  as_of_date?: string;
+  release_id?: number;
+  pre_backup_verified?: boolean;
+  owner_override?: boolean;
+  ota_channel?: string;
+  ota_update_hold?: boolean;
+  ota_rollout_ring?: number;
+  ota_feed_url?: string;
+  ota_auto_apply_security?: boolean;
+  ota_auto_apply_kev_immediately?: boolean;
+  ota_maintenance_window_start?: string;
+  ota_maintenance_window_end?: string;
+  ota_health_watchdog_sec?: number;
+  passkey_only?: boolean;
+  allow_synced_passkeys?: boolean;
+  filing_id?: number;
+  target_ref?: string;
+  rulepack_url?: string;
+  rulepack_sig_url?: string;
+}): Promise<string> {
+  if (!browserSupportsWebAuthn()) {
+    throw new Error('Passkey step-up requires HTTPS or localhost; use your 6-digit authenticator code instead.');
+  }
+  const ch = await postJson<{
+    ok?: boolean; error?: string; challenge_b64url?: string; rp_id?: string; allow_credentials?: string[];
+  }>('/api/v3/auth/webauthn/challenge', params);
+  if (ch.ok === false || !ch.challenge_b64url) {
+    throw new Error(ch.error ?? 'Failed to start passkey step-up challenge');
+  }
+  const rpId = ch.rp_id || window.location.hostname;
+  const allowCredentials: PublicKeyCredentialDescriptor[] | undefined =
+    ch.allow_credentials && ch.allow_credentials.length > 0
+      ? ch.allow_credentials.map((id) => ({ id: b64urlToBytes(id), type: 'public-key' }))
+      : undefined;
+  const cred = (await navigator.credentials.get({
+    publicKey: {
+      challenge: b64urlToBytes(ch.challenge_b64url),
+      rpId,
+      allowCredentials,
+      timeout: 60_000,
+      userVerification: 'required',
+    },
+  })) as PublicKeyCredential | null;
+  if (!cred) throw new Error('Passkey verification was cancelled.');
+  const resp = cred.response as AuthenticatorAssertionResponse;
+  const ver = await postJson<{ ok?: boolean; error?: string; stepup_token?: string }>(
+    '/api/v3/auth/webauthn/verify',
+    {
+      challenge_b64url: ch.challenge_b64url,
+      credential_id: cred.id,
+      origin: window.location.origin,
+      rp_id: rpId,
+      authenticator_data_hex: bytesToHex(resp.authenticatorData),
+      client_data_json_utf8: new TextDecoder().decode(resp.clientDataJSON),
+      signature_hex: bytesToHex(resp.signature),
+    },
+  );
+  if (ver.ok === false || !ver.stepup_token) {
+    throw new Error(ver.error ?? 'Passkey step-up verification failed');
+  }
+  return ver.stepup_token;
 }

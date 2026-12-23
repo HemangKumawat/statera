@@ -3,13 +3,17 @@ import { Ban, PenLine, Search, X } from 'lucide-react';
 import type {
   CalmFilter, CalmMailStateRow, CalmSenderRuleRow, CalmWorkflowFlag, Contact, InboxMessage, MailBucket,
 } from '../../types';
+import { stripSubjectPrefixText } from './inboxDrafts';
 
 export interface InboxThreadItem {
   key: string;
+  threadKey: string;
   contact: Contact;
   subject: string;
   msgs: InboxMessage[];
   last: InboxMessage | undefined;
+  workflowMsgId: number | null;
+  flaggedMsgIds: number[];
   senderKey: string;
   bucket: MailBucket;
   flag: CalmWorkflowFlag;
@@ -21,12 +25,22 @@ export function messageSubject(m: InboxMessage): string {
   return hit ? hit[1].trim() : '';
 }
 
-function normalizeSubjectKey(raw: string): string {
-  return raw
-    .replace(/^(re|aw|antwort|fwd|fw|wg|sv):\s*/gi, '')
-    .replace(/^(re|aw|antwort|fwd|fw|wg|sv):\s*/gi, '')
-    .trim()
-    .toLowerCase();
+// Mirrors backend `compute_email_thread_key` Unicode alphanumeric slug in `mail_sanitize.rs`.
+function normalizeSubjectSlug(raw: string): string {
+  let s = raw.trim();
+  for (let i = 0; i < 6; i += 1) {
+    const next = s.replace(/^(re|aw|antwort|fwd|fw|wg|sv|ref|weiterleitung):\s*/i, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  let out = '';
+  for (const ch of s.toLowerCase()) {
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      out += ch;
+      if (out.length >= 64) break;
+    }
+  }
+  return out;
 }
 
 function ruleToBucket(rule: string | undefined): MailBucket | null {
@@ -45,13 +59,7 @@ function ruleToBucket(rule: string | undefined): MailBucket | null {
 }
 
 function cleanPreviewText(m: InboxMessage): string {
-  const subj = messageSubject(m);
-  let text = m.body;
-  if (subj) {
-    const prefix = `[${subj}] `;
-    if (text.startsWith(prefix)) text = text.slice(prefix.length);
-  }
-  return text.replace(/\s+/g, ' ').trim();
+  return stripSubjectPrefixText(m.body, messageSubject(m)).replace(/\s+/g, ' ').trim();
 }
 
 function formatCompactTime(raw: string | undefined): string {
@@ -63,9 +71,7 @@ function formatCompactTime(raw: string | undefined): string {
     dt.getFullYear() === now.getFullYear() &&
     dt.getMonth() === now.getMonth() &&
     dt.getDate() === now.getDate();
-  if (sameDay) {
-    return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
+  if (sameDay) return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const diffDays = Math.floor((now.getTime() - dt.getTime()) / 86_400_000);
   if (diffDays === 1) return 'Yesterday';
   return dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -92,15 +98,19 @@ export function buildInboxThreads(
   const contactById = new Map<number, Contact>();
   for (const c of contacts) contactById.set(c.id, c);
 
-  const groups = new Map<string, { contact: Contact; subject: string; msgs: InboxMessage[] }>();
+  const groups = new Map<string, { contact: Contact; subject: string; threadKey: string; msgs: InboxMessage[] }>();
   for (const m of messages) {
     const contact = contactById.get(m.contact_id);
     if (!contact) continue;
     const subj = messageSubject(m);
     let gKey: string;
+    let threadKey = m.thread_key?.trim() || '';
     if (m.channel.toLowerCase() === 'email') {
-      const tk = m.thread_key?.trim() || (subj ? `subj:${normalizeSubjectKey(subj)}` : '');
-      gKey = tk ? `email:${contact.id}:${tk}` : `email:${contact.id}:msg:${m.id}`;
+      if (!threadKey && subj) {
+        const slug = normalizeSubjectSlug(subj);
+        if (slug) threadKey = `subj:${slug}`;
+      }
+      gKey = threadKey ? `email:${contact.id}:${threadKey}` : `email:${contact.id}:msg:${m.id}`;
     } else {
       gKey = `contact:${contact.id}`;
     }
@@ -108,15 +118,16 @@ export function buildInboxThreads(
     if (existing) {
       existing.msgs.push(m);
       if (!existing.subject && subj) existing.subject = subj;
+      if (!existing.threadKey && threadKey) existing.threadKey = threadKey;
     } else {
-      groups.set(gKey, { contact, subject: subj, msgs: [m] });
+      groups.set(gKey, { contact, subject: subj, threadKey, msgs: [m] });
     }
   }
 
   if (effectiveFilter === 'all' && channelFilter === 'all') {
     const seen = new Set(Array.from(groups.values()).map((g) => g.contact.id));
     for (const c of contacts) {
-      if (!seen.has(c.id)) groups.set(`contact:${c.id}`, { contact: c, subject: '', msgs: [] });
+      if (!seen.has(c.id)) groups.set(`contact:${c.id}`, { contact: c, subject: '', threadKey: '', msgs: [] });
     }
   }
 
@@ -125,39 +136,62 @@ export function buildInboxThreads(
       const msgs = g.msgs.slice().sort((a, b) => a.id - b.id);
       const last = msgs[msgs.length - 1];
       const senderKey = (g.contact.email_lower || `contact#${g.contact.id}`).toLowerCase();
-      // Scan in reverse so an outbound reply never resets a known Imbox thread back to Screener.
-      let latestState: CalmMailStateRow | undefined;
+
+      // Prefer latest INBOUND message for bucket & workflow target so outbound replies
+      // never overwrite Paper Trail/The Feed buckets or trap Reply Later flags.
+      let latestInboundState: CalmMailStateRow | undefined;
+      let latestInboundId: number | null = null;
+      let latestAnyState: CalmMailStateRow | undefined;
+      let activeFlag: CalmWorkflowFlag = 'none';
+      const flaggedMsgIds: number[] = [];
+
       for (let i = msgs.length - 1; i >= 0; i -= 1) {
-        const hit = stateByMsgId.get(msgs[i].id);
-        if (hit) {
-          latestState = hit;
-          break;
+        const m = msgs[i];
+        const st = stateByMsgId.get(m.id);
+        if (st && !latestAnyState) latestAnyState = st;
+        if (m.direction !== 'outbound') {
+          if (latestInboundId === null) latestInboundId = m.id;
+          if (st && !latestInboundState) latestInboundState = st;
+        }
+        if (st && st.workflow_flag !== 'none') {
+          flaggedMsgIds.push(m.id);
+          if (activeFlag === 'none') activeFlag = st.workflow_flag;
         }
       }
-      const fallbackBucket = ruleToBucket(ruleBySender.get(senderKey)?.rule) ?? 'screener';
+
+      const fallbackBucket = ruleToBucket(ruleBySender.get(senderKey)?.rule) ?? latestAnyState?.bucket ?? 'screener';
       return {
         key,
+        threadKey: g.threadKey,
         contact: g.contact,
         subject: g.subject,
         msgs,
         last,
+        workflowMsgId: latestInboundId ?? last?.id ?? null,
+        flaggedMsgIds,
         senderKey,
-        bucket: latestState?.bucket ?? fallbackBucket,
-        flag: latestState?.workflow_flag ?? 'none',
+        bucket: latestInboundState?.bucket ?? fallbackBucket,
+        flag: activeFlag,
       };
     })
     .filter((t) => {
+      const hasSearch = search.trim().length > 0;
       if (effectiveFilter === 'all') {
-        if (t.msgs.length > 0 && (t.bucket === 'probable_spam' || t.bucket === 'spam')) return false;
+        if (!hasSearch && t.msgs.length > 0 && (t.bucket === 'probable_spam' || t.bucket === 'spam')) return false;
       } else if (effectiveFilter === 'reply_later' || effectiveFilter === 'set_aside' || effectiveFilter === 'bubble_up') {
         if (t.flag !== effectiveFilter && !t.msgs.some((m) => stateByMsgId.get(m.id)?.workflow_flag === effectiveFilter)) return false;
       } else if (effectiveFilter === 'probable_spam') {
         const isSpamBucket = t.bucket === 'probable_spam' || t.bucket === 'spam';
         if (!isSpamBucket && !t.msgs.some((m) => {
+          if (m.direction === 'outbound') return false;
           const b = stateByMsgId.get(m.id)?.bucket;
           return b === 'probable_spam' || b === 'spam';
         })) return false;
-      } else if (t.msgs.length === 0 || (t.bucket !== effectiveFilter && !t.msgs.some((m) => stateByMsgId.get(m.id)?.bucket === effectiveFilter))) {
+      } else if (
+        t.msgs.length === 0 ||
+        (t.bucket !== effectiveFilter &&
+          !t.msgs.some((m) => m.direction !== 'outbound' && stateByMsgId.get(m.id)?.bucket === effectiveFilter))
+      ) {
         return false;
       }
       if (channelFilter !== 'all' && !t.msgs.some((m) => m.channel.toLowerCase() === channelFilter)) return false;
@@ -204,12 +238,12 @@ export function InboxThreadList({
     <div className="inbox-pane">
       <div style={{ padding: 12, borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0 }}>
         <div style={{ position: 'relative' }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ink-muted)' }} />
+          <Search size={14} style={{ position: 'absolute', insetInlineStart: 10, top: 11, color: 'var(--ink-muted)' }} />
           <input
             ref={searchInputRef}
             className="input"
             aria-label="Search messages, guests, or spam"
-            style={{ paddingLeft: 32, paddingRight: search ? 34 : 10 }}
+            style={{ paddingInlineStart: 32, paddingInlineEnd: search ? 34 : 10 }}
             placeholder="Search messages, guests, spam… (/)"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -227,7 +261,7 @@ export function InboxThreadList({
               onClick={() => onSearchChange('')}
               style={{
                 position: 'absolute',
-                right: 4,
+                insetInlineEnd: 4,
                 top: 4,
                 width: 28,
                 height: 28,
@@ -250,6 +284,7 @@ export function InboxThreadList({
             <button
               key={ch}
               type="button"
+              aria-pressed={channelFilter === ch}
               className={`btn btn-sm ${channelFilter === ch ? 'btn-primary' : ''}`}
               style={{ minHeight: 26, padding: '2px 7px', fontSize: 11 }}
               onClick={() => onChannelChange(ch)}
@@ -270,11 +305,12 @@ export function InboxThreadList({
             <button
               key={t.key}
               type="button"
+              aria-current={active ? 'true' : undefined}
               data-testid={`inbox-thread-${t.key}`}
               onClick={() => onSelectThread(t.key)}
               style={{
                 width: '100%',
-                textAlign: 'left',
+                textAlign: 'start',
                 padding: '11px 14px',
                 border: 0,
                 borderBottom: '1px solid var(--border)',
@@ -291,7 +327,7 @@ export function InboxThreadList({
                   {t.contact.name}
                 </strong>
                 {t.contact.global_dnd && <Ban size={13} style={{ color: 'var(--danger)', flexShrink: 0 }} />}
-                <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--ink-muted)', flexShrink: 0 }}>
+                <span style={{ marginInlineStart: 'auto', fontSize: 11, color: 'var(--ink-muted)', flexShrink: 0 }}>
                   {timeLabel ? `${timeLabel} · ${t.msgs.length}` : t.msgs.length}
                 </span>
               </div>

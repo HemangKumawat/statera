@@ -12,7 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type { MeetingDetail, MeetingsOverviewPayload } from '../../types';
-import { getJson, postJson } from '../../api';
+import { getJson, humanizeEnum, postJson } from '../../api';
 import { MeetingRecapComposer } from './MeetingRecapComposer';
 
 interface Props {
@@ -183,12 +183,12 @@ export function MeetingListDetailTab({
         <div style={{ position: 'relative' }}>
           <Search
             size={14}
-            style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }}
+            style={{ position: 'absolute', insetInlineStart: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }}
           />
           <input
             aria-label="Filter recorded meetings"
             className="input"
-            style={{ paddingLeft: 32 }}
+            style={{ paddingInlineStart: 32 }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter calls..."
@@ -205,11 +205,12 @@ export function MeetingListDetailTab({
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={selectedId === m.id}
                 className={`btn ${selectedId === m.id ? 'btn-primary' : ''}`}
                 style={{
                   flexDirection: 'column',
                   alignItems: 'flex-start',
-                  textAlign: 'left',
+                  textAlign: 'start',
                   padding: '10px 12px',
                   height: 'auto',
                   gap: 4,
@@ -236,7 +237,7 @@ export function MeetingListDetailTab({
       <div className="card card-pad col-8" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {loadingDetail && <div className="skeleton" style={{ height: 260 }} />}
         {!loadingDetail && detailErr && (
-          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--danger)' }}>
+          <p role="alert" style={{ margin: 0, fontSize: 13.5, color: 'var(--danger)' }}>
             Could not load meeting details: {detailErr}
           </p>
         )}
@@ -251,12 +252,13 @@ export function MeetingListDetailTab({
               <div>
                 <h2 style={{ margin: 0, fontSize: 17 }}>{detail.title}</h2>
                 <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-                  {detail.occurred_at.slice(0, 16).replace('T', ' ')}, {detail.duration_mins} min, source: {detail.external_source}
+                  {detail.occurred_at.slice(0, 16).replace('T', ' ')}, {detail.duration_mins} min, source: {humanizeEnum(detail.external_source)}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <button
                   type="button"
+                  aria-pressed={detail.is_private}
                   className={`btn btn-sm ${detail.is_private ? 'btn-primary' : ''}`}
                   disabled={busyAction !== null}
                   onClick={() => void togglePrivacy()}
@@ -295,7 +297,7 @@ export function MeetingListDetailTab({
               >
                 <ShieldCheck size={15} />
                 <span>
-                  Private lock active (Lean 4 proved): excluded from Ask-Your-Meetings FTS5, Daily Brief, Weekly Digest, Recap Emails, Warmest Intro Graph, external AI connectors, and every MCP agent tool.
+                  Private lock active: excluded from Meeting Search, Daily Brief, Weekly Digest, Recap Emails, Warmest Intro Graph, external AI connectors, and agent tools.
                 </span>
               </div>
             )}
@@ -405,7 +407,7 @@ export function MeetingListDetailTab({
                 {detail.decisions.length === 0 ? (
                   <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>No explicit decisions detected.</p>
                 ) : (
-                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <ul style={{ margin: 0, paddingInlineStart: 18, fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {detail.decisions.map((d, i) => (
                       <li key={i}>{d}</li>
                     ))}

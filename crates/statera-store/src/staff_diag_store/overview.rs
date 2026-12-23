@@ -214,16 +214,47 @@ impl StateraDb {
     }
 
     /// Direct SQL lookup for an external outage incident's venue (never capped by overview `LIMIT`).
-    pub fn get_external_outage_venue(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+    /// Direct SQL lookup for an outage incident's `(venue_name, system_key)` (never capped by overview `LIMIT`).
+    pub fn get_external_outage_meta(&self, company_id: u64, id: i64) -> Result<(String, String), StoreError> {
         use rusqlite::OptionalExtension as _;
         self.conn
             .query_row(
-                "SELECT venue_name FROM external_outage_incidents WHERE id = ?1 AND company_id = ?2",
+                "SELECT venue_name, system_key FROM external_outage_incidents WHERE id = ?1 AND company_id = ?2",
                 params![id, to_i64(company_id)?],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("outage incident #{id}")))
+    }
+
+    pub fn get_external_outage_venue(&self, company_id: u64, id: i64) -> Result<String, StoreError> {
+        Ok(self.get_external_outage_meta(company_id, id)?.0)
+    }
+
+    /// Module-filtered staff diagnostics overview shared identically by HTTP and MCP entrypoints.
+    pub fn filtered_staff_diagnostics_overview(&self, company_id: u64) -> Result<StaffDiagnosticsOverview, StoreError> {
+        let mut ov = self.staff_diagnostics_overview(company_id)?;
+        let has_hr = self.is_module_enabled(company_id, "team-hr-de").unwrap_or(false);
+        let has_pos = self.is_module_enabled(company_id, "hospitality-pos").unwrap_or(false);
+        let has_delivery = self.is_module_enabled(company_id, "delivery-aggregators").unwrap_or(false);
+        let has_edge = self.is_module_enabled(company_id, "venue-edge-ops").unwrap_or(false);
+        let has_lab = self.is_module_enabled(company_id, "science-lab-ops").unwrap_or(false);
+        if !has_hr { ov.leases.clear(); }
+        if !has_edge { ov.facility_tasks.clear(); }
+        let sys_allowed = |k: &str| {
+            let Some((_, req_mod)) = statera_core::staff_diagnostics::normalize_external_system_key(k) else { return false; };
+            match req_mod {
+                None => true,
+                Some("hospitality-pos") => has_pos,
+                Some("delivery-aggregators") => has_delivery,
+                Some("venue-edge-ops") => has_edge,
+                Some("science-lab-ops") => has_lab,
+                Some(_) => false,
+            }
+        };
+        ov.external_health.retain(|h| sys_allowed(&h.key));
+        ov.outage_incidents.retain(|o| sys_allowed(&o.system_key));
+        Ok(ov)
     }
 
     /// Direct SQL lookup for a facility task's venue (never capped by overview `LIMIT`).

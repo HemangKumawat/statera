@@ -54,7 +54,7 @@ impl StateraDb {
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let payload = format!("sub.create|id={id}|plan={plan_name}|minor={recurring_minor}");
-        signer.append_tx(&tx, "sub.create", payload.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "sub.create", payload.as_bytes())?;
         tx.commit()?;
         self.get_subscription(id)
     }
@@ -170,16 +170,34 @@ impl StateraDb {
                 move_id: None,
             });
         }
+        let period_year = if period_id >= 10_000_000 {
+            i32::try_from(period_id / 10_000).ok()
+        } else if period_id >= 200_001 {
+            i32::try_from(period_id / 100).ok()
+        } else {
+            None
+        };
+        let is_ku = self.check_kleinunternehmer_for_sale_in_year(
+            sub.company_id,
+            period_year,
+            sub.recurring_minor,
+        )?;
+        let eff_vat_bps = if is_ku { 0 } else { sub.vat_rate_bps };
         let sum = summarize_de_invoice(&[InvoiceLine {
             description: format!("{} ({period_id})", sub.plan_name),
             net_minor: sub.recurring_minor,
-            rate_bps: sub.vat_rate_bps,
+            rate_bps: eff_vat_bps,
         }]);
         let ca = self.chart_accounts(sub.company_id)?;
-        let rev_acct = match sub.vat_rate_bps {
+        let rev_acct = match eff_vat_bps {
             700 => ca.rev7,
             0 => ca.rev0,
             _ => ca.rev19,
+        };
+        let rev_label = if is_ku {
+            format!("Sub Revenue § 19 UStG {} ({period_id})", sub.plan_name)
+        } else {
+            format!("Sub Revenue {} ({period_id})", sub.plan_name)
         };
         let mut lines = vec![
             JournalLine {
@@ -194,7 +212,7 @@ impl StateraDb {
                 account_id: rev_acct,
                 debit: 0,
                 credit: sub.recurring_minor,
-                label: format!("Sub Revenue {} ({period_id})", sub.plan_name),
+                label: rev_label,
             },
         ];
         if sum.vat_19 > 0 {
@@ -325,7 +343,7 @@ impl StateraDb {
         )?;
         let id = to_u64(tx.last_insert_rowid())?;
         let payload = format!("reserve.confirm|id={id}|asset={asset_id}|start={start_ms}|end={end_ms}");
-        signer.append_tx(&tx, "reserve.confirm", payload.as_bytes())?;
+        signer.append_tx_company(&tx, company_id, "reserve.confirm", payload.as_bytes())?;
         tx.commit()?;
         Ok(ReservationBookResult {
             outcome: BookOutcome::Confirmed,

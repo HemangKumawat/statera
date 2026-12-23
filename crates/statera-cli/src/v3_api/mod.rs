@@ -6,7 +6,7 @@ pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
 pub mod banquet_docs;
-mod banquet_quote_helper;
+pub(crate) mod banquet_quote_helper;
 pub mod blackbox_api;
 pub mod calm_mail_api;
 pub mod campaigns_inv;
@@ -35,12 +35,13 @@ pub mod prompt_commons_api;
 pub mod pwa_sync_api;
 pub mod remote_kvm_api;
 pub mod reputation_api;
+pub mod setup_ops_api;
 pub mod tax_api;
 pub mod tax_audit_api;
 pub mod team_admin;
 pub mod upgrades_api;
-pub mod zenchef_api;
-pub mod zenchef_host_api;
+pub mod reservations_api;
+pub mod reservations_host_api;
 
 use std::convert::Infallible;
 
@@ -61,40 +62,28 @@ use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
 
 #[derive(Debug, Deserialize)]
-struct EventsQuery {
-    #[serde(default)]
-    since: u64,
-}
+struct EventsQuery { #[serde(default)] since: u64 }
 
-fn event_allowed_for_session(role: Role, allowed_venues: &[String], ev: &crate::web::LiveEvent) -> bool {
+fn event_allowed_for_session(role: Role, allowed_venues: &[String], enabled_modules: &[String], ev: &crate::web::LiveEvent) -> bool {
     let topic = ev.topic.as_str();
-    if topic.starts_with("support_session:") {
-        return false;
-    }
-    if topic == "blackbox" {
-        return matches!(role, Role::Owner | Role::Manager) && allowed_venues.is_empty();
-    }
+    if topic.starts_with("support_session:") { return false; }
+    if let Some(reqs) = crate::web::module_gate::required_any_module_for_sse_topic(topic)
+        && !reqs.iter().any(|m| enabled_modules.iter().any(|e| e == m))
+    { return false; }
+    if topic == "blackbox" { return matches!(role, Role::Owner | Role::Manager) && allowed_venues.is_empty(); }
     let role_ok = match role {
-        Role::Owner | Role::Manager => true,
-        Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent => {
-            matches!(topic, "accounting")
-        }
-        Role::WaiterPos | Role::OrderTaker | Role::KitchenKds | Role::HostDesk => {
-            matches!(topic, "pos" | "kds" | "delivery" | "banquet" | "ui_surface")
-        }
-        Role::Cleaner | Role::Technician | Role::LabTechnician | Role::TempWorker => {
-            matches!(topic, "edge_ops" | "science" | "ui_surface")
-        }
+        Role::Owner => true,
+        Role::Manager => !matches!(topic, "auth" | "security"),
+        Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent => matches!(topic, "accounting"),
+        Role::HostDesk | Role::KitchenKds => matches!(topic, "pos" | "kds" | "tse_alert" | "delivery" | "banquet" | "ui_surface"),
+        Role::WaiterPos | Role::OrderTaker => matches!(topic, "pos" | "kds" | "tse_alert" | "delivery" | "ui_surface"),
+        Role::LabTechnician => allowed_venues.is_empty() && matches!(topic, "science" | "science_lab" | "ui_surface"),
+        Role::Technician => matches!(topic, "facility" | "edge_ops" | "diagnostics" | "ui_surface"),
+        Role::Cleaner | Role::TempWorker => matches!(topic, "facility" | "ui_surface"),
     };
-    if !role_ok {
-        return false;
-    }
+    if !role_ok { return false; }
     if !allowed_venues.is_empty() && topic != "ui_surface" {
-        return ev
-            .venue_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        return ev.venue_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
             .is_some_and(|vn| allowed_venues.iter().any(|v| v.trim().eq_ignore_ascii_case(vn)));
     }
     true
@@ -108,17 +97,20 @@ async fn api_v3_events(
     if let Err(resp) = pwa_sync_api::require_any_workspace_role(&session) {
         return resp;
     }
+    let cid = session.active_company_id;
     let role = session.role;
+    let allow_global = backup_onboarding_api::require_full_instance_owner(&st, &session).is_ok();
     let allowed_venues = session.allowed_venues;
-    let (seq, mut events) = st.events_since_for(
-        q.since,
-        session.active_company_id,
-        role == Role::Owner && allowed_venues.is_empty(),
-    );
-    events.retain(|ev| event_allowed_for_session(role, &allowed_venues, ev));
+    let enabled = st.pool.read(|db| Ok(db.list_company_modules(cid)?.enabled_ids)).unwrap_or_default();
+    let (seq, mut events) = st.events_since_for(q.since, cid, allow_global);
+    events.retain(|ev| event_allowed_for_session(role, &allowed_venues, &enabled, ev));
+    let safe_events: Vec<serde_json::Value> = events
+        .into_iter()
+        .map(|ev| json!({ "seq": ev.seq, "topic": ev.topic, "ts": ev.ts }))
+        .collect();
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "seq": seq, "events": events })),
+        Json(json!({ "ok": true, "seq": seq, "events": safe_events })),
     )
         .into_response()
 }
@@ -132,12 +124,14 @@ async fn api_v3_stream(
     }
     let cid = session.active_company_id;
     let role = session.role;
+    let allow_global = backup_onboarding_api::require_full_instance_owner(&st, &session).is_ok();
     let allowed_venues = session.allowed_venues;
-    let allow_global = role == Role::Owner && allowed_venues.is_empty();
     let peer_guard = st.blackbox_ring.register_peer(cid, session.user_email, format!("{role:?}"), "workspace".to_owned());
+    let pool = std::sync::Arc::clone(&st.pool);
     let rx = st.tx_live.subscribe();
     let stream = stream::unfold((rx, peer_guard), move |(mut rx, guard)| {
         let allowed_venues = allowed_venues.clone();
+        let pool = std::sync::Arc::clone(&pool);
         async move {
             loop {
                 match rx.recv().await {
@@ -146,10 +140,13 @@ async fn api_v3_stream(
                             Some(c) => c == cid,
                             None => allow_global,
                         };
-                        if !allowed || !event_allowed_for_session(role, &allowed_venues, &ev) {
+                        let enabled = pool
+                            .read(|db| Ok(db.list_company_modules(cid)?.enabled_ids))
+                            .unwrap_or_default();
+                        if !allowed || !event_allowed_for_session(role, &allowed_venues, &enabled, &ev) {
                             continue;
                         }
-                        let payload = serde_json::to_string(&ev).unwrap_or_default();
+                        let payload = json!({ "seq": ev.seq, "topic": ev.topic, "ts": ev.ts }).to_string();
                         let sse_ev = Event::default().event(ev.topic).data(payload);
                         return Some((Ok::<Event, Infallible>(sse_ev), (rx, guard)));
                     }
@@ -208,12 +205,26 @@ async fn api_v3_workspace(
     if restricted_pii
         && matches!(
             section.as_str(),
-            "contacts" | "opportunities" | "banquet_bookings" | "inbox" | "pos_tables" | "employees" | "shifts" | "tasks"
+            "contacts" | "opportunities" | "banquet_bookings" | "inbox" | "pos_tables" | "stock_levels" | "employees" | "shifts" | "tasks"
         )
     {
         return json_err(StatusCode::FORBIDDEN, "External fiscal / AI agent scope excludes non-fiscal CRM/inbox/HR/floor PII records");
     }
     let cid = session.active_company_id;
+    let req_section_mod = match section.as_str() {
+        "pos_tables" => Some("hospitality-pos"),
+        "banquet_bookings" => Some("banquet-events"),
+        "contacts" | "opportunities" | "inbox" => Some("inbox-crm"),
+        "stock_levels" => Some("inventory-mrp"),
+        "employees" | "shifts" => Some("team-hr-de"),
+        "tasks" => Some("projects-field"),
+        _ => None,
+    };
+    if let Some(m) = req_section_mod
+        && let Err(resp) = crate::web::auth::enforce_module_enabled(&st, cid, m)
+    {
+        return resp;
+    }
     if !session.allowed_venues.is_empty()
         && !matches!(section.as_str(), "banquet_bookings" | "pos_tables" | "employees" | "shifts" | "tasks")
     {
@@ -224,22 +235,38 @@ async fn api_v3_workspace(
         allowed_venues.is_empty()
             || (!vn.trim().is_empty() && allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(vn.trim())))
     };
+    let is_ai = session.role == Role::AiAgent;
     let res = st.pool.read(|db| match section.as_str() {
         "contacts" => Ok(Some(paginate(db.list_crm_contacts(cid)?, q.offset, q.limit))),
         "opportunities" => Ok(Some(paginate(db.list_crm_opportunities(cid)?, q.offset, q.limit))),
-        "orders" => Ok(Some(paginate(db.list_sales_orders(cid)?, q.offset, q.limit))),
-        "vendor_bills" => Ok(Some(paginate(db.list_vendor_bills(cid)?, q.offset, q.limit))),
+        "orders" => {
+            let mut rows = db.list_sales_orders(cid)?;
+            if is_ai { for o in &mut rows { crate::json2::redact_ai_order(o); } }
+            Ok(Some(paginate(rows, q.offset, q.limit)))
+        }
+        "vendor_bills" => {
+            let mut rows = db.list_vendor_bills(cid)?;
+            if is_ai { rows.iter_mut().for_each(crate::json2::redact_ai_vendor_bill); }
+            Ok(Some(paginate(rows, q.offset, q.limit)))
+        }
         "banquet_bookings" => Ok(Some(paginate(db.list_banquet_bookings(cid)?.into_iter().filter(|b| vok(&b.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
-        "documents" => Ok(Some(paginate(
-            db.list_doc_vault(cid)?
-                .into_iter()
-                .filter(|d| !restricted_pii || !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"))
-                .collect::<Vec<_>>(),
-            q.offset,
-            q.limit,
-        ))),
-        "bank_transactions" => Ok(Some(paginate(db.list_bank_transactions(cid)?, q.offset, q.limit))),
-        "journal_moves" => Ok(Some(paginate(db.list_journal_moves_detailed(cid)?, q.offset, q.limit))),
+        "documents" => {
+            let mut rows: Vec<_> = db.list_doc_vault(cid)?.into_iter()
+                .filter(|d| !restricted_pii || !statera_core::docvault::is_non_fiscal_restricted_doc_category(d.category.as_str()))
+                .collect();
+            if is_ai { for d in &mut rows { crate::json2::redact_ai_doc(d); } }
+            Ok(Some(paginate(rows, q.offset, q.limit)))
+        }
+        "bank_transactions" => {
+            let mut rows = db.list_bank_transactions(cid)?;
+            if is_ai { for t in &mut rows { crate::json2::redact_ai_bank_tx(t); } }
+            Ok(Some(paginate(rows, q.offset, q.limit)))
+        }
+        "journal_moves" => {
+            let mut rows = db.list_journal_moves_detailed(cid)?;
+            if is_ai { for m in &mut rows { m.reference = format!("MOVE-{}", m.id); } }
+            Ok(Some(paginate(rows, q.offset, q.limit)))
+        }
         "inbox" => Ok(Some(paginate(db.list_inbox_messages(cid, 500)?, q.offset, q.limit))),
         "pos_tables" => Ok(Some(paginate(db.list_pos_tables(cid)?.into_iter().filter(|t| vok(&t.venue_name)).collect::<Vec<_>>(), q.offset, q.limit))),
         "stock_levels" => Ok(Some(paginate(db.list_stock_levels(cid)?, q.offset, q.limit))),
@@ -294,7 +321,7 @@ pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
     gutschein_api::attach_gutschein_public_routes(
         compliance_2027_api::attach_compliance_2027_public_routes(router),
     )
-        .route("/book", get(crate::v2_api::serve_spa_index))
+        .route("/book", get(crate::v2_api::serve_embeddable_spa_index))
         .route(
             "/api/v2/public/slots",
             get(banquet_docs::api_v3_public_slots),
@@ -325,7 +352,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route("/api/v2/opportunities/{id}/edit", post(crm::api_v3_edit_opp))
         .route("/api/v2/contacts/{id}/edit", post(crm::api_v3_edit_contact))
         .route("/api/v2/contacts/merge", post(crm::api_v3_merge_contacts))
-        .route("/api/v2/contacts/import-ghl", post(crm::api_v3_import_ghl))
+        .route("/api/v2/contacts/import-crm", post(crm::api_v3_import_crm))
         .route("/api/v2/contacts/import-csv", post(crm::api_v3_import_csv))
         .route(
             "/api/v2/contacts/export.csv",
@@ -408,7 +435,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route("/api/v3/connectors/services/{slug}/remove", post(connectors_api::api_v3_remove_service))
         .route("/api/v3/ai/assist", post(connectors_api::api_v3_ai_assist))
         .route("/api/v3/agent/doctor", get(connectors_api::api_v3_agent_doctor))
-        .route("/api/v3/agent/mini-notes", get(connectors_api::api_v3_list_mini_notes))
+        .route("/api/v3/agent/reference-notes", get(connectors_api::api_v3_list_reference_notes))
         .route("/api/v3/agent/notes", get(connectors_api::api_v3_list_agent_notes).post(connectors_api::api_v3_create_agent_note))
         .route("/api/v3/agent/notes/{id}/resolve", post(connectors_api::api_v3_resolve_agent_note))
         .route("/api/v2/loyalty/award", post(pos_sign::api_v3_award_loyalty))
@@ -426,6 +453,7 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route("/api/v2/inventory/products", post(team_admin::api_v3_create_product))
         .route("/api/v2/inventory/adjust", post(team_admin::api_v3_adjust_stock))
         .route("/api/v2/inventory/po", post(team_admin::api_v3_create_po))
+        .route("/api/v2/inventory/po/{id}/receive", post(team_admin::api_v3_receive_po))
         .route("/api/v2/team/shifts/{id}/delete", post(team_admin::api_v3_delete_shift))
         .route("/api/v2/team/shifts/{id}/claim", post(team_admin::api_v3_claim_shift))
         .route("/api/v2/team/payroll.csv", get(team_admin::api_v3_payroll_csv))
@@ -437,8 +465,9 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .route("/api/v3/pos/receipts/{id}/print.html", get(ops_daily_api::api_v3_print_pos_receipt))
         .route("/api/v3/pos/sessions/z-close", post(ops_daily_api::api_v3_pos_z_close))
         .route("/api/v3/pos/sessions/{id}/z-report.html", get(ops_daily_api::api_v3_print_z_report))
-        .route("/api/v3/backup/download", get(backup_onboarding_api::api_v3_backup_download))
-        .route("/api/v3/backup/pq-key", get(backup_onboarding_api::api_v3_backup_pq_key_download))
+        .route("/api/v3/backup/download", get(backup_onboarding_api::api_v3_backup_download).post(backup_onboarding_api::api_v3_backup_download))
+        .route("/api/v3/backup/verify-roundtrip", post(backup_onboarding_api::api_v3_backup_verify_roundtrip))
+        .route("/api/v3/backup/pq-key", post(backup_onboarding_api::api_v3_backup_pq_key_download))
         .route("/api/v3/onboarding/apply", post(backup_onboarding_api::api_v3_onboarding_apply))
         .route(
             "/api/v3/ontology/rules",
@@ -464,5 +493,6 @@ pub fn attach_v3_protected_routes(router: Router<AppState>) -> Router<AppState> 
         .merge(workspace_studio_api::workspace_studio_routes())
         .merge(decision_inbox_api::decision_inbox_routes())
         .merge(prompt_commons_api::prompt_commons_routes())
+        .merge(setup_ops_api::router())
         .merge(upgrades_api::upgrades_routes())
 }

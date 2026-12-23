@@ -74,7 +74,7 @@ fn pass12_parsers_tse_redaction_skr04_zpp_and_overflow_safety() {
             1,
             &NewFiscalRegister {
                 register_code: "KASSE-P12".to_owned(),
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 adapter_kind: "swissbit_usb_local".to_owned(),
                 tss_id: "tss-p12".to_owned(),
                 client_id: "client-p12".to_owned(),
@@ -91,7 +91,7 @@ fn pass12_parsers_tse_redaction_skr04_zpp_and_overflow_safety() {
         1,
         &NewFiscalRegister {
             register_code: "KASSE-P12".to_owned(),
-            venue_name: "Seeblick Pavillon".to_owned(),
+            venue_name: "Lindenhof Gartenhaus".to_owned(),
             adapter_kind: "swissbit_usb_local".to_owned(),
             tss_id: "tss-p12".to_owned(),
             client_id: "client-p12".to_owned(),
@@ -152,7 +152,7 @@ fn pass12_parsers_tse_redaction_skr04_zpp_and_overflow_safety() {
     // 7. Extreme persisted metrics in reputation & edge overviews saturate without release-mode panic
     for (url, title) in [("https://a.example/p12", "BigA"), ("https://b.example/p12", "BigB")] {
         let inp: UpsertListingInput = serde_json::from_value(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "platform": "google_maps",
             "title": title,
             "url": url,
@@ -172,7 +172,7 @@ fn pass12_parsers_tse_redaction_skr04_zpp_and_overflow_safety() {
 
     for ap_name in ["AP-Max1", "AP-Max2"] {
         let inp: UpsertWifiNodeInput = serde_json::from_value(json!({
-            "venue_name": "Seeblick Pavillon",
+            "venue_name": "Lindenhof Gartenhaus",
             "name": ap_name,
             "active_clients": i64::MAX,
             "throttled_clients": 0
@@ -198,7 +198,7 @@ async fn pass12_http_venue_wall_webhooks_tracking_and_mcp_gates() {
             "Venue Mgr",
             Role::Manager,
             &[1],
-            &["Seeblick Pavillon".to_owned()],
+            &["Lindenhof Gartenhaus".to_owned()],
             "owner@statera.demo",
             24,
         )
@@ -207,11 +207,14 @@ async fn pass12_http_venue_wall_webhooks_tracking_and_mcp_gates() {
             .expect("seed ai");
         db.upsert_auth_user("waiter-p12@statera.demo", "Waiter P12", Role::WaiterPos, None, &[1])
             .expect("seed waiter");
+        for m in ["growth-automation", "support-desk", "compliance-estate"] {
+            db.set_company_module(1, m, true, true).expect("enable test mod");
+        }
         db.upsert_fiscal_register(
             1,
             &NewFiscalRegister {
                 register_code: "KASSE-HTTP".to_owned(),
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 adapter_kind: "dev_sandbox".to_owned(),
                 tss_id: "tss-http".to_owned(),
                 client_id: "client-http".to_owned(),
@@ -371,14 +374,14 @@ async fn pass12_http_venue_wall_webhooks_tracking_and_mcp_gates() {
         let (st, raw, _) = send_req(&app, m.clone(), p, &vmgr_hdr, b).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "venue Manager must get 403 on {m} {p}: {raw}");
     }
-    // TaxAdvisor & AiAgent blocked on support overview & bank rails; AiAgent blocked on Zenchef/Delivery/Banquet/Chatter
+    // TaxAdvisor & AiAgent blocked on support overview & bank rails; AiAgent blocked on Reservations/Delivery/Banquet/Chatter
     for (who, hdr) in [("tax", &tax_hdr), ("ai", &ai_hdr)] {
         for p in ["/api/v3/support/overview", "/api/v3/banking/rails"] {
             let (st, _, _) = send_req(&app, Method::GET, p, hdr, None).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "{who} must get 403 on {p}");
         }
     }
-    for p in ["/api/v3/zenchef/overview", "/api/v3/delivery/overview", "/api/v2/banquet/calendar.ics", "/api/v2/chatter/contact/1"] {
+    for p in ["/api/v3/reservations/overview", "/api/v3/delivery/overview", "/api/v2/banquet/calendar.ics", "/api/v2/chatter/contact/1"] {
         let (st, _, _) = send_req(&app, Method::GET, p, &ai_hdr, None).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "AiAgent must get 403 on {p}");
     }

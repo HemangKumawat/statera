@@ -1,9 +1,10 @@
 id = "university-lab-de"
 name = "German University Chair, Research Lab & Institute (Drittmittel)"
-version = "0.8.2"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 profile = "university-lab-de"
+provides_model = "x_uni.grant"
 chart_of_accounts = ["UNI_DRITTMITTEL", "SKR04"]
 vat_regimes = ["hoheitlich_exempt", "auftragsforschung_19_pct"]
 banking_rails = ["aqbanking_bridge", "ebics_3_0", "camt_053"]
@@ -11,7 +12,6 @@ enabled_modules = [
   "core-ledger",
   "inbox-crm",
   "support-desk",
-  "banquet-events",
   "reputation-reach",
   "venue-edge-ops",
   "science-lab-ops",

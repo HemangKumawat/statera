@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Atom, Download, FileJson, FlaskConical, Lock, Microscope, Plug, ShieldAlert } from 'lucide-react';
-import { getJson, postJson } from '../api';
+import { getJson, humanizeEnum, postJson } from '../api';
 import { ReorderableSectionGrid, type ReorderableBox } from './ReorderableSectionGrid';
 
 interface SciExperiment {
@@ -102,6 +102,9 @@ interface Props {
 export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
   const [ov, setOv] = useState<SciOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
   const [manifestJson, setManifestJson] = useState('');
   const [instRef, setInstRef] = useState('ZEISS-LSM980');
   const [rawFile, setRawFile] = useState('[G:DFG-SFB1444][S:SMP-ACTIN-C04]_airyscan.czi');
@@ -116,32 +119,40 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
   const [chemName, setChemName] = useState('');
   const [chemCas, setChemCas] = useState('64-17-5');
   const [chemTrgs, setChemTrgs] = useState('3');
+  const [chemSds, setChemSds] = useState(() => `SDS-${new Date().getFullYear()}`);
   const [sampleUid, setSampleUid] = useState('');
   const [sampleFreezer, setSampleFreezer] = useState('ULT-80-A');
   const [bookInst, setBookInst] = useState('ZEISS-LSM980');
   const [bookGrant, setBookGrant] = useState('DFG-SFB1444');
   const [bookMins, setBookMins] = useState(90);
+  const [safetyBriefingOk, setSafetyBriefingOk] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
+    ctrlRef.current?.abort();
+    const ac = signal ? null : new AbortController();
+    ctrlRef.current = ac;
+    const effSignal = signal ?? ac?.signal;
+    setLoading(true); setLoadErr('');
     try {
-      const res = await getJson<{ overview: SciOverview }>('/api/v3/science/overview');
+      const res = await getJson<{ overview: SciOverview }>('/api/v3/science/overview', { signal: effSignal });
+      if (effSignal?.aborted || reqId !== reqIdRef.current) return;
       setOv(res.overview);
     } catch (e) {
-      onNotify(String(e), true);
-    } finally {
-      setLoading(false);
-    }
+      if (effSignal?.aborted || reqId !== reqIdRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setLoadErr(String(e)); onNotify(String(e), true);
+    } finally { if (!effSignal?.aborted && reqId === reqIdRef.current) setLoading(false); }
   }, [onNotify]);
 
   useEffect(() => {
-    void load();
+    const ac = new AbortController();
+    void load(ac.signal);
     const onTopic = (ev: Event) => {
       const t = (ev as CustomEvent<string>).detail;
       if (t === 'science_lab' || t === 'reconnect') void load();
     };
     window.addEventListener('statera:live-topic', onTopic);
-    return () => window.removeEventListener('statera:live-topic', onTopic);
+    return () => { reqIdRef.current += 1; ac.abort(); ctrlRef.current?.abort(); detailCtrlRef.current?.abort(); window.removeEventListener('statera:live-topic', onTopic); };
   }, [load]);
 
   const addExperiment = async (e: React.FormEvent) => {
@@ -164,7 +175,8 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
     try {
       await postJson('/api/v3/science/chemicals', {
         substance_name: chemName.trim(), cas_number: chemCas.trim(), trgs510_storage_class: chemTrgs,
-        quantity_value: '500', quantity_unit: 'mL', work_area: 'Wet Lab 2B', sds_document_ref: 'SDS-2026',
+        quantity_value: '500', quantity_unit: 'mL', work_area: 'Wet Lab 2B',
+        sds_document_ref: chemSds.trim() || `SDS-${new Date().getFullYear()}`,
       });
       setChemName(''); onNotify('Added chemical to § 6 Abs. 12 Gefahrstoffkataster'); await load();
     } catch (err) { onNotify(String(err), true); }
@@ -189,10 +201,11 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
       const end = new Date(now.getTime() + Math.max(15, bookMins) * 60_000);
       await postJson('/api/v3/science/bookings', {
         instrument_ref: bookInst.trim(), place_name: 'Microscopy Core', grant_ref: bookGrant.trim(),
-        booking_mode: 'unassisted', safety_briefing_ok: true,
+        booking_mode: 'unassisted', safety_briefing_ok: safetyBriefingOk,
         slot_start_utc: now.toISOString(), slot_end_utc: end.toISOString(),
         billable_minutes: bookMins, rate_cents_per_hr: 6000,
       });
+      setSafetyBriefingOk(false);
       onNotify(`Booked ${bookInst} (${bookMins}m)`); await load();
     } catch (err) { onNotify(String(err), true); }
   };
@@ -204,7 +217,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
         '/api/v3/science/datasets/autosort',
         { instrument_ref: instRef, original_filename: rawFile, size_bytes: 512_000_000 }
       );
-      onNotify(`Auto-sorted (${res.decision.ingest_state}): ${res.decision.canonical_rel_path}`);
+      onNotify(`Auto-sorted (${humanizeEnum(res.decision.ingest_state)}): ${res.decision.canonical_rel_path}`);
       await load();
     } catch (err) {
       onNotify(String(err), true);
@@ -212,20 +225,19 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
   };
 
   const signEln = async (id: number) => {
-    try {
-      const res = await postJson<{ content_sha3_256: string }>(`/api/v3/science/experiments/${id}/sign`, {});
-      onNotify(`ELN #${id} immutably locked (SHA3 ${res.content_sha3_256.slice(0, 14)})`);
-      await load();
-    } catch (err) {
-      onNotify(String(err), true);
-    }
+    try { const res = await postJson<{ content_sha3_256: string }>(`/api/v3/science/experiments/${id}/sign`, {}); onNotify(`ELN #${id} immutably locked (Fingerprint ${res.content_sha3_256.slice(0, 14)})`); await load(); }
+    catch (err) { onNotify(String(err), true); }
   };
 
+  const detailCtrlRef = useRef<AbortController | null>(null);
   const showManifest = async (id: number) => {
+    detailCtrlRef.current?.abort();
+    const ac = new AbortController(); detailCtrlRef.current = ac;
     try {
-      const res = await getJson<Record<string, unknown>>(`/api/v3/science/datasets/${id}/manifest.json`);
-      setManifestJson(JSON.stringify(res, null, 2));
+      const res = await getJson<Record<string, unknown>>(`/api/v3/science/datasets/${id}/manifest.json`, { signal: ac.signal });
+      if (!ac.signal.aborted) setManifestJson(JSON.stringify(res, null, 2));
     } catch (err) {
+      if (ac.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
       onNotify(String(err), true);
     }
   };
@@ -250,7 +262,15 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
   };
 
   if (loading && !ov) return <div className="skeleton" style={{ height: 340 }} />;
-  if (!ov) return null;
+  if (!ov) {
+    return (
+      <div role="alert" className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <strong>Science Lab overview unavailable</strong>
+        <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{loadErr || 'Could not load lab telemetry.'}</span>
+        <div><button type="button" className="btn btn-sm btn-primary" onClick={() => void load()}>Retry</button></div>
+      </div>
+    );
+  }
 
   const boxes: ReorderableBox[] = [
     {
@@ -282,7 +302,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                       {r.derived_zarr_path && <div style={{ color: 'var(--ok)' }}>↳ {r.derived_zarr_path}</div>}
                       {r.quarantine_reason && <div style={{ color: 'var(--warn)' }}>⚠ {r.quarantine_reason}</div>}
                     </td>
-                    <td><span className={`pill ${r.ingest_state === 'quarantined' ? 'warn' : 'ok'}`}>{r.ingest_state}</span> <span className="mono" style={{ fontSize: 11 }}>{r.retention_until}</span></td>
+                    <td><span className={`pill ${r.ingest_state === 'quarantined' ? 'warn' : 'ok'}`}>{humanizeEnum(r.ingest_state)}</span> <span className="mono" style={{ fontSize: 11 }}>{r.retention_until}</span></td>
                     <td>
                       <button type="button" className="btn btn-sm" onClick={() => void showManifest(r.id)} data-testid={`sci-manifest-${r.id}`}>
                         <FileJson size={12} /> FAIR JSON
@@ -303,7 +323,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
     },
     {
       id: 'eln',
-      title: 'Electronic Lab Notebook (ELN · SHA3-256 Witnessed Lock)',
+      title: 'Electronic Lab Notebook (ELN · Witnessed Integrity Lock)',
       badge: `${ov.signed_eln_count}/${ov.experiments.length} locked`,
       span: 'half',
       render: () => (
@@ -312,12 +332,12 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
             <div key={ex.id} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <strong><Atom size={13} style={{ verticalAlign: 'middle' }} /> {ex.eln_code} · {ex.project_ref}</strong>
-                <span className={`pill ${ex.status === 'signed_locked' ? 'ok' : 'warn'}`}>{ex.status}</span>
+                <span className={`pill ${ex.status === 'signed_locked' ? 'ok' : 'warn'}`}>{humanizeEnum(ex.status)}</span>
               </div>
               <div style={{ fontWeight: 600, fontSize: 13, marginTop: 4 }}>{ex.title}</div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>{ex.body_markdown}</div>
               <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                <span>SHA3 {ex.content_sha3_256.slice(0, 14)} {ex.witness_email ? `· Witness: ${ex.witness_email}` : ''}</span>
+                <span>Fingerprint {ex.content_sha3_256.slice(0, 14)} {ex.witness_email ? `· Witness: ${ex.witness_email}` : ''}</span>
                 {ex.status !== 'signed_locked' && (
                   <button type="button" className="btn btn-sm btn-primary" onClick={() => void signEln(ex.id)}>
                     <Lock size={11} /> Sign &amp; Lock ELN
@@ -371,14 +391,15 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
           <form onSubmit={addChemical} style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <input className="input" style={{ flex: 1, minWidth: 130 }} value={chemName} onChange={(e) => setChemName(e.target.value)} aria-label="Chemical name" placeholder="Chemical name" required />
             <input className="input mono" style={{ width: 95 }} value={chemCas} onChange={(e) => setChemCas(e.target.value)} aria-label="CAS" placeholder="CAS" />
-            <input className="input mono" style={{ width: 70 }} value={chemTrgs} onChange={(e) => setChemTrgs(e.target.value)} aria-label="TRGS" placeholder="TRGS" title="TRGS 510 Lagerklasse" />
+            <input className="input mono" style={{ width: 70 }} value={chemTrgs} onChange={(e) => setChemTrgs(e.target.value)} aria-label="TRGS storage class" placeholder="TRGS" title="TRGS 510 Lagerklasse" />
+            <input className="input mono" style={{ width: 108 }} value={chemSds} onChange={(e) => setChemSds(e.target.value)} aria-label="Safety data sheet reference" placeholder="SDS ref" />
             <button type="submit" className="btn btn-sm btn-primary">+ Chemical</button>
           </form>
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <strong style={{ fontSize: 12 }}>Cryo Freezers &amp; Dewars</strong>
             {ov.samples.map((s) => (
               <div key={s.id} className="mono" style={{ fontSize: 11.5, display: 'flex', justifyContent: 'space-between' }}>
-                <span>{s.sample_uid} ({s.sample_kind}, {s.biosafety_level})</span>
+                <span>{s.sample_uid} ({humanizeEnum(s.sample_kind)}, {s.biosafety_level})</span>
                 <span>{s.freezer_id} · {s.box_id}:{s.grid_coord} ({s.storage_temp_c}°C)</span>
               </div>
             ))}
@@ -407,15 +428,19 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                   <span className="pill ok">€{(b.total_cents / 100).toFixed(2)} · {b.grant_ref}</span>
                 </div>
                 <div style={{ color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {b.place_name} · {b.user_email} ({b.booking_mode}, {b.billable_minutes}m) · {b.safety_briefing_ok ? 'Safety Cert OK' : 'Safety Induction Pending'}
+                  {b.place_name} · {b.user_email} ({humanizeEnum(b.booking_mode)}, {b.billable_minutes}m) · {b.safety_briefing_ok ? 'Safety Cert OK' : 'Safety Induction Pending'}
                 </div>
               </div>
             ))}
             <form onSubmit={addBooking} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
               <input className="input" style={{ flex: 1, minWidth: 130 }} value={bookInst} onChange={(e) => setBookInst(e.target.value)} aria-label="Instrument" placeholder="Instrument" required />
               <input className="input mono" style={{ width: 125 }} value={bookGrant} onChange={(e) => setBookGrant(e.target.value)} aria-label="Grant ref" placeholder="Grant ref" />
-              <input className="input" style={{ width: 72 }} type="number" min={15} max={1440} value={bookMins} onChange={(e) => setBookMins(Number(e.target.value))} title="Minutes" />
-              <button type="submit" className="btn btn-sm btn-primary">Book Slot</button>
+              <input className="input" style={{ width: 72 }} type="number" min={15} max={1440} value={bookMins} onChange={(e) => setBookMins(Number(e.target.value))} aria-label="Booking duration in minutes" title="Minutes" />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
+                <input type="checkbox" checked={safetyBriefingOk} onChange={(e) => setSafetyBriefingOk(e.target.checked)} />
+                Safety briefing completed
+              </label>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={!safetyBriefingOk}>Book Slot</button>
             </form>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -424,7 +449,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
               <div key={h.id} style={{ padding: 8, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                 <div>
                   <strong>{h.display_name}</strong>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{h.hook_point}, scope:{h.place_scope}, {h.cartridge_slug}</div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{humanizeEnum(h.hook_point)}, scope: {humanizeEnum(h.place_scope)}, {h.cartridge_slug}</div>
                 </div>
                 <span className={`pill ${h.enabled ? 'ok' : 'warn'}`}>{h.enabled ? 'armed' : 'paused'}</span>
               </div>
@@ -432,7 +457,7 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
             <form onSubmit={registerHook} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
               <input className="input" style={{ width: 120 }} value={hookSlug} onChange={(e) => setHookSlug(e.target.value)} aria-label="hook-slug" placeholder="hook-slug" required />
               <input className="input" style={{ flex: 1, minWidth: 130 }} value={hookName} onChange={(e) => setHookName(e.target.value)} aria-label="Future lab add-on name" placeholder="Future lab add-on name" required />
-              <select className="select" style={{ width: 165 }} value={hookCartridge} onChange={(e) => setHookCartridge(e.target.value)}>
+              <select className="select" aria-label="Lab extension cartridge" style={{ width: 165 }} value={hookCartridge} onChange={(e) => setHookCartridge(e.target.value)}>
                 <option value="sci-microscopy-omero-zarr">sci-microscopy-omero-zarr</option>
                 <option value="sci-eln-experiments">sci-eln-experiments</option>
                 <option value="sci-core-facility-billing">sci-core-facility-billing</option>
@@ -441,13 +466,13 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
                 <option value="sci-fair-dfg-archive">sci-fair-dfg-archive</option>
                 <option value="sci-hpc-beamline-runs">sci-hpc-beamline-runs</option>
               </select>
-              <select className="select" style={{ width: 130 }} value={hookScope} onChange={(e) => setHookScope(e.target.value)}>
-                <option value="microscopy">microscopy</option><option value="wet_lab">wet_lab</option>
-                <option value="cleanroom">cleanroom</option><option value="hpc">hpc</option><option value="all">all places</option>
+              <select className="select" aria-label="Lab facility scope" style={{ width: 130 }} value={hookScope} onChange={(e) => setHookScope(e.target.value)}>
+                <option value="microscopy">Microscopy</option><option value="wet_lab">Wet Lab</option>
+                <option value="cleanroom">Cleanroom</option><option value="hpc">HPC</option><option value="all">All Places</option>
               </select>
-              <select className="select" style={{ width: 160 }} value={hookPoint} onChange={(e) => setHookPoint(e.target.value)}>
-                <option value="on_file_staged">on_file_staged</option><option value="on_dataset_sorted">on_dataset_sorted</option>
-                <option value="on_booking_gate_check">on_booking_gate_check</option><option value="on_hazard_intake_check">on_hazard_intake_check</option>
+              <select className="select" aria-label="Lab hook trigger point" style={{ width: 160 }} value={hookPoint} onChange={(e) => setHookPoint(e.target.value)}>
+                <option value="on_file_staged">On File Staged</option><option value="on_dataset_sorted">On Dataset Sorted</option>
+                <option value="on_booking_gate_check">On Booking Gate Check</option><option value="on_hazard_intake_check">On Hazard Intake Check</option>
               </select>
               <button type="submit" className="btn btn-sm btn-primary">Register Slot</button>
             </form>
@@ -459,6 +484,12 @@ export function ScienceLabPanel({ reorganiseMode = false, onNotify }: Props) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="science-lab-panel">
+      {loadErr && (
+        <div role="alert" className="card card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderColor: 'var(--danger)' }}>
+          <span style={{ fontSize: 12.5 }}>{loadErr}</span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
       <ReorderableSectionGrid scopeKey="science-lab-os" boxes={boxes} reorganiseMode={reorganiseMode} />
     </div>
   );

@@ -1,0 +1,13 @@
+id = "growth-pledge-goals"
+name = "Community & Media Festival Pledge & Zero-PII Team Challenges"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Media / Agency Ops"
+profile = "community-chapter-de"
+summary = "Server-rendered community pledge & goal counters strictly backed by real ledger rows (never synthetic/inflated counts) & zero-PII team leaderboards."
+provides_model = "x_festival.pledge_goal"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_festival.pledge_goal"]
+fields = ["campaign_slug", "metric_kind", "target_count", "verified_ledger_count", "team_name", "challenge_ends_at", "public_pii_stripped", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

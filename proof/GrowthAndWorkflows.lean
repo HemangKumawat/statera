@@ -1,7 +1,7 @@
 /-!
-  Statera.Growth — Formal Verification of Slice S6 GoHighLevel CRM, Workflows, Consent & Snapshots
-  Derived from clean-room GoHighLevel public API v2/v3 & practitioner RE
-  (docs/re/05-gohighlevel-crm-workflows-snapshots.md & 06-gohighlevel-complete-system-map-and-dhh-rethink.md):
+  Statera.Growth — Formal Verification of Slice S6 CRM, Workflows, Consent & Snapshots
+  Formal invariants for CRM pipelines, consent, workflows, and snapshots
+  Core safety invariants:
     14 kernel-checked theorems closing runaway SMS/workflow loops, EU DSGVO/DND bypasses,
     contact-merge DND downgrades, review storms, destructive snapshot overwrites,
     and calendar overlap bypasses.
@@ -98,7 +98,7 @@ def isBlockedByDndOrConsent (globalDnd : Bool) (chDnd : DndStatus)
   globalDnd ||
   (chDnd == DndStatus.active) ||
   (chDnd == DndStatus.permanent) ||
-  (purpose == SendPurpose.promo && !hasExplicitConsent)
+  ((purpose == SendPurpose.promo || purpose == SendPurpose.review) && !hasExplicitConsent)
 
 def evaluateSendIntent (globalDnd : Bool) (chDnd : DndStatus) (purpose : SendPurpose)
     (hasExplicitConsent : Bool) (inQuietWindow : Bool) (hasKnownCarrierPrice : Bool) : SendDecision :=

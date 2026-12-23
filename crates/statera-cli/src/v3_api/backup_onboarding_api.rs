@@ -6,7 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use serde::Deserialize;
@@ -19,6 +19,11 @@ use statera_pqc::{
     sign_detached_in,
 };
 
+use crate::cli::dr_bundle::{
+    build_dr_zip_bytes, make_private_staging_dir_for_db, restore_dr_bytes,
+    verify_restored_dr_integrity,
+};
+use statera_store::vault_pq::verify_connector_vault_readable;
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
@@ -59,32 +64,62 @@ pub(crate) fn require_full_instance_owner(
 }
 
 /// 1-click hot consistent `SQLite` backup (`VACUUM INTO`) — full-instance Owner-only, snapshotted inside a
-/// `0700` private dir with CSPRNG filename, **PQ-sealed (`ML-KEM-1024 + X25519 + AES-256-GCM`)**
-/// by default (or explicit `?format=raw`), and detached-signed with `ML-DSA-65` (`SigDomain::Backup`).
+/// `0700` private dir with CSPRNG filename, encrypted DR bundle by default (`GET`/`POST`), or explicit
+/// plaintext SQLite via `POST /api/v3/backup/download?format=raw` with fresh step-up verification.
 pub async fn api_v3_backup_download(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    method: Method,
     Query(q): Query<BackupDownloadQuery>,
+    body: Option<Json<PqKeyExportBody>>,
 ) -> Response {
     if let Err(resp) = require_full_instance_owner(&st, &session) {
         return resp;
+    }
+    let want_raw = q.format.eq_ignore_ascii_case("raw") || q.format.eq_ignore_ascii_case("sqlite");
+    if want_raw {
+        if method != Method::POST {
+            return json_err(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Plaintext raw SQLite export requires POST /api/v3/backup/download?format=raw with step-up verification",
+            );
+        }
+        let tok = body
+            .and_then(|j| j.0.stepup_token)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let cid = session.active_company_id;
+        let email = session.user_email.clone();
+        let ph = sha3_256_hex(format!("export_raw_backup|{cid}|{}", email.to_ascii_lowercase()).as_bytes());
+        let stepup_ok = match tok {
+            Some(ref raw_tok) => match st.pool.write(|db| {
+                db.consume_stepup_token_strict(raw_tok, &email, "export_raw_backup", &ph)
+            }) {
+                Ok(v) => v,
+                Err(e) => return store_err_response(&e),
+            },
+            None => false,
+        };
+        if let Err(resp) = enforce_cedar(&session, Action::RotateKeys, stepup_ok) {
+            return resp;
+        }
     }
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
     let Ok(nonce) = random_token_hex(12) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "CSPRNG nonce generation failed");
     };
     let vault_dir = vault_dir_for_db(&st.db_path);
-    let tmp_dir = vault_dir.join("tmp-backups");
-    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("tmp-backups dir failed: {e}"));
+    if !want_raw && let Err(e) = verify_connector_vault_readable(&vault_dir) {
+        eprintln!("[statera][backup] connector vault unreadable: {e}");
+        return json_err(StatusCode::CONFLICT, "Refusing backup while encrypted connector vault is unreadable");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if let Err(e) = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)) {
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("tmp-backups chmod 0700 failed: {e}"));
+    let tmp_dir = match make_private_staging_dir_for_db(&st.db_path, ".statera-bk") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("[statera][backup] staging dir failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup staging failed");
         }
-    }
+    };
     let tmp_path = tmp_dir.join(format!("statera-snap-{stamp}-{nonce}.sqlite"));
     let snap_res = st.pool.write(|db| {
         let ver = db.verify_all()?;
@@ -94,6 +129,7 @@ pub async fn api_v3_backup_download(
                 ver.issues.len()
             )));
         }
+        db.verify_active_audit_key_matches_db()?;
         db.snapshot_consistent(&tmp_path)?;
         let kp = db.active_audit_keypair()?;
         Ok((ver.ok, ver.audit_entries_verified, kp))
@@ -101,52 +137,59 @@ pub async fn api_v3_backup_download(
     let (verify_ok, audit_links, audit_kp) = match snap_res {
         Ok(v) => v,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            if matches!(e, statera_store::db::StoreError::Integrity(ref m) if !m.starts_with("refusing to sign backup")) {
+                eprintln!("[statera][backup] snapshot failed: {e}");
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup snapshot failed");
+            }
             return store_err_response(&e);
         }
     };
-    let raw_bytes = match std::fs::read(&tmp_path) {
-        Ok(b) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            b
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("read snapshot: {e}"));
-        }
-    };
-
-    let want_raw = q.format.eq_ignore_ascii_case("raw") || q.format.eq_ignore_ascii_case("sqlite");
-    let (body_bytes, content_type, ext, cipher_label) = if want_raw {
-        (
-            raw_bytes,
-            "application/x-sqlite3",
-            "sqlite",
-            "plaintext_explicit_owner",
-        )
+    let (body_bytes, content_type, ext, format_label) = if want_raw {
+        let raw_bytes = match std::fs::read(&tmp_path) {
+            Ok(b) => { let _ = std::fs::remove_dir_all(&tmp_dir); b }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                eprintln!("[statera][backup] read snapshot failed: {e}");
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read backup snapshot");
+            }
+        };
+        (raw_bytes, "application/x-sqlite3", "sqlite", "plaintext_explicit_owner")
     } else {
+        let zip_res = build_dr_zip_bytes(&st.db_path, &tmp_path, &vault_dir, false);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let (dr_zip_bytes, _files_packed) = match zip_res {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[statera][backup] assemble DR bundle failed: {e}");
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to assemble DR backup bundle");
+            }
+        };
         let key_path = vault_dir.join("vault_unseal.pqkey");
-        let Ok(seal_kp) = load_or_create_pq_seal_keypair_0600(&key_path) else {
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "PQ backup key init failed");
+        let seal_kp = match load_or_create_pq_seal_keypair_0600(&key_path) {
+            Ok(kp) => kp,
+            Err(e) => {
+                eprintln!("[statera][backup] key init failed: {e}");
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Encrypted backup key initialization failed");
+            }
         };
-        let Ok(sealed) = seal_bytes_pq(&seal_kp.public_key(), "statera-backup-v1", &raw_bytes)
-        else {
-            return json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ML-KEM-1024 backup sealing failed",
-            );
+        let sealed = match seal_bytes_pq(&seal_kp.public_key(), "statera-backup-v1", &dr_zip_bytes) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[statera][backup] sealing failed: {e}");
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Encrypted backup sealing failed");
+            }
         };
-        (
-            sealed,
-            "application/octet-stream",
-            "statera.pqenc",
-            "ml_kem_1024_x25519_aes256gcm",
-        )
+        (sealed, "application/octet-stream", "enc", "encrypted_dr_bundle")
     };
 
     let sha3_hex = sha3_256_hex(&body_bytes);
-    let Ok(pq_sig) = sign_detached_in(SigDomain::Backup, &audit_kp, &body_bytes) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "ML-DSA-65 backup signing failed");
+    let pq_sig = match sign_detached_in(SigDomain::Backup, &audit_kp, &body_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[statera][backup] signature failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup signature generation failed");
+        }
     };
     let key_fp = sha3_256_hex(audit_kp.public_key_hex.as_bytes());
 
@@ -155,6 +198,7 @@ pub async fn api_v3_backup_download(
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(v) = HeaderValue::from_str(&fname) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
@@ -164,40 +208,75 @@ pub async fn api_v3_backup_download(
     if let Ok(v) = HeaderValue::from_str(&audit_links.to_string()) {
         h.insert("x-statera-audit-links", v);
     }
-    h.insert(
-        "x-statera-verify-ok",
-        HeaderValue::from_static(if verify_ok { "true" } else { "false" }),
-    );
-    h.insert(
-        "x-statera-backup-cipher",
-        HeaderValue::from_static(cipher_label),
-    );
+    h.insert("x-statera-verify-ok", HeaderValue::from_static(if verify_ok { "true" } else { "false" }));
+    h.insert("x-statera-backup-format", HeaderValue::from_static(format_label));
     if let Ok(v) = HeaderValue::from_str(&pq_sig) {
-        h.insert("x-statera-ml-dsa-65-signature", v);
+        h.insert("x-statera-signature", v);
     }
     if let Ok(v) = HeaderValue::from_str(&key_fp) {
-        h.insert("x-statera-ml-dsa-65-key-fp", v);
+        h.insert("x-statera-key-fp", v);
     }
     resp
 }
 
-/// Export the host's `ML-KEM-1024 + X25519` recovery key (`vault_unseal.pqkey`) for offline disaster recovery.
-/// Store in a hardware password manager / offline USB — required to decrypt `.statera.pqenc` backups if this host disk fails.
+#[derive(Debug, Default, Deserialize)]
+pub struct PqKeyExportBody {
+    #[serde(default)]
+    pub stepup_token: Option<String>,
+}
+
+/// Export the host's offline backup recovery key (`vault_unseal.pqkey`) for disaster recovery.
+/// Requires Owner role + fresh single-use step-up verification (`Action::RotateKeys`) and seals an audit entry.
 pub async fn api_v3_backup_pq_key_download(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    body: Option<Json<PqKeyExportBody>>,
 ) -> Response {
     if let Err(resp) = require_full_instance_owner(&st, &session) {
         return resp;
     }
-    let key_path = vault_dir_for_db(&st.db_path).join("vault_unseal.pqkey");
-    if let Err(e) = load_or_create_pq_seal_keypair_0600(&key_path) {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("PQ recovery key init failed: {e}"));
+    let tok = body
+        .and_then(|j| j.0.stepup_token)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let cid = session.active_company_id;
+    let email = session.user_email.clone();
+    let ph = sha3_256_hex(format!("export_pq_key|{cid}|{}", email.to_ascii_lowercase()).as_bytes());
+    let stepup_ok = match tok {
+        Some(ref raw_tok) => match st.pool.write(|db| db.consume_stepup_token_strict(raw_tok, &email, "export_pq_key", &ph)) {
+            Ok(v) => v,
+            Err(e) => return store_err_response(&e),
+        },
+        None => false,
+    };
+    if let Err(resp) = enforce_cedar(&session, Action::RotateKeys, stepup_ok) {
+        return resp;
     }
-    let Ok(bytes) = std::fs::read(&key_path).map(statera_pqc::Zeroizing::new) else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "PQ recovery key unreadable");
+    let key_path = vault_dir_for_db(&st.db_path).join("vault_unseal.pqkey");
+    let kp = match load_or_create_pq_seal_keypair_0600(&key_path) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("[statera][backup] recovery key init failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery key initialization failed");
+        }
+    };
+    let bytes = match serde_json::to_vec_pretty(&kp).map(statera_pqc::Zeroizing::new) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[statera][backup] recovery key serialize failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery key serialization failed");
+        }
     };
     let sha3 = sha3_256_hex(&bytes);
+    if let Err(e) = st.pool.write(|db| {
+        db.record_audit_event(
+            "security.pq_key_exported",
+            &format!("company={cid}|actor={email}|sha3={sha3}"),
+        )
+    }) {
+        return store_err_response(&e);
+    }
+    st.emit_for(cid, "security", "Owner exported offline backup recovery key (audited)");
     let mut resp = Response::new(axum::body::Body::from(bytes.to_vec()));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
@@ -205,12 +284,81 @@ pub async fn api_v3_backup_pq_key_download(
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"statera-vault-unseal.pqkey\""),
+        HeaderValue::from_static("attachment; filename=\"statera-recovery-key.json\""),
     );
     if let Ok(v) = HeaderValue::from_str(&sha3) {
         h.insert("x-statera-sha3-256", v);
     }
     resp
+}
+
+/// Live Disaster-Recovery round-trip self-test (`POST /api/v3/backup/verify-roundtrip`):
+/// builds a full DR bundle, seals with `STPQ1\0`, unseals via `open_bytes_pq`, restores into a
+/// private `0700` temp directory, runs `verify_all()`, cleans up, and returns verifiable proof.
+pub async fn api_v3_backup_verify_roundtrip(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> Response {
+    if let Err(resp) = require_full_instance_owner(&st, &session) {
+        return resp;
+    }
+    let vault_dir = vault_dir_for_db(&st.db_path);
+    // Stage completely OUTSIDE live `vault/` in a private 0700 sibling directory (zero live vault mutation).
+    let tmp_dir = match make_private_staging_dir_for_db(&st.db_path, ".statera-verify") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("[statera][backup] verify staging dir failed: {e}");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup verification staging failed");
+        }
+    };
+    let snap_path = tmp_dir.join("snap.sqlite");
+    if let Err(e) = st.pool.write(|db| db.snapshot_consistent(&snap_path)) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        eprintln!("[statera][backup] verify snapshot failed: {e}");
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup verification snapshot failed");
+    }
+    let res: Result<(usize, usize, usize, String), String> = (|| {
+        let (dr_zip, packed) = build_dr_zip_bytes(&st.db_path, &snap_path, &vault_dir, false)?;
+        let live_key_path = vault_dir.join("vault_unseal.pqkey");
+        let (seal_kp, restore_key_opt) = if live_key_path.is_file() {
+            let kp = statera_pqc::load_pq_seal_keypair_readonly(&live_key_path)
+                .map_err(|e| format!("read recovery unseal key: {e}"))?;
+            (kp, Some(live_key_path))
+        } else {
+            // Live vault has no seal key yet: use an ephemeral in-memory keypair (zero writes to live vault/).
+            let kp = statera_pqc::generate_pq_seal_keypair().map_err(|e| format!("ephemeral backup key: {e}"))?;
+            (kp, None)
+        };
+        let sealed = seal_bytes_pq(&seal_kp.public_key(), "statera-backup-v1", &dr_zip).map_err(|e| e.to_string())?;
+        let digest = sha3_256_hex(&sealed);
+        let opened = statera_pqc::open_bytes_pq(&seal_kp, "statera-backup-v1", &sealed).map_err(|e| e.to_string())?;
+        let restored_db = tmp_dir.join("restored").join("statera.db");
+        let restored_files = restore_dr_bytes(&opened, &restored_db, restore_key_opt.as_deref(), false)?;
+        if restored_files != packed {
+            return Err(format!("restored file count mismatch: {restored_files} != {packed}"));
+        }
+        let (audit_links, vault_secrets) = verify_restored_dr_integrity(&restored_db, false)?;
+        Ok((restored_files, usize::try_from(audit_links).unwrap_or(0), vault_secrets, digest))
+    })();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    match res {
+        Ok((files_restored, audit_links, vault_secrets, sha3)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "restorable": true,
+                "files_restored": files_restored,
+                "audit_entries_verified": audit_links,
+                "vault_secrets_verified": vault_secrets,
+                "sealed_sha3_256": sha3,
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            eprintln!("[statera][backup] verify-roundtrip failed: {e}");
+            json_err(StatusCode::INTERNAL_SERVER_ERROR, "Backup round-trip verification failed")
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,50 +394,68 @@ pub async fn api_v3_onboarding_apply(
         return resp;
     }
     let cid = session.active_company_id;
+    let want_ai = b.ai_provider_slug.trim().to_ascii_lowercase();
+    let want_profile = b.profile_slug.trim();
+    if !want_profile.is_empty() && statera_core::modules::find_profile(want_profile).is_none() {
+        return json_err(StatusCode::BAD_REQUEST, format!("unknown vertical profile '{want_profile}'"));
+    }
+    let vault_dir = crate::v2_api::vault_dir_for_db(&st.db_path);
     let res = st.pool.write(|db| {
-        let comp = db.update_company_profile(
-            cid,
-            &b.company_name,
-            if b.legal_form.trim().is_empty() {
-                "GmbH"
+        db.run_atomic_tx("owner_setup_wizard", |db| {
+            // Validate requested AI provider BEFORE mutating company profile / modules.
+            let planned_ai = if want_ai.is_empty() {
+                None
+            } else if let Some(existing) = db.list_service_connectors_status(cid)?.into_iter().find(|r| r.installed && r.manifest.slug.eq_ignore_ascii_case(&want_ai)) {
+                if !existing.manifest.category.starts_with("ai_") {
+                    return Err(statera_store::db::StoreError::Integrity(format!("connector '{}' is not an AI provider", existing.manifest.slug)));
+                }
+                Some(Ok(existing))
+            } else if let Some(svc) = builtin_service_connectors().into_iter().find(|s| s.slug.eq_ignore_ascii_case(&want_ai)) {
+                if !svc.category.starts_with("ai_") {
+                    return Err(statera_store::db::StoreError::Integrity(format!("connector '{}' is not an AI provider", svc.slug)));
+                }
+                Some(Err(svc))
             } else {
-                &b.legal_form
-            },
-            &b.vat_id,
-            &b.iban,
-            &b.city,
-        )?;
-        let mut applied_profile = None;
-        if !b.profile_slug.trim().is_empty() {
-            db.apply_vertical_profile(cid, b.profile_slug.trim())?;
-            applied_profile = Some(b.profile_slug.trim().to_owned());
-        }
-        let mut detected_bank = None;
-        let clean_iban = b.iban.trim();
-        if !clean_iban.is_empty() {
-            let det = detect_german_bank_from_iban(clean_iban);
-            if det.iban_valid_checksum
-                && !det.matched_slug.is_empty()
-                && let Some(manifest) = builtin_german_bank_drivers()
-                    .into_iter()
-                    .find(|d| d.slug == det.matched_slug)
-            {
-                db.install_bank_driver(cid, &manifest, "bundled", "", b"", true)?;
-                detected_bank = Some(manifest.name);
-            }
-        }
-        let mut active_ai = None;
-        if !b.ai_provider_slug.trim().is_empty()
-            && let Some(svc) = builtin_service_connectors()
-                .into_iter()
-                .find(|s| s.slug == b.ai_provider_slug.trim())
-        {
-            db.upsert_service_connector(
-                cid, &svc, "bundled", "", "{}", false, true, true,
+                return Err(statera_store::db::StoreError::Integrity(format!("unknown AI provider slug '{want_ai}'")));
+            };
+            let comp = db.update_company_profile(
+                cid, &b.company_name,
+                if b.legal_form.trim().is_empty() { "GmbH" } else { &b.legal_form },
+                &b.vat_id, &b.iban, &b.city,
             )?;
-            active_ai = Some(svc.name);
-        }
-        Ok((comp, applied_profile, detected_bank, active_ai))
+            let mut applied_profile = None;
+            if !want_profile.is_empty() {
+                db.apply_vertical_profile(cid, want_profile)?;
+                applied_profile = Some(want_profile.to_owned());
+            }
+            let mut detected_bank = None;
+            let clean_iban = b.iban.trim();
+            if !clean_iban.is_empty() {
+                let det = detect_german_bank_from_iban(clean_iban);
+                if det.iban_valid_checksum
+                    && !det.matched_slug.is_empty()
+                    && let Some(manifest) = builtin_german_bank_drivers().into_iter().find(|d| d.slug == det.matched_slug)
+                {
+                    db.install_bank_driver(cid, &manifest, "bundled", "", b"", true)?;
+                    detected_bank = Some(manifest.name);
+                }
+            }
+            let mut active_ai = None;
+            if let Some(choice) = planned_ai {
+                match choice {
+                    Ok(existing) => {
+                        db.set_active_ai_default(cid, &existing.manifest.slug)?;
+                        active_ai = Some(existing.manifest.name);
+                    }
+                    Err(svc) => {
+                        statera_store::connectors_store::save_connector_secret_0600(&vault_dir, cid, &svc.slug, "")?;
+                        db.upsert_service_connector(cid, &svc, "bundled", "", "{}", false, true, true)?;
+                        active_ai = Some(svc.name);
+                    }
+                }
+            }
+            Ok((comp, applied_profile, detected_bank, active_ai))
+        })
     });
     match res {
         Ok((comp, profile, bank, ai)) => {

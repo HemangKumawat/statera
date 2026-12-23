@@ -1,4 +1,4 @@
-//! Mini-Note 06 Native Tenant-Scoped Learned Rules (`Problem -> Solution` Ontology):
+//! Reference Note 06 Native Tenant-Scoped Learned Rules (`Problem -> Solution` Ontology):
 //! Promotes reversible, `ML-DSA-65`-sealed tenant rules from 1-click reactive UI interactions
 //! (`Approve & Learn Rule`), retains Pareto niches, and quarantines obsolete rules with explicit reasons.
 

@@ -1,10 +1,10 @@
 /-!
 PromptCommonsSafety — Formal Lean 4 Safety Kernel for Opt-In Spare-AI-Credit
-Mega-Prompt Distribution in Seva AI Hub & Statera.
+Mega-Prompt Distribution in Statera.
 
 Proves mathematically (zero `sorry`, zero custom `axiom`, zero vacuous bools):
 1. Zero credential pooling: any donor policy storing credentials/keys is refused.
-2. Strict sensitivity air-gap: Gurudev T1, GDPR Art. 9, and Personal PII prompts
+2. Strict sensitivity air-gap: Tier-1 Strict, GDPR Art. 9, and Personal PII prompts
    can NEVER enter the commons queue or be distributed to peers.
 3. Strict opt-in & auto-toggle: opted-out users or auto-off donors NEVER receive
    auto-distributed tasks.
@@ -15,7 +15,7 @@ Proves mathematically (zero `sorry`, zero custom `axiom`, zero vacuous bools):
    exclusivity (prevents two volunteers burning credits on the same mega-prompt).
 6. Expired leases cleanly requeue without losing the request.
 7. Non-vacuity witness proves a valid donor inside the 24h reset window receives
-   a valid publicSeva mega-prompt cleanly.
+   a valid publicCommunity mega-prompt cleanly.
 -/
 
 namespace Statera.PromptCommonsSafety
@@ -23,11 +23,11 @@ namespace Statera.PromptCommonsSafety
 def DEFAULT_WINDOW_SEC : Nat := 86400
 
 inductive Sensitivity where
-  | publicSeva
+  | publicCommunity
   | internalTeam
   | personalPii
   | art9HealthBelief
-  | gurudevT1
+  | tier1Strict
   deriving DecidableEq, Repr
 
 structure DonorPolicy where
@@ -52,8 +52,8 @@ structure PromptTask where
   deriving DecidableEq, Repr
 
 def sensitivityAdmissible : Sensitivity → Bool
-  | .publicSeva | .internalTeam => true
-  | .personalPii | .art9HealthBelief | .gurudevT1 => false
+  | .publicCommunity | .internalTeam => true
+  | .personalPii | .art9HealthBelief | .tier1Strict => false
 
 def donorPolicyValid (d : DonorPolicy) : Bool :=
   !d.credentialsStored && decide (0 < d.windowSec) && decide (0 < d.maxPerCycle)
@@ -71,7 +71,7 @@ def taskClaimable (t : PromptTask) (nowSec : Nat) : Bool :=
 
 def donorAllowsSensitivity (d : DonorPolicy) (s : Sensitivity) : Bool :=
   match s with
-  | .publicSeva => true
+  | .publicCommunity => true
   | .internalTeam => d.allowInternal
   | _ => false
 
@@ -87,8 +87,8 @@ def canAutoAssign (d : DonorPolicy) (t : PromptTask) (nowSec : Nat) : Bool :=
 
 /-! ## Sensitivity Air-Gap & Zero-Credential Theorems -/
 
-theorem gurudev_t1_never_admitted :
-    sensitivityAdmissible .gurudevT1 = false := rfl
+theorem tier1_strict_never_admitted :
+    sensitivityAdmissible .tier1Strict = false := rfl
 
 theorem art9_never_admitted :
     sensitivityAdmissible .art9HealthBelief = false := rfl
@@ -96,8 +96,8 @@ theorem art9_never_admitted :
 theorem personal_pii_never_admitted :
     sensitivityAdmissible .personalPii = false := rfl
 
-theorem gurudev_t1_never_auto_assigned (d : DonorPolicy) (t : PromptTask) (nowSec : Nat)
-    (h : t.sensitivity = .gurudevT1) : canAutoAssign d t nowSec = false := by
+theorem tier1_strict_never_auto_assigned (d : DonorPolicy) (t : PromptTask) (nowSec : Nat)
+    (h : t.sensitivity = .tier1Strict) : canAutoAssign d t nowSec = false := by
   simp [canAutoAssign, taskClaimable, sensitivityAdmissible, h]
 
 theorem art9_never_auto_assigned (d : DonorPolicy) (t : PromptTask) (nowSec : Nat)
@@ -156,17 +156,17 @@ theorem internal_blocked_without_donor_flag (d : DonorPolicy) (t : PromptTask) (
     canAutoAssign d t nowSec = false := by
   simp [canAutoAssign, donorAllowsSensitivity, hs, hf]
 
-/-! ## Non-Vacuity Witness: 23h before reset cleanly assigns a publicSeva mega-prompt -/
+/-! ## Non-Vacuity Witness: 23h before reset cleanly assigns a publicCommunity mega-prompt -/
 
 theorem valid_t24h_auto_assign_succeeds :
     let d : DonorPolicy := ⟨42, true, true, 100000, DEFAULT_WINDOW_SEC, 0, 3, false, false⟩
-    let t : PromptTask := ⟨7, .publicSeva, true, false, 0, false⟩
+    let t : PromptTask := ⟨7, .publicCommunity, true, false, 0, false⟩
     canAutoAssign d t 20000 = true := by decide
 
-#print axioms gurudev_t1_never_admitted
+#print axioms tier1_strict_never_admitted
 #print axioms art9_never_admitted
 #print axioms personal_pii_never_admitted
-#print axioms gurudev_t1_never_auto_assigned
+#print axioms tier1_strict_never_auto_assigned
 #print axioms art9_never_auto_assigned
 #print axioms pii_never_auto_assigned
 #print axioms stored_credentials_always_rejected

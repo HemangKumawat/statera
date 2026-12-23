@@ -1,5 +1,5 @@
 //! Persistent Swappable Service & BYO-AI Connectors (`0600` external secret vault),
-//! Built-In **Agent Mini-Notes / Fix Queue**, and **`statera doctor`** Ground-Truth Self-Diagnosis.
+//! Built-In **Agent Reference Notes / Fix Queue**, and **`statera doctor`** Ground-Truth Self-Diagnosis.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -101,7 +101,18 @@ pub fn save_connector_secret_0600(
     slug: &str,
     secret_value: &str,
 ) -> Result<(), StoreError> {
-    save_connector_secret_pq(vault_dir, company_id, slug, secret_value)
+    let clean = slug.trim().to_ascii_lowercase();
+    save_connector_secret_pq(vault_dir, company_id, &clean, secret_value)
+}
+
+/// Fail-closed read & decrypt of a connector secret from the sealed external vault (propagates decrypt errors).
+pub fn try_read_connector_secret_0600(
+    vault_dir: &Path,
+    company_id: CompanyId,
+    slug: &str,
+) -> Result<Option<String>, StoreError> {
+    let clean = slug.trim().to_ascii_lowercase();
+    crate::vault_pq::try_read_connector_secret_pq(vault_dir, company_id, &clean)
 }
 
 /// Read and decrypt a connector secret from the `ML-KEM-1024 + X25519` sealed external vault.
@@ -110,7 +121,8 @@ pub fn read_connector_secret_0600(
     company_id: CompanyId,
     slug: &str,
 ) -> Option<String> {
-    read_connector_secret_pq(vault_dir, company_id, slug)
+    let clean = slug.trim().to_ascii_lowercase();
+    read_connector_secret_pq(vault_dir, company_id, &clean)
 }
 
 struct InstalledSvcDbRow {
@@ -168,8 +180,9 @@ impl StateraDb {
         for row in rows {
             let (slug, source_kind, source_url, mj, config_public_json, has_secret, is_active_default, sig_verified, updated_at) = row?;
             if let Ok(manifest) = serde_json::from_str::<ServiceConnectorManifest>(&mj) {
+                let safe_cfg = crate::vault_pq::redact_config_json_secrets(&config_public_json);
                 map.insert(slug, InstalledSvcDbRow {
-                    source_kind, source_url, manifest, config_public_json,
+                    source_kind, source_url, manifest, config_public_json: safe_cfg,
                     has_secret, is_active_default, sig_verified, updated_at,
                 });
             }
@@ -249,18 +262,23 @@ impl StateraDb {
                 now
             ],
         )?;
+        let (eff_has_secret, eff_active_default): (i64, i64) = self.conn_ref().query_row(
+            "SELECT has_secret, is_active_default FROM installed_service_connectors WHERE company_id = ?1 AND slug = ?2",
+            params![to_i64(company_id)?, manifest.slug], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap_or((i64::from(has_secret), i64::from(set_as_ai_default && is_ai)));
         Ok(ServiceConnectorStatusRow {
-            cli_detected_on_host: detect_cli_on_host(&manifest.cli_binary),
-            manifest: manifest.clone(),
-            installed: true,
-            source_kind: source_kind.to_owned(),
-            source_url: source_url.to_owned(),
-            config_public_json: config_public_json.to_owned(),
-            has_secret,
-            is_active_default: set_as_ai_default && is_ai,
-            sig_verified,
-            updated_at: now,
+            cli_detected_on_host: detect_cli_on_host(&manifest.cli_binary), manifest: manifest.clone(),
+            installed: true, source_kind: source_kind.to_owned(), source_url: source_url.to_owned(),
+            config_public_json: config_public_json.to_owned(), has_secret: eff_has_secret != 0,
+            is_active_default: eff_active_default != 0, sig_verified, updated_at: now,
         })
+    }
+
+    pub fn set_active_ai_default(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
+        let cid_i = to_i64(company_id)?;
+        self.conn_ref().execute("UPDATE installed_service_connectors SET is_active_default = 0 WHERE company_id = ?1 AND category LIKE 'ai_%'", params![cid_i])?;
+        self.conn_ref().execute("UPDATE installed_service_connectors SET is_active_default = 1 WHERE company_id = ?1 AND slug = ?2 AND category LIKE 'ai_%'", params![cid_i, slug.trim().to_ascii_lowercase()])?;
+        Ok(())
     }
 
     pub fn clear_service_connector_secret_flag(&mut self, company_id: CompanyId, slug: &str) -> Result<(), StoreError> {
@@ -282,7 +300,7 @@ impl StateraDb {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "explicit agent mini-note creation fields")]
+    #[expect(clippy::too_many_arguments, reason = "explicit agent note creation fields")]
     pub fn create_agent_note(
         &mut self,
         company_id: CompanyId,
@@ -294,7 +312,7 @@ impl StateraDb {
         author: &str,
     ) -> Result<AgentNoteRow, StoreError> {
         if title.trim().is_empty() {
-            return Err(StoreError::Integrity("Agent mini-note title is required".to_owned()));
+            return Err(StoreError::Integrity("Agent note title is required".to_owned()));
         }
         let now = Utc::now().to_rfc3339();
         self.conn_ref().execute(
@@ -425,13 +443,8 @@ impl StateraDb {
             company_id,
             ledger_verified: ver.ok,
             audit_links_verified: ver.audit_entries_verified,
-            active_modules: mods.enabled_ids,
-            installed_cartridges: mods
-                .cartridges
-                .into_iter()
-                .filter(|c| c.installed)
-                .map(|c| c.slug)
-                .collect(),
+            active_modules: mods.enabled_ids.clone(),
+            installed_cartridges: mods.cartridges.into_iter().filter(|c| c.installed && mods.enabled_ids.iter().any(|e| e == &c.required_module)).map(|c| c.slug).collect(),
             connected_banks: rails
                 .into_iter()
                 .map(|r| format!("{} ({})", r.account_label, r.rail_kind.as_str()))

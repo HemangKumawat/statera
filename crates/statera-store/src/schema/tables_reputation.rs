@@ -1,5 +1,5 @@
 //! Canonical schema for the opt-in `reputation-reach` module:
-//! - `sentiment_reviews`: multi-platform reviews (Google Maps, `TripAdvisor`, Zenchef, Lieferando,
+//! - `sentiment_reviews`: multi-platform reviews (Google Maps, `TripAdvisor`, Booking Portals, Lieferando,
 //!   Wolt, Uber Eats, `EventInc`, Trustpilot) with aspect-level sentiment scores & draft replies.
 //! - `web_presence_listings`: consolidated external web listings, event pages, social profiles,
 //!   and delivery storefronts scraped by agents with 30-day reach/click/enquiry & NAP drift tracking.

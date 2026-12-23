@@ -1,10 +1,10 @@
-//! Slice S6 Persistence: `GoHighLevel`-parity CRM Contacts, Separate EU DSGVO Consent Ledger,
+//! Slice S6 Persistence: CRM Contacts, Separate EU DSGVO Consent Ledger,
 //! Per-Channel DND, Kanban Deal Pipelines -> 1-Click Sales Order Conversion, Budgeted
 //! Workflow DAG Runs, Anti-Storm Review Requests, `ML-DSA-65`-Signed Vertical Snapshots,
-//! and Lossless GHL v2 JSON Importer.
+//! and Lossless CRM v2 JSON Importer.
 
 mod contacts;
-mod ghl_import;
+mod crm_import;
 mod pipelines;
 mod workflows_snaps;
 
@@ -89,7 +89,7 @@ where
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlDndChannel {
+pub struct CrmDndChannel {
     #[serde(default, deserialize_with = "de_null_default")]
     pub status: String,
     #[serde(default, deserialize_with = "de_null_default")]
@@ -97,7 +97,7 @@ pub struct GhlDndChannel {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportPipelineStage {
+pub struct CrmExportPipelineStage {
     #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
     #[serde(default, deserialize_with = "de_null_default")]
@@ -105,17 +105,17 @@ pub struct GhlExportPipelineStage {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportPipeline {
+pub struct CrmExportPipeline {
     #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
     #[serde(default, deserialize_with = "de_null_default")]
     pub name: String,
     #[serde(default, deserialize_with = "de_null_default")]
-    pub stages: Vec<GhlExportPipelineStage>,
+    pub stages: Vec<CrmExportPipelineStage>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportWorkflow {
+pub struct CrmExportWorkflow {
     #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
     #[serde(default, deserialize_with = "de_null_default")]
@@ -127,7 +127,7 @@ pub struct GhlExportWorkflow {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportContact {
+pub struct CrmExportContact {
     #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
     #[serde(default, alias = "contactName", deserialize_with = "de_null_default")]
@@ -145,14 +145,14 @@ pub struct GhlExportContact {
     #[serde(default, deserialize_with = "de_null_default")]
     pub dnd: bool,
     #[serde(default, rename = "dndSettings", deserialize_with = "de_null_default")]
-    pub dnd_settings: std::collections::BTreeMap<String, GhlDndChannel>,
+    pub dnd_settings: std::collections::BTreeMap<String, CrmDndChannel>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub tags: Vec<String>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub source: String,
 }
 
-impl GhlExportContact {
+impl CrmExportContact {
     #[must_use]
     pub fn resolved_name(&self) -> String {
         let direct = self.name.trim();
@@ -178,7 +178,7 @@ impl GhlExportContact {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportOpportunity {
+pub struct CrmExportOpportunity {
     #[serde(default, deserialize_with = "de_null_default")]
     pub id: String,
     #[serde(default, alias = "contactId", deserialize_with = "de_null_default")]
@@ -196,19 +196,19 @@ pub struct GhlExportOpportunity {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GhlExportBundle {
+pub struct CrmExportBundle {
     #[serde(default, deserialize_with = "de_null_default")]
-    pub pipelines: Vec<GhlExportPipeline>,
+    pub pipelines: Vec<CrmExportPipeline>,
     #[serde(default, deserialize_with = "de_null_default")]
-    pub workflows: Vec<GhlExportWorkflow>,
+    pub workflows: Vec<CrmExportWorkflow>,
     #[serde(default, deserialize_with = "de_null_default")]
-    pub contacts: Vec<GhlExportContact>,
+    pub contacts: Vec<CrmExportContact>,
     #[serde(default, deserialize_with = "de_null_default")]
-    pub opportunities: Vec<GhlExportOpportunity>,
+    pub opportunities: Vec<CrmExportOpportunity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GhlImportReport {
+pub struct CrmImportReport {
     pub contacts_imported: u64,
     pub opportunities_imported: u64,
     pub workflows_imported: u64,

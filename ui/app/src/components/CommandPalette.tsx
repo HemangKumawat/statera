@@ -3,64 +3,75 @@ import {
   Briefcase, CalendarDays, CheckSquare, Clock, CreditCard, FileSignature, FileText,
   Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Mic, Microscope, Package,
   ShieldCheck, Compass, Cpu, GitPullRequest,
-  Radio, Search, Settings, Store, Users, UtensilsCrossed,
+  Radio, Search, Settings, Store, Users, UtensilsCrossed, Wrench,
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
+import { type LocaleCode, t } from '../i18n';
 import { fmtEur } from '../api';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   data: BootstrapPayload;
+  locale?: LocaleCode;
   allowedRoutes?: string[];
   onNavigate: (route: AppRoute) => void;
   onSelectRecord: (route: AppRoute, id: number) => void;
+  reorganiseMode?: boolean;
+  onToggleReorganise?: () => void;
+  onOpenIssueRecorder?: () => void;
 }
 
 const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof Inbox }[] = [
-  { route: 'overview', label: 'Overview', hint: 'Executive command center & daily KPIs', Icon: LayoutDashboard },
-  { route: 'inbox', label: 'Inbox & Conversations', hint: 'Calm Mail Screener, WhatsApp, Email, SMS, FB, Google Reviews', Icon: Inbox },
-  { route: 'decisions', label: 'Decision Inbox', hint: 'Calm human decisions, safety floors and inspectable taste rules', Icon: ShieldCheck },
-  { route: 'meetings', label: 'Meetings & Promises', hint: 'Local-first call transcripts, two-way I-Owe/They-Owe ledger, scorecards & warm intros', Icon: Mic },
-  { route: 'support', label: 'AI Support Desk', hint: '1-line /w.js widget, SQLite FTS5 KB, 6-digit OTP & Host-locked portal', Icon: Headphones },
-  { route: 'pipeline', label: 'CRM Pipeline', hint: '6-stage drag-and-drop Kanban & inline deal editor', Icon: Briefcase },
-  { route: 'banquet', label: 'Banquet & Calendar', hint: 'Room Gantt, BEO PDF, .ics calendar feed & overlap guard', Icon: CalendarDays },
-  { route: 'documents', label: 'Documents Vault', hint: 'GoBD 9-folder auto-sort, re-file & Steuerberater bundle', Icon: FileText },
-  { route: 'accounting', label: 'Accounting & Banking', hint: 'Multi-line invoices, Vendor Bills, Credit Notes, Bank, Assets & Subs', Icon: CreditCard },
-  { route: 'pos', label: 'Restaurant POS & KDS', hint: 'Floor plan, Kitchen Display, split-bill, TSE & Loyalty', Icon: UtensilsCrossed },
-  { route: 'inventory', label: 'Inventory & Purchases', hint: 'Warehouse SKUs, FIFO valuation & supplier POs', Icon: Package },
-  { route: 'projects', label: 'Projects & Checklists', hint: 'Event BEO checklists & staff requests Kanban', Icon: CheckSquare },
-  { route: 'contacts', label: 'Contacts & Smart Lists', hint: '360° guest directory, edit, merge, GHL/CSV import', Icon: Users },
-  { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & sealed PDF', Icon: FileSignature },
-  { route: 'marketing', label: 'Marketing & Social', hint: 'Workflows, social autopilot, sentiment radar & web reach', Icon: Megaphone },
-  { route: 'workspace', label: 'Workspace & Tools', hint: 'Best-practice baseline, 28 nonprofit tools, teams and the volunteer drive guide', Icon: Compass },
-  { route: 'prompts', label: 'AI Commons', hint: 'Share mega-prompt tasks with volunteers who have spare AI credits', Icon: Cpu },
-  { route: 'upgrades', label: 'Upgrades', hint: 'Push GitHub-linked volunteer upgrades for Omarchy-style Admin consolidation', Icon: GitPullRequest },
-  { route: 'ngo', label: 'NGO Hub', hint: 'SKR42 funds, grants, ZPP courses, chapters & outreach', Icon: HeartHandshake },
-  { route: 'edge', label: 'CCTV & Wi-Fi', hint: 'Local DSGVO cameras, alerts & multi-venue Wi-Fi tuning', Icon: Radio },
-  { route: 'science', label: 'Science Lab', hint: 'ELN notebooks, instrument booking, LIMS & FAIR data sorting', Icon: Microscope },
-  { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift roster, open shift claims, attendance & payroll CSV', Icon: Clock },
-  { route: 'apps', label: 'App Store', hint: 'Install apps, combine modules, or download GitHub & server plugins', Icon: Store },
-  { route: 'trust', label: 'Settings', hint: 'Setup, backups, staff passkeys, updates & security audit', Icon: Settings },
+  { route: 'overview', label: 'Overview', hint: 'Workspace summary & daily metrics', Icon: LayoutDashboard },
+  { route: 'inbox', label: 'Inbox & Conversations', hint: 'Email screener, messaging & replies', Icon: Inbox },
+  { route: 'decisions', label: 'Decision Inbox', hint: 'Pending approvals & review rules', Icon: ShieldCheck },
+  { route: 'meetings', label: 'Meetings & Promises', hint: 'Call transcripts, follow-ups & introductions', Icon: Mic },
+  { route: 'support', label: 'Support Desk', hint: 'Website chat widget, knowledge base & help portal', Icon: Headphones },
+  { route: 'pipeline', label: 'CRM Pipeline', hint: 'Kanban stages & inline deal editor', Icon: Briefcase },
+  { route: 'banquet', label: 'Banquet & Calendar', hint: 'Room schedule, quotes, calendar feed & overlap guard', Icon: CalendarDays },
+  { route: 'documents', label: 'Documents Vault', hint: 'Auto-sorting archive, re-file & tax advisor export', Icon: FileText },
+  { route: 'accounting', label: 'Accounting & Banking', hint: 'Invoices, vendor bills, bank reconciliation & tax', Icon: CreditCard },
+  { route: 'pos', label: 'POS & Floor', hint: 'Tables, kitchen display, split bill & fiscal receipts', Icon: UtensilsCrossed },
+  { route: 'inventory', label: 'Inventory & Purchases', hint: 'Stock items, valuation & supplier orders', Icon: Package },
+  { route: 'projects', label: 'Projects & Tasks', hint: 'Checklists, milestones & team boards', Icon: CheckSquare },
+  { route: 'contacts', label: 'Contacts & Lists', hint: 'Directory, edit, merge & CSV/JSON import', Icon: Users },
+  { route: 'sign', label: 'E-Sign Contracts', hint: 'Signature canvas, countersign, templates & signed PDF', Icon: FileSignature },
+  { route: 'marketing', label: 'Marketing & Social', hint: 'Workflows, social scheduler, reviews & web reach', Icon: Megaphone },
+  { route: 'workspace', label: 'Workspace & Tools', hint: 'Organization tools, teams & shared resources', Icon: Compass },
+  { route: 'prompts', label: 'AI Commons', hint: 'Shared tasks & community prompts', Icon: Cpu },
+  { route: 'upgrades', label: 'Upgrades', hint: 'Community proposals, polls & version releases', Icon: GitPullRequest },
+  { route: 'ngo', label: 'NGO Hub', hint: 'SKR42 funds, grants, courses, chapters & outreach', Icon: HeartHandshake },
+  { route: 'edge', label: 'CCTV & Wi-Fi', hint: 'Local cameras, alerts & Wi-Fi configuration', Icon: Radio },
+  { route: 'science', label: 'Science Lab', hint: 'Lab notebooks, instrument booking, chemicals & archive', Icon: Microscope },
+  { route: 'forge', label: 'Statera Forge', hint: 'Roadmap, releases, modules & statutory updates', Icon: Wrench },
+  { route: 'team', label: 'Team & Shifts', hint: 'Weekly shift roster, attendance & payroll export', Icon: Clock },
+  { route: 'apps', label: 'App Store', hint: 'Install modules & extensions for your workspace', Icon: Store },
+  { route: 'trust', label: 'Settings', hint: 'Setup, backups, staff passkeys, updates & verification', Icon: Settings },
 ];
 
-export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate, onSelectRecord }: Props) {
+export function CommandPalette({ open, onClose, data, locale = 'en', allowedRoutes, onNavigate, onSelectRecord, reorganiseMode, onToggleReorganise, onOpenIssueRecorder }: Props) {
   const [q, setQ] = useState('');
 
   useEffect(() => {
     if (!open) setQ('');
   }, [open]);
+  useEscapeKey(open, onClose);
+
+  const banquetAllowed = !(allowedRoutes ?? data.modules?.allowed_routes) || Boolean((allowedRoutes ?? data.modules?.allowed_routes)?.includes('banquet'));
 
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
     const allowed = allowedRoutes ?? data.modules?.allowed_routes;
+    const labels = data.modules?.route_labels ?? {};
     const apps = APP_ITEMS
       .filter((a) => !allowed || allowed.includes(a.route))
-      .map((a) =>
-        a.route === 'trust'
-          ? { ...a, hint: `${data.lean_theorems} Lean 4 proofs, live Cedar RBAC, Safe Outbox & GmbH entities` }
-          : a
-      )
+      .map((a) => ({
+        ...a,
+        label: locale !== 'en' ? t(locale, `nav.${a.route}`) : (labels[a.route] ?? a.label),
+        hint: locale !== 'en' ? t(locale, `sub.${a.route}`) : a.hint,
+      }))
       .filter((a) => !s || a.label.toLowerCase().includes(s) || a.hint.toLowerCase().includes(s));
     const deals = s
       ? data.opportunities
@@ -87,27 +98,27 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
           )
           .slice(0, 5)
       : [];
-    const bookings = s
+    const bookings = s && banquetAllowed
       ? data.banquet_bookings
           .filter((b) => b.title.toLowerCase().includes(s) || b.room_name.toLowerCase().includes(s))
           .slice(0, 4)
       : [];
     return { apps, deals, contacts, docs, bookings };
-  }, [q, data, allowedRoutes]);
+  }, [q, data, locale, allowedRoutes, banquetAllowed]);
 
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quick command search">
-      <button type="button" className="modal-scrim" aria-label="Close command palette" onClick={onClose} tabIndex={-1} />
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t(locale, 'cmd.dialogLabel')}>
+      <button type="button" className="modal-scrim" aria-label={t(locale, 'cmd.closeBackdrop')} onClick={onClose} tabIndex={-1} />
       <div className="modal-card" style={{ maxWidth: 600 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
           <Search size={18} style={{ color: 'var(--ink-muted)' }} />
           <input
             autoFocus
             className="input cmd-search-input"
-            aria-label="Search apps, deals, contacts, bookings, and documents"
-            placeholder="Jump straight to any app, deal, guest, booking, or GoBD doc..."
+            aria-label={t(locale, banquetAllowed ? 'cmd.placeholderBanquet' : 'cmd.placeholder')}
+            placeholder={t(locale, banquetAllowed ? 'cmd.placeholderBanquet' : 'cmd.placeholder')}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -132,17 +143,17 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
               }
             }}
           />
-          <button className="btn btn-sm" onClick={onClose}>
-            Esc
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            {t(locale, 'cmd.close')}
           </button>
         </div>
 
         <div style={{ padding: 10, maxHeight: 460, overflowY: 'auto' }}>
           {matches.deals.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Pipeline Deals (opens record)</div>
+              <div className="nav-group-label">{t(locale, 'cmd.deals')}</div>
               {matches.deals.map((d) => (
-                <button
+                <button type="button"
                   key={d.id}
                   className="nav-item"
                   onClick={() => {
@@ -152,7 +163,7 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
                 >
                   <Briefcase size={15} />
                   <span>{d.title}</span>
-                  <span className="badge badge-neutral" style={{ marginLeft: 'auto' }}>
+                  <span className="badge badge-neutral" style={{ marginInlineStart: 'auto' }}>
                     {d.stage_name} · {fmtEur(d.monetary_value_minor)}
                   </span>
                 </button>
@@ -162,9 +173,9 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
 
           {matches.contacts.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Contacts (opens profile)</div>
+              <div className="nav-group-label">{t(locale, 'cmd.contacts')}</div>
               {matches.contacts.map((c) => (
-                <button
+                <button type="button"
                   key={c.id}
                   className="nav-item"
                   onClick={() => {
@@ -174,7 +185,7 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
                 >
                   <Users size={15} />
                   <span>{c.name}</span>
-                  <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>
+                  <span style={{ marginInlineStart: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>
                     {c.email_lower || c.phone_e164}
                   </span>
                 </button>
@@ -184,9 +195,9 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
 
           {matches.bookings.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">Banquet Bookings (opens BEO)</div>
+              <div className="nav-group-label">{t(locale, 'cmd.bookings')}</div>
               {matches.bookings.map((b) => (
-                <button
+                <button type="button"
                   key={b.id}
                   className="nav-item"
                   onClick={() => {
@@ -196,8 +207,8 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
                 >
                   <CalendarDays size={15} />
                   <span>{b.title}</span>
-                  <span className="badge badge-info" style={{ marginLeft: 'auto' }}>
-                    {b.room_name} · {b.guests}p
+                  <span className="badge badge-info" style={{ marginInlineStart: 'auto' }}>
+                    {b.room_name} · {t(locale, 'cmd.guestsShort', { count: b.guests })}
                   </span>
                 </button>
               ))}
@@ -206,9 +217,9 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
 
           {matches.docs.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div className="nav-group-label">GoBD Documents (opens preview)</div>
+              <div className="nav-group-label">{t(locale, 'cmd.docs')}</div>
               {matches.docs.map((d) => (
-                <button
+                <button type="button"
                   key={d.id}
                   className="nav-item"
                   onClick={() => {
@@ -220,7 +231,7 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {d.canonical_filename}
                   </span>
-                  <span className="badge badge-neutral" style={{ marginLeft: 'auto' }}>
+                  <span className="badge badge-neutral" style={{ marginInlineStart: 'auto' }}>
                     {d.folder}
                   </span>
                 </button>
@@ -230,9 +241,9 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
 
           {matches.apps.length > 0 && (
             <div>
-              <div className="nav-group-label">Workspaces</div>
+              <div className="nav-group-label">{t(locale, 'cmd.workspaces')}</div>
               {matches.apps.map((item) => (
-                <button
+                <button type="button"
                   key={item.route}
                   className="nav-item"
                   onClick={() => {
@@ -242,11 +253,23 @@ export function CommandPalette({ open, onClose, data, allowedRoutes, onNavigate,
                 >
                   <item.Icon size={16} />
                   <span>{item.label}</span>
-                  <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>{item.hint}</span>
+                  <span style={{ marginInlineStart: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>{item.hint}</span>
                 </button>
               ))}
             </div>
           )}
+          <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {onToggleReorganise && (
+              <button type="button" className="btn btn-sm" onClick={() => { onToggleReorganise(); onClose(); }}>
+                {reorganiseMode ? t(locale, 'cmd.finishRearrange') : t(locale, 'cmd.rearrange')}
+              </button>
+            )}
+            {onOpenIssueRecorder && (
+              <button type="button" className="btn btn-sm" onClick={() => { onOpenIssueRecorder(); onClose(); }}>
+                <Mic size={13} /> {t(locale, 'cmd.reportIssue')}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

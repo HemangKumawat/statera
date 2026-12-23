@@ -230,9 +230,11 @@ impl StateraDb {
     /// Dining Tables/Seating, and Products Catalog!
     pub fn sync_live_business_data_to_kb(&self, company_id: CompanyId) -> Result<LiveSyncOutcome, StoreError> {
         let mut docs_synced = 0_usize;
+        let has_pos = self.is_module_enabled(company_id, "hospitality-pos")?;
+        let has_banquet = self.is_module_enabled(company_id, "banquet-events")?;
 
-        // 1. Live Hospitality Menu + Allergens + Auto-86 status
-        let menu = self.list_menu_items(company_id).unwrap_or_default();
+        // 1. Live Hospitality Menu + Allergens + Auto-86 status (gated on hospitality-pos)
+        let menu = if has_pos { self.list_menu_items(company_id)? } else { Vec::new() };
         let menu_items_indexed = menu.len();
         if !menu.is_empty() {
             let mut lines = vec![
@@ -265,8 +267,8 @@ impl StateraDb {
             docs_synced += 1;
         }
 
-        // 2. Live Venue Spaces & Banquet Capacities
-        let venues = self.list_venue_spaces(company_id).unwrap_or_default();
+        // 2. Live Venue Spaces & Banquet Capacities (gated on banquet-events)
+        let venues = if has_banquet { self.list_venue_spaces(company_id)? } else { Vec::new() };
         let venues_indexed = venues.len();
         if !venues.is_empty() {
             let mut lines = vec!["Räume, Säle & Event-Kapazitäten (Live aus Statera Bankett):".to_owned()];
@@ -279,7 +281,7 @@ impl StateraDb {
             let _ = self.upsert_support_kb_doc(
                 company_id,
                 "live://statera/venues",
-                "Veranstaltungsräume, Kapazitäten & Seeterrasse",
+                "Veranstaltungsräume & Kapazitäten",
                 &lines.join("\n"),
                 "Live Bankett",
                 "live_venues",
@@ -289,8 +291,8 @@ impl StateraDb {
             docs_synced += 1;
         }
 
-        // 3. Live Floor Plan Tables & Seating Summary
-        let tables = self.list_pos_tables(company_id).unwrap_or_default();
+        // 3. Live Floor Plan Tables & Seating Summary (gated on hospitality-pos)
+        let tables = if has_pos { self.list_pos_tables(company_id)? } else { Vec::new() };
         let tables_indexed = tables.len();
         if !tables.is_empty() {
             let total_seats: u64 = tables.iter().map(|t| t.seats).fold(0_u64, u64::saturating_add);

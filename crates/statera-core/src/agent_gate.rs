@@ -64,7 +64,7 @@ pub fn is_mutation_of_locked(a: &AgentAction) -> bool {
 }
 
 /// Mirrors `Statera.AgentGate.evaluateAgentAction` & delegates spend/commit invariants to
-/// Lanyon-synthesized `verified_kernels::agent_spend_gate`.
+/// spec-synthesized `verified_kernels::agent_spend_gate`.
 pub fn evaluate_agent_action(cap: &AgentCapability, a: &AgentAction) -> Decision {
     let company_allowed = cap.allowed_companies.contains(&a.company_id);
     let model_allowed = cap.allowed_models.iter().any(|m| m == &a.model);

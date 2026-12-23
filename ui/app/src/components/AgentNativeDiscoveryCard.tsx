@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Bot, Copy, ExternalLink, SlidersHorizontal, Terminal } from 'lucide-react';
+import { getJson } from '../api';
 
 interface ManifestSummary {
   version?: string;
@@ -11,7 +12,7 @@ interface ManifestSummary {
   json2_models?: string[];
   verification?: {
     lean_theorems?: number;
-    lanyon_verified_specs?: number;
+    verified_spec_kernels?: number;
   };
 }
 
@@ -21,14 +22,22 @@ interface Props {
 
 export function AgentNativeDiscoveryCard({ onNotify }: Props) {
   const [manifest, setManifest] = useState<ManifestSummary | null>(null);
+  const [loadErr, setLoadErr] = useState('');
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void fetch('/api/v1/agent/manifest.json', { credentials: 'same-origin' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((m: ManifestSummary | null) => setManifest(m))
-      .catch(() => {});
-  }, []);
+    let active = true;
+    setLoadErr('');
+    void getJson<ManifestSummary>('/api/v1/agent/manifest.json')
+      .then((m) => {
+        if (active) setManifest(m);
+      })
+      .catch((err) => {
+        if (active) setLoadErr(err instanceof Error ? err.message : String(err));
+      });
+    return () => { active = false; };
+  }, [reloadSeq]);
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -43,8 +52,8 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
     setBusy(true);
     try {
       const [man, doc] = await Promise.all([
-        fetch('/api/v1/agent/manifest.json', { credentials: 'same-origin' }).then((r) => r.json()),
-        fetch('/api/v3/agent/doctor', { credentials: 'same-origin' }).then((r) => r.json()),
+        getJson<ManifestSummary>('/api/v1/agent/manifest.json'),
+        getJson<unknown>('/api/v3/agent/doctor'),
       ]);
       const packet = [
         `# Statera AI-Native Handoff Packet (${window.location.origin})`,
@@ -88,36 +97,42 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Bot size={16} style={{ color: 'var(--brand)' }} />
-          <h3 className="card-title">DHH × Omarchy AI-Native Control Plane (MCP, Manifest, Runtime Skills)</h3>
+          <h3 className="card-title">AI Assistant Connections &amp; Runtime Guides</h3>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <span className="badge badge-ok">{manifest?.mcp_tools?.length ?? 38} MCP Tools · 4 Resources</span>
+          <span className="badge badge-ok">{manifest?.mcp_tools?.length ?? 82} Assistant Actions · 8 Guides</span>
           <span className="badge badge-info">
-            {manifest?.http_surfaces?.length ?? 0} Active Routes, {manifest?.json2_models?.length ?? 22} Models, {manifest?.verification?.lean_theorems ?? 357} Lean Proofs
+            {manifest?.http_surfaces?.length ?? 0} Active Routes · {manifest?.json2_models?.length ?? 22} Modules · {manifest?.verification?.lean_theorems ?? 527} Safety Rules
           </span>
         </div>
       </div>
 
       <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--ink-muted)' }}>
-        Connect Claude Code, Antigravity, Codex, Cursor, OpenCode, or Pi directly to your live Statera instance — with embedded runtime skills, self-describing CLI commands, remote HTTP MCP (<code>POST /api/v3/mcp</code>), and Lean-proved <code>AgentGate</code> ceilings.
+        Connect Claude Code, Antigravity, Codex, Cursor, OpenCode, or Pi directly to your live Statera workspace — with built-in guides, self-describing commands, a remote tool endpoint (<code>POST /api/v3/mcp</code>), and verified spend &amp; action limits.
       </p>
+      {loadErr && (
+        <div role="alert" style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span>Could not load live assistant manifest: {loadErr}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setReloadSeq((n) => n + 1)}>Retry</button>
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, marginBottom: 10 }}>
         <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>1. Link Embedded Runtime Skills (All Harnesses)</div>
+          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>1. Link Built-in Assistant Guides</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <code className="mono" style={{ fontSize: 11.5, flex: 1 }}>{skillsCmd}</code>
-            <button type="button" className="btn btn-sm" onClick={() => void copyText('skills-link command', skillsCmd)}>
+            <button type="button" className="btn btn-sm" aria-label="Copy assistant guide link command" onClick={() => void copyText('skills-link command', skillsCmd)}>
               <Copy size={11} />
             </button>
           </div>
         </div>
 
         <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>2. Generate MCP Config (Stdio + Remote HTTP)</div>
+          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>2. Generate Assistant Config (Local + Remote)</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <code className="mono" style={{ fontSize: 11, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mcpCmd}</code>
-            <button type="button" className="btn btn-sm" onClick={() => void copyText('mcp-config command', mcpCmd)}>
+            <button type="button" className="btn btn-sm" aria-label="Copy assistant config command" onClick={() => void copyText('mcp-config command', mcpCmd)}>
               <Copy size={11} />
             </button>
           </div>
@@ -134,7 +149,7 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
         <a className="btn btn-sm" href="/api/v1/agent/manifest.json" target="_blank" rel="noreferrer">
           <Terminal size={12} /> /api/v1/agent/manifest.json
         </a>
-        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginLeft: 'auto' }}>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginInlineStart: 'auto' }}>
           POST /api/v3/mcp · statera commands --json
         </span>
       </div>

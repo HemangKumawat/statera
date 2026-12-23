@@ -357,9 +357,10 @@ pub fn validate_custom_delivery_endpoint(raw: &str) -> Result<(), String> {
     if u.contains('\\') {
         return Err("Delivery API base URL must not contain backslashes".to_owned());
     }
-    let Some(after) = u.strip_prefix("https://") else {
+    if !u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
         return Err("Delivery API base URL must use strict https:// transport".to_owned());
-    };
+    }
+    let after = &u[8..];
     let authority = after.split(['/', '?', '#', '\\']).next().unwrap_or("");
     if authority.is_empty()
         || authority.contains('@')
@@ -419,7 +420,7 @@ pub fn validate_custom_delivery_endpoint(raw: &str) -> Result<(), String> {
                 v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
                     || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
                     || (s[0] & 0xffc0) == 0xfec0 || (s[0] == 0x0064 && s[1] == 0xff9b)
-                    || s[0] == 0x2002
+                    || s[0] == 0x2002 || (s[0] == 0x2001 && s[1] == 0x0000)
                     || (s[0..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0)
                     || v6.to_ipv4_mapped().is_some() || s[0..6] == [0, 0, 0, 0, 0, 0]
             }
@@ -483,7 +484,7 @@ mod tests {
             let norm = normalize_delivery_payload(plat, &sample).expect("parse sample");
             assert_eq!(norm.platform, plat);
             assert!(!norm.items.is_empty() && norm.gross_total_minor > 0 && norm.food_7pct_minor > 0 && norm.drinks_19pct_minor > 0);
-            let (path, menu_json) = build_native_menu_push_payload(plat, "store-42", "Seeblick Pavillon", 1500, &[MenuSyncItemInput {
+            let (path, menu_json) = build_native_menu_push_payload(plat, "store-42", "North Hall", 1500, &[MenuSyncItemInput {
                 id: 1, sku: "SKU-ZANDER".to_owned(), category: "Hauptgang".to_owned(), name: "Zanderfilet".to_owned(),
                 base_price_minor: 2000, vat_bps: 700, sold_out: false, portions_left: Some(8), allergens: "Fisch".to_owned(),
             }]);

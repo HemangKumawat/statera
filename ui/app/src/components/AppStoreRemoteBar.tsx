@@ -52,6 +52,8 @@ export function AppStoreRemoteBar({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [serverInput, setServerInput] = useState('');
   const [pluginUrlInput, setPluginUrlInput] = useState('');
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
+  const [sourcesLoadError, setSourcesLoadError] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [manifestToml, setManifestToml] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -67,21 +69,35 @@ export function AppStoreRemoteBar({
 
   useEffect(() => {
     let active = true;
+    setSourcesLoaded(false);
+    setSourcesLoadError('');
     getJson<{ surface?: { surface?: { sources?: SavedPluginSource[] } } }>(
       `/api/v3/ui/surfaces/${SURFACE_KEY}?scope=company`
     )
       .then((res) => {
+        if (!active) return;
         const list = res.surface?.surface?.sources;
-        if (active && Array.isArray(list)) {
-          setSources(list.filter((s) => s && typeof s.url === 'string' && typeof s.label === 'string'));
-        }
+        setSources(
+          Array.isArray(list)
+            ? list.filter((s) => s && typeof s.url === 'string' && typeof s.label === 'string')
+            : []
+        );
+        setSourcesLoaded(true);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!active) return;
+        setSourcesLoadError(err instanceof Error ? err.message : 'Failed to load saved plugin sources');
+        setSourcesLoaded(false);
+      });
     return () => { active = false; };
   }, [syncRev]);
 
   const persistSources = async (next: SavedPluginSource[]): Promise<boolean> => {
     if (!isOwner) return false;
+    if (!sourcesLoaded || sourcesLoadError) {
+      onNotify('Saved plugin sources have not loaded cleanly yet — retry loading before modifying.', true);
+      return false;
+    }
     try {
       await putJson(`/api/v3/ui/surfaces/${SURFACE_KEY}`, { scope: 'company', surface: { sources: next } });
       setSources(next);
@@ -141,7 +157,7 @@ export function AppStoreRemoteBar({
         { url, apply_profile: false, allow_community_unsigned: allowUnsigned, enable_dependencies: !allowUnsigned }
       );
       onNotify(
-        `Installed "${res.cartridge?.name ?? res.cartridge?.slug ?? 'plugin'}" (${res.ml_dsa_65_verified ? 'ML-DSA-65 verified' : 'Community Ring-2 schema pack'})`
+        `Installed "${res.cartridge?.name ?? res.cartridge?.slug ?? 'plugin'}" (${res.ml_dsa_65_verified ? 'signed' : 'community custom table'})`
       );
       setPluginUrlInput('');
       await onRefresh();
@@ -179,6 +195,7 @@ export function AppStoreRemoteBar({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
+            aria-pressed={activeSourceUrl === null}
             className={`btn btn-sm ${activeSourceUrl === null ? 'btn-primary' : ''}`}
             onClick={() => onSelectSource(null, false)}
             data-testid="source-official"
@@ -190,7 +207,7 @@ export function AppStoreRemoteBar({
             className="btn btn-sm"
             disabled={busyId !== null}
             onClick={() => onSelectSource(activeSourceUrl, true)}
-            title="Fetch live registry.toml from GitHub / plugin server over PQC TLS 1.3"
+            title="Fetch live registry.toml from GitHub or plugin server over HTTPS"
             data-testid="sync-live-github"
           >
             <RefreshCw size={12} /> {liveLoaded ? 'Re-Sync Live' : 'Sync Live from GitHub'}
@@ -199,6 +216,7 @@ export function AppStoreRemoteBar({
             <div key={src.url} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               <button
                 type="button"
+                aria-pressed={activeSourceUrl === src.url}
                 className={`btn btn-sm ${activeSourceUrl === src.url ? 'btn-primary' : ''}`}
                 onClick={() => onSelectSource(src.url, true)}
                 title={src.url}
@@ -209,6 +227,7 @@ export function AppStoreRemoteBar({
                 <button
                   type="button"
                   className="btn btn-sm btn-icon"
+                  disabled={!sourcesLoaded || Boolean(sourcesLoadError) || busyId !== null}
                   aria-label={`Remove source ${src.label}`}
                   onClick={() => void handleRemoveServer(src.url)}
                 >
@@ -221,6 +240,7 @@ export function AppStoreRemoteBar({
 
         <button
           type="button"
+          aria-pressed={drawerOpen}
           className={`btn btn-sm ${drawerOpen ? 'btn-primary' : ''}`}
           onClick={() => setDrawerOpen((v) => !v)}
           data-testid="toggle-github-connect"
@@ -229,6 +249,13 @@ export function AppStoreRemoteBar({
           {drawerOpen ? 'Hide Connections' : 'Install from GitHub / Server'}
         </button>
       </div>
+
+      {sourcesLoadError && (
+        <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12 }}>
+          <span>Could not load saved plugin sources: {sourcesLoadError}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setSyncRev((n) => n + 1)}>Retry</button>
+        </div>
+      )}
 
       {liveLoaded && (
         <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -256,7 +283,7 @@ export function AppStoreRemoteBar({
               <Server size={13} /> Browse Server
             </button>
             {isOwner && (
-              <button type="button" className="btn btn-sm" disabled={busyId !== null || !serverInput.trim()} onClick={() => void handleSaveServer()}>
+              <button type="button" className="btn btn-sm" disabled={busyId !== null || !serverInput.trim() || !sourcesLoaded || Boolean(sourcesLoadError)} onClick={() => void handleSaveServer()}>
                 <Plus size={13} /> {busyId === 'save-source' ? 'Checking…' : 'Save Source'}
               </button>
             )}
@@ -286,6 +313,7 @@ export function AppStoreRemoteBar({
                   <input
                     ref={fileRef}
                     type="file"
+                    aria-label="Upload plugin TOML manifest"
                     accept=".toml,text/plain"
                     style={{ display: 'none' }}
                     onChange={(e) => {
@@ -308,7 +336,7 @@ export function AppStoreRemoteBar({
                     onChange={(e) => onAllowUnsignedChange(e.target.checked)}
                     data-testid="allow-community-unsigned-checkbox"
                   />
-                  Allow unsigned community schema packs in sandbox mode (Ring-2 data tables only: official signed packs verify ML-DSA-65 automatically)
+                  Allow unsigned community data-table packs (owner-explicit trust; official signed packs verify automatically)
                 </label>
               </form>
 
@@ -318,7 +346,7 @@ export function AppStoreRemoteBar({
                     className="input mono"
                     rows={5}
                     style={{ fontSize: 12 }}
-                    aria-label="id = 'my-custom-pack'\nname = 'My Custom Pack'\nring = 2\nprovides_model = 'x_custom.item'\nfields = ['title', 'status', 'notes']" placeholder={'id = "my-custom-pack"\nname = "My Custom Pack"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "status", "notes"]'}
+                    aria-label="Plugin manifest TOML" placeholder={'id = "my-custom-pack"\nname = "My Custom Pack"\nring = 2\nprovides_model = "x_custom.item"\nfields = ["title", "status", "notes"]'}
                     value={manifestToml}
                     onChange={(e) => setManifestToml(e.target.value)}
                   />

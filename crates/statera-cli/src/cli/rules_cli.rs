@@ -1,4 +1,4 @@
-//! CLI commands for `ML-DSA-65`-signed Statutory Rulepacks (`rules/de-statutory.toml`):
+//! CLI commands for signed Statutory Rulepacks (`rules/de-statutory.toml`):
 //! - `statera rules status [--as-of YYYY-MM-DD] [--company 1]`
 //! - `statera rules verify [--file rules/de-statutory.toml] [--sig rules/signature.hex] [--pubkey <hex>]`
 //! - `statera rules sign [--file rules/de-statutory.toml] --keyfile <path> [--out rules/signature.hex]`
@@ -32,7 +32,7 @@ pub enum RulesAction {
         #[arg(long)]
         as_of: Option<String>,
     },
-    /// Verify `ML-DSA-65` signature (`SigDomain::StatutoryRulepack`), TOML syntax, and expiry
+    /// Verify cryptographic signature, TOML syntax, and expiry for a statutory rulepack
     Verify {
         #[arg(long, default_value = "rules/de-statutory.toml")]
         file: PathBuf,
@@ -41,7 +41,7 @@ pub enum RulesAction {
         #[arg(long)]
         pubkey: Option<String>,
     },
-    /// Sign `rules/de-statutory.toml` with the canonical `ML-DSA-65` keyfile (zero secret printed)
+    /// Sign `rules/de-statutory.toml` with the release signing keyfile (zero secret printed)
     Sign {
         #[arg(long, default_value = "rules/de-statutory.toml")]
         file: PathBuf,
@@ -50,7 +50,7 @@ pub enum RulesAction {
         #[arg(long, default_value = "rules/signature.hex")]
         out: PathBuf,
     },
-    /// Verify and apply a signed OTA statutory rulepack from HTTPS (PQC TLS 1.3) or local file
+    /// Verify and apply a signed OTA statutory rulepack from HTTPS (TLS 1.3) or local file
     Sync {
         #[arg(long, default_value_t = 1)]
         company: u64,
@@ -76,8 +76,9 @@ pub async fn run_rules_cli(
             let today = as_of
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| s.len() >= 10)
-                .map_or_else(|| Utc::now().format("%Y-%m-%d").to_string(), |s| s[..10].to_owned());
+                .and_then(|s| s.get(..10))
+                .filter(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok())
+                .map_or_else(|| statera_store::slice9::berlin_today_and_hhmm().0, str::to_owned);
             let (rp, source) = if db_path.exists() {
                 let db = StateraDb::open(db_path)?;
                 db.active_statutory_rulepack(company)?
@@ -112,14 +113,17 @@ pub async fn run_rules_cli(
             Ok(())
         }
         RulesAction::Verify { file, sig, pubkey } => {
+            let pinned_pk = PINNED_RELEASE_PUBKEY_HEX.trim();
+            let req_pk = pubkey.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let custom_pk = req_pk.is_some_and(|p| !p.eq_ignore_ascii_case(pinned_pk));
+            let db_latched = db_path.is_file() && StateraDb::open(db_path)?.is_latched_de_prod()?;
+            if custom_pk && (db_latched || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd) {
+                return Err("custom --pubkey override is forbidden in German de_prod".into());
+            }
             let raw = fs::read_to_string(&file)?;
             let sig_hex = fs::read_to_string(&sig)?;
             let rp = parse_statutory_rulepack_toml(&raw)?;
-            let pk = pubkey
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| PINNED_RELEASE_PUBKEY_HEX.trim());
+            let pk = req_pk.unwrap_or(pinned_pk);
             let sig_ok = verify_detached_in(
                 SigDomain::StatutoryRulepack,
                 pk,
@@ -142,7 +146,7 @@ pub async fn run_rules_cli(
                 }))?
             );
             if !ok {
-                return Err("Statutory rulepack verification failed (ML-DSA-65 signature or expiry)".into());
+                return Err("Statutory rulepack verification failed (invalid release signature or expired)".into());
             }
             Ok(())
         }
@@ -183,10 +187,12 @@ pub async fn run_rules_cli(
                 });
                 let (client, parsed_u) =
                     pqc_client_for_url(&u, EgressPolicy::PublicHttps, Duration::from_secs(20)).await?;
-                let raw_text = client.get(parsed_u).send().await?.error_for_status()?.text().await?;
+                let raw_resp = client.get(parsed_u).send().await?.error_for_status()?;
+                let raw_text = crate::egress::read_response_text_capped(raw_resp, 256 * 1024, "rulepack").await?;
                 let (sig_client, parsed_s) =
                     pqc_client_for_url(&s_url, EgressPolicy::PublicHttps, Duration::from_secs(20)).await?;
-                let sig_text = sig_client.get(parsed_s).send().await?.error_for_status()?.text().await?;
+                let sig_resp = sig_client.get(parsed_s).send().await?.error_for_status()?;
+                let sig_text = crate::egress::read_response_text_capped(sig_resp, 32 * 1024, "rulepack.sig").await?;
                 (raw_text, sig_text)
             } else if let Some(f) = file {
                 let sf = sig_file.unwrap_or_else(|| f.with_file_name("signature.hex"));
@@ -195,6 +201,11 @@ pub async fn run_rules_cli(
                 return Err("provide either --url <https://...> or --file <path>".into());
             };
             let mut db = StateraDb::open(db_path)?;
+            if pubkey.as_deref().is_some_and(|p| !p.trim().is_empty() && p.trim() != PINNED_RELEASE_PUBKEY_HEX.trim())
+                && (db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd)
+            {
+                return Err("custom --pubkey override is forbidden in German de_prod".into());
+            }
             let dec = db.apply_signed_statutory_rulepack(
                 company,
                 &raw,

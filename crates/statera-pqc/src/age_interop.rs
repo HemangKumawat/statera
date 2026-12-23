@@ -1,4 +1,4 @@
-//! `age1pq1` backup interop + live `IWinter` Post-Quantum posture probing.
+//! `age1pq1` backup interop + live Hardened Post-Quantum posture probing.
 
 use std::path::Path;
 use std::process::Command;
@@ -62,12 +62,12 @@ pub fn probe_live_pqc(zero_cve_gate_pass: bool, audit_sig_alg: SigAlg) -> LivePq
     }
 }
 
-/// Evaluate enforced `IWinter` PQC profile (for compile-time/DB-enforced algorithm verification).
+/// Evaluate enforced Hardened PQC profile (for compile-time/DB-enforced algorithm verification).
 pub fn evaluate_live_pqc_profile(zero_cve_gate_pass: bool) -> CryptoProfile {
     evaluate_live_pqc_profile_for_alg(zero_cve_gate_pass, SigAlg::MlDsa65)
 }
 
-/// Evaluate `IWinter` PQC profile using the actual active `audit_keys` signature algorithm from DB.
+/// Evaluate Hardened PQC profile using the actual active `audit_keys` signature algorithm from DB.
 pub fn evaluate_live_pqc_profile_for_alg(
     zero_cve_gate_pass: bool,
     audit_sig: SigAlg,
@@ -114,7 +114,7 @@ pub fn generate_age_pq_key(key_path: &Path) -> Result<String, PqcError> {
         }
     }
     Err(PqcError::PolicyRejected(
-        "age-keygen -pq did not emit an age1pq1 recipient".to_owned(),
+        "age-keygen -pq did not emit a valid hybrid backup recipient".to_owned(),
     ))
 }
 
@@ -126,7 +126,7 @@ pub fn encrypt_backup_pq(
 ) -> Result<(), PqcError> {
     if !is_valid_age1pq1_recipient(recipient) {
         return Err(PqcError::PolicyRejected(
-            "classical or invalid age recipient rejected; age1pq1 required by SecurityPqc.lean"
+            "classical or invalid age recipient rejected; hybrid backup recipient required"
                 .to_owned(),
         ));
     }
@@ -138,7 +138,7 @@ pub fn encrypt_backup_pq(
     let profile = evaluate_live_pqc_profile(true);
     if !admit_crypto_profile(profile) {
         return Err(PqcError::PolicyRejected(
-            "live crypto profile failed IWinter PQC admission".to_owned(),
+            "live cryptographic profile rejected by security policy".to_owned(),
         ));
     }
     let out = Command::new("age")

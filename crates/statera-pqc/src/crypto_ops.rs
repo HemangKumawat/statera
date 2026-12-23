@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use statera_core::banking::check_passkey_sign_count;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::secret_io::{enforce_file_0600, write_0600_atomic};
+use crate::secret_io::write_0600_atomic;
 use crate::{AuditKeypair, PqcError, sha3_256_hex};
 
 /// Generate `byte_len` cryptographically random bytes encoded as lowercase hex.
@@ -56,6 +56,20 @@ pub fn verify_password_argon2(password: &str, phc_hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+/// Compute an RFC 6238 6-digit HMAC-SHA1 TOTP code for `unix_secs`.
+pub fn compute_totp_sha1(secret_bytes: &[u8], unix_secs: u64) -> String {
+    let counter = unix_secs / 30;
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret_bytes);
+    let tag = aws_lc_rs::hmac::sign(&key, &counter.to_be_bytes());
+    let bytes = tag.as_ref();
+    let offset = usize::from(bytes[bytes.len() - 1] & 0x0f);
+    let bin = (u32::from(bytes[offset] & 0x7f) << 24)
+        | (u32::from(bytes[offset + 1]) << 16)
+        | (u32::from(bytes[offset + 2]) << 8)
+        | u32::from(bytes[offset + 3]);
+    format!("{:06}", bin % 1_000_000)
 }
 
 /// Verify an RFC 6238 6-digit HMAC-SHA1 TOTP code within `±skew_steps` (30s steps),
@@ -204,16 +218,16 @@ pub fn verify_webauthn_assertion(inp: &WebAuthnAssertionInput<'_>) -> Result<u64
             let pk_arr: [u8; PK_LEN] = inp
                 .public_key_bytes
                 .try_into()
-                .map_err(|_| PqcError::PolicyRejected("invalid ML-DSA-65 WebAuthn pubkey".to_owned()))?;
+                .map_err(|_| PqcError::PolicyRejected("invalid FIPS 204 WebAuthn pubkey".to_owned()))?;
             let pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
-                .map_err(|_| PqcError::PolicyRejected("corrupt ML-DSA-65 WebAuthn pubkey".to_owned()))?;
+                .map_err(|_| PqcError::PolicyRejected("corrupt FIPS 204 WebAuthn pubkey".to_owned()))?;
             let sig_arr: [u8; SIG_LEN] = inp
                 .signature
                 .try_into()
-                .map_err(|_| PqcError::PolicyRejected("invalid ML-DSA-65 WebAuthn signature".to_owned()))?;
+                .map_err(|_| PqcError::PolicyRejected("invalid FIPS 204 WebAuthn signature".to_owned()))?;
             if !pk.verify(&signed_msg, &sig_arr, &[]) {
                 return Err(PqcError::PolicyRejected(
-                    "WebAuthn ML-DSA-65 cryptographic signature invalid".to_owned(),
+                    "WebAuthn FIPS 204 cryptographic signature invalid".to_owned(),
                 ));
             }
         }
@@ -268,8 +282,7 @@ pub fn save_audit_keypair_0600(
 
 /// Load an `ML-DSA-65` signing keypair from an external `0600` keyfile (tightening mode if needed).
 pub fn load_audit_keypair_file(path: &Path) -> Result<(String, AuditKeypair), PqcError> {
-    let raw = Zeroizing::new(fs::read(path)?);
-    let _ = enforce_file_0600(path);
+    let raw = crate::secret_io::read_file_nofollow_0600(path, true)?;
     let mut parsed: ExternalKeyfilePayload = serde_json::from_slice(&raw)
         .map_err(|e| PqcError::Keygen(format!("parse keyfile failed: {e}")))?;
     Ok((

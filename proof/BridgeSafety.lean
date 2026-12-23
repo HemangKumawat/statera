@@ -1,8 +1,8 @@
 /-!
-# Statera.BridgeSafety — Kernel-checked Containment for the `Pons` Odoo Plugin Bridge
+# Statera.BridgeSafety — Kernel-checked Containment for the `Pons` External Plugin Bridge
 
 Formalizes the security and conservation boundary between legacy translated
-Odoo Community / OCA plugins (running inside the optional `Pons` bridge plugin)
+External sidecar plugins (running inside the optional `Pons` bridge)
 and Statera's formally verified Rust kernel:
 
 1. `bridge_cannot_bypass_kernel_sql`    — No bridged plugin call may execute raw SQL against Statera storage.
@@ -61,7 +61,7 @@ def checkBridgeCall (c : BridgeCall) : BridgeVerdict :=
   else
     .admit
 
-/-- Theorem 1: Bridged Odoo plugins can never execute raw SQL against Statera's database. -/
+/-- Theorem 1: Bridged external plugins can never execute raw SQL against Statera's database. -/
 theorem bridge_cannot_bypass_kernel_sql (c : BridgeCall) (h : c.op = .rawSql) :
     checkBridgeCall c = .denyRawSql := by
   simp [checkBridgeCall, h]

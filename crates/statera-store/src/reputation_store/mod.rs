@@ -211,7 +211,7 @@ impl StateraDb {
 
     /// Idempotently ingest a review enforcing optional `allowed_venues` anti-hijack ownership check.
     pub fn upsert_sentiment_review_scoped(
-        &self,
+        &mut self,
         company_id: CompanyId,
         input: &IngestReviewInput,
         allowed_venues: &[String],
@@ -235,10 +235,10 @@ impl StateraDb {
         self.upsert_sentiment_review_inner(company_id, input, &platform, author, &now, &reviewed_at, &ext_id)
     }
 
-    /// Idempotently ingest a review from Google Maps, `TripAdvisor`, Zenchef, Lieferando, Wolt,
+    /// Idempotently ingest a review from Google Maps, `TripAdvisor`, Booking Portals, Lieferando, Wolt,
     /// Uber Eats, `EventInc`, etc. Automatically scores domain aspects unless agent supplied them.
     pub fn upsert_sentiment_review(
-        &self,
+        &mut self,
         company_id: CompanyId,
         input: &IngestReviewInput,
     ) -> Result<u64, StoreError> {
@@ -247,7 +247,7 @@ impl StateraDb {
 
     #[expect(clippy::too_many_arguments, reason = "internal normalized review fields")]
     fn upsert_sentiment_review_inner(
-        &self,
+        &mut self,
         company_id: CompanyId,
         input: &IngestReviewInput,
         platform: &str,
@@ -335,12 +335,9 @@ impl StateraDb {
                 now,
             ],
         )?;
-        let id: i64 = self.conn.query_row(
-            "SELECT id FROM sentiment_reviews WHERE company_id = ?1 AND platform = ?2 AND external_id = ?3",
-            params![to_i64(company_id)?, platform, ext_id],
-            |r| r.get(0),
-        )?;
-        Ok(u64::try_from(id).unwrap_or(0))
+        let id = u64::try_from(self.conn.query_row("SELECT id FROM sentiment_reviews WHERE company_id = ?1 AND platform = ?2 AND external_id = ?3", params![to_i64(company_id)?, platform, ext_id], |r| r.get::<_, i64>(0))?).unwrap_or(0);
+        let _ = self.fire_omarchy_workflows_for_event(company_id, "review.received", &serde_json::json!({ "review_id": id, "platform": platform, "venue": input.venue_name.trim(), "rating_tenths": rating, "sentiment": analysis.sentiment_label }));
+        Ok(id)
     }
 
     pub fn save_review_reply_draft(

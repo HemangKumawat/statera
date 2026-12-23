@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Statera Ring-3 Local Banking Bridge (AqBanking CLI / Hibiscus companion).
+"""Statera Local Banking Bridge (AqBanking CLI / Hibiscus companion).
 
 Zero external dependencies (Python 3 stdlib only). Binds 127.0.0.1 by default,
-verifies HMAC-SHA256 X-Statera-Signature (failing closed on empty secret),
+verifies HMAC-SHA256 X-Statera-Signature (refusing to start on an empty secret),
 and delegates real FinTS 3.0 photoTAN/pushTAN bank communication to system
-`aqbanking-cli` without introducing GPL libraries into Statera's Ring-0 Rust binary.
+`aqbanking-cli` without introducing GPL libraries into Statera's core Rust binary.
 
 Environment:
   STATERA_WEBHOOK_SECRET   Shared HMAC secret matching Statera server (REQUIRED)
@@ -120,8 +120,8 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if not SECRET:
-        raise SystemExit("STATERA_WEBHOOK_SECRET must be set (fail-closed)")
+        raise SystemExit("STATERA_WEBHOOK_SECRET must be set")
     host = os.environ.get("AQBANKING_BRIDGE_HOST", "127.0.0.1")
     port = int(os.environ.get("AQBANKING_BRIDGE_PORT", "18490"))
-    print(f"Statera Ring-3 AqBanking Bridge listening on http://{host}:{port}")
+    print(f"Statera Local AqBanking Bridge listening on http://{host}:{port}")
     HTTPServer((host, port), Handler).serve_forever()

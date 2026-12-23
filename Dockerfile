@@ -1,7 +1,7 @@
 # Reproducible multi-stage build for Statera (My Own Data Center & ONCE compatible).
 # Stage 1: Build embedded React/TypeScript UI (0 Node runtime in final image).
 # Stage 2: Build single static Rust binary embedding ui/app/dist via build.rs.
-# Stage 3: Build 100% static Go 1.27.5 age v1.4.0 + age-keygen (age1pq1, x/crypto v0.62.0, 0 CVEs).
+# Stage 3: Build 100% static Go 1.27.5 age v1.4.0 + age-keygen (x/crypto v0.62.0, 0 CVEs).
 # Stage 4: Assemble minimal zero-OS rootfs (CA bundle + non-root /storage + multicall /hooks, zero musl/busybox/shell).
 # Stage 5: Distroless FROM scratch runtime (0 OS packages, 0 dynamic libs, 0 CVEs across amd64 & arm64).
 
@@ -13,6 +13,8 @@ COPY ui/app ./
 RUN npm run build
 
 FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
+ARG STATERA_VERSION=0.12.0
+ENV STATERA_VERSION=${STATERA_VERSION}
 RUN apk add --no-cache build-base cmake clang perl linux-headers
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -54,12 +56,13 @@ RUN apk add --no-cache ca-certificates=20261020-r0 \
     && ln -s /usr/local/bin/statera /rootfs/hooks/post-restore
 
 FROM scratch
+ARG STATERA_VERSION=0.12.0
 LABEL org.opencontainers.image.title="Statera" \
-      org.opencontainers.image.description="Formally verified (515 Lean 4 theorems / 55 modules, 6 Lanyon specs), post-quantum (X25519MLKEM768 + ML-DSA-65 + ML-KEM-1024 + age1pq1), AI-native Rust OS for organizations, ERP, POS, Science Lab, AI Commons & Remote Desk" \
-      org.opencontainers.image.url="https://github.com/HemangKumawat/statera" \
-      org.opencontainers.image.source="https://github.com/HemangKumawat/statera" \
+      org.opencontainers.image.description="Local-first, modular, AI-native Rust OS for organizations — accounting, POS, CRM, documents, and encrypted backups in one static binary" \
+      org.opencontainers.image.url="https://statera-os.org" \
+      org.opencontainers.image.source="https://github.com/statera-os/statera" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.version="0.11.2"
+      org.opencontainers.image.version="${STATERA_VERSION}"
 COPY --from=runtime-deps /rootfs /
 COPY --from=age-builder /out/age /usr/bin/age
 COPY --from=age-builder /out/age-keygen /usr/bin/age-keygen
@@ -69,6 +72,7 @@ USER 1000:1000
 ENV PATH="/usr/local/bin:/usr/bin"
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ENV STATERA_DB=/storage/statera.db
+ENV STATERA_PROFILE=minimal-books
 ENV STATERA_FISCAL_MODE=de_prod
 ENV PORT=8080
 EXPOSE 8080

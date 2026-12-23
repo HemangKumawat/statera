@@ -69,6 +69,19 @@ pub struct WifiPresetSpec {
 
 pub const WIFI_TUNING_PRESETS: &[WifiPresetSpec] = &[
     WifiPresetSpec {
+        slug: "office_campus_standard",
+        name: "Office & General Venue Standard Wi-Fi",
+        place_kind: "office",
+        summary: "Balanced 20MHz 2.4G + 40MHz 5G DFS, isolated Guest VLAN, SQM cake bufferbloat control & zero-PII midnight HMAC roll-up.",
+        bw_2g_mhz: 20, tx_power_2g_dbm: 12, bw_5g_mhz: 40, dfs_enabled: true, tx_power_5g_dbm: 17,
+        band_6g_enabled: false, bw_6g_mhz: 80, min_rssi_assoc_dbm: -75, min_rssi_kick_dbm: -80,
+        dot11r_ft_enabled: true, dot11k_rrm_enabled: true, dot11v_btm_enabled: true,
+        band_steering_mode: "prefer_5g", max_clients_per_radio: 45, sqm_qdisc: "cake",
+        sqm_diffserv: "diffserv4", pos_or_lab_dscp: "AF41", instrument_vlan_id: 20,
+        instrument_vlan_airgapped: false, mdns_reflector_enabled: true, eduroam_enabled: false,
+        eduroam_wpa3_mode: "off",
+    },
+    WifiPresetSpec {
         slug: "restaurant_pos_guest",
         name: "Restaurant POS + Guest Wi-Fi (DE Gastro)",
         place_kind: "restaurant",
@@ -353,7 +366,7 @@ mod tests {
             active_booking_grant: None,
             active_booking_project: Some("actin-superres".to_owned()),
             active_booking_sample: None,
-            operator_short: "hkumawat".to_owned(),
+            operator_short: "lmueller".to_owned(),
             acq_utc_iso: "2026-12-12T21:00:00Z".to_owned(),
         });
         assert_eq!(sorted.ingest_state, "sorted");

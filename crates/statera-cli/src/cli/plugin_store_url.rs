@@ -159,7 +159,7 @@ pub fn resolve_registry_entry_manifest_url(
     registry_url: &str,
     raw_manifest_url: &str,
 ) -> Result<String, String> {
-    if !registry_url.starts_with("https://") {
+    if !registry_url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
         return Err("Registry base URL must use https://".to_owned());
     }
     let trimmed = raw_manifest_url.trim();
@@ -169,7 +169,7 @@ pub fn resolve_registry_entry_manifest_url(
         return Err("Registry entry manifest_url contains forbidden characters".to_owned());
     }
     let candidate = if trimmed.contains("://") || trimmed.split('/').next().unwrap_or("").contains(':') {
-        if !trimmed.starts_with("https://") {
+        if !trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
             return Err("Registry entry manifest_url must use https:// or a relative path".to_owned());
         }
         trimmed.to_owned()
@@ -215,7 +215,7 @@ async fn fetch_url_opt_404(resolved: &str, label: &str) -> Result<Option<String>
     .await?;
     let resp = client
         .get(pinned_url)
-        .header("User-Agent", "Statera-AppStore/0.8")
+        .header("User-Agent", format!("Statera-AppStore/{}", statera_core::ota_update::compiled_release_version()))
         .send()
         .await
         .map_err(|e| format!("{label} download failed: {e}"))?;
@@ -228,7 +228,7 @@ async fn fetch_url_opt_404(resolved: &str, label: &str) -> Result<Option<String>
     read_capped_utf8(resp, label).await.map(Some)
 }
 
-/// Fetch a UTF-8 TOML document (`<= 64 KiB`) from GitHub or a public HTTPS plugin server over PQC TLS 1.3.
+/// Fetch a UTF-8 TOML document (`<= 64 KiB`) from GitHub or a public HTTPS plugin server over encrypted TLS 1.3.
 pub async fn fetch_plugin_text_from_url(
     raw_url: &str,
     default_file: &str,
@@ -241,11 +241,11 @@ pub async fn fetch_plugin_text_from_url(
     Ok((resolved, text))
 }
 
-/// Download & Ring-2 validate a cartridge `manifest.toml` from GitHub or a self-hosted HTTPS server.
+/// Download & validate an extension pack `manifest.toml` from GitHub or a self-hosted HTTPS server.
 ///
-/// - If a sibling `signature.hex` exists, it MUST verify under Statera's pinned `ML-DSA-65` key (fail-closed).
+/// - If a sibling `signature.hex` exists, it MUST verify under Statera's pinned release key (denied on mismatch).
 /// - If `signature.hex` returns HTTP 404, installation is denied unless `allow_community_unsigned` is
-///   explicitly opted in by the Owner (strictly confined to pure declarative Ring-2 `x_*` schema packs).
+///   explicitly opted in by the Owner (strictly confined to pure declarative `x_*` schema packs).
 pub async fn fetch_store_cartridge_manifest(
     raw_url: &str,
     allow_community_unsigned: bool,
@@ -257,15 +257,15 @@ pub async fn fetch_store_cartridge_manifest(
         return Err("Remote cartridge URL must resolve to .../manifest.toml".to_owned());
     }
     let sig_url = format!("{}/signature.hex", &resolved[..resolved.len() - suffix_len]);
-    match fetch_url_opt_404(&sig_url, "ML-DSA-65 signature").await? {
+    match fetch_url_opt_404(&sig_url, "release signature").await? {
         Some(sig_hex) => {
             if !statera_pqc::verify_pinned_release(text.as_bytes(), sig_hex.trim()).unwrap_or(false) {
-                return Err("Remote cartridge signature.hex failed ML-DSA-65 verification against pinned release key".to_owned());
+                return Err("Remote extension signature.hex failed verification against the pinned release key".to_owned());
             }
             Ok((resolved, text, parsed, true))
         }
         None if allow_community_unsigned => Ok((resolved, text, parsed, false)),
-        None => Err("Remote Ring-2 cartridge requires a pinned ML-DSA-65 signature.hex (or explicit Owner opt-in for unsigned community schema packs)".to_owned()),
+        None => Err("Remote extension pack requires a pinned release signature.hex (or explicit Owner opt-in for unsigned community schema packs)".to_owned()),
     }
 }
 
@@ -276,20 +276,20 @@ mod tests {
     #[test]
     fn normalizes_github_shorthand_repo_tree_blob_and_self_hosted_https() {
         assert_eq!(
-            normalize_plugin_store_url("HemangKumawat/statera", "registry.toml").expect("shorthand"),
-            "https://raw.githubusercontent.com/HemangKumawat/statera/main/registry.toml"
+            normalize_plugin_store_url("example-org/statera", "registry.toml").expect("shorthand"),
+            "https://raw.githubusercontent.com/example-org/statera/main/registry.toml"
         );
         assert_eq!(
-            normalize_plugin_store_url("https://GITHUB.COM/HemangKumawat/statera", "manifest.toml").expect("repo"),
-            "https://raw.githubusercontent.com/HemangKumawat/statera/main/manifest.toml"
+            normalize_plugin_store_url("https://GITHUB.COM/example-org/statera", "manifest.toml").expect("repo"),
+            "https://raw.githubusercontent.com/example-org/statera/main/manifest.toml"
         );
         assert_eq!(
-            normalize_plugin_store_url("https://github.com/HemangKumawat/statera/tree/main/cartridges/fleet-vehicles", "manifest.toml").expect("tree"),
-            "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/fleet-vehicles/manifest.toml"
+            normalize_plugin_store_url("https://github.com/example-org/statera/tree/main/cartridges/fleet-vehicles", "manifest.toml").expect("tree"),
+            "https://raw.githubusercontent.com/example-org/statera/main/cartridges/fleet-vehicles/manifest.toml"
         );
         assert_eq!(
-            normalize_plugin_store_url("https://github.com/HemangKumawat/statera/blob/main/cartridges/registry.toml", "registry.toml").expect("blob"),
-            "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/registry.toml"
+            normalize_plugin_store_url("https://github.com/example-org/statera/blob/main/cartridges/registry.toml", "registry.toml").expect("blob"),
+            "https://raw.githubusercontent.com/example-org/statera/main/cartridges/registry.toml"
         );
         assert_eq!(
             normalize_plugin_store_url("https://plugins.myserver.de/statera/", "registry.toml").expect("self-hosted"),

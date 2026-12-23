@@ -17,6 +17,7 @@ use statera_core::{CompanyId, MinorUnits};
 use crate::db::{StateraDb, StoreError};
 
 pub use docvault::extract_text_from_bytes;
+pub use hospitality::{PosTenderSplit, split_pos_voucher_and_tender};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankTxRow {
@@ -137,7 +138,15 @@ pub struct GiftVoucherRow {
     pub initial_minor: MinorUnits,
     pub balance_minor: MinorUnits,
     pub issue_move_id: Option<u64>,
+    #[serde(default = "default_voucher_kind")]
+    pub voucher_kind: String,
+    #[serde(default)]
+    pub vat_rate_bps: u64,
     pub created_at: String,
+}
+
+fn default_voucher_kind() -> String {
+    "multi_purpose".to_owned()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,7 +224,7 @@ mod tests {
         db.init_company("Alpine Gastro Group GmbH", "DE", "hospitality", "DE299112233")
             .expect("init");
 
-        db.add_venue_space(1, "Seeblick Pavillon", "Seesaal", 220, 350, "Lakeside ballroom")
+        db.add_venue_space(1, "North Hall", "Seesaal", 220, 350, "Lakeside ballroom")
             .expect("venue 1");
         db.add_venue_space(1, "Kaminhaus Bistro", "Kaminzimmer", 65, 90, "Fine dining")
             .expect("venue 2");
@@ -225,7 +234,7 @@ mod tests {
             .add_menu_item(
                 1,
                 &NewMenuItem {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "North Hall".to_owned(),
                     category: "Getränke & Bar".to_owned(),
                     name: "Riesling Hauswein 0.75l".to_owned(),
                     price_minor: 3200,
@@ -239,9 +248,9 @@ mod tests {
             .add_menu_item(
                 1,
                 &NewMenuItem {
-                    venue_name: "Seeblick Pavillon".to_owned(),
+                    venue_name: "North Hall".to_owned(),
                     category: "Hauptgerichte".to_owned(),
-                    name: "Hochzeitsbuffet Deluxe".to_owned(),
+                    name: "Zanderfilet mit Kartoffeln".to_owned(),
                     price_minor: 8900,
                     dining_mode: DiningMode::DineIn,
                     allergens: "A,G".to_owned(),
@@ -249,6 +258,20 @@ mod tests {
             )
             .expect("menu 7 dine-in food 2026+");
         assert_eq!(item_in_food.vat_bps, 700);
+        let item_named_drink = db
+            .add_menu_item(
+                1,
+                &NewMenuItem {
+                    venue_name: "North Hall".to_owned(),
+                    category: "Specials".to_owned(),
+                    name: "Aperol Spritz".to_owned(),
+                    price_minor: 850,
+                    dining_mode: DiningMode::DineIn,
+                    allergens: "O".to_owned(),
+                },
+            )
+            .expect("named drink under generic category must be 19%");
+        assert_eq!(item_named_drink.vat_bps, 1900);
         let item_to_go = db
             .add_menu_item(
                 1,
@@ -298,7 +321,7 @@ mod tests {
                     execution_date: "2026-12-09".to_owned(),
                     debtor_name: "Alpine Gastro Group GmbH".to_owned(),
                     debtor_iban: "DE89370400440532013000".to_owned(),
-                    creditor_name: "Metro Cash & Carry GmbH".to_owned(),
+                    creditor_name: "Metro Cash and Carry GmbH".to_owned(),
                     creditor_iban: "DE12500105170648489890".to_owned(),
                     amount_minor: 250_000,
                     threshold_minor: 100_000,
@@ -327,7 +350,7 @@ mod tests {
                 None,
                 &DocIngestRequest {
                     original_filename: "IMG_9912.txt".to_owned(),
-                    raw_bytes: b"Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nObjekt: Seeblick Pavillon\nGesamtbetrag Brutto: 1.482,50 EUR".to_vec(),
+                    raw_bytes: b"Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nObjekt: North Hall\nGesamtbetrag Brutto: 1.482,50 EUR".to_vec(),
                     text_override: None,
                     hint: None,
                     classifier_source: "builtin".to_owned(),
@@ -335,7 +358,7 @@ mod tests {
             )
             .expect("doc ingest");
         assert_eq!(doc_res.outcome, DocIngestOutcome::Stored);
-        assert!(doc_res.document.canonical_rel_path.starts_with("2026/01_Eingangsrechnungen/2026-11-14_Seeblick-Pavillon_"));
+        assert!(doc_res.document.canonical_rel_path.starts_with("2026/01_Eingangsrechnungen/2026-11-14_North-Hall_"));
         assert_eq!(doc_res.document.retention_years, 8);
 
         let dup_res = db
@@ -344,7 +367,7 @@ mod tests {
                 None,
                 &DocIngestRequest {
                     original_filename: "copy_again.txt".to_owned(),
-                    raw_bytes: b"Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nObjekt: Seeblick Pavillon\nGesamtbetrag Brutto: 1.482,50 EUR".to_vec(),
+                    raw_bytes: b"Metro Cash & Carry GmbH\nRechnung RE-2026-8812\nDatum: 14.11.2026\nObjekt: North Hall\nGesamtbetrag Brutto: 1.482,50 EUR".to_vec(),
                     text_override: None,
                     hint: None,
                     classifier_source: "builtin".to_owned(),
@@ -353,7 +376,7 @@ mod tests {
             .expect("doc dup");
         assert_eq!(dup_res.outcome, DocIngestOutcome::DuplicateExisting);
 
-        let hits = db.search_doc_vault(1, "Seeblick").expect("fts search");
+        let hits = db.search_doc_vault(1, "North Hall").expect("fts search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].doc_ref, "RE-2026-8812");
 

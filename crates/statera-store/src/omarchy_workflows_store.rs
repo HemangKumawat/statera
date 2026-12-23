@@ -381,48 +381,45 @@ impl StateraDb {
     fn apply_safe_workflow_action(&mut self, company_id: CompanyId, slug: &str, kind: &str, target: &str, rendered: &str, event: &Value) -> String {
         match kind.trim().to_ascii_lowercase().as_str() {
             "pause_delivery" => {
+                if !self.is_module_enabled(company_id, "delivery-aggregators").unwrap_or(false) { return "skipped:module_disabled:delivery-aggregators".to_owned(); }
                 let mins = rendered.trim().parse::<u64>().unwrap_or(30).clamp(5, 180);
-                match self.pause_delivery_channels(company_id, None, mins, &format!("Workflow {slug}")) {
-                    Ok(_) => format!("paused_delivery_{mins}m"),
-                    Err(e) => format!("pause_delivery_err:{e}"),
-                }
+                self.pause_delivery_channels(company_id, None, mins, &format!("Workflow {slug}"))
+                    .map_or_else(|e| format!("pause_delivery_err:{e}"), |_| format!("paused_delivery_{mins}m"))
             }
             "emit_webhook" => {
                 let payload = json!({ "workflow": slug, "target": target, "body": rendered, "event": event });
                 let idem = format!("omarchy:{slug}:{target}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-                match self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
+                self.enqueue_outbox_job(&crate::transports::NewOutboxJob {
                     company_id, channel: "webhook", contact_id: event["contact_id"].as_u64(),
                     thread_key: &format!("omarchy:{slug}"), destination: target, subject: slug,
                     payload_json: &payload.to_string(), idempotency_key: &idem, max_attempts: 4,
-                }) {
-                    Ok(job) => format!("webhook_outbox:#{}", job.id),
-                    Err(e) => format!("webhook_err:{e}"),
-                }
+                }).map_or_else(|e| format!("webhook_err:{e}"), |job| format!("webhook_outbox:#{}", job.id))
             }
             "create_task" => {
+                if !self.is_module_enabled(company_id, "projects-field").unwrap_or(false) { return "skipped:module_disabled:projects-field".to_owned(); }
                 let venue = event["venue_name"].as_str().unwrap_or("All Venues");
                 let title = if rendered.trim().is_empty() { slug } else { rendered.trim() };
-                match self.create_project_task(company_id, "Omarchy Workflows", venue, title, rendered, target, "normal", "", event["booking_id"].as_u64()) {
-                    Ok(t) => format!("task_created:#{}", t.id),
-                    Err(e) => format!("task_err:{e}"),
-                }
+                self.create_project_task(company_id, "Omarchy Workflows", venue, title, rendered, target, "normal", "", event["booking_id"].as_u64())
+                    .map_or_else(|e| format!("task_err:{e}"), |t| format!("task_created:#{}", t.id))
             }
-            "tag_contact" => self.apply_workflow_contact_tag(company_id, target, event),
+            "tag_contact" => {
+                if !self.is_module_enabled(company_id, "inbox-crm").unwrap_or(false) { return "skipped:module_disabled:inbox-crm".to_owned(); }
+                self.apply_workflow_contact_tag(company_id, target, event)
+            }
             "append_chatter" => {
+                if !self.is_module_enabled(company_id, "inbox-crm").unwrap_or(false) { return "skipped:module_disabled:inbox-crm".to_owned(); }
                 let rec_id = event["booking_id"].as_u64().or_else(|| event["contact_id"].as_u64()).unwrap_or(0);
                 let rec_type = if target.trim().is_empty() { "workflow" } else { target.trim() };
-                match self.add_chatter(company_id, rec_type, rec_id, "note", &format!("omarchy:{slug}"), rendered, "") {
-                    Ok(c) => format!("chatter_created:#{}", c.id),
-                    Err(e) => format!("chatter_err:{e}"),
-                }
+                self.add_chatter(company_id, rec_type, rec_id, "note", &format!("omarchy:{slug}"), rendered, "")
+                    .map_or_else(|e| format!("chatter_err:{e}"), |c| format!("chatter_created:#{}", c.id))
             }
-            _ => {
+            "notify_staff" => {
+                if !self.is_module_enabled(company_id, "inbox-crm").unwrap_or(false) { return "skipped:module_disabled:inbox-crm".to_owned(); }
                 let body = format!("[{target}] {rendered}");
-                match self.add_chatter(company_id, "staff_alert", 0, "alert", &format!("omarchy:{slug}"), &body, "") {
-                    Ok(c) => format!("staff_notified:#{}", c.id),
-                    Err(e) => format!("notify_err:{e}"),
-                }
+                self.add_chatter(company_id, "staff_alert", 0, "alert", &format!("omarchy:{slug}"), &body, "")
+                    .map_or_else(|e| format!("notify_err:{e}"), |c| format!("staff_notified:#{}", c.id))
             }
+            other => format!("rejected:unknown_action:{other}"),
         }
     }
 
@@ -451,6 +448,16 @@ impl StateraDb {
             }
         }
         Ok(runs)
+    }
+
+    /// Direct SQLite existence check for daily/recurring workflow deduplication (immune to row-limit rollover).
+    pub fn has_omarchy_workflow_run_on_date(&self, company_id: CompanyId, trigger_event: &str, utc_date_prefix: &str) -> Result<bool, StoreError> {
+        let like_pat = format!("{utc_date_prefix}%");
+        let found: i64 = self.conn_ref().query_row(
+            "SELECT EXISTS(SELECT 1 FROM omarchy_workflow_runs WHERE company_id = ?1 AND dry_run = 0 AND trigger_event = ?2 AND created_at LIKE ?3)",
+            params![to_i64(company_id)?, trigger_event, like_pat], |r| r.get(0),
+        )?;
+        Ok(found != 0)
     }
 
     pub fn list_omarchy_workflow_runs(&self, company_id: CompanyId, limit: usize) -> Result<Vec<OmarchyWorkflowRunRow>, StoreError> {

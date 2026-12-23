@@ -40,6 +40,7 @@ fn require_workspace(
     write: bool,
 ) -> Result<(u64, bool), Response> {
     deny_external_fiscal(session, "Workspace Studio")?;
+    crate::web::auth::deny_venue_scoped(session, "Workspace Studio")?;
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return Err(json_err(
             StatusCode::FORBIDDEN,

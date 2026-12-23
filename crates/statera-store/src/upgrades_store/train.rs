@@ -27,10 +27,10 @@ pub struct ApplyMigrationInput<'a> {
 
 fn missing_gate_reason(cur: ReleaseStage, target: ReleaseStage, e: GateEvidence) -> String {
     if cur == ReleaseStage::Retired {
-        return "Retired releases are terminal and cannot be revived (ConsolidationReleaseSafety.lean)".to_owned();
+        return "Retired releases are terminal and cannot be revived".to_owned();
     }
     if cur == ReleaseStage::Proposal && target == ReleaseStage::Stable {
-        return "Cannot skip Release Candidate (rc) soak — promote Proposal -> RC first (ConsolidationReleaseSafety.lean)".to_owned();
+        return "Cannot skip Release Candidate (rc) soak — promote Proposal -> RC first".to_owned();
     }
     let mut missing: Vec<&str> = Vec::new();
     if !e.ci_passed {
@@ -64,7 +64,7 @@ fn missing_gate_reason(cur: ReleaseStage, target: ReleaseStage, e: GateEvidence)
         )
     } else {
         format!(
-            "Promotion to {} blocked by missing Lean 4 gates: {}",
+            "Promotion to {} blocked by missing release verification gates: {}",
             target.as_str(),
             missing.join(", ")
         )
@@ -104,7 +104,7 @@ impl StateraDb {
         if next != target {
             if !is_owner {
                 return Err(StoreError::Forbidden(
-                    "Only Workspace Admins (Maintainers) can promote or retire upgrades (ConsolidationReleaseSafety.lean)"
+                    "Only Workspace Admins (Maintainers) can promote or retire upgrades"
                         .to_owned(),
                 ));
             }
@@ -213,7 +213,7 @@ impl StateraDb {
         };
         if !can_apply_migration(step) {
             return Err(StoreError::Forbidden(format!(
-                "Migration blocked by ConsolidationReleaseSafety.lean (timestamp {} must exceed last_applied {}, and both snapshot_ready & idempotent must be true)",
+                "Migration blocked by safety policy (timestamp {} must exceed last_applied {}, and both snapshot_ready & idempotent must be true)",
                 input.migration_ts, last_applied
             )));
         }

@@ -1,0 +1,13 @@
+id = "community-meeting-voice-intake"
+name = "Meeting Bot, Voice Notes & WA Task Parity"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Nonprofit"
+profile = "community-chapter-de"
+summary = "Org-domain meeting-bot intake (ORG-M-NNNN), pre/post voice-note queue with explicit requester consent (never stamped on passive participants) & WA-T-NNN task parity."
+provides_model = "x_community.meeting_request"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_community.meeting_request"]
+fields = ["meeting_code", "requester_email", "provider", "scheduled_at", "voice_timing", "wa_task_ref", "category", "explicit_consent_ok", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

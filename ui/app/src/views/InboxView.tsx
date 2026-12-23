@@ -4,7 +4,7 @@ import type {
   CalmMailStateRow, CalmMailSummaryResponse, CalmSenderRuleRow, CalmWorkflowFlag,
   InboxMessage, MailBucket,
 } from '../types';
-import { postJson } from '../api';
+import { getJson, postJson } from '../api';
 import { WorkspaceGateStrip } from '../components/WorkspaceGateStrip';
 import { CalmMailActions } from './inbox/CalmMailActions';
 import { CalmMailBar } from './inbox/CalmMailBar';
@@ -13,8 +13,9 @@ import { EmailMessageCard } from './inbox/EmailMessageCard';
 import { InboxComposerForm } from './inbox/InboxComposerForm';
 import { InboxThreadList, buildInboxThreads, messageSubject } from './inbox/InboxThreadList';
 import {
-  buildForwardDraft, mergeSnippetIntoDraft, useInboxDrafts, useInboxShortcuts,
-  type ComposeMode,
+  applyCardReplyDraft, applyChannelChangeDraft, defaultThreadDraft, extractRfcMessageId,
+  mergeSnippetIntoDraft, resetComposeModeDraft, useInboxDrafts, useInboxShortcuts,
+  type ComposeMode, type FocusRequest,
 } from './inbox/inboxDrafts';
 
 interface Props {
@@ -31,12 +32,13 @@ const EMPTY_COUNTS: CalmMailCounts = {
 
 export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const companyId = data.company.id;
+  const userScope = data.session?.user_email || '';
   const [calmFilter, setCalmFilter] = useState<CalmFilter>('all');
   const [focusMode, setFocusMode] = useState(false);
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>('');
-  const [focusSignal, setFocusSignal] = useState(0);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest>({ seq: 0, target: 'body' });
   const [sending, setSending] = useState(false);
   const [calmBusy, setCalmBusy] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
@@ -51,19 +53,24 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const messagesPaneRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const activeKeyRef = useRef<string>('');
+  const calmReqIdRef = useRef(0);
 
   useEffect(() => {
     setSelectedThreadKey('');
     setSearch('');
     setAiSuggestions([]);
     setShowSnippets(false);
+    setCounts(EMPTY_COUNTS);
+    setCalmStates([]);
+    setSenderRules([]);
+    setImageAllowedSenders([]);
   }, [companyId]);
 
-  const loadCalmSummary = useCallback(async () => {
+  const loadCalmSummary = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++calmReqIdRef.current;
     try {
-      const res = await fetch('/api/v3/calm-mail/summary', { credentials: 'same-origin' });
-      if (!res.ok) return;
-      const body = (await res.json()) as CalmMailSummaryResponse;
+      const body = await getJson<CalmMailSummaryResponse>('/api/v3/calm-mail/summary', { signal });
+      if (signal?.aborted || reqId !== calmReqIdRef.current) return;
       if (body.ok) {
         setCounts(body.counts);
         setCalmStates(body.states);
@@ -71,12 +78,14 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
         setImageAllowedSenders(body.image_allowed_senders ?? []);
       }
     } catch {
-      // Surface next poll/SSE tick without breaking thread view
+      // Aborted or transient error; refreshed on next SSE tick without breaking thread view
     }
   }, []);
 
   useEffect(() => {
-    void loadCalmSummary();
+    const ac = new AbortController();
+    void loadCalmSummary(ac.signal);
+    return () => ac.abort();
   }, [data.inbox_messages, companyId, loadCalmSummary]);
 
   const stateByMsgId = useMemo(() => {
@@ -114,9 +123,10 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const activeKey = activeThread?.key ?? '';
   activeKeyRef.current = activeKey;
 
-  const { currentDraft, draftKeys, updateDraftFor, clearDraftFor } = useInboxDrafts(companyId, activeThread);
-  const bumpFocus = useCallback(() => setFocusSignal((n) => n + 1), []);
-  useInboxShortcuts(threads, activeKey, searchInputRef, setSelectedThreadKey, bumpFocus);
+  const { currentDraft, draftKeys, dirtyKeys, updateDraftFor, clearDraftFor } = useInboxDrafts(userScope, companyId, activeThread);
+  const focusBody = useCallback(() => setFocusRequest((r) => ({ seq: r.seq + 1, target: 'body' })), []);
+  const focusTo = useCallback(() => setFocusRequest((r) => ({ seq: r.seq + 1, target: 'to' })), []);
+  useInboxShortcuts(threads, activeKey, searchInputRef, setSelectedThreadKey, focusBody);
 
   const activeContact = activeThread?.contact;
   const activeSenderKey = activeThread?.senderKey ?? '';
@@ -141,32 +151,22 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const handleCardReply = (m: InboxMessage, mode: ComposeMode) => {
     if (!activeKey) return;
     const subj = messageSubject(m);
-    const inReplyTo = m.external_ref?.replace(/^msg:/, '') ?? '';
-    updateDraftFor(activeKey, (prev) => {
-      if (mode === 'forward') {
-        return {
-          ...prev,
-          isInternalNote: false,
-          channel: 'email',
-          mode: 'forward',
-          inReplyTo,
-          subject: subj ? (/^fwd:/i.test(subj) ? subj : `Fwd: ${subj}`) : 'Fwd: Email',
-          cc: '',
-          body: buildForwardDraft(prev.body, activeContact?.name ?? '', activeContact?.email_lower ?? '', subj, m.body),
-        };
-      }
-      return {
-        ...prev,
-        isInternalNote: false,
-        channel: 'email',
-        mode,
-        inReplyTo,
-        toOverride: '',
-        subject: subj ? (/^(re|aw):/i.test(subj) ? subj : `Re: ${subj}`) : prev.subject,
-        cc: mode === 'reply_all' ? (m.cc_addresses ?? '') : '',
-      };
-    });
-    bumpFocus();
+    const cardInReplyTo = mode === 'forward' ? '' : extractRfcMessageId(m.external_ref);
+    const fromLine = m.direction === 'outbound'
+      ? (data.transports?.email_address || 'You')
+      : `${activeContact?.name ?? ''} <${activeContact?.email_lower ?? ''}>`;
+    const defaults = defaultThreadDraft(activeThread);
+    updateDraftFor(activeKey, (prev) =>
+      applyCardReplyDraft(prev, defaults, mode, subj, cardInReplyTo, m.cc_addresses ?? '', fromLine, m.body)
+    );
+    if (mode === 'forward') focusTo();
+    else focusBody();
+  };
+
+  const handleResetComposeMode = () => {
+    if (!activeKey) return;
+    const defaults = defaultThreadDraft(activeThread);
+    updateDraftFor(activeKey, (prev) => resetComposeModeDraft(prev, defaults));
   };
 
   const handleAllowSenderImages = async (senderKey: string) => {
@@ -216,11 +216,17 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   };
 
   const handleWorkflow = async (flag: CalmWorkflowFlag) => {
-    const mid = activeThread?.last?.id;
-    if (!mid) return;
+    if (!activeThread) return;
+    const clearIds = flag === 'none'
+      ? (activeThread.flaggedMsgIds.length > 0 ? activeThread.flaggedMsgIds : (activeThread.workflowMsgId ? [activeThread.workflowMsgId] : []))
+      : activeThread.flaggedMsgIds.filter((id) => id !== activeThread.workflowMsgId);
+    const setId = flag !== 'none' ? activeThread.workflowMsgId : null;
+    if (clearIds.length === 0 && !setId) return;
     setCalmBusy(true);
     try {
-      await postJson('/api/v3/calm-mail/workflow', { message_id: mid, flag });
+      const ops: Promise<unknown>[] = clearIds.map((mid) => postJson('/api/v3/calm-mail/workflow', { message_id: mid, flag: 'none' }));
+      if (setId) ops.push(postJson('/api/v3/calm-mail/workflow', { message_id: setId, flag }));
+      await Promise.all(ops);
       onNotify(flag === 'none' ? 'Cleared calm stack flag' : `Marked ${flag.replace('_', ' ')}`);
       await loadCalmSummary();
     } catch (err) {
@@ -237,30 +243,23 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
     const snap = currentDraft;
     setSending(true);
     try {
-      const res = await postJson<{ ok: boolean; safe_draft?: boolean; result?: { sent: boolean; reason: string } }>(
-        '/api/v2/inbox/reply',
-        {
-          contact_id: activeContact.id,
-          channel: snap.channel,
-          body: snap.body.trim(),
-          internal_note: snap.isInternalNote,
-          subject: snap.subject.trim(),
-          cc: snap.cc.trim(),
-          to_override: snap.mode === 'forward' ? snap.toOverride.trim() : '',
-          in_reply_to: snap.inReplyTo.trim(),
-          thread_key: activeThread?.last?.thread_key ?? '',
-        }
-      );
-      if (!snap.isInternalNote && res.result && !res.result.sent) {
-        onNotify(`Blocked by Lean 4 DND/DSGVO guard: ${res.result.reason}`, true);
-      } else {
-        const isSafeDraft = !snap.isInternalNote && (res.safe_draft || (snap.channel === 'email' && data.transports?.send_mode !== 'live_send'));
-        clearDraftFor(sentThreadKey);
-        onNotify(snap.isInternalNote ? 'Internal note logged to Chatter' : isSafeDraft ? 'Saved email draft locally (Safe Draft mode)' : `Sent via ${snap.channel.toUpperCase()}`);
-        await Promise.all([onRefresh(), loadCalmSummary()]);
-      }
+      const res = await postJson<{ ok: boolean; safe_draft?: boolean }>('/api/v2/inbox/reply', {
+        contact_id: activeContact.id,
+        channel: snap.channel,
+        body: snap.body.trim(),
+        internal_note: snap.isInternalNote,
+        subject: snap.subject.trim(),
+        cc: snap.cc.trim(),
+        to_override: snap.mode === 'forward' && snap.channel === 'email' ? snap.toOverride.trim() : '',
+        in_reply_to: snap.mode === 'forward' ? '' : snap.inReplyTo.trim(),
+        thread_key: activeThread?.threadKey || activeThread?.last?.thread_key || '',
+      });
+      const isSafeDraft = !snap.isInternalNote && Boolean(res.safe_draft);
+      clearDraftFor(sentThreadKey);
+      onNotify(snap.isInternalNote ? 'Internal note logged to Chatter' : isSafeDraft ? 'Saved email draft locally (Safe Draft mode)' : `Sent via ${snap.channel.toUpperCase()}`);
+      await Promise.all([onRefresh(), loadCalmSummary()]);
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
       setSending(false);
     }
@@ -298,9 +297,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const toggleDnd = async () => {
     if (!activeContact) return;
     try {
-      await postJson(`/api/v2/contacts/${activeContact.id}/meta`, {
-        global_dnd: !activeContact.global_dnd,
-      });
+      await postJson(`/api/v2/contacts/${activeContact.id}/meta`, { global_dnd: !activeContact.global_dnd });
       onNotify(activeContact.global_dnd ? 'DND removed for contact' : 'Global DND lock enabled');
       await onRefresh();
     } catch (err) {
@@ -314,10 +311,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const handleSyncMail = async () => {
     setSyncingMail(true);
     try {
-      const res = await postJson<{ imported?: number; attachments_archived?: number }>(
-        '/api/v3/transports/imap/sync',
-        {}
-      );
+      const res = await postJson<{ imported?: number; attachments_archived?: number }>('/api/v3/transports/imap/sync', {});
       onNotify(`Synced ${res.imported ?? 0} emails & ${res.attachments_archived ?? 0} attachments`);
       await Promise.all([onRefresh(), loadCalmSummary()]);
     } catch (err) {
@@ -336,10 +330,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
         transports={data.transports}
         canManageMail={canManageMail}
         syncingMail={syncingMail}
-        onSelectFilter={(f) => {
-          setFocusMode(false);
-          setCalmFilter(f);
-        }}
+        onSelectFilter={(f) => { setFocusMode(false); setCalmFilter(f); }}
         onToggleFocusMode={() => setFocusMode((v) => !v)}
         onSyncMail={() => void handleSyncMail()}
         onOpenMailSetup={openMailSetup}
@@ -372,7 +363,9 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                         {activeThread.subject}
                       </span>
                     )}
-                    <span className="badge badge-info">{activeContact.preferred_venue}</span>
+                    {activeContact.preferred_venue && (
+                      <span className="badge badge-info">{activeContact.preferred_venue}</span>
+                    )}
                     {activeContact.global_dnd && <span className="badge badge-danger">DND Locked</span>}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
@@ -395,7 +388,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                   currentBucket={activeBucket}
                   currentFlag={activeFlag}
                   isHumanBlocked={isHumanBlocked}
-                  latestMessageId={activeThread?.last?.id ?? null}
+                  latestMessageId={activeThread?.workflowMsgId ?? null}
                   busy={calmBusy}
                   onScreen={(b) => void handleScreen(b)}
                   onToggleBlock={(blk) => void handleToggleBlock(blk)}
@@ -435,8 +428,8 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                 cc={currentDraft.cc}
                 toOverride={currentDraft.toOverride}
                 composeMode={currentDraft.mode}
-                focusSignal={focusSignal}
-                hasSavedDraft={draftKeys.has(activeKey)}
+                focusRequest={focusRequest}
+                hasSavedDraft={dirtyKeys.has(activeKey)}
                 sending={sending}
                 aiDrafting={aiDrafting}
                 aiSuggestions={aiSuggestions}
@@ -446,30 +439,22 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                 contactName={activeContact.name}
                 contactEmail={activeContact.email_lower}
                 contactDnd={activeContact.global_dnd}
-                onChannelChange={(ch) => updateDraftFor(activeKey, (p) => ({ ...p, channel: ch }))}
+                onChannelChange={(ch) => {
+                  const defaults = defaultThreadDraft(activeThread);
+                  updateDraftFor(activeKey, (p) => applyChannelChangeDraft(p, defaults, ch));
+                }}
                 onInternalNoteChange={(internal) => updateDraftFor(activeKey, (p) => ({ ...p, isInternalNote: internal }))}
                 onDraftChange={(text) => updateDraftFor(activeKey, (p) => ({ ...p, body: text }))}
                 onSubjectChange={(s) => updateDraftFor(activeKey, (p) => ({ ...p, subject: s }))}
                 onCcChange={(c) => updateDraftFor(activeKey, (p) => ({ ...p, cc: c }))}
                 onToOverrideChange={(to) => updateDraftFor(activeKey, (p) => ({ ...p, toOverride: to }))}
-                onResetComposeMode={() =>
-                  updateDraftFor(activeKey, (p) => ({ ...p, mode: 'reply', toOverride: '' }))
-                }
-                onDiscardDraft={() => {
-                  clearDraftFor(activeKey);
-                  onNotify('Draft discarded for this thread');
-                }}
+                onResetComposeMode={handleResetComposeMode}
+                onDiscardDraft={() => { clearDraftFor(activeKey); onNotify('Draft discarded for this thread'); }}
                 onSubmit={handleSend}
                 onAiAssist={(m) => void handleAiAssist(m)}
-                onPickSuggestion={(sg) => {
-                  updateDraftFor(activeKey, (p) => ({ ...p, isInternalNote: false, body: sg }));
-                  setAiSuggestions([]);
-                }}
+                onPickSuggestion={(sg) => { updateDraftFor(activeKey, (p) => ({ ...p, isInternalNote: false, body: sg })); setAiSuggestions([]); }}
                 onToggleSnippets={() => setShowSnippets((s) => !s)}
-                onPickSnippet={(body) => {
-                  updateDraftFor(activeKey, (p) => ({ ...p, body: mergeSnippetIntoDraft(p.body, body) }));
-                  setShowSnippets(false);
-                }}
+                onPickSnippet={(body) => { updateDraftFor(activeKey, (p) => ({ ...p, body: mergeSnippetIntoDraft(p.body, body) })); setShowSnippets(false); }}
               />
             </>
           ) : (
@@ -483,6 +468,8 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
           contact={activeContact}
           deals={contactDeals}
           bookings={contactBookings}
+          banquetEnabled={Boolean(data.modules?.allowed_routes?.includes('banquet'))}
+          marketingEnabled={Boolean(data.modules?.allowed_routes?.includes('marketing'))}
           onNavigate={onNavigate}
           onNotify={onNotify}
         />

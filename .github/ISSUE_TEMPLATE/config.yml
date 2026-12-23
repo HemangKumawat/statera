@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability
-    url: mailto:hello@hemang.science?subject=Security%20report
-    about: Report security vulnerabilities privately instead of opening a public issue.
+    url: https://github.com/statera-os/statera/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories instead of opening a public issue.

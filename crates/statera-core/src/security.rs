@@ -1,4 +1,4 @@
-//! Unified RBAC + Row-Level Tenant Isolation & `IWinter` PQC Policy mirroring `proof/SecurityPqc.lean`.
+//! Unified RBAC + Row-Level Tenant Isolation & Hardened PQC Policy mirroring `proof/SecurityPqc.lean`.
 
 use serde::{Deserialize, Serialize};
 

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Fingerprint, KeyRound, QrCode, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import type { AuthSession, RoleKey } from '../types';
+import { type LocaleCode, type MessageKey, SUPPORTED_LOCALES, t } from '../i18n';
+import { PublicLegalFooter } from './PublicLegalFooter';
 import {
   type AuthPolicyResponse,
   browserSupportsWebAuthn,
@@ -11,26 +13,37 @@ import {
 } from '../webauthn';
 
 interface Props {
+  locale?: LocaleCode;
+  onLocaleChange?: (loc: LocaleCode) => void;
   onSignedIn: (session: AuthSession, fiscalMode: string) => void;
 }
 
-const ROLE_META: Record<RoleKey, { badge: string; scope: string; tone: string }> = {
-  owner: { badge: 'Owner', scope: 'Full ERP, Legal Entities, Passkey Policy & SEPA', tone: 'badge-brand' },
-  manager: { badge: 'Manager', scope: 'Operations, CRM, Zenchef Shifts, POS & Staff Invites', tone: 'badge-info' },
-  waiter_pos: { badge: 'Waiter POS', scope: 'Tables, Orders, Split-Bill Checkout, Vouchers & KDS (No Ledger/CRM)', tone: 'badge-ok' },
-  order_taker: { badge: 'Order Taker', scope: 'Mobile Seat-Tagged Ordering & Fire to Kitchen (No Checkout/Void)', tone: 'badge-warn' },
-  kitchen_kds: { badge: 'Kitchen KDS', scope: 'Kitchen Pass Display & Auto-86 Sold-Out Lock Only', tone: 'badge-warn' },
-  host_desk: { badge: 'Host Desk', scope: 'Zenchef Reservations, Waitlist & Floor Seating Only', tone: 'badge-info' },
-  cleaner: { badge: 'Cleaner / Sweeper', scope: 'Room Turnaround Checklists & Hazard Reports Only (Zero POS/PII)', tone: 'badge-neutral' },
-  technician: { badge: 'Technician', scope: 'Maintenance Orders & Opt-In Scoped Outage Diagnostics Only', tone: 'badge-info' },
-  lab_technician: { badge: 'Lab Tech', scope: 'GefStoffV Chemicals, Cryo Freezers & Lab Safety Checks Only', tone: 'badge-info' },
-  temp_worker: { badge: 'Temp / Contractor', scope: 'Auto-Expiring Time-Bounded Access Lease (Fail-Closed)', tone: 'badge-warn' },
-  tax_advisor: { badge: 'Steuerberater', scope: 'Read-Only GoBD Ledger, Trial Balance & DATEV Exports', tone: 'badge-neutral' },
-  betriebspruefer: { badge: 'GoBD Z1', scope: 'Isolated Tax Auditor Read-Only Ledger', tone: 'badge-neutral' },
-  ai_agent: { badge: 'AI Agent', scope: 'Bounded Agent Capabilities', tone: 'badge-neutral' },
+const ROLE_TONES: Record<RoleKey, string> = {
+  owner: 'badge-brand',
+  manager: 'badge-info',
+  waiter_pos: 'badge-ok',
+  order_taker: 'badge-warn',
+  kitchen_kds: 'badge-warn',
+  host_desk: 'badge-info',
+  cleaner: 'badge-neutral',
+  technician: 'badge-info',
+  lab_technician: 'badge-info',
+  temp_worker: 'badge-warn',
+  tax_advisor: 'badge-neutral',
+  betriebspruefer: 'badge-neutral',
+  ai_agent: 'badge-neutral',
 };
 
-export function LoginGate({ onSignedIn }: Props) {
+function roleMeta(locale: LocaleCode, role: RoleKey): { badge: string; scope: string; tone: string } {
+  const safe: RoleKey = role in ROLE_TONES ? role : 'order_taker';
+  return {
+    badge: t(locale, `role.${safe}.badge` as MessageKey),
+    scope: t(locale, `role.${safe}.scope` as MessageKey),
+    tone: ROLE_TONES[safe],
+  };
+}
+
+export function LoginGate({ locale = 'en', onLocaleChange, onSignedIn }: Props) {
   const [policy, setPolicy] = useState<AuthPolicyResponse | null>(null);
   const [emailHint, setEmailHint] = useState('');
   const [password, setPassword] = useState('');
@@ -39,15 +52,16 @@ export function LoginGate({ onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [serverOffline, setServerOffline] = useState(false);
+  const [bootstrapHint, setBootstrapHint] = useState('');
   const secureCtx = browserSupportsWebAuthn();
   const ssoErrCode = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('sso_error') : null;
   const ssoErrText = ssoErrCode
     ? (({
-        wrong_domain: 'Please sign in using your organization Google Workspace account.',
-        email_unverified: 'Your Google account email must be verified to enter.',
-        access_denied: 'Google sign-in was cancelled. Click below to try again.',
-        invalid_state: 'Sign-in session timed out. Click below to start fresh.',
-      } as Record<string, string>)[ssoErrCode] ?? `Sign-in could not complete (${ssoErrCode}). Please try again.`)
+        wrong_domain: t(locale, 'auth.ssoWrongDomain'),
+        email_unverified: t(locale, 'auth.ssoEmailUnverified'),
+        access_denied: t(locale, 'auth.ssoAccessDenied'),
+        invalid_state: t(locale, 'auth.ssoInvalidState'),
+      } as Record<string, string>)[ssoErrCode] ?? t(locale, 'auth.ssoGenericError', { code: ssoErrCode }))
     : '';
 
   const loadPolicy = () => {
@@ -59,6 +73,12 @@ export function LoginGate({ onSignedIn }: Props) {
 
   useEffect(() => {
     loadPolicy();
+    void fetch('/api/v3/auth/bootstrap-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { needs_first_boot_setup?: boolean; setup_hint?: string } | null) => {
+        if (d?.needs_first_boot_setup && d.setup_hint) setBootstrapHint(d.setup_hint);
+      })
+      .catch(() => {});
   }, []);
 
   const handlePasskeySignIn = async (e: React.FormEvent) => {
@@ -120,35 +140,54 @@ export function LoginGate({ onSignedIn }: Props) {
   const brandInitial = (policy?.rp_name || 'Statera').trim().slice(0, 1).toUpperCase() || 'S';
 
   return (
-    <div className="auth-gate">
+    <main className="auth-gate">
       <div className="auth-card" style={{ maxWidth: isSandbox ? 560 : 440, width: '100%' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-          <div className="brand-cube">{brandInitial}</div>
-          <div>
-            <h1 style={{ margin: 0, fontWeight: 700, fontSize: 18, letterSpacing: '-0.02em' }}>
-              {policy?.rp_name || 'Statera'}
-            </h1>
-            <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              {!policyLoaded
-                ? 'Checking workspace sign-in policy…'
-                : googleSsoOnly
-                  ? `Sign in with your @${googleDomain} Google account`
-                  : isOpenKitchen
-                    ? 'Evaluation workspace, auto-locks when your first Master Passkey is enrolled'
-                    : 'Passkey-protected workspace hosted on your own server'}
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div className="brand-cube">{brandInitial}</div>
+            <div>
+              <h1 style={{ margin: 0, fontWeight: 700, fontSize: 18, letterSpacing: '-0.02em' }}>
+                {policy?.rp_name || 'Statera'}
+              </h1>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                {serverOffline
+                  ? t(locale, 'auth.waitingServer')
+                  : !policyLoaded
+                    ? t(locale, 'auth.checkingPolicy')
+                    : googleSsoOnly
+                      ? t(locale, 'auth.googleSub', { domain: googleDomain })
+                      : isSandbox
+                        ? t(locale, 'auth.sandboxSub')
+                        : t(locale, 'auth.passkeySub')}
+              </div>
             </div>
           </div>
+          {onLocaleChange && (
+            <div className="seg-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')}>
+              {SUPPORTED_LOCALES.map((loc) => (
+                <button key={loc.code} type="button" aria-pressed={locale === loc.code} className={`seg-btn ${locale === loc.code ? 'active' : ''}`} onClick={() => onLocaleChange(loc.code)}>
+                  {loc.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {serverOffline && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
-            <span><strong>Server Unreachable:</strong> Cannot connect to your Statera server computer. Check LAN or Tailscale before signing in.</span>
-            <button type="button" className="btn btn-sm" onClick={loadPolicy}>Retry</button>
+          <div role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
+            <span><strong>{t(locale, 'auth.serverUnreachableTitle')}</strong> {t(locale, 'auth.serverUnreachableBody')}</span>
+            <button type="button" className="btn btn-sm" onClick={loadPolicy}>{t(locale, 'auth.retry')}</button>
+          </div>
+        )}
+
+        {bootstrapHint && !serverOffline && (
+          <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--ink)', fontSize: 12.5, marginBottom: 14, lineHeight: 1.5 }}>
+            <strong>{t(locale, 'auth.firstTimeSetup')}</strong> {bootstrapHint}
           </div>
         )}
 
         {ssoErrText && (
-          <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
+          <div role="alert" style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
             {ssoErrText}
           </div>
         )}
@@ -158,7 +197,7 @@ export function LoginGate({ onSignedIn }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: 12.5 }}>
               <ShieldCheck size={16} style={{ color: 'var(--ok)', flexShrink: 0 }} />
               <span>
-                <strong>Verified @{googleDomain} access:</strong> One click with your existing Google account. No extra password needed.
+                <strong>{t(locale, 'auth.googleVerifiedTitle', { domain: googleDomain })}</strong> {t(locale, 'auth.googleVerifiedBody')}
               </span>
             </div>
             <a
@@ -166,7 +205,7 @@ export function LoginGate({ onSignedIn }: Props) {
               href={policy?.google_sso_start_url || '/auth/google/start'}
               style={{ textDecoration: 'none', justifyContent: 'center', minHeight: 46 }}
             >
-              <span>Sign in with Google (@{googleDomain})</span>
+              <span>{t(locale, 'auth.googleSignInBtn', { domain: googleDomain })}</span>
             </a>
           </div>
         )}
@@ -176,13 +215,13 @@ export function LoginGate({ onSignedIn }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
                 <Users size={14} style={{ color: 'var(--brand)' }} />
-                <span>Quick Role Preview (1-Click Sign In)</span>
+                <span>{t(locale, 'auth.quickPreview')}</span>
               </div>
-              <span className="badge badge-brand">Open Kitchen</span>
+              <span className="badge badge-brand">{t(locale, 'sidebar.preview')}</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))', gap: 8 }}>
               {policy.sandbox_accounts.map((acc) => {
-                const rm = ROLE_META[acc.role] ?? ROLE_META.order_taker;
+                const rm = roleMeta(locale, acc.role);
                 return (
                   <button
                     key={acc.email}
@@ -190,7 +229,7 @@ export function LoginGate({ onSignedIn }: Props) {
                     disabled={busy}
                     onClick={() => void handleSandboxSignIn(acc.email)}
                     className="btn"
-                    style={{ height: 'auto', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', padding: '9px 11px', gap: 4 }}
+                    style={{ height: 'auto', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'start', padding: '9px 11px', gap: 4 }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: 6 }}>
                       <strong style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -202,7 +241,7 @@ export function LoginGate({ onSignedIn }: Props) {
                     <div style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.3 }}>{rm.scope}</div>
                     {acc.allowed_venues.length > 0 && (
                       <div className="mono" style={{ fontSize: 10, color: 'var(--brand)' }}>
-                        Venues: {acc.allowed_venues.join(', ')}
+                        {t(locale, 'auth.scopePrefix')} {acc.allowed_venues.join(', ')}
                       </div>
                     )}
                   </button>
@@ -212,11 +251,18 @@ export function LoginGate({ onSignedIn }: Props) {
           </div>
         )}
 
-        {!googleSsoOnly && (
-        <>
-        {!policyLoaded ? (
+        {error && (
+          <div role="alert" style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5, marginBottom: 14 }}>
+            {error}
+          </div>
+        )}
+
+        {!policyLoaded && !serverOffline && (
           <div className="skeleton" data-testid="auth-policy-skeleton" style={{ height: 42, borderRadius: 'var(--radius-sm)', marginBottom: 14 }} />
-        ) : (
+        )}
+
+        {policyLoaded && !serverOffline && !googleSsoOnly && (
+        <>
         <div
           style={{
             display: 'flex',
@@ -230,22 +276,23 @@ export function LoginGate({ onSignedIn }: Props) {
             marginBottom: 14,
           }}
         >
-          <ShieldCheck size={15} style={{ color: isOpenKitchen ? 'var(--warn)' : 'var(--ok)', flexShrink: 0 }} />
+          <ShieldCheck size={15} style={{ color: isSandbox ? 'var(--warn)' : 'var(--ok)', flexShrink: 0 }} />
           <span>
-            {isOpenKitchen ? (
+            {isSandbox ? (
               <>
-                <strong>Open-Kitchen Mode Active:</strong> Evaluate freely with Quick Role Preview above or password below.
-                Enrolling your first Owner Passkey automatically locks password login permanently.
+                <strong>{t(locale, 'auth.sandboxBannerTitle')}</strong> {t(locale, 'auth.sandboxBannerBody')}
               </>
             ) : isPasskeyOnly ? (
               <>
-                <strong>Passkey-Only Policy Active:</strong> Password login is disabled for every account.
-                Sign in with FaceID, TouchID, YubiKey, or Bitwarden Passkey.
+                <strong>{t(locale, 'auth.passkeyBannerTitle')}</strong> {t(locale, 'auth.passkeyBannerBody')}
               </>
-            ) : null}
+            ) : (
+              <>
+                <strong>{t(locale, 'auth.firstTimeSetup')}</strong> {t(locale, 'auth.firstTimeBody')}
+              </>
+            )}
           </span>
         </div>
-        )}
 
         <form
           onSubmit={(e) => void (isOpenKitchen && password ? handlePasswordSignIn(e) : handlePasskeySignIn(e))}
@@ -253,7 +300,7 @@ export function LoginGate({ onSignedIn }: Props) {
         >
           <div>
             <label className="field-label" htmlFor="statera-email-hint">
-              Email {isOpenKitchen ? '(Open-Kitchen password or passkey hint)' : '(optional — leave blank for instant passkey picker)'}
+              {isOpenKitchen ? t(locale, 'auth.emailLabelOpen') : t(locale, 'auth.emailLabelPasskey')}
             </label>
             <input
               id="statera-email-hint"
@@ -269,40 +316,36 @@ export function LoginGate({ onSignedIn }: Props) {
           {isOpenKitchen && (
             <div>
               <label className="field-label" htmlFor="statera-open-kitchen-pw">
-                Password (Open-Kitchen evaluation only: disabled once Master Passkey enrolls)
+                {t(locale, 'auth.passwordLabel')}
               </label>
               <input
                 id="statera-open-kitchen-pw"
                 className="input"
                 type="password"
                 autoComplete="current-password"
-                placeholder="Enter password or pick a Sandbox Role below"
+                placeholder={isSandbox ? t(locale, 'auth.passwordPlaceholderSandbox') : t(locale, 'auth.passwordPlaceholderSetup')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
           )}
 
-          {error && (
-            <div style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5 }}>
-              {error}
-            </div>
-          )}
-
           {isOpenKitchen && password ? (
             <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !emailHint.trim()}>
               <KeyRound size={17} />
-              <span>{busy ? 'Signing in…' : 'Sign in (Open-Kitchen Mode)'}</span>
+              <span>{busy ? t(locale, 'auth.signingIn') : t(locale, 'auth.signInPassword')}</span>
             </button>
           ) : (
             <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !secureCtx}>
               <Fingerprint size={17} />
               <span>
                 {busy
-                  ? 'Waiting for Passkey…'
+                  ? t(locale, 'auth.waitingPasskey')
                   : secureCtx
-                    ? 'Sign in with Passkey'
-                    : 'Native WebAuthn Requires HTTPS (Use Sandbox Roles Below)'}
+                    ? t(locale, 'auth.signInPasskey')
+                    : isSandbox
+                      ? (isOpenKitchen ? t(locale, 'auth.webauthnHttpsAbove') : t(locale, 'auth.webauthnHttpsBelow'))
+                      : t(locale, 'auth.webauthnHttps')}
               </span>
             </button>
           )}
@@ -314,28 +357,30 @@ export function LoginGate({ onSignedIn }: Props) {
             className="btn btn-sm"
             onClick={() => setShowInvite((v) => !v)}
           >
-            <QrCode size={13} /> {showInvite ? 'Hide Invite Code' : 'Have a Staff QR / Invite Code?'}
+            <QrCode size={13} /> {showInvite ? t(locale, 'auth.hideInvite') : t(locale, 'auth.haveInvite')}
           </button>
-          <a
-            href="/book"
-            style={{ color: 'var(--brand)', fontWeight: 600, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', minHeight: 28, padding: '2px 4px' }}
-          >
-            Guest Table Booking (/book)
-          </a>
+          {Boolean(policy?.sandbox_accounts?.some((a) => a.role === 'host_desk')) && (
+            <a
+              href="/book"
+              style={{ color: 'var(--brand)', fontWeight: 600, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', minHeight: 28, padding: '2px 4px' }}
+            >
+              {t(locale, 'auth.publicBookingLink')}
+            </a>
+          )}
         </div>
 
         {showInvite && (
           <form onSubmit={openInvite} style={{ marginTop: 10, display: 'flex', gap: 6 }}>
             <input
               className="input mono"
-              aria-label="Staff invite token or enrollment link"
-              placeholder="Paste invite token or /enroll/… link"
+              aria-label={t(locale, 'auth.inviteInputLabel')}
+              placeholder={t(locale, 'auth.invitePlaceholder')}
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
               required
             />
             <button type="submit" className="btn btn-sm btn-primary">
-              <KeyRound size={13} /> Enroll
+              <KeyRound size={13} /> {t(locale, 'auth.enroll')}
             </button>
           </form>
         )}
@@ -347,16 +392,16 @@ export function LoginGate({ onSignedIn }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
                 <Users size={14} style={{ color: 'var(--brand)' }} />
-                <span>Quick Role Preview (Try Any Staff Desk)</span>
+                <span>{t(locale, 'auth.quickPreview')}</span>
               </div>
-              <span className="badge badge-brand">Preview</span>
+              <span className="badge badge-brand">{t(locale, 'sidebar.preview')}</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 10 }}>
-              Step into any role in one tap to explore permissions and workspaces. Automatically disabled in production.
+              {t(locale, 'auth.quickPreviewDesc')}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))', gap: 8 }}>
               {policy.sandbox_accounts.map((acc) => {
-                const rm = ROLE_META[acc.role] ?? ROLE_META.order_taker;
+                const rm = roleMeta(locale, acc.role);
                 return (
                   <button
                     key={acc.email}
@@ -368,7 +413,7 @@ export function LoginGate({ onSignedIn }: Props) {
                       height: 'auto',
                       flexDirection: 'column',
                       alignItems: 'flex-start',
-                      textAlign: 'left',
+                      textAlign: 'start',
                       padding: '9px 11px',
                       gap: 4,
                     }}
@@ -383,7 +428,7 @@ export function LoginGate({ onSignedIn }: Props) {
                     <div style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.3 }}>{rm.scope}</div>
                     {acc.allowed_venues.length > 0 && (
                       <div className="mono" style={{ fontSize: 10, color: 'var(--brand)' }}>
-                        Venues: {acc.allowed_venues.join(', ')}
+                        {t(locale, 'auth.scopePrefix')} {acc.allowed_venues.join(', ')}
                       </div>
                     )}
                   </button>
@@ -393,6 +438,9 @@ export function LoginGate({ onSignedIn }: Props) {
           </div>
         )}
       </div>
-    </div>
+      <div style={{ width: '100%', maxWidth: isSandbox ? 560 : 440, marginTop: 14 }}>
+        <PublicLegalFooter locale={locale} />
+      </div>
+    </main>
   );
 }

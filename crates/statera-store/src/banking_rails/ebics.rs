@@ -1,7 +1,6 @@
-//! Pure-Rust German Corporate `EBICS 3.0` (`H005`/`H006`) XML Protocol Envelope Builder & Parser:
-//! - `BTD` (`BusinessTransactionDownload`: `C53` `camt.053`, `C54` `camt.054`, `C52` `camt.052`)
-//! - `BTU` (`BusinessTransactionUpload`: `CCT` `pain.001.001.09`, `CDD` `pain.008.001.08`)
-//! - `OrderData` zlib + Base64 codec & XML `ReturnCode` parser.
+//! Sandbox/Test-Only `EBICS 3.0` (`H005`) XML Envelope Builder & Parser (blocked in `DeProd` by `banking_live.rs`;
+//! live German corporate EBICS requires full INI/HIA/HPB + XML-DSig `AuthSignature` + AES-128-CBC `DataEncryptionInfo`
+//! via Ring-3 `AqBankingBridge` / dedicated EBICS kernel).
 
 use std::io::{Read as _, Write as _};
 
@@ -37,7 +36,9 @@ pub fn build_ebics_btd_request(
     date_end: &str,
 ) -> String {
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let nonce = &sha3_256_hex(format!("ebics-btd|{host_id}|{user_id}|{now}").as_bytes())[..32];
+    let rnd = statera_pqc::random_token_hex(16)
+        .unwrap_or_else(|_| sha3_256_hex(format!("ebics-btd|{host_id}|{user_id}|{now}").as_bytes())[..32].to_owned());
+    let nonce = &rnd[..32.min(rnd.len())];
     let msg_name = match btf_code.to_ascii_uppercase().as_str() {
         "C54" => "camt.054",
         "C52" => "camt.052",
@@ -87,15 +88,17 @@ pub fn build_ebics_btu_request(
     payload_xml: &[u8],
 ) -> String {
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let nonce = &sha3_256_hex(format!("ebics-btu|{host_id}|{user_id}|{now}").as_bytes())[..32];
+    let rnd = statera_pqc::random_token_hex(16)
+        .unwrap_or_else(|_| sha3_256_hex(format!("ebics-btu|{host_id}|{user_id}|{now}").as_bytes())[..32].to_owned());
+    let nonce = &rnd[..32.min(rnd.len())];
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
     let _ = enc.write_all(payload_xml);
     let compressed = enc.finish().unwrap_or_else(|_| payload_xml.to_vec());
     let b64 = STANDARD.encode(compressed);
-    let msg_name = if btf_code.eq_ignore_ascii_case("CDD") {
-        "pain.008"
+    let (svc_name, msg_name) = if btf_code.eq_ignore_ascii_case("CDD") {
+        ("SDD", "pain.008")
     } else {
-        "pain.001"
+        ("SCT", "pain.001")
     };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -107,11 +110,11 @@ pub fn build_ebics_btu_request(
       <Timestamp>{now}</Timestamp>\n\
       <PartnerID>{}</PartnerID>\n\
       <UserID>{}</UserID>\n\
-      <Product Language=\"de\">Statera EBICS 3.0 Client</Product>\n\
+      <Product Language=\"de\">Statera EBICS 3.0 Sandbox Client</Product>\n\
       <OrderDetails>\n\
         <AdminOrderType>BTU</AdminOrderType>\n\
         <BTUOrderParams fileName=\"statera-sepa.xml\">\n\
-          <Service><ServiceName>SCT</ServiceName><Scope>DE</Scope><MsgName>{msg_name}</MsgName></Service>\n\
+          <Service><ServiceName>{svc_name}</ServiceName><Scope>DE</Scope><MsgName>{msg_name}</MsgName></Service>\n\
         </BTUOrderParams>\n\
       </OrderDetails>\n\
       <SecurityMedium>0000</SecurityMedium>\n\

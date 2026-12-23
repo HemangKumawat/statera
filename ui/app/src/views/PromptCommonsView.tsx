@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, Cpu, RefreshCw, Terminal } from 'lucide-react';
 import type { AuthSession, PromptCommonsOverview } from '../types';
 import { getJson } from '../api';
@@ -19,21 +19,39 @@ export function PromptCommonsView({ session, onRefresh, onNotify }: Props) {
   const [data, setData] = useState<PromptCommonsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+  const ctrlRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (externalSignal?: AbortSignal) => {
+    ctrlRef.current?.abort();
+    const localCtrl = externalSignal ? null : new AbortController();
+    ctrlRef.current = localCtrl;
+    const signal = externalSignal ?? localCtrl?.signal;
+    const reqId = ++reqIdRef.current;
     try {
       setErr(null);
-      const res = await getJson<PromptCommonsOverview>('/api/v3/prompts/overview');
-      setData(res);
+      const res = await getJson<PromptCommonsOverview>('/api/v3/prompts/overview', { signal });
+      if (reqId === reqIdRef.current && !signal?.aborted) setData(res);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not load AI Commons');
+      if (reqId === reqIdRef.current && !signal?.aborted) {
+        setErr(e instanceof Error ? e.message : 'Could not load AI Commons');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current && !signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    const ac = new AbortController();
+    setData(null);
+    setErr(null);
+    setLoading(true);
+    void load(ac.signal);
+    return () => {
+      reqIdRef.current += 1;
+      ac.abort();
+      ctrlRef.current?.abort();
+    };
   }, [load, session.active_company_id]);
 
   const reloadAll = useCallback(async () => {
@@ -55,7 +73,7 @@ export function PromptCommonsView({ session, onRefresh, onNotify }: Props) {
 
   if (err && !data) {
     return (
-      <section className="card card-pad calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <section role="alert" className="card card-pad calm-touch" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <h2 style={{ margin: 0, fontSize: 18, color: 'var(--ink)' }}>AI Commons unavailable</h2>
         <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>{err}</p>
         <div>
@@ -101,6 +119,13 @@ export function PromptCommonsView({ session, onRefresh, onNotify }: Props) {
         </button>
       </section>
 
+      {err && (
+        <div role="alert" className="card card-pad" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span>{err}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      )}
+
       {data && (
         <section
           style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}
@@ -132,36 +157,43 @@ export function PromptCommonsView({ session, onRefresh, onNotify }: Props) {
         </section>
       )}
 
-      <nav
+      <div
+        role="tablist"
         aria-label="AI Commons sections"
         style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--border)', paddingBottom: 8 }}
       >
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'queue'}
           className={`btn btn-sm ${tab === 'queue' ? 'btn-primary' : ''}`}
           onClick={() => setTab('queue')}
         >
           <Cpu size={14} /> Queue &amp; Submit
-          {data ? <span className="badge" style={{ marginLeft: 4 }}>{data.counts.open + data.counts.assigned}</span> : null}
+          {data ? <span className="badge" style={{ marginInlineStart: 4 }}>{data.counts.open + data.counts.assigned}</span> : null}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'donor'}
           className={`btn btn-sm ${tab === 'donor' ? 'btn-primary' : ''}`}
           onClick={() => setTab('donor')}
         >
           <Clock size={14} /> My Spare Capacity
-          <span className={`badge ${donor?.in_reset_window ? 'badge-ok' : ''}`} style={{ marginLeft: 4 }}>
+          <span className={`badge ${donor?.in_reset_window ? 'badge-ok' : ''}`} style={{ marginInlineStart: 4 }}>
             {donorBadge}
           </span>
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'power'}
           className={`btn btn-sm ${tab === 'power' ? 'btn-primary' : ''}`}
           onClick={() => setTab('power')}
         >
           <Terminal size={14} /> CLI &amp; MCP
         </button>
-      </nav>
+      </div>
 
       {data && tab === 'queue' && (
         <QueueTab

@@ -17,7 +17,7 @@ use statera_store::slice9::NewBanquetBooking;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_module_enabled, enforce_venue_access, json_err, store_err_response};
 
 pub async fn api_v2_create_banquet(
     State(st): State<AppState>,
@@ -34,9 +34,12 @@ pub async fn api_v2_create_banquet(
         return resp;
     }
     let cid = session.active_company_id;
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") {
+        return resp;
+    }
     match st.pool.write(|db| db.create_banquet_booking(cid, &b)) {
         Ok(row) => {
-            st.emit_for(cid, "banquet", &format!("Created booking #{} ({})", row.id, row.title));
+            st.emit_for_venue(cid, &row.venue_name, "banquet", &format!("Created booking #{}", row.id));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -61,24 +64,22 @@ pub async fn api_v2_transition_banquet(
         return resp;
     }
     let cid = session.active_company_id;
-    if !session.allowed_venues.is_empty() {
-        let list = match st.pool.read(|db| db.list_banquet_bookings(cid)) {
-            Ok(v) => v,
-            Err(e) => return store_err_response(&e),
-        };
-        let Some(orig) = list.into_iter().find(|x| x.id == id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(resp) = enforce_venue_access(&session, &orig.venue_name) {
-            return resp;
-        }
+    if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") {
+        return resp;
     }
-    match st
-        .pool
-        .write(|db| db.transition_banquet_booking(cid, id, &b.state))
-    {
+    match st.pool.write(|db| {
+        if !session.allowed_venues.is_empty() {
+            let orig = db
+                .list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|x| x.id == id)
+                .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{id}")))?;
+            crate::web::auth::check_venue_store(&session, &orig.venue_name)?;
+        }
+        db.transition_banquet_booking(cid, id, &b.state)
+    }) {
         Ok(row) => {
-            st.emit_for(cid, "banquet", &format!("Booking #{id} -> {}", row.state));
+            st.emit_for_venue(cid, &row.venue_name, "banquet", &format!("Booking #{id} -> {}", row.state));
             (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -98,6 +99,12 @@ pub async fn api_v2_search_docs(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent && !q.q.trim().is_empty() {
+        return json_err(StatusCode::FORBIDDEN, "Full-text GoBD document search requires a human ledger role");
+    }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "Raw GoBD document text access requires a human ledger role");
+    }
     let cid = session.active_company_id;
     let strip_non_fiscal_pii = matches!(
         session.role,
@@ -105,11 +112,9 @@ pub async fn api_v2_search_docs(
             | statera_core::banking::Role::TaxAdvisor
             | statera_core::banking::Role::AiAgent
     );
-    match st.pool.read(|db| db.search_doc_vault(cid, &q.q)) {
+    match st.pool.read(|db| db.search_doc_vault_filtered(cid, &q.q, strip_non_fiscal_pii)) {
         Ok(mut rows) => {
-            if strip_non_fiscal_pii {
-                rows.retain(|d| !matches!(d.category.as_str(), "payroll_hr" | "contract_lease"));
-            }
+            if session.role == statera_core::banking::Role::AiAgent { for d in &mut rows { crate::json2::redact_ai_doc(d); } }
             (StatusCode::OK, Json(json!({ "ok": true, "documents": rows }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -146,8 +151,11 @@ pub async fn api_v2_upload_doc(
     }
     let cid = session.active_company_id;
     let vault_root = vault_dir_for_db(&st.db_path);
-    let safe_name: String = q
+    let folded = q
         .filename
+        .replace('ä', "ae").replace('ö', "oe").replace('ü', "ue").replace('ß', "ss")
+        .replace('Ä', "Ae").replace('Ö', "Oe").replace('Ü', "Ue");
+    let safe_name: String = folded
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
@@ -223,6 +231,9 @@ pub async fn api_v2_get_doc(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault") { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "Raw GoBD document text access requires a human ledger role");
+    }
     let cid = session.active_company_id;
     let strip_non_fiscal_pii = matches!(
         session.role,
@@ -232,7 +243,7 @@ pub async fn api_v2_get_doc(
     );
     match st.pool.read(|db| db.get_doc_with_text(cid, id)) {
         Ok(Some((doc, extracted_text))) => {
-            if strip_non_fiscal_pii && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease") {
+            if strip_non_fiscal_pii && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease" | "event_banquet" | "general") {
                 return json_err(StatusCode::FORBIDDEN, "Document category excluded from external fiscal / AI agent scope");
             }
             let file_path = vault_dir_for_db(&st.db_path).join(&doc.canonical_rel_path);
@@ -260,8 +271,11 @@ pub async fn api_v2_serve_doc_file(
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault binary download") { return resp; }
+    if session.role == statera_core::banking::Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "Raw GoBD document file download requires a human ledger role");
+    }
     let cid = session.active_company_id;
-    let Ok(Some((doc, extracted_text))) = st.pool.read(|db| db.get_doc_with_text(cid, id)) else {
+    let Ok(Some((doc, _extracted_text))) = st.pool.read(|db| db.get_doc_with_text(cid, id)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if matches!(
@@ -269,9 +283,12 @@ pub async fn api_v2_serve_doc_file(
         statera_core::banking::Role::Betriebspruefer
             | statera_core::banking::Role::TaxAdvisor
             | statera_core::banking::Role::AiAgent
-    ) && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease")
+    ) && matches!(doc.category.as_str(), "payroll_hr" | "contract_lease" | "event_banquet" | "general")
     {
         return json_err(StatusCode::FORBIDDEN, "Document category excluded from external fiscal / AI agent scope");
+    }
+    if !statera_core::docvault::is_canonical_rel_path_safe(&doc.canonical_rel_path) {
+        return json_err(StatusCode::CONFLICT, "GoBD vaulted path failed safety verification");
     }
     let vault_root = vault_dir_for_db(&st.db_path);
     let file_path = vault_root.join(&doc.canonical_rel_path);
@@ -287,11 +304,27 @@ pub async fn api_v2_serve_doc_file(
         Some("csv") => "text/csv; charset=utf-8",
         _ => "text/plain; charset=utf-8",
     };
-    let bytes = if file_path.is_file() {
-        fs::read(&file_path).unwrap_or_else(|_| extracted_text.into_bytes())
-    } else {
-        extracted_text.into_bytes()
+    if !file_path.is_file() {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GoBD vaulted file is missing on disk; unsealed fallback is refused",
+        );
+    }
+    let Ok(bytes) = fs::read(&file_path) else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GoBD vaulted file could not be read from disk",
+        );
     };
+    let actual_sha3 = statera_pqc::sha3_256_hex(&bytes);
+    if doc.sha3_256.trim().is_empty()
+        || !statera_pqc::constant_time_eq(actual_sha3.as_bytes(), doc.sha3_256.as_bytes())
+    {
+        return json_err(
+            StatusCode::CONFLICT,
+            "GoBD document vault integrity check failed (missing or mismatched SHA3-256 digest)",
+        );
+    }
     (
         StatusCode::OK,
         [

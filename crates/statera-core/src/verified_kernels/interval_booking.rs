@@ -1,4 +1,4 @@
-//! AUTO-GENERATED from `specifications/interval_booking.toml` by `scripts/lanyon_synth.py`.
+//! AUTO-GENERATED from `specifications/interval_booking.toml` by `scripts/spec_synth.py`.
 //! DO NOT EDIT BY HAND — drift fails `proof/check.sh` and CI.
 // Spec summary: Half-Open [start, end) Cross-Entity Physical-Space, Banquet, Hotel & Rental Overlap Kernel.
 

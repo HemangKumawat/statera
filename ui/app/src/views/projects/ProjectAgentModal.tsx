@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Copy, ExternalLink, GitPullRequest, Lock, Send, Terminal } from 'lucide-react';
 import type { ProjectTask, RepoVisibility, UpgradeProposalItem, UpgradesOverviewPayload } from '../../types';
-import { postJson } from '../../api';
+import { humanizeEnum, postJson, safeExternalHref } from '../../api';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 
 interface Props {
   task: ProjectTask;
@@ -26,16 +27,18 @@ export function ProjectAgentModal({
   );
   const [upgradeKind, setUpgradeKind] = useState('cartridge_plugin');
   const [summary, setSummary] = useState('');
+  const [privateShareReady, setPrivateShareReady] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  useEscapeKey(true, onClose);
 
   const agentPrompt = [
-    `You are helping me build or improve Seva AI Hub project card #${task.id}: "${task.title}" (${task.project_name}).`,
+    `You are helping me build or improve project card #${task.id}: "${task.title}" (${task.project_name}).`,
     task.description ? `Project details: ${task.description}` : '',
     ``,
-    `1. Read the authoritative Rust-only / Lean-4 / Ring-2 build contract FIRST: ${origin}/agent-build-guide.md (and ${origin}/llms.txt)`,
-    `2. Connect to Seva Hub Remote MCP (67 tools): ${origin}/api/v3/mcp (Authorization: Bearer $STATERA_TOKEN).`,
-    `3. Build this cleanly as a Ring-2 plugin cartridge (\`statera agent make cartridge\`), Omarchy workflow (\`.toml\`), or volunteer mini-app.`,
-    `4. Keep our work in a private GitHub repo under @${myHandle} and share read-only access with the hub reviewer:`,
+    `1. Read the developer build guide FIRST: ${origin}/agent-build-guide.md (and ${origin}/llms.txt)`,
+    `2. Connect to Workspace Remote MCP (82 tools): ${origin}/api/v3/mcp (Authorization: Bearer $STATERA_TOKEN).`,
+    `3. Build this cleanly as an installable plugin (\`statera agent make cartridge\`), custom workflow (\`.toml\`), or mini-app.`,
+    `4. Keep our work in a private GitHub repo under @${myHandle} and share read-only access with the workspace reviewer:`,
     `   gh api -X PUT repos/${myHandle}/<repo>/collaborators/${reviewer} -f permission=pull`,
     `5. Push the upgrade linked directly to this project card (raises an Admin review card in Decision Inbox):`,
     `   statera upgrades propose --server ${origin} --token "$STATERA_TOKEN" \\`,
@@ -68,11 +71,12 @@ export function ProjectAgentModal({
         repo_url: repoUrl.trim(),
         branch_or_pr: branchOrPr.trim() || 'main',
         visibility,
-        private_share_ready: true,
+        private_share_ready: visibility === 'public' || visibility === 'forgejo_internal' ? true : privateShareReady,
         project_task_id: task.id,
         migration_ts: Math.floor(Date.now() / 1000),
       });
       setSummary('');
+      setPrivateShareReady(false);
       onNotify('Private-repo upgrade attached to this project card & sent to Admin Decision Inbox.');
       await onCreated();
     } catch (err) {
@@ -143,15 +147,20 @@ export function ProjectAgentModal({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: 13 }}>{p.title}</strong>
                       <span className={`badge ${p.stage === 'stable' ? 'badge-ok' : p.stage === 'rc' ? 'badge-warn' : ''}`}>
-                        {p.stage}
+                        {humanizeEnum(p.stage)}
                       </span>
                       {p.visibility !== 'public' && (
-                        <span className="badge"><Lock size={11} /> {p.visibility}</span>
+                        <span className="badge"><Lock size={11} /> {humanizeEnum(p.visibility)}</span>
                       )}
                     </div>
-                    <a href={p.repo_url} target="_blank" rel="noreferrer" className="btn btn-sm">
-                      <ExternalLink size={12} /> Repo ({p.branch_or_pr})
-                    </a>
+                    {(() => {
+                      const safeRepo = safeExternalHref(p.repo_url, ['https:', 'http:']);
+                      return safeRepo ? (
+                        <a href={safeRepo} target="_blank" rel="noreferrer" className="btn btn-sm">
+                          <ExternalLink size={12} /> Repo ({p.branch_or_pr})
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                   {(p.visibility === 'private_collaborator' || p.visibility === 'private_deploy_key') && (
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -186,7 +195,7 @@ export function ProjectAgentModal({
                 <input
                   type="url"
                   className="input"
-                  placeholder={`https://github.com/${myHandle}/my-seva-mod`}
+                  placeholder={`https://github.com/${myHandle}/my-statera-plugin`}
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
                   required
@@ -207,9 +216,9 @@ export function ProjectAgentModal({
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--ink-secondary)' }}>
                 Upgrade Type
                 <select className="input" value={upgradeKind} onChange={(e) => setUpgradeKind(e.target.value)}>
-                  <option value="cartridge_plugin">Ring-2 Plugin / Cartridge</option>
+                  <option value="cartridge_plugin">Installable Plugin / Extension</option>
                   <option value="workflow_toml">Omarchy Workflow (.toml)</option>
-                  <option value="mini_app">Volunteer Mini-App</option>
+                  <option value="mini_app">Standalone Mini-App</option>
                   <option value="core_pr">Core Statera Patch</option>
                 </select>
               </label>
@@ -219,7 +228,7 @@ export function ProjectAgentModal({
                   <option value="private_collaborator">Private GitHub (Agent adds @{reviewer} read-only)</option>
                   <option value="private_deploy_key">Private GitHub (Read-only Deploy Key)</option>
                   <option value="public">Public GitHub Repo</option>
-                  <option value="forgejo_internal">Internal Seva Forgejo</option>
+                  <option value="forgejo_internal">Self-Hosted Git Server</option>
                 </select>
               </label>
             </div>
@@ -236,9 +245,20 @@ export function ProjectAgentModal({
               />
             </label>
 
+            {(visibility === 'private_collaborator' || visibility === 'private_deploy_key') && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={privateShareReady} onChange={(e) => setPrivateShareReady(e.target.checked)} />
+                I confirmed read-only access for @{reviewer} is configured on this private repository
+              </label>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="btn btn-sm" onClick={onClose}>Cancel</button>
-              <button type="submit" className="btn btn-sm btn-primary" disabled={submitting}>
+              <button
+                type="submit"
+                className="btn btn-sm btn-primary"
+                disabled={submitting || ((visibility === 'private_collaborator' || visibility === 'private_deploy_key') && !privateShareReady)}
+              >
                 <Send size={13} /> {submitting ? 'Submitting...' : 'Push Upgrade for Review'}
               </button>
             </div>

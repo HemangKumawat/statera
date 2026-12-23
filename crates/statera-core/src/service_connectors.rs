@@ -32,6 +32,35 @@ pub struct ServiceConnectorManifest {
 /// Validate a downloaded or custom service connector manifest.
 /// Allows localhost ONLY for `ai_local` / `messaging` self-hosted gateways (`Ollama`, `OpenWA`),
 /// and strictly enforces `https://` for every remote cloud endpoint.
+fn is_strict_local_or_tailscale_url(u: &str) -> bool {
+    let rest = if u.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &u[7..]
+    } else if u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &u[8..]
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else { return false };
+        let port = if tail.is_empty() { None } else if let Some(p) = tail.strip_prefix(':') { Some(p) } else { return false };
+        (ipv6, port)
+    } else {
+        authority.split_once(':').map_or((authority, None), |(h, p)| (h, Some(p)))
+    };
+    if let Some(p) = port_opt && (p.is_empty() || p.parse::<u16>().is_err()) {
+        return false;
+    }
+    if host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64)
+}
+
 pub fn validate_service_manifest(m: &ServiceConnectorManifest) -> Result<(), String> {
     if m.slug.trim().is_empty()
         || !m
@@ -47,9 +76,15 @@ pub fn validate_service_manifest(m: &ServiceConnectorManifest) -> Result<(), Str
     let u = m.endpoint_url.trim();
     if !u.is_empty() {
         let local_allowed = m.category == "ai_local" || m.slug == "openwa-whatsapp";
-        if !(u.starts_with("https://") || local_allowed && u.starts_with("http://127.0.0.1")) {
+        if local_allowed && is_strict_local_or_tailscale_url(u) {
+            // Permitted loopback / Tailscale self-hosted gateway (http or https)
+        } else if u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+            let norm = format!("https://{}", &u[8..]);
+            crate::delivery::validate_custom_delivery_endpoint(&norm)
+                .map_err(|e| format!("endpoint_url '{u}' failed SSRF validation: {e}"))?;
+        } else {
             return Err(format!(
-                "endpoint_url '{u}' must use strict https:// (http://127.0.0.1 only for local Ollama/OpenWA)"
+                "endpoint_url '{u}' must use strict https:// (http(s)://127.0.0.1, [::1], or Tailscale 100.64/10 only for Ollama/OpenWA)"
             ));
         }
     }
@@ -91,7 +126,7 @@ fn svc(
     }
 }
 
-/// Built-in catalog of 15 swappable service & BYO-AI mini-modules.
+/// Built-in catalog of 16 swappable service & BYO-AI mini-modules (matching `cartridges/services/*/service.toml`).
 pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
     vec![
         svc(
@@ -103,7 +138,7 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "",
             "sonnet",
             &["model"],
-            "Runs on your own signed-in `claude` CLI login ($0 extra API fees). Draft-only bounded by AgentGate.",
+            "Runs on your own signed-in `claude` CLI login ($0 extra API fees). Draft-only bounded by Statera's agent safety guard.",
         ),
         svc(
             "ai-gemini-cli",
@@ -114,7 +149,7 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "",
             "gemini-2.5-pro",
             &["model"],
-            "Runs on your own signed-in `gemini` CLI login ($0 extra API fees). Draft-only bounded by AgentGate.",
+            "Runs on your own signed-in `gemini` CLI login ($0 extra API fees). Draft-only bounded by Statera's agent safety guard.",
         ),
         svc(
             "ai-codex-cli",
@@ -125,7 +160,7 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "",
             "o4-mini",
             &["model"],
-            "Runs on your own signed-in `codex` CLI login. Draft-only bounded by AgentGate.",
+            "Runs on your own signed-in `codex` CLI login. Draft-only bounded by Statera's agent safety guard.",
         ),
         svc(
             "ai-ollama-local",
@@ -191,7 +226,7 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "https://api.mollie.com/v2",
             "",
             &["api_key", "webhook_secret"],
-            "European payment rail ideal for German/DACH hospitality deposits and ticketing.",
+            "European payment rail ideal for German/DACH online payments, invoices, vouchers, and event ticketing.",
         ),
         svc(
             "tse-fiskaly-v2",
@@ -224,18 +259,18 @@ pub fn builtin_service_connectors() -> Vec<ServiceConnectorManifest> {
             "",
             "",
             &["smtp_host", "smtp_port", "imap_host", "username", "password"],
-            "Connect any German mail hoster (Hetzner, IONOS, Strato, All-Inkl, Gmail App Password).",
+            "Connect any German mail hoster (IONOS, Strato, All-Inkl, Mailbox.org, Gmail App Password).",
         ),
         svc(
             "msg-gmail-xoauth2",
-            "Gmail Workspace & Personal Mail (XOAUTH2 / App Password)",
+            "Gmail Workspace & Personal Mail (App Password / TLS 1.3)",
             "messaging",
-            "oauth2",
+            "smtp_credentials",
             "",
             "https://gmail.googleapis.com/gmail/v1",
             "",
-            &["email_address", "client_id", "refresh_token", "app_password"],
-            "First-class Gmail / Google Workspace connector supporting XOAUTH2 refresh tokens or App Passwords over TLS 1.3.",
+            &["email_address", "app_password"],
+            "First-class Gmail / Google Workspace connector over TLS 1.3 IMAP/SMTP using a Google App Password (sealed in 0600 encrypted vault).",
         ),
         svc(
             "openwa-whatsapp",
@@ -289,5 +324,11 @@ mod tests {
         let mut bad_http = builtin_service_connectors()[4].clone();
         bad_http.endpoint_url = "http://api.anthropic.com/v1/messages".to_owned();
         assert!(validate_service_manifest(&bad_http).is_err());
+
+        let mut bad_loopback = builtin_service_connectors()[3].clone();
+        bad_loopback.endpoint_url = "http://127.0.0.1.attacker.example/api".to_owned();
+        assert!(validate_service_manifest(&bad_loopback).is_err());
+        bad_loopback.endpoint_url = "http://127.0.0.1@169.254.169.254/latest".to_owned();
+        assert!(validate_service_manifest(&bad_loopback).is_err());
     }
 }

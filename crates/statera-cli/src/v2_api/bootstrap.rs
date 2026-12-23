@@ -48,14 +48,12 @@ pub async fn api_v2_bootstrap(
 
     let payload = st.pool.read(move |db| {
         let comp = db.get_company(cid)?;
-        let company_name = comp.name;
         let company_iban = if comp.iban.trim().is_empty() {
             std::env::var("STATERA_COMPANY_IBAN").ok().filter(|s| !s.trim().is_empty()).unwrap_or_default()
         } else {
-            comp.iban
+            comp.iban.clone()
         };
-        let company_country = comp.country;
-        let company_preset = comp.preset;
+        let totp_enrolled = db.has_totp_enrolled(&sess_clone.user_email);
 
         let venue_ok = |v: &str| -> bool {
             sess_clone.allowed_venues.is_empty()
@@ -71,11 +69,16 @@ pub async fn api_v2_bootstrap(
         } else {
             None
         };
-        let venues: Vec<_> = db.list_venue_spaces(cid)?.into_iter().filter(|v| venue_ok(&v.venue_name)).collect();
+        let mod_state = db.list_company_modules(cid)?;
+        let has = |id: &str| mod_state.enabled_ids.iter().any(|m| m == id);
+        let (has_pos, has_banquet, has_res) = (has("hospitality-pos"), has("banquet-events"), has("reservations-host"));
+        let (has_inbox, has_growth, has_hr) = (has("inbox-crm"), has("growth-automation"), has("team-hr-de"));
+        let (has_proj, has_inv, has_comp) = (has("projects-field"), has("inventory-mrp"), has("compliance-estate"));
+        let venues: Vec<_> = if has_banquet || has_res { db.list_venue_spaces(cid)?.into_iter().filter(|v| venue_ok(&v.venue_name)).collect() } else { Vec::new() };
         let default_venue = venues.first().map_or_else(|| "Main Venue".to_owned(), |v| v.venue_name.clone());
-        let menu_items: Vec<_> = db.list_menu_items(cid)?.into_iter().filter(|m| menu_venue_ok(&m.venue_name)).collect();
-        let contacts_raw = db.list_crm_contacts(cid)?;
-        let metas: HashMap<u64, ContactMetaRow> = db.list_contact_metas()?.into_iter().map(|m| (m.contact_id, m)).collect();
+        let menu_items: Vec<_> = if has_pos { db.list_menu_items(cid)?.into_iter().filter(|m| menu_venue_ok(&m.venue_name)).collect() } else { Vec::new() };
+        let contacts_raw = if has_inbox { db.list_crm_contacts(cid)? } else { Vec::new() };
+        let metas: HashMap<u64, ContactMetaRow> = if has_inbox { db.list_contact_metas()?.into_iter().map(|m| (m.contact_id, m)).collect() } else { HashMap::new() };
         let mut contacts: Vec<serde_json::Value> = Vec::with_capacity(contacts_raw.len());
         for c in contacts_raw {
             let meta = metas.get(&c.id);
@@ -89,8 +92,8 @@ pub async fn api_v2_bootstrap(
                 "notes": meta.map_or("", |m| m.notes.as_str()), "attribution": attr,
             }));
         }
-        let opp_extras = db.list_opp_extras()?;
-        let opportunities_raw = db.list_crm_opportunities(cid)?;
+        let opp_extras = if has_inbox { db.list_opp_extras()? } else { HashMap::new() };
+        let opportunities_raw = if has_inbox { db.list_crm_opportunities(cid)? } else { Vec::new() };
         let pipeline_open_minor: u64 = opportunities_raw.iter()
             .filter(|o| o.status == statera_core::growth::OppStatus::Open)
             .fold(0_u64, |acc, o| acc.saturating_add(o.monetary_value_minor));
@@ -104,25 +107,25 @@ pub async fn api_v2_bootstrap(
             val
         }).collect();
 
-        let inbox_messages = db.list_inbox_messages(cid, 200)?;
-        let inbox_snippets = db.list_inbox_snippets(cid)?;
-        let banquet_bookings: Vec<_> = db.list_banquet_bookings(cid)?.into_iter().filter(|b| venue_ok(&b.venue_name)).collect();
+        let inbox_messages = if has_inbox { db.list_inbox_messages(cid, 200)? } else { Vec::new() };
+        let inbox_snippets = if has_inbox { db.list_inbox_snippets(cid)? } else { Vec::new() };
+        let banquet_bookings: Vec<_> = if has_banquet { db.list_banquet_bookings(cid)?.into_iter().filter(|b| venue_ok(&b.venue_name)).collect() } else { Vec::new() };
         let orders = db.list_sales_orders(cid)?;
         let order_ids: HashSet<u64> = orders.iter().map(|o| o.id).collect();
         let order_lines: Vec<_> = db.list_all_order_lines()?.into_iter().filter(|l| order_ids.contains(&l.order_id)).collect();
         let vendor_bills = db.list_vendor_bills(cid)?;
-        let pos_sessions = db.list_pos_sessions(cid)?;
-        let pos_tables: Vec<_> = db.list_pos_tables(cid)?.into_iter().filter(|t| venue_ok(&t.venue_name)).collect();
-        let kitchen_tickets: Vec<_> = db.list_kitchen_tickets(cid)?.into_iter().filter(|k| venue_ok(&k.venue_name)).collect();
-        let gift_vouchers = db.list_gift_vouchers(cid)?;
+        let pos_sessions = if has_pos { db.list_pos_sessions(cid)? } else { Vec::new() };
+        let pos_tables: Vec<_> = if has_pos { db.list_pos_tables(cid)?.into_iter().filter(|t| venue_ok(&t.venue_name)).collect() } else { Vec::new() };
+        let kitchen_tickets: Vec<_> = if has_pos { db.list_kitchen_tickets(cid)?.into_iter().filter(|k| venue_ok(&k.venue_name)).collect() } else { Vec::new() };
+        let gift_vouchers = if has_pos { db.list_gift_vouchers(cid)? } else { Vec::new() };
         let bank_transactions = db.list_bank_transactions(cid)?;
         let sepa_batches = db.list_sepa_batches(cid)?;
         let trial_balance = db.trial_balance(cid)?;
         let journal_moves = db.list_journal_moves_detailed(cid)?;
         let documents = db.list_doc_vault(cid)?;
-        let sign_templates = db.list_sign_templates(cid)?;
-        let sign_extras = db.list_sign_extras()?;
-        let sign_requests_raw = db.list_sign_requests(cid)?;
+        let sign_templates = if has_inbox { db.list_sign_templates(cid)? } else { Vec::new() };
+        let sign_extras = if has_inbox { db.list_sign_extras()? } else { HashMap::new() };
+        let sign_requests_raw = if has_inbox { db.list_sign_requests(cid)? } else { Vec::new() };
         let pending_sign_count = sign_requests_raw.iter().filter(|s| s.status != "signed").count();
         let sign_requests: Vec<serde_json::Value> = sign_requests_raw.into_iter().map(|s| {
             let ex = sign_extras.get(&s.id);
@@ -134,21 +137,21 @@ pub async fn api_v2_bootstrap(
             }
             val
         }).collect();
-        let workflow_rules = db.list_workflow_rules(cid)?;
-        let trigger_links = db.list_trigger_links(cid)?;
-        let capi_outbox = db.list_capi_outbox(cid, 100)?;
-        let roas = Some(db.compute_cash_roas_summary(cid)?);
-        let employees: Vec<_> = db.list_staff_employees(cid)?.into_iter().filter(|e| venue_ok(&e.venue_name)).collect();
-        let shifts: Vec<_> = db.list_staff_shifts(cid)?.into_iter().filter(|s| venue_ok(&s.venue_name)).collect();
+        let workflow_rules = if has_growth { db.list_workflow_rules(cid)? } else { Vec::new() };
+        let trigger_links = if has_growth { db.list_trigger_links(cid)? } else { Vec::new() };
+        let capi_outbox = if has_growth { db.list_capi_outbox(cid, 100)? } else { Vec::new() };
+        let roas = if has_growth { Some(db.compute_cash_roas_summary(cid)?) } else { None };
+        let employees: Vec<_> = if has_hr { db.list_staff_employees(cid)?.into_iter().filter(|e| venue_ok(&e.venue_name)).collect() } else { Vec::new() };
+        let shifts: Vec<_> = if has_hr { db.list_staff_shifts(cid)?.into_iter().filter(|s| venue_ok(&s.venue_name)).collect() } else { Vec::new() };
         let approvals = db.list_proposals_for_company(cid)?;
-        let project_tasks: Vec<_> = db.list_project_tasks(cid)?.into_iter().filter(|t| venue_ok(&t.venue_name)).collect();
-        let campaigns = db.list_campaigns(cid)?;
-        let custom_forms = db.list_custom_forms(cid)?;
-        let stock_levels = db.list_stock_levels(cid)?;
-        let purchase_orders = db.list_purchase_orders(cid)?;
+        let project_tasks: Vec<_> = if has_proj { db.list_project_tasks(cid)?.into_iter().filter(|t| venue_ok(&t.venue_name)).collect() } else { Vec::new() };
+        let campaigns = if has_growth { db.list_campaigns(cid)? } else { Vec::new() };
+        let custom_forms = if has_growth { db.list_custom_forms(cid)? } else { Vec::new() };
+        let stock_levels = if has_inv { db.list_stock_levels(cid)? } else { Vec::new() };
+        let purchase_orders = if has_inv { db.list_purchase_orders(cid)? } else { Vec::new() };
         let fixed_assets = db.list_fixed_assets(cid)?;
-        let subscriptions = db.list_subscriptions(cid)?;
-        let loyalty_accounts = db.list_loyalty_accounts(cid)?;
+        let subscriptions = if has_comp { db.list_subscriptions(cid)? } else { Vec::new() };
+        let loyalty_accounts = if has_pos { db.list_loyalty_accounts(cid)? } else { Vec::new() };
         let mut users = Vec::new();
         for u in db.list_app_users()? {
             if !u.allowed_companies.contains(&cid) { continue; }
@@ -159,13 +162,13 @@ pub async fn api_v2_bootstrap(
             users.push(u);
         }
         let company_entities: Vec<_> = db.list_company_entities()?.into_iter().filter(|c| allowed.contains(&c.id)).collect();
-        let transport_outbox = db.list_transport_outbox(cid)?;
-        let modules = Some(db.list_company_modules(cid)?);
-        let ops_pulse = Some(db.compute_ops_live_pulse(cid)?);
+        let transport_outbox = if has_inbox { db.list_transport_outbox(cid)? } else { Vec::new() };
+        let modules = Some(mod_state);
+        let ops_pulse = if has_pos || has_hr { Some(db.compute_ops_live_pulse(cid)?) } else { None };
         let allowed_table_ids: HashSet<u64> = pos_tables.iter().map(|t| t.id).collect();
-        let pos_voids: Vec<_> = db.list_pos_void_audit(cid)?.into_iter()
-            .filter(|v| sess_clone.allowed_venues.is_empty() || allowed_table_ids.contains(&v.table_id))
-            .collect();
+        let pos_voids: Vec<_> = if has_pos {
+            db.list_pos_void_audit(cid)?.into_iter().filter(|v| sess_clone.allowed_venues.is_empty() || allowed_table_ids.contains(&v.table_id)).collect()
+        } else { Vec::new() };
         let bank_drivers = db.list_bank_drivers_status(cid)?;
         let bank_rails = db.list_bank_rail_configs(cid)?;
         let service_connectors = db.list_service_connectors_status(cid)?;
@@ -179,7 +182,7 @@ pub async fn api_v2_bootstrap(
 
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
-        body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+        body.insert("version".to_owned(), json!(statera_core::ota_update::compiled_release_version()));
         body.insert("lean_theorems".to_owned(), json!(statera_core::LEAN_THEOREMS));
         body.insert("lean_modules".to_owned(), json!(statera_core::LEAN_PROOF_MODULES));
         body.insert("lean_oracle_vectors".to_owned(), json!(statera_core::LEAN_ORACLE_VECTORS));
@@ -187,16 +190,30 @@ pub async fn api_v2_bootstrap(
         body.insert("fiscal_mode".to_owned(), json!(fiscal_mode.as_str()));
         body.insert("session".to_owned(), json!(sess_clone));
         body.insert("capabilities".to_owned(), role_capabilities_json(sess_clone.role));
-        body.insert("auth_policy".to_owned(), json!(db.get_auth_policy(cid)?));
+        let mut auth_policy = db.get_auth_policy(cid)?;
+        let is_prod = fiscal_mode == statera_store::slice9::FiscalMode::DeProd;
+        auth_policy.passkey_only = statera_core::passkey_hospitality::effective_passkey_only(is_prod, is_prod || auth_policy.passkey_only, db.count_any_master_passkeys()?);
+        body.insert("auth_policy".to_owned(), json!(auth_policy));
         body.insert(
             "transports".to_owned(),
-            crate::transports::mail_sync_svc::build_bootstrap_transports_json(db, cid),
+            if has_inbox {
+                crate::transports::mail_sync_svc::build_bootstrap_transports_json(db, cid)
+            } else {
+                json!({ "mode": "disabled", "module_enabled": false })
+            },
         );
-        body.insert("intake_summary".to_owned(), json!(db.intake_summary(cid)?));
+        body.insert(
+            "intake_summary".to_owned(),
+            if has_inbox { json!(db.intake_summary(cid)?) } else { json!(null) },
+        );
         body.insert("company".to_owned(), json!({
-            "id": cid, "name": company_name, "country": company_country,
-            "preset": company_preset, "iban": company_iban,
+            "id": cid, "name": comp.name, "legal_form": comp.legal_form, "vat_id": comp.vat_id,
+            "country": comp.country, "preset": comp.preset, "iban": company_iban, "city": comp.city,
+            "street": comp.street, "postal_code": comp.postal_code, "phone": comp.phone, "email": comp.email,
+            "hrb_ref": comp.hrb_ref, "managing_director": comp.managing_director, "registry_court": comp.registry_court,
+            "beraternummer": comp.beraternummer, "mandantennummer": comp.mandantennummer, "steuernummer": comp.steuernummer,
             "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_default(),
+            "totp_enrolled": totp_enrolled,
         }));
         body.insert("kpis".to_owned(), json!({
             "pipeline_open_minor": pipeline_open_minor, "unmatched_bank_count": unmatched_bank_count,
@@ -256,20 +273,20 @@ pub async fn api_v2_bootstrap(
         body.insert("learned_rules".to_owned(), json!(learned_rules));
         // External fiscal roles (Betriebsprüfer Z1, TaxAdvisor) & AiAgent (Cedar ExportPii=Deny):
         // restrict bootstrap strictly to fiscal/ledger/GoBD records & routes, excluding all CRM/HR/inbox/signature/payroll PII.
-        if matches!(
-            sess_clone.role,
-            statera_core::banking::Role::Betriebspruefer
-                | statera_core::banking::Role::TaxAdvisor
-                | statera_core::banking::Role::AiAgent
-        ) {
+        if matches!(sess_clone.role, Role::Betriebspruefer | Role::TaxAdvisor | Role::AiAgent) {
             if let Some(mods) = body.get_mut("modules").and_then(serde_json::Value::as_object_mut) {
-                if let Some(ids) = mods.get_mut("enabled_ids").and_then(serde_json::Value::as_array_mut) {
-                    ids.retain(|v| !matches!(v.as_str(), Some("voice-blackbox" | "venue-edge-ops" | "reputation-reach" | "postiz-social-autopilot" | "omarchy-workflows" | "science-lab-ops")));
-                }
+                if let Some(ids) = mods.get_mut("enabled_ids").and_then(serde_json::Value::as_array_mut) { ids.retain(|v| v.as_str() == Some("core-ledger")); }
+                if let Some(arr) = mods.get_mut("modules").and_then(serde_json::Value::as_array_mut) { arr.retain(|m| m.get("id").and_then(serde_json::Value::as_str) == Some("core-ledger")); }
+                mods.insert("cartridges".to_owned(), json!([]));
+                mods.insert("active_profile".to_owned(), json!(null));
+                mods.insert("route_labels".to_owned(), json!({}));
                 mods.insert("allowed_routes".to_owned(), json!(["overview", "accounting", "documents", "trust"]));
             }
+            body.insert("module_profiles".to_owned(), json!([]));
+            let mut docs_len = 0_usize;
             if let Some(docs_arr) = body.get_mut("documents").and_then(serde_json::Value::as_array_mut) {
-                docs_arr.retain(|d| !matches!(d.get("category").and_then(serde_json::Value::as_str), Some("payroll_hr" | "contract_lease")));
+                docs_arr.retain(|d| !matches!(d.get("category").and_then(serde_json::Value::as_str), Some("payroll_hr" | "contract_lease" | "event_banquet" | "general")));
+                docs_len = docs_arr.len();
             }
             for k in [
                 "contacts", "opportunities", "inbox_messages", "inbox_snippets", "banquet_bookings",
@@ -277,7 +294,7 @@ pub async fn api_v2_bootstrap(
                 "shifts", "approvals", "project_tasks", "campaigns", "custom_forms", "gift_vouchers",
                 "loyalty_accounts", "users", "transport_outbox", "agent_notes", "sign_templates", "sign_requests",
                 "kitchen_tickets", "learned_rules", "bank_rails", "bank_drivers", "service_connectors", "sepa_batches",
-                "menu_items", "venues",
+                "menu_items", "venues", "subscriptions", "pos_voids", "stock_levels", "purchase_orders",
             ] {
                 body.insert(k.to_owned(), json!([]));
             }
@@ -285,13 +302,22 @@ pub async fn api_v2_bootstrap(
             body.insert("ops_pulse".to_owned(), json!(null));
             body.insert("transports".to_owned(), json!(null));
             body.insert("intake_summary".to_owned(), json!(null));
-            if let Some(mods) = body.get_mut("modules").and_then(serde_json::Value::as_object_mut)
-                && let Some(routes) = mods.get_mut("allowed_routes").and_then(serde_json::Value::as_array_mut)
-            {
-                routes.retain(|v| !matches!(v.as_str(), Some("apps" | "science")));
+            if sess_clone.role == Role::AiAgent {
+                body.insert("pos_sessions".to_owned(), json!([]));
+                body.insert("order_lines".to_owned(), json!([]));
+                if let Some(co) = body.get_mut("company").and_then(serde_json::Value::as_object_mut) { crate::json2::redact_ai_company_json(co); }
+                if let Some(ces) = body.get_mut("company_entities").and_then(serde_json::Value::as_array_mut) {
+                    for c in ces { if let Some(o) = c.as_object_mut() { crate::json2::redact_ai_company_json(o); } }
+                }
+                if let Some(a) = body.get_mut("orders").and_then(serde_json::Value::as_array_mut) { crate::json2::redact_ai_json_rows("sale.order", a); }
+                if let Some(a) = body.get_mut("vendor_bills").and_then(serde_json::Value::as_array_mut) { crate::json2::redact_ai_json_rows("vendor.bill", a); }
+                if let Some(a) = body.get_mut("bank_transactions").and_then(serde_json::Value::as_array_mut) { crate::json2::redact_ai_json_rows("bank.transaction", a); }
+                if let Some(a) = body.get_mut("documents").and_then(serde_json::Value::as_array_mut) { crate::json2::redact_ai_json_rows("doc.file", a); }
+                if let Some(a) = body.get_mut("journal_moves").and_then(serde_json::Value::as_array_mut) { crate::json2::redact_ai_json_rows("account.move", a); }
             }
             if let Some(kpis) = body.get_mut("kpis").and_then(serde_json::Value::as_object_mut) {
-                for f in ["pipeline_open_minor", "inbox_count", "active_bookings_count", "open_kds_count", "open_tasks_count"] {
+                kpis.insert("documents_count".to_owned(), json!(docs_len));
+                for f in ["pipeline_open_minor", "inbox_count", "active_bookings_count", "open_kds_count", "open_tasks_count", "pending_sign_count", "stock_skus_count"] {
                     kpis.insert(f.to_owned(), json!(0));
                 }
             }
@@ -359,63 +385,36 @@ fn floor_staff_bootstrap(
             allowed_venues.is_empty()
                 || allowed_venues.iter().any(|v| v.eq_ignore_ascii_case(vn))
         };
-        let venues: Vec<_> = db
-            .list_venue_spaces(cid)?
-            .into_iter()
-            .filter(|v| venue_ok(&v.venue_name))
-            .collect();
-        let menu_items: Vec<_> = db
-            .list_menu_items(cid)?
-            .into_iter()
-            .filter(|m| venue_ok(&m.venue_name))
-            .collect();
-        let pos_tables: Vec<_> = db
-            .list_pos_tables(cid)?
-            .into_iter()
-            .filter(|t| venue_ok(&t.venue_name))
-            .collect();
-        let kitchen_tickets: Vec<_> = if can_kds {
-            db.list_kitchen_tickets(cid)?
-                .into_iter()
-                .filter(|k| venue_ok(&k.venue_name))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let mod_state = db.list_company_modules(cid)?;
+        let has = |id: &str| mod_state.enabled_ids.iter().any(|m| m == id);
+        let (has_pos, has_banquet, has_res) = (has("hospitality-pos"), has("banquet-events"), has("reservations-host"));
+        let venues: Vec<_> = if has_banquet || has_res { db.list_venue_spaces(cid)?.into_iter().filter(|v| venue_ok(&v.venue_name)).collect() } else { Vec::new() };
+        let menu_items: Vec<_> = if has_pos { db.list_menu_items(cid)?.into_iter().filter(|m| venue_ok(&m.venue_name)).collect() } else { Vec::new() };
+        let pos_tables: Vec<_> = if has_pos { db.list_pos_tables(cid)?.into_iter().filter(|t| venue_ok(&t.venue_name)).collect() } else { Vec::new() };
+        let kitchen_tickets: Vec<_> = if can_kds && has_pos { db.list_kitchen_tickets(cid)?.into_iter().filter(|k| venue_ok(&k.venue_name)).collect() } else { Vec::new() };
         // Venue-scoped or floor staff never receive company-wide POS session totals or raw bearer gift voucher codes.
         let pos_sessions: Vec<statera_core::pos::PosSession> = Vec::new();
         let gift_vouchers: Vec<statera_store::slice8::GiftVoucherRow> = Vec::new();
         let allowed_table_ids: HashSet<u64> = pos_tables.iter().map(|t| t.id).collect();
-        let pos_voids = if can_ring_pos {
-            db.list_pos_void_audit(cid)?
-                .into_iter()
-                .filter(|v| allowed_venues.is_empty() || allowed_table_ids.contains(&v.table_id))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let can_banquet_diary = matches!(
-            role,
-            statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds
-        );
-        let banquet_bookings: Vec<_> = if can_banquet_diary {
-            db.list_banquet_bookings(cid)?
-                .into_iter()
-                .filter(|b| venue_ok(&b.venue_name))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let pos_voids = if can_ring_pos && has_pos {
+            db.list_pos_void_audit(cid)?.into_iter().filter(|v| allowed_venues.is_empty() || allowed_table_ids.contains(&v.table_id)).collect()
+        } else { Vec::new() };
+        let can_banquet_diary = matches!(role, statera_core::banking::Role::HostDesk | statera_core::banking::Role::KitchenKds);
+        let banquet_bookings: Vec<_> = if can_banquet_diary && has_banquet {
+            db.list_banquet_bookings(cid)?.into_iter().filter(|b| venue_ok(&b.venue_name)).collect()
+        } else { Vec::new() };
         let active_bookings_count = banquet_bookings
             .iter()
             .filter(|b| b.state == "option" || b.state == "bestaetigt")
             .count();
         let open_kds_count = kitchen_tickets.iter().filter(|k| !matches!(k.status.as_str(), "served" | "closed")).count();
-        let auth_policy = db.get_auth_policy(cid)?;
+        let mut auth_policy = db.get_auth_policy(cid)?;
+        let is_prod = fiscal_mode == statera_store::slice9::FiscalMode::DeProd;
+        auth_policy.passkey_only = statera_core::passkey_hospitality::effective_passkey_only(is_prod, is_prod || auth_policy.passkey_only, db.count_any_master_passkeys()?);
 
         let mut body = serde_json::Map::new();
         body.insert("ok".to_owned(), json!(true));
-        body.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+        body.insert("version".to_owned(), json!(statera_core::ota_update::compiled_release_version()));
         body.insert("lean_theorems".to_owned(), json!(statera_core::LEAN_THEOREMS));
         body.insert("lean_modules".to_owned(), json!(statera_core::LEAN_PROOF_MODULES));
         body.insert("lean_oracle_vectors".to_owned(), json!(statera_core::LEAN_ORACLE_VECTORS));
@@ -447,30 +446,27 @@ fn floor_staff_bootstrap(
         body.insert("gift_vouchers".to_owned(), json!(if role.is_pos_floor_role() { gift_vouchers } else { Vec::new() }));
         body.insert("pos_voids".to_owned(), json!(if role.is_pos_floor_role() { pos_voids } else { Vec::new() }));
         body.insert("banquet_bookings".to_owned(), json!(if role.is_pos_floor_role() { banquet_bookings } else { Vec::new() }));
-        let floor_enabled: Vec<String> = db
-            .list_company_modules(cid)?
-            .enabled_ids
-            .into_iter()
-            .filter(|id| {
-                if role == Role::LabTechnician {
-                    matches!(id.as_str(), "science-lab-ops" | "voice-blackbox")
-                } else if role.is_pos_floor_role() {
-                    matches!(id.as_str(), "hospitality-pos" | "reservations-host" | "delivery-aggregators" | "omarchy-workflows" | "voice-blackbox")
-                } else if role == Role::Technician {
-                    matches!(id.as_str(), "venue-edge-ops" | "voice-blackbox")
-                } else {
-                    id.as_str() == "voice-blackbox"
-                }
-            })
-            .collect();
+        let floor_enabled: Vec<String> = mod_state.enabled_ids.into_iter().filter(|id| {
+            if role == Role::LabTechnician { matches!(id.as_str(), "science-lab-ops" | "team-hr-de" | "venue-edge-ops" | "voice-blackbox") }
+            else if role.is_pos_floor_role() { matches!(id.as_str(), "hospitality-pos" | "reservations-host" | "delivery-aggregators" | "voice-blackbox") || (can_banquet_diary && id.as_str() == "banquet-events") }
+            else if role == Role::Technician { matches!(id.as_str(), "venue-edge-ops" | "team-hr-de" | "voice-blackbox") }
+            else { matches!(id.as_str(), "team-hr-de" | "venue-edge-ops" | "voice-blackbox") }
+        }).collect();
         let has_sci = floor_enabled.iter().any(|m| m == "science-lab-ops");
         let has_edge = floor_enabled.iter().any(|m| m == "venue-edge-ops");
+        let has_pos = floor_enabled.iter().any(|m| m == "hospitality-pos")
+            || (role == Role::HostDesk && floor_enabled.iter().any(|m| m == "reservations-host"));
+        let has_bq = floor_enabled.iter().any(|m| m == "banquet-events");
         let floor_routes: Vec<&str> = match role {
             Role::LabTechnician if has_sci && allowed_venues.is_empty() => vec!["science", "trust"],
             Role::Technician if has_edge => vec!["edge", "trust"],
             _ if !role.is_pos_floor_role() => vec!["trust"],
-            _ if can_banquet_diary => vec!["pos", "banquet"],
-            _ => vec!["pos"],
+            _ => match (has_pos, can_banquet_diary && has_bq) {
+                (true, true) => vec!["pos", "banquet"],
+                (true, false) => vec!["pos"],
+                (false, true) => vec!["banquet"],
+                (false, false) => vec!["trust"],
+            },
         };
         body.insert(
             "modules".to_owned(),

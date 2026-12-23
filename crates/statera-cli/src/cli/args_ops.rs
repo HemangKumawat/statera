@@ -27,6 +27,8 @@ pub enum PosAction {
         #[arg(long)]
         tse_serial: Option<String>,
         #[arg(long, default_value_t = 0)]
+        tse_tx_number: u64,
+        #[arg(long, default_value_t = 0)]
         tse_counter: u64,
         #[arg(long, default_value = "")]
         tse_sig: String,
@@ -43,6 +45,8 @@ pub enum PosAction {
     DsfinvkExport {
         #[arg(long)]
         out_dir: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        company: u64,
     },
 }
 
@@ -94,11 +98,10 @@ pub enum ApprovalAction {
 
 #[derive(Debug, Subcommand)]
 pub enum ImportAction {
-    Odoo {
-        #[arg(long)]
-        file: PathBuf,
-    },
-    Ghl {
+    /// Import contacts, products, or accounts from a legacy export bundle (`--format erp|crm`)
+    Bundle {
+        #[arg(long, default_value = "erp")]
+        format: String,
         #[arg(long)]
         file: PathBuf,
     },

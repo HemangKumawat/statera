@@ -13,14 +13,15 @@ export function ReleaseTrainTab({ data, onChanged, onNotify }: Props) {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://statera.example.org';
   const [migTitle, setMigTitle] = useState('');
   const [snapshotRef, setSnapshotRef] = useState('');
-  const [snapshotReady, setSnapshotReady] = useState(true);
-  const [idempotent, setIdempotent] = useState(true);
+  const [snapshotReady, setSnapshotReady] = useState(false);
+  const [idempotent, setIdempotent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const todayStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
   const cliSnippet = [
     `# 1. Link your GitHub handle once (zero tokens stored)\nstatera upgrades link-github --server ${origin} --token "$STATERA_TOKEN" \\\n  --handle YOUR_GITHUB_HANDLE --visibility private_collaborator`,
-    `# 2. Push a private GitHub repo upgrade (prints exact read-only gh collaborator command)\nstatera upgrades propose --server ${origin} --token "$STATERA_TOKEN" \\\n  --title "City Flyer Cartridge" --summary "Bilingual DE/EN flyers" \\\n  --repo-url "https://github.com/YOUR_GITHUB_HANDLE/seva-flyers" --visibility private_collaborator`,
-    `# 3. Admin promotes Proposal -> RC -> Stable (Lean 4 gated)\nstatera upgrades promote --server ${origin} --token "$STATERA_TOKEN" \\\n  --id 1 --target rc --ci-passed --lean-passed --visual-passed --migration-idempotent`,
+    `# 2. Push a private GitHub repo upgrade (prints exact read-only gh collaborator command)\nstatera upgrades propose --server ${origin} --token "$STATERA_TOKEN" \\\n  --title "Custom Flyer Plugin" --summary "Bilingual DE/EN flyers" \\\n  --repo-url "https://github.com/YOUR_GITHUB_HANDLE/custom-flyers" --visibility private_collaborator`,
+    `# 3. Admin promotes Proposal -> RC -> Stable (verified checks)\nstatera upgrades promote --server ${origin} --token "$STATERA_TOKEN" \\\n  --id 1 --target rc --ci-passed --proofs-passed --visual-passed --migration-idempotent`,
   ].join('\n\n');
 
   async function applyMig(e: React.FormEvent) {
@@ -38,10 +39,12 @@ export function ReleaseTrainTab({ data, onChanged, onNotify }: Props) {
         title: migTitle.trim(),
         snapshot_ready: snapshotReady,
         idempotent,
-        snapshot_ref: snapshotRef.trim() || `age1pq1-snap-${nextTs}`,
+        snapshot_ref: snapshotRef.trim() || `encrypted-snap-${nextTs}`,
       });
       setMigTitle('');
       setSnapshotRef('');
+      setSnapshotReady(false);
+      setIdempotent(false);
       onNotify(`Monotonic migration ${nextTs} recorded.`);
       await onChanged();
     } catch (err) {
@@ -82,7 +85,7 @@ export function ReleaseTrainTab({ data, onChanged, onNotify }: Props) {
                 <input
                   type="text"
                   className="input"
-                  placeholder="e.g. age1pq1-seva-20261218.bak"
+                  placeholder={`e.g. backup-snap-${todayStamp}.bak`}
                   value={snapshotRef}
                   onChange={(e) => setSnapshotRef(e.target.value)}
                 />
@@ -135,7 +138,7 @@ export function ReleaseTrainTab({ data, onChanged, onNotify }: Props) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Terminal size={16} />
-            <h3 style={{ margin: 0, fontSize: 16, color: 'var(--ink)' }}>Agent CLI &amp; Remote MCP (67 Tools)</h3>
+            <h3 style={{ margin: 0, fontSize: 16, color: 'var(--ink)' }}>Agent CLI &amp; Remote MCP (82 Tools)</h3>
           </div>
           <button
             type="button"

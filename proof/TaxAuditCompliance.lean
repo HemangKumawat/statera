@@ -2,7 +2,7 @@
 # Statera.TaxAuditCompliance — Formal Verification of German Tax Auditing
 # (`Betriebsprüfung § 193 AO`, `Kassen-Nachschau § 146b AO`, `GoBD Z1/Z3`)
 
-All 10 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings:
+All 11 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings:
 1. `Kassenminusprüfung`: non-negative cash inflows never cause a cash deficit; any step
    pushing the running drawer below zero is detected immediately.
 2. `Lückenprüfung`: strictly consecutive numbers yield zero gaps; any gap `a + 1 < b` is detected.
@@ -103,7 +103,7 @@ def auditorView (g : AuditorGrant) (rows : List LedgerRecord) : List LedgerRecor
     r.companyId == g.companyId && g.fromDate ≤ r.docDate && r.docDate ≤ g.toDate
 
 -- ============================================================================
--- 10 Kernel-Checked Theorems (Zero sorryAx)
+-- 11 Kernel-Checked Theorems (10 Public + 1 Helper, Zero sorryAx)
 -- ============================================================================
 
 private theorem firstNegativeAux_none_when_nonneg (idx : Nat) (bal : Int) (xs : List Int)
@@ -177,6 +177,7 @@ theorem auditor_view_strictly_scoped (g : AuditorGrant) (rows : List LedgerRecor
 #print axioms benford_severity_never_critical
 #print axioms gastro_2026_food_is_7pct
 #print axioms gastro_2024_2025_dine_in_is_19pct
+#print axioms firstNegativeAux_none_when_nonneg
 #print axioms auditor_view_strictly_scoped
 
 end Statera.TaxAuditCompliance

@@ -1,4 +1,4 @@
-//! v3 CRM Deal/Contact Edits, Contact Merge, GHL/CSV Import & Contact CSV Export (`D15`).
+//! v3 CRM Deal/Contact Edits, Contact Merge, CRM/CSV Import & Contact CSV Export (`D15`).
 
 use std::fmt::Write as _;
 
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::Action;
 use statera_core::growth::DndStatus;
-use statera_store::slice6::GhlExportBundle;
+use statera_store::slice6::CrmExportBundle;
 use statera_store::slice9::ContactMetaRow;
 use statera_store::slice10::UpdateDealFields;
 
@@ -94,7 +94,7 @@ pub async fn api_v3_edit_contact(
     });
     match res {
         Ok(()) => {
-            st.emit_for(cid, "contacts", &format!("Edited contact #{id} ({})", b.name.trim()));
+            st.emit_for(cid, "contacts", &format!("Edited contact #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "contact_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -138,20 +138,20 @@ pub async fn api_v3_merge_contacts(
     }
 }
 
-pub async fn api_v3_import_ghl(
+pub async fn api_v3_import_crm(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
-    Json(bundle): Json<GhlExportBundle>,
+    Json(bundle): Json<CrmExportBundle>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "company GHL import") { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM import") { return resp; }
     let cid = session.active_company_id;
-    match st.pool.write(|db| db.import_ghl_bundle(cid, &bundle)) {
+    match st.pool.write(|db| db.import_crm_bundle(cid, &bundle)) {
         Ok(rep) => {
             st.emit_for(cid, 
                 "contacts",
                 &format!(
-                    "Imported GHL bundle: {} contacts, {} deals",
+                    "Imported CRM bundle: {} contacts, {} deals",
                     rep.contacts_imported, rep.opportunities_imported
                 ),
             );

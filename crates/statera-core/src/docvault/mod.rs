@@ -64,6 +64,14 @@ impl DocCategory {
             Self::General => "general",
         }
     }
+}
+
+/// Categories excluded from external fiscal (`Betriebspruefer` / `TaxAdvisor`), `AiAgent`, and `GoBD` Z3 fiscal-only scopes.
+pub fn is_non_fiscal_restricted_doc_category(category: &str) -> bool {
+    matches!(category.trim(), "payroll_hr" | "contract_lease" | "event_banquet" | "general")
+}
+
+impl DocCategory {
 
     pub const fn folder_name(self) -> &'static str {
         match self {

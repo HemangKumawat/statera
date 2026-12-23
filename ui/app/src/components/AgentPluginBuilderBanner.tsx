@@ -11,10 +11,10 @@ export function AgentPluginBuilderBanner({ isOwner, onNavigate, onNotify }: Prop
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://statera.example.org';
 
   const starterPrompt = [
-    `Build or customize an optional Ring-2 plugin cartridge or Omarchy workflow for Seva AI Hub.`,
-    `1. Read the authoritative Rust-only / Lean-4 / Ring-2 build contract FIRST: ${origin}/agent-build-guide.md (and ${origin}/llms.txt)`,
-    `2. Connect Remote MCP (67 tools): ${origin}/api/v3/mcp (Authorization: Bearer $STATERA_TOKEN)`,
-    `3. Inspect existing plugins: GET ${origin}/api/v3/modules/registry or scaffold a new one via \`statera agent make cartridge --slug my-seva-plugin\`.`,
+    `Build or customize an optional plugin or workflow for this Statera workspace.`,
+    `1. Read the developer build guide FIRST: ${origin}/agent-build-guide.md (and ${origin}/llms.txt)`,
+    `2. Connect Remote MCP (82 tools): ${origin}/api/v3/mcp (Authorization: Bearer $STATERA_TOKEN)`,
+    `3. Inspect existing plugins: GET ${origin}/api/v3/modules/registry or scaffold a new one via \`statera agent make cartridge --slug my-custom-plugin\`.`,
     `4. Keep your plugin in a private GitHub repo, grant read-only review access via \`gh api -X PUT repos/<owner>/<repo>/collaborators/<reviewer> -f permission=pull\`, and push it with \`statera upgrades propose --server ${origin} --visibility private_collaborator\`.`,
   ].join('\n');
 
@@ -36,11 +36,11 @@ export function AgentPluginBuilderBanner({ isOwner, onNavigate, onNotify }: Prop
           <strong style={{ fontSize: 14, color: 'var(--ink)' }}>
             Build or Customize Any Plugin with Your AI Agent
           </strong>
-          <span className="badge badge-ok">Agent-Native Ring-2</span>
+          <span className="badge badge-ok">Agent-Extensible</span>
         </div>
         <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
           {isOwner
-            ? 'Volunteers and their AI agents can fork, customize, or build new Ring-2 plugins in private GitHub repos and push them for your review in Upgrades & Decision Inbox.'
+            ? 'Team members and their AI agents can fork, customize, or build new plugins in private GitHub repos and push them for your review in Upgrades & Decision Inbox.'
             : 'Browse every optional plugin below, hand any plugin to your AI agent (Claude Code, Antigravity, Cursor, Grok) to customize in a private GitHub repo, and submit it for Workspace Admin approval.'}
         </p>
       </div>

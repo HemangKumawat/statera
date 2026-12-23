@@ -24,15 +24,15 @@ impl StateraDb {
         let s_clean = spec.start_time.trim();
         let e_clean = spec.end_time.trim();
         if spec.guest_name.trim().is_empty()
-            || !crate::zenchef_store::waitlist_reviews::is_canonical_yyyy_mm_dd(d_clean)
+            || !crate::reservations_store::waitlist_reviews::is_canonical_yyyy_mm_dd(d_clean)
         {
             return Err(StoreError::Integrity(
                 "Table reservation requires guest_name and canonical YYYY-MM-DD res_date".to_owned(),
             ));
         }
         let (Some(start_m), Some(end_m)) = (
-            crate::zenchef_store::hhmm_to_mins(s_clean),
-            crate::zenchef_store::hhmm_to_mins_end(e_clean),
+            crate::reservations_store::hhmm_to_mins(s_clean),
+            crate::reservations_store::hhmm_to_mins_end(e_clean),
         ) else {
             return Err(StoreError::Integrity(
                 "Table reservation requires zero-padded HH:MM start_time and end_time".to_owned(),
@@ -44,7 +44,7 @@ impl StateraDb {
             ));
         }
         let (today, now_hhmm) = crate::slice9::pos_floor::berlin_today_and_hhmm();
-        let now_m = crate::zenchef_store::hhmm_to_mins(&now_hhmm).unwrap_or(0);
+        let now_m = crate::reservations_store::hhmm_to_mins(&now_hhmm).unwrap_or(0);
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn_mut()

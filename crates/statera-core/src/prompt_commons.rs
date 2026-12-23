@@ -13,34 +13,36 @@ pub const DEFAULT_LEASE_SEC: u64 = 21_600; // 6-hour exclusive claim lease
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSensitivity {
-    PublicSeva,
+    #[serde(rename = "public_community")]
+    PublicCommunity,
     InternalTeam,
     PersonalPii,
     Art9HealthBelief,
-    GurudevT1,
+    #[serde(rename = "tier1_strict")]
+    Tier1Strict,
 }
 
 impl PromptSensitivity {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::PublicSeva => "public_seva",
+            Self::PublicCommunity => "public_community",
             Self::InternalTeam => "internal_team",
             Self::PersonalPii => "personal_pii",
             Self::Art9HealthBelief => "art9_health_belief",
-            Self::GurudevT1 => "gurudev_t1",
+            Self::Tier1Strict => "tier1_strict",
         }
     }
 
-    /// Unknown labels fail closed to `GurudevT1` (blocked from commons).
+    /// Unknown labels fail closed to `Tier1Strict` (`tier1_strict`, blocked from commons).
     #[must_use]
     pub fn parse_strict(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "public_seva" | "public" | "general" => Self::PublicSeva,
+            "public_community" | "public" | "general" => Self::PublicCommunity,
             "internal_team" | "internal" => Self::InternalTeam,
             "personal_pii" | "pii" => Self::PersonalPii,
             "art9_health_belief" | "art9" => Self::Art9HealthBelief,
-            _ => Self::GurudevT1,
+            _ => Self::Tier1Strict,
         }
     }
 }
@@ -74,7 +76,7 @@ pub struct PromptTaskState {
 
 #[must_use]
 pub const fn sensitivity_admissible(s: PromptSensitivity) -> bool {
-    matches!(s, PromptSensitivity::PublicSeva | PromptSensitivity::InternalTeam)
+    matches!(s, PromptSensitivity::PublicCommunity | PromptSensitivity::InternalTeam)
 }
 
 #[must_use]
@@ -102,7 +104,7 @@ pub const fn task_claimable(t: &PromptTaskState, now_sec: u64) -> bool {
 #[must_use]
 pub const fn donor_allows_sensitivity(d: &DonorPolicy, s: PromptSensitivity) -> bool {
     match s {
-        PromptSensitivity::PublicSeva => true,
+        PromptSensitivity::PublicCommunity => true,
         PromptSensitivity::InternalTeam => d.allow_internal,
         _ => false,
     }
@@ -152,7 +154,7 @@ mod tests {
     fn task() -> PromptTaskState {
         PromptTaskState {
             requester_id: 7,
-            sensitivity: PromptSensitivity::PublicSeva,
+            sensitivity: PromptSensitivity::PublicCommunity,
             is_heavy: true,
             lease_active: false,
             lease_expires_sec: 0,
@@ -170,9 +172,9 @@ mod tests {
         assert!(!can_auto_assign(&d, &t, 10_000));
         // After reset -> blocked!
         assert!(!can_auto_assign(&d, &t, 100_000));
-        // Gurudev T1 / Art. 9 / PII -> always blocked!
+        // Tier-1 strict / Art. 9 / PII -> always blocked!
         for s in [
-            PromptSensitivity::GurudevT1,
+            PromptSensitivity::Tier1Strict,
             PromptSensitivity::Art9HealthBelief,
             PromptSensitivity::PersonalPii,
         ] {

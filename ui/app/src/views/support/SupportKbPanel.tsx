@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { BookOpen, Globe, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { KbEvidenceHit, SupportKbDoc, SupportUnanswered } from '../../types';
-import { postJson } from '../../api';
+import { humanizeEnum, postJson } from '../../api';
 
 interface Props {
   kbDocs: SupportKbDoc[];
@@ -52,7 +52,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
       });
       setTitle('');
       setBodyText('');
-      onNotify('FAQ indexed into SQLite FTS5 KB');
+      onNotify('FAQ indexed into Knowledge Base');
       await onReload();
     } catch (err) {
       onNotify(String(err), true);
@@ -128,7 +128,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
               Whenever the AI has no grounded KB source, it logs the exact visitor question here for 1-click FAQ promotion.
             </div>
           </div>
-          <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void syncLive()}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void syncLive()}>
             <RefreshCw size={13} /> Sync Live Menu, Tables, Venues & Products
           </button>
         </div>
@@ -158,7 +158,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Asked {u.hit_count}×</div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button
+                  <button type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
                       setPromoting(u);
@@ -168,10 +168,16 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
                     <SlidersHorizontal size={12} /> Promote to FAQ
                   </button>
                   <button
+                    type="button"
                     className="btn btn-sm"
+                    aria-label="Dismiss unanswered question"
                     onClick={async () => {
-                      await postJson(`/api/v3/support/unanswered/${u.id}/dismiss`, {});
-                      await onReload();
+                      try {
+                        await postJson(`/api/v3/support/unanswered/${u.id}/dismiss`, {});
+                        await onReload();
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : String(err), true);
+                      }
                     }}
                     title="Dismiss"
                   >
@@ -195,7 +201,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
             />
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !promoAnswer.trim()}>
-                Publish FAQ to SQLite FTS5
+                Publish FAQ to Knowledge Base
               </button>
               <button type="button" className="btn btn-sm" onClick={() => setPromoting(null)}>Cancel</button>
             </div>
@@ -203,7 +209,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
         )}
       </div>
 
-      {/* Add FAQ + Crawl URL + Contextual FTS5 Search Tester */}
+      {/* Add FAQ + Crawl URL + Knowledge Base Search Tester */}
       <div className="kpi-grid">
         <form onSubmit={addFaq} className="card card-pad col-6" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14 }}>
@@ -215,7 +221,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
           </div>
           <textarea className="input" rows={3} aria-label="Exact grounded answer (hours, prices, allergens, policies)" placeholder="Exact grounded answer (hours, prices, allergens, policies)..." value={bodyText} onChange={(e) => setBodyText(e.target.value)} />
           <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !title.trim() || !bodyText.trim()}>
-            Index into SQLite FTS5
+            Index Page into Knowledge Base
           </button>
         </form>
 
@@ -225,14 +231,14 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
               <Globe size={15} /> Crawl Public Website Page (SSRF-Hardened)
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <input className="input" aria-label="https://tegeler-seeterrassen.de/speisekarte" placeholder="https://tegeler-seeterrassen.de/speisekarte" value={crawlUrl} onChange={(e) => setCrawlUrl(e.target.value)} />
+              <input className="input" aria-label="Website URL to crawl" placeholder="https://example.org/faq" value={crawlUrl} onChange={(e) => setCrawlUrl(e.target.value)} />
               <button type="submit" className="btn btn-sm" disabled={busy || !crawlUrl.trim()}>Crawl</button>
             </div>
           </form>
 
           <form onSubmit={testSearch} style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14 }}>
-              <Search size={15} /> Test SQLite FTS5 BM25 + Follow-Up Retrieval
+              <Search size={15} /> Test Knowledge Base Search &amp; Follow-Up Retrieval
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <input className="input" aria-label="Visitor question" placeholder="Visitor question..." value={searchQ} onChange={(e) => setSearchQ(e.target.value)} />
@@ -245,7 +251,7 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
                   <div key={h.doc_id} style={{ padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
                       <span>{h.title}</span>
-                      <span className="badge badge-ok">{(h.score_bps / 100).toFixed(1)}% · {h.source_kind}</span>
+                      <span className="badge badge-ok">{(h.score_bps / 100).toFixed(1)}% · {humanizeEnum(h.source_kind)}</span>
                     </div>
                     <div style={{ color: 'var(--ink-muted)', marginTop: 3 }}>{h.snippet.slice(0, 160)}…</div>
                   </div>
@@ -259,23 +265,28 @@ export function SupportKbPanel({ kbDocs, unanswered, onReload, onNotify }: Props
       {/* Indexed Knowledge Base Table */}
       <div className="card card-pad">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14.5, marginBottom: 10 }}>
-          <BookOpen size={15} /> Indexed SQLite FTS5 Knowledge Base ({kbDocs.length})
+          <BookOpen size={15} /> Indexed Knowledge Base ({kbDocs.length})
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 10 }}>
           {kbDocs.map((d) => (
             <div key={d.id} style={{ padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span className="badge badge-info">{d.source_kind}</span>
+                <span className="badge badge-info">{humanizeEnum(d.source_kind)}</span>
                 <span className="badge badge-neutral">{d.category}</span>
                 {d.has_embedding && <span className="badge badge-ok">Vector</span>}
                 <button
                   type="button"
                   className="btn btn-icon"
-                  style={{ marginLeft: 'auto' }}
+                  aria-label={`Delete knowledge base article ${d.title}`}
+                  style={{ marginInlineStart: 'auto' }}
                   title="Delete KB doc"
                   onClick={async () => {
-                    await postJson(`/api/v3/support/kb/${d.id}/delete`, {});
-                    await onReload();
+                    try {
+                      await postJson(`/api/v3/support/kb/${d.id}/delete`, {});
+                      await onReload();
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : String(err), true);
+                    }
                   }}
                 >
                   <Trash2 size={12} />

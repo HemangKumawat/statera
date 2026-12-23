@@ -1,4 +1,4 @@
-//! `statera-pqc` — Real `IWinter` Post-Quantum Cryptography & Tamper-Evident Audit Chain.
+//! `statera-pqc` — Real Hardened Post-Quantum Cryptography & Tamper-Evident Audit Chain.
 //!
 //! - **TLS 1.3 Transport:** `rustls` + `aws-lc-rs` with `X25519MLKEM768` + `SECP256R1MLKEM768` FIRST.
 //! - **Audit & Document Signing:** Real NIST FIPS 204 `ML-DSA-65` (`fips204`, `#![forbid(unsafe_code)]`)
@@ -19,20 +19,20 @@ pub use age_interop::{
     probe_live_pqc, rustls_supports_x25519_mlkem768,
 };
 pub use crypto_ops::{
-    WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor, constant_time_eq,
-    hash_password_argon2, load_audit_keypair_file, probe_age_pq_available, random_token_b64url,
-    random_token_hex, save_audit_keypair_0600, verify_password_argon2, verify_totp_sha1,
-    verify_totp_sha1_step, verify_webauthn_assertion,
+    WebAuthnAlg, WebAuthnAssertionInput, append_external_merkle_anchor, compute_totp_sha1,
+    constant_time_eq, hash_password_argon2, load_audit_keypair_file, probe_age_pq_available,
+    random_token_b64url, random_token_hex, save_audit_keypair_0600, verify_password_argon2,
+    verify_totp_sha1, verify_totp_sha1_step, verify_webauthn_assertion,
 };
 pub use webauthn_reg::{
-    WebAuthnLoginAssertionInput, WebAuthnRegistrationInput, parse_webauthn_public_key,
-    verify_webauthn_login_assertion, verify_webauthn_registration_spki,
+    WebAuthnLoginAssertionInput, WebAuthnRegistrationInput, build_attested_auth_data_for_test,
+    parse_webauthn_public_key, verify_webauthn_login_assertion, verify_webauthn_registration_spki,
 };
 pub use seal::{
     PqSealKeypair, PqSealPublicKey, generate_pq_seal_keypair, load_or_create_pq_seal_keypair_0600,
-    open_bytes_pq, open_stream_pq, seal_bytes_pq, seal_stream_pq,
+    load_pq_seal_keypair_readonly, open_bytes_pq, open_stream_pq, seal_bytes_pq, seal_stream_pq,
 };
-pub use secret_io::{SecretString, write_0600_atomic};
+pub use secret_io::{SecretString, read_file_nofollow_0600, write_0600_atomic};
 pub use zeroize::Zeroizing;
 pub use tls::{
     KxPolicy, PINNED_RELEASE_PUBKEY_HEX, build_pqc_crypto_provider, build_tls13_pqc_client_config,
@@ -62,6 +62,7 @@ pub enum SigDomain {
     Webhook,
     OtaRelease,
     StatutoryRulepack,
+    WasmPlugin,
 }
 
 impl SigDomain {
@@ -75,23 +76,24 @@ impl SigDomain {
             Self::Webhook => b"statera/webhook/v1",
             Self::OtaRelease => b"statera/ota-release/v1",
             Self::StatutoryRulepack => b"statera/statutory-rulepack/v1",
+            Self::WasmPlugin => b"statera/wasm-plugin/v1",
         }
     }
 }
 
 #[derive(Debug, Error)]
 pub enum PqcError {
-    #[error("ML-DSA-65 keygen failed: {0}")]
+    #[error("signing keygen failed: {0}")]
     Keygen(String),
-    #[error("ML-DSA-65 signing failed: {0}")]
+    #[error("cryptographic signing failed: {0}")]
     Sign(String),
-    #[error("invalid ML-DSA-65 key or signature length")]
+    #[error("invalid key or signature length")]
     InvalidLength,
     #[error("hex decode error: {0}")]
     Hex(#[from] hex::FromHexError),
-    #[error("IWinter PQC policy violation: {0}")]
+    #[error("cryptographic policy violation: {0}")]
     PolicyRejected(String),
-    #[error("age1pq1 backup command failed: {0}")]
+    #[error("encrypted backup command failed: {0}")]
     BackupFailed(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -248,7 +250,7 @@ pub fn verify_audit_chain(
         }
         if !verify_audit_entry(public_key_hex, entry)? {
             return Err(PqcError::PolicyRejected(format!(
-                "invalid ML-DSA-65 signature at seq {}",
+                "invalid FIPS 204 signature at seq {}",
                 entry.seq
             )));
         }
@@ -285,14 +287,26 @@ pub fn verify_detached_in(
     payload: &[u8],
     signature_hex: &str,
 ) -> Result<bool, PqcError> {
-    let pk_bytes = hex::decode(public_key_hex)?;
+    let pk_bytes = hex::decode(public_key_hex.trim())?;
     let pk_arr: [u8; PK_LEN] = pk_bytes.try_into().map_err(|_| PqcError::InvalidLength)?;
     let pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
         .map_err(|_| PqcError::InvalidLength)?;
-    let sig_bytes = hex::decode(signature_hex)?;
+    let sig_bytes = hex::decode(signature_hex.trim())?;
     let sig_arr: [u8; SIG_LEN] = sig_bytes.try_into().map_err(|_| PqcError::InvalidLength)?;
     let digest = sha3_256_hex(payload);
     Ok(pk.verify(digest.as_bytes(), &sig_arr, domain.context_bytes()))
+}
+
+/// Verify an OIDC `RS256` JWT signature against an RSA JWK `(n, e)` (base64url without padding).
+#[must_use]
+pub fn verify_rs256_jwk(n_b64url: &str, e_b64url: &str, signing_input: &[u8], sig_b64url: &str) -> bool {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let Ok(n) = URL_SAFE_NO_PAD.decode(n_b64url.trim()) else { return false; };
+    let Ok(e) = URL_SAFE_NO_PAD.decode(e_b64url.trim()) else { return false; };
+    let Ok(sig) = URL_SAFE_NO_PAD.decode(sig_b64url.trim()) else { return false; };
+    let key = aws_lc_rs::signature::RsaPublicKeyComponents { n: &n, e: &e };
+    key.verify(&aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256, signing_input, &sig).is_ok()
 }
 
 /// Verify a cartridge/bank/service manifest against Statera's compile-time pinned release pubkey

@@ -32,8 +32,18 @@ def isForbiddenCap (c : WasmHostCap) : Bool :=
   | .writeCustomField => false
   | .emitSignedWebhook => false
 
+def isAsciiAlnum (c : Char) : Bool :=
+  ('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')
+
+def isNsChar (c : Char) : Bool :=
+  isAsciiAlnum c || c == '_' || c == '.'
+
 def isProtectedNamespace (ns : String) : Bool :=
-  ns == "ledger" || ns == "audit" || ns == "auth" || ns == "core" || ns == "pqc"
+  match ns.toList with
+  | 'x' :: '_' :: c :: rest =>
+    let tail := c :: rest
+    !(tail.any isAsciiAlnum && tail.all isNsChar)
+  | _ => true
 
 structure WasmPluginManifest where
   pluginId : String
@@ -53,10 +63,12 @@ inductive WasmAdmitVerdict where
   | denyDestructiveColumnDrop
   deriving DecidableEq, Repr
 
+def maxWasmFuel : Nat := 10000000
+
 def evaluateWasmPlugin (m : WasmPluginManifest) : WasmAdmitVerdict :=
   if !m.signedMlDsa65 then
     .denyUnsigned
-  else if m.fuelLimit == 0 then
+  else if m.fuelLimit == 0 || m.fuelLimit > maxWasmFuel then
     .denyZeroFuel
   else if isProtectedNamespace m.namespacePrefix then
     .denyProtectedNamespace
@@ -69,28 +81,31 @@ def evaluateWasmPlugin (m : WasmPluginManifest) : WasmAdmitVerdict :=
 
 theorem raw_sql_plugin_always_denied (m : WasmPluginManifest)
     (hsig : m.signedMlDsa65 = true)
-    (hfuel : m.fuelLimit > 0)
+    (hfuel : m.fuelLimit > 0 ∧ m.fuelLimit ≤ maxWasmFuel)
     (hns : isProtectedNamespace m.namespacePrefix = false)
     (hcap : m.caps.any isForbiddenCap = true) :
     evaluateWasmPlugin m = .denyForbiddenCapability := by
   unfold evaluateWasmPlugin
-  have hnz : (m.fuelLimit == 0) = false := by
-    cases h : m.fuelLimit with
-    | zero => omega
-    | succ _ => rfl
+  have hnz : (m.fuelLimit == 0 || decide (m.fuelLimit > maxWasmFuel)) = false := by
+    have h1 : (m.fuelLimit == 0) = false := by cases h : m.fuelLimit with | zero => omega | succ _ => rfl
+    have h2 : ¬ (m.fuelLimit > maxWasmFuel) := by omega
+    simp [h1, h2]
   simp [hsig, hnz, hns, hcap]
 
 theorem protected_ledger_namespace_always_denied (m : WasmPluginManifest)
     (hsig : m.signedMlDsa65 = true)
-    (hfuel : m.fuelLimit > 0)
+    (hfuel : m.fuelLimit > 0 ∧ m.fuelLimit ≤ maxWasmFuel)
     (hns : m.namespacePrefix = "ledger") :
     evaluateWasmPlugin m = .denyProtectedNamespace := by
   unfold evaluateWasmPlugin
-  have hnz : (m.fuelLimit == 0) = false := by
-    cases h : m.fuelLimit with
-    | zero => omega
-    | succ _ => rfl
-  simp [hsig, hnz, hns, isProtectedNamespace]
+  have hnz : (m.fuelLimit == 0 || decide (m.fuelLimit > maxWasmFuel)) = false := by
+    have h1 : (m.fuelLimit == 0) = false := by cases h : m.fuelLimit with | zero => omega | succ _ => rfl
+    have h2 : ¬ (m.fuelLimit > maxWasmFuel) := by omega
+    simp [h1, h2]
+  have hprot : isProtectedNamespace m.namespacePrefix = true := by
+    rw [hns]
+    decide
+  simp [hsig, hnz, hprot]
 
 theorem unsigned_wasm_always_denied (m : WasmPluginManifest)
     (h : m.signedMlDsa65 = false) :
@@ -99,22 +114,23 @@ theorem unsigned_wasm_always_denied (m : WasmPluginManifest)
 
 theorem non_empty_drop_always_denied (m : WasmPluginManifest)
     (hsig : m.signedMlDsa65 = true)
-    (hfuel : m.fuelLimit > 0)
+    (hfuel : m.fuelLimit > 0 ∧ m.fuelLimit ≤ maxWasmFuel)
     (hns : isProtectedNamespace m.namespacePrefix = false)
     (hcap : m.caps.any isForbiddenCap = false)
     (hdrop : m.dropsNonEmptyColumn = true) :
     evaluateWasmPlugin m = .denyDestructiveColumnDrop := by
   unfold evaluateWasmPlugin
-  have hnz : (m.fuelLimit == 0) = false := by
-    cases h : m.fuelLimit with
-    | zero => omega
-    | succ _ => rfl
+  have hnz : (m.fuelLimit == 0 || decide (m.fuelLimit > maxWasmFuel)) = false := by
+    have h1 : (m.fuelLimit == 0) = false := by cases h : m.fuelLimit with | zero => omega | succ _ => rfl
+    have h2 : ¬ (m.fuelLimit > maxWasmFuel) := by omega
+    simp [h1, h2]
   simp [hsig, hnz, hns, hcap, hdrop]
 
 theorem admitted_plugin_has_no_forbidden_caps (m : WasmPluginManifest)
     (hok : evaluateWasmPlugin m = .admitted) :
     m.signedMlDsa65 = true ∧
     m.fuelLimit > 0 ∧
+    m.fuelLimit ≤ maxWasmFuel ∧
     isProtectedNamespace m.namespacePrefix = false ∧
     m.caps.any isForbiddenCap = false ∧
     m.dropsNonEmptyColumn = false := by
@@ -134,10 +150,9 @@ theorem admitted_plugin_has_no_forbidden_caps (m : WasmPluginManifest)
               cases hb : m.signedMlDsa65
               · simp [hb] at h1
               · rfl
-            have hfuel : m.fuelLimit > 0 := by
-              cases hf : m.fuelLimit with
-              | zero => simp [hf] at h2
-              | succ _ => omega
+            have hfuel : m.fuelLimit > 0 ∧ m.fuelLimit ≤ maxWasmFuel := by
+              simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or] at h2
+              omega
             have hns : isProtectedNamespace m.namespacePrefix = false := by
               cases hn : isProtectedNamespace m.namespacePrefix
               · rfl
@@ -150,7 +165,7 @@ theorem admitted_plugin_has_no_forbidden_caps (m : WasmPluginManifest)
               cases hd : m.dropsNonEmptyColumn
               · rfl
               · simp [hd] at h5
-            exact ⟨hsig, hfuel, hns, hcap, hdrop⟩
+            exact ⟨hsig, hfuel.1, hfuel.2, hns, hcap, hdrop⟩
 
 #print axioms raw_sql_plugin_always_denied
 #print axioms protected_ledger_namespace_always_denied

@@ -88,7 +88,7 @@ fn require_workspace_mcp(
 ) -> Result<bool, Value> {
     if write && !cap.allow_live_commit {
         return Err(err_text(
-            "AgentGate: read-only session cannot mutate Workspace Studio",
+            "Authorization guard: read-only session cannot mutate Workspace Studio",
         ));
     }
     let resolved = match resolve_http_mcp_role(db, cap, cid) {

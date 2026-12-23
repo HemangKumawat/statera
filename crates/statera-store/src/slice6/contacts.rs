@@ -247,7 +247,7 @@ impl StateraDb {
         )?;
         let payload =
             format!("crm.consent|contact={contact_id}|ch={ch_str}|basis={basis_str}|granted={granted}");
-        signer.append_tx(&tx, "crm.consent", payload.as_bytes())?;
+        signer.append_tx_company(&tx, c.company_id, "crm.consent", payload.as_bytes())?;
         tx.commit()?;
         Ok(())
     }
@@ -260,7 +260,7 @@ impl StateraDb {
         sms_dnd: DndStatus,
         whatsapp_dnd: DndStatus,
     ) -> Result<CrmContactRow, StoreError> {
-        let _ = self.get_crm_contact(contact_id)?;
+        let c = self.get_crm_contact(contact_id)?;
         let signer = self.audit_signer()?;
         let tx = self.conn_mut().savepoint()?;
         tx.execute(
@@ -274,7 +274,7 @@ impl StateraDb {
             ],
         )?;
         let payload = format!("crm.dnd|contact={contact_id}|global={global_dnd}");
-        signer.append_tx(&tx, "crm.dnd", payload.as_bytes())?;
+        signer.append_tx_company(&tx, c.company_id, "crm.dnd", payload.as_bytes())?;
         tx.commit()?;
         self.get_crm_contact(contact_id)
     }
@@ -287,6 +287,11 @@ impl StateraDb {
     ) -> Result<CrmContactRow, StoreError> {
         let surv = self.get_crm_contact(survivor_id)?;
         let lose = self.get_crm_contact(loser_id)?;
+        if surv.company_id != lose.company_id {
+            return Err(StoreError::Forbidden(
+                "cannot merge CRM contacts belonging to different companies".to_owned(),
+            ));
+        }
         let g = surv.global_dnd || lose.global_dnd;
         let e = merge_dnd(surv.email_dnd, lose.email_dnd);
         let s = merge_dnd(surv.sms_dnd, lose.sms_dnd);
@@ -314,7 +319,7 @@ impl StateraDb {
             params![to_i64(survivor_id)?, to_i64(loser_id)?],
         )?;
         let payload = format!("crm.merge|survivor={survivor_id}|loser={loser_id}");
-        signer.append_tx(&tx, "crm.merge", payload.as_bytes())?;
+        signer.append_tx_company(&tx, surv.company_id, "crm.merge", payload.as_bytes())?;
         tx.commit()?;
         self.get_crm_contact(survivor_id)
     }
@@ -355,8 +360,9 @@ impl StateraDb {
              VALUES (?1, ?2, ?3, 'pending_doi', 0, ?4, ?5)",
             params![to_i64(c.company_id)?, to_i64(contact_id)?, ch_str, ev, now],
         )?;
-        signer.append_tx(
+        signer.append_tx_company(
             &tx,
+            c.company_id,
             "crm.consent.doi_init",
             format!("contact={contact_id}|ch={ch_str}|src={source}").as_bytes(),
         )?;
@@ -392,19 +398,30 @@ impl StateraDb {
             return Ok(None);
         }
         let prefix = format!("doi_pending:{clean}:%");
-        let found: Option<(i64, String)> = self
+        let found: Option<(i64, i64, String)> = self
             .conn_ref()
             .query_row(
-                "SELECT contact_id, channel FROM crm_consent
-                 WHERE basis = 'pending_doi' AND evidence LIKE ?1
-                 ORDER BY id DESC LIMIT 1",
+                "SELECT c.id, c.company_id, k.channel
+                 FROM crm_consent k
+                 JOIN crm_contacts c ON c.id = k.contact_id
+                 WHERE k.basis = 'pending_doi' AND k.evidence LIKE ?1
+                 ORDER BY k.id DESC LIMIT 1",
                 params![prefix],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((cid_i, ch_str)) = found else {
+        let Some((cid_i, company_id_i, ch_str)) = found else {
             return Ok(None);
         };
+        let company_id = to_u64(company_id_i)?;
+        let allowed = self.is_module_enabled(company_id, "inbox-crm")?
+            || self.is_module_enabled(company_id, "growth-automation")?
+            || self.is_module_enabled(company_id, "reservations-host")?;
+        if !allowed {
+            return Err(StoreError::Forbidden(
+                "Double-Opt-In confirmation requires 'inbox-crm', 'growth-automation', or 'reservations-host' enabled".to_owned(),
+            ));
+        }
         let contact_id = to_u64(cid_i)?;
         let channel = match ch_str.as_str() {
             "sms" => Channel::Sms,

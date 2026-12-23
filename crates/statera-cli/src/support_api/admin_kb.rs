@@ -18,11 +18,33 @@ use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, stor
 
 pub async fn api_v3_support_update_config(
     State(st): State<AppState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<crate::web::tls::PeerAddr>>>,
+    headers: axum::http::HeaderMap,
     AuthCtx(session): AuthCtx,
     Json(b): Json<UpdateWidgetConfigInput>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
     if let Err(resp) = deny_venue_scoped(&session, "SupportDesk config") { return resp; }
+    let domain_norm = statera_core::support_desk::normalize_host_header(&b.custom_domain);
+    if !domain_norm.is_empty() {
+        let req_host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(statera_core::support_desk::normalize_host_header)
+            .unwrap_or_default();
+        let fwd_host = if crate::web::origin_security::peer_is_trusted_proxy(peer.map(|c| c.0.0.0)) {
+            statera_core::support_desk::normalize_host_header(
+                &crate::web::origin_security::rightmost_header_token(&headers, "x-forwarded-host"),
+            )
+        } else {
+            String::new()
+        };
+        if (!req_host.is_empty() && domain_norm.eq_ignore_ascii_case(&req_host))
+            || (!fwd_host.is_empty() && domain_norm.eq_ignore_ascii_case(&fwd_host))
+        {
+            return json_err(StatusCode::CONFLICT, "custom_domain cannot collide with the primary instance hostname");
+        }
+    }
     let cid = session.active_company_id;
     match st.pool.write(|db| db.update_support_widget_config(cid, &b)) {
         Ok(cfg) => {
@@ -55,33 +77,55 @@ pub async fn api_v3_support_verify_domain(
     if cfg.custom_domain.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Configure a custom domain first");
     }
-    let (verified, detail) = if b.sandbox_confirm && st.fiscal_mode == FiscalMode::DevSandbox {
+    if b.sandbox_confirm && st.fiscal_mode != FiscalMode::DevSandbox {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Sandbox DNS verification is disabled in production; verify via live DNS TXT record",
+        );
+    }
+    let (verified, detail) = if b.sandbox_confirm {
         (
             true,
             "Verified in dev_sandbox mode (production checks live DNS TXT record)".to_owned(),
         )
     } else {
+        let expected_tok = cfg.dns_challenge_token.trim();
         let doh_url = format!(
             "https://cloudflare-dns.com/dns-query?name={}&type=TXT",
             cfg.dns_challenge_record
         );
-        if let Ok((client, parsed)) =
-            pqc_client_for_url(&doh_url, EgressPolicy::PublicHttps, std::time::Duration::from_secs(6))
-                .await
+        if !expected_tok.is_empty()
+            && let Ok((client, parsed)) =
+                pqc_client_for_url(&doh_url, EgressPolicy::PublicHttps, std::time::Duration::from_secs(6)).await
             && let Ok(resp) = client
                 .get(parsed)
                 .header("accept", "application/dns-json")
                 .send()
                 .await
-            && let Ok(v) = resp.json::<serde_json::Value>().await
+            && resp.status().is_success()
+            && let Ok(v) = crate::egress::read_response_json_capped::<serde_json::Value>(resp, 256 * 1024, "DoH TXT").await
         {
-            let found = v["Answer"].as_array().is_some_and(|arr| {
-                arr.iter().any(|a| {
-                    a["data"]
-                        .as_str()
-                        .is_some_and(|s| s.contains(&cfg.dns_challenge_token))
-                })
-            });
+            let expected_name = cfg.dns_challenge_record.trim().trim_end_matches('.').to_ascii_lowercase();
+            let found = v["Status"].as_i64() == Some(0)
+                && v["Answer"].as_array().is_some_and(|arr| {
+                    arr.iter().any(|a| {
+                        a["type"].as_i64() == Some(16)
+                            && a["name"]
+                                .as_str()
+                                .is_some_and(|n| n.trim().trim_end_matches('.').eq_ignore_ascii_case(&expected_name))
+                            && a["data"].as_str().is_some_and(|raw| {
+                                // Concatenate RFC 1035 quoted TXT strings and require exact token match.
+                                let unquoted: String = raw
+                                    .trim()
+                                    .split('"')
+                                    .enumerate()
+                                    .filter(|(i, s)| if raw.trim().starts_with('"') { i % 2 == 1 } else { !s.is_empty() })
+                                    .map(|(_, s)| s)
+                                    .collect();
+                                unquoted.trim() == expected_tok
+                            })
+                    })
+                });
             let msg = if found {
                 format!("DNS TXT verified for {}", cfg.dns_challenge_record)
             } else {
@@ -101,7 +145,7 @@ pub async fn api_v3_support_verify_domain(
             )
         }
     };
-    match st.pool.write(|db| db.set_support_domain_verified(cid, verified)) {
+    match st.pool.write(|db| db.set_support_domain_verified(cid, &cfg.custom_domain, &cfg.dns_challenge_token, verified)) {
         Ok(updated) => (
             StatusCode::OK,
             Json(json!({ "ok": verified, "verified": verified, "error": if verified { "" } else { detail.as_str() }, "detail": detail, "config": updated })),

@@ -88,7 +88,7 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_ota_manager",
-            "description": "Inspect IWinter PQC-signed (ML-DSA-65) OTA rollout status and evaluate Lean-4 anti-rollback/canary/service-idle gates (policy/staging/apply/rollback require full-instance Owner passkey via UI/REST API).",
+            "description": "Inspect cryptographically signed OTA rollout status and evaluate anti-rollback, canary soak, and service-idle release gates (policy/staging/apply/rollback require full-instance Owner passkey via UI/REST API).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -104,7 +104,7 @@ pub(crate) fn phase18_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "statera_ngo",
-            "description": "Read-only overview & FTS5 quote/AEO/media-watch search across the NGO & SevaHub OS (SKR42 funds, grants, ZPP § 20 SGB V courses, chapters, social syndication & board reports; member/donor PII requires Owner or Manager role).",
+            "description": "Read-only overview & full-text quote/AEO/media-watch search across the Nonprofit OS (SKR42 funds, grants, ZPP § 20 SGB V courses, chapters, social syndication & board reports; member/donor PII requires Owner or Manager role).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -138,6 +138,7 @@ pub(super) fn resolve_http_mcp_role(db: &StateraDb, cap: &AgentCapability, cid: 
 pub(crate) fn handle_phase18_tool_call(
     db: &mut StateraDb,
     cap: &AgentCapability,
+    fiscal_mode: statera_store::slice9::FiscalMode,
     name: &str,
     args: &Value,
 ) -> Option<Value> {
@@ -149,14 +150,14 @@ pub(crate) fn handle_phase18_tool_call(
     {
         return None;
     }
-    let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let cid = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     if cap.revoked || !cap.allowed_companies.contains(&cid) {
         return Some(err_text(format!("company {cid} not authorized for agent {}", cap.agent_id)));
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("overview");
     let is_read_only = matches!(action, "overview" | "evaluate" | "search_quotes");
     if !is_read_only && !cap.allow_live_commit {
-        return Some(err_text("AgentGate: deny_commit_disabled"));
+        return Some(err_text("Authorization guard: deny_commit_disabled"));
     }
     let payload = args.get("payload").cloned().unwrap_or_else(|| args.clone());
     let http_restricted_role = match resolve_http_mcp_role(db, cap, cid) {
@@ -223,11 +224,14 @@ pub(crate) fn handle_phase18_tool_call(
             .iter()
             .any(|m| db.is_module_enabled(cid, m).unwrap_or(false));
         if !any_ngo {
-            return Some(err_text("No NGO modules are enabled for this company (apply ngo-verein-de or seva-hub-aol-de profile)"));
+            return Some(err_text("No NGO modules are enabled for this company (apply a nonprofit profile or enable NGO modules in App Store)"));
         }
         return Some(match action {
             "overview" => db.ngo_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
             "search_quotes" => {
+                if !db.is_module_enabled(cid, "ngo-watch-knowledge").unwrap_or(false) {
+                    return Some(err_text("Module 'ngo-watch-knowledge' is disabled for this company"));
+                }
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
                 if q.is_empty() {
                     db.ngo_list_verified_quotes(cid).map_or_else(|e| err_text(e.to_string()), |rows| ok_text(&rows))
@@ -248,7 +252,12 @@ pub(crate) fn handle_phase18_tool_call(
         let rid = args.get("release_id").and_then(Value::as_i64).unwrap_or(0);
         return Some(match action {
             "overview" => db.ota_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
-            "evaluate" => db.evaluate_ota_release(cid, rid, true, false).map_or_else(|e| err_text(e.to_string()), |ev| ok_text(&ev)),
+            "evaluate" => {
+                let pre_backup_ok = args.get("pre_backup_verified").and_then(Value::as_bool).unwrap_or(false);
+                let strict_prod = fiscal_mode == statera_store::slice9::FiscalMode::DeProd;
+                db.evaluate_ota_release_for_mode(cid, rid, pre_backup_ok, false, strict_prod)
+                    .map_or_else(|e| err_text(e.to_string()), |ev| ok_text(&ev))
+            }
             "update_policy" | "stage_release" | "apply" | "rollback" => err_text(
                 "Full-instance Owner passkey required: OTA policy, staging, apply, and rollback must be executed via the Statera UI/REST API (never via MCP)",
             ),
@@ -274,7 +283,7 @@ pub(crate) fn handle_phase18_tool_call(
             return Some(err_text("Forbidden: role is not permitted to create facility tasks or report outages"));
         }
         return Some(match action {
-            "overview" => db.staff_diagnostics_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
+            "overview" => db.filtered_staff_diagnostics_overview(cid).map_or_else(|e| err_text(e.to_string()), |ov| ok_text(&ov)),
             "create_lease" | "revoke_lease" | "grant_diag" | "revoke_diag" => err_text(
                 "Human passkey session required: staff access leases and break-glass diagnostic grants must be managed via the Statera UI/REST API with venue-scope enforcement",
             ),
@@ -291,17 +300,50 @@ pub(crate) fn handle_phase18_tool_call(
                     Ok(None) => Role::AiAgent,
                     Err(e) => return Some(err_text(e)),
                 };
-                db.run_scoped_diagnostic_probe(cid, actor, probe_role, sc)
+                if let Some(req_mod) = match sc {
+                    DiagnosticScope::DiagPosTsePrinters => Some("hospitality-pos"),
+                    DiagnosticScope::DiagCctvHealth
+                    | DiagnosticScope::DiagNetworkWifi
+                    | DiagnosticScope::DiagRemoteDesk
+                    | DiagnosticScope::DiagIpKvmPower => Some("venue-edge-ops"),
+                    DiagnosticScope::DiagLabInstruments => Some("science-lab-ops"),
+                    DiagnosticScope::DiagBlackboxLogs => Some("voice-blackbox"),
+                    DiagnosticScope::DiagExternalBridges => None,
+                } && !db.is_module_enabled(cid, req_mod).unwrap_or(false)
+                {
+                    return Some(err_text(format!("Module '{req_mod}' is disabled for this company")));
+                }
+                let venues = match db.get_auth_user_by_email(actor) {
+                    Ok(Some(u)) => u.allowed_venues,
+                    Ok(None) => Vec::new(),
+                    Err(e) => return Some(err_text(format!("Authorization guard: failed to load user venue scope: {e}"))),
+                };
+                db.run_scoped_diagnostic_probe(cid, actor, probe_role, sc, &venues)
                     .map_or_else(|e| err_text(e.to_string()), |p| ok_text(&p))
             }
             "report_outage" => match serde_json::from_value::<ReportExternalOutageInput>(payload) {
-                Ok(inp) => db.report_external_outage(cid, caller_email(cap), &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "outage_id": id }))),
+                Ok(inp) => {
+                    let Some((_, req_mod)) = statera_core::staff_diagnostics::normalize_external_system_key(&inp.system_key) else {
+                        return Some(err_text(format!("Unknown external system_key '{}'", inp.system_key.trim())));
+                    };
+                    if let Some(req_mod) = req_mod
+                        && !db.is_module_enabled(cid, req_mod).unwrap_or(false)
+                    {
+                        return Some(err_text(format!("Module '{req_mod}' is disabled for this company")));
+                    }
+                    db.report_external_outage(cid, caller_email(cap), &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "outage_id": id })))
+                }
                 Err(e) => err_text(format!("invalid outage payload: {e}")),
             },
-            "create_task" => match serde_json::from_value::<CreateFacilityTaskInput>(payload) {
-                Ok(inp) => db.create_facility_task(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "task_id": id }))),
-                Err(e) => err_text(format!("invalid task payload: {e}")),
-            },
+            "create_task" => {
+                if !db.is_module_enabled(cid, "venue-edge-ops").unwrap_or(false) {
+                    return Some(err_text("Module 'venue-edge-ops' is disabled for this company"));
+                }
+                match serde_json::from_value::<CreateFacilityTaskInput>(payload) {
+                    Ok(inp) => db.create_facility_task(cid, &inp).map_or_else(|e| err_text(e.to_string()), |id| ok_text(&json!({ "task_id": id }))),
+                    Err(e) => err_text(format!("invalid task payload: {e}")),
+                }
+            }
             other => err_text(format!("unknown statera_staff_diagnostics action: {other}")),
         });
     }

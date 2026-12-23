@@ -30,7 +30,7 @@ pub(super) fn seed_phase19_staff_and_diagnostics(db: &mut StateraDb, company_id:
             display_name: "Maria Nowak · Housekeeping & Sweeper".to_owned(),
             role: "cleaner".to_owned(),
             employment_kind: "permanent".to_owned(),
-            allowed_venues: vec!["Seeblick Pavillon".to_owned(), "Kaminhaus Bistro".to_owned()],
+            allowed_venues: vec!["Lindenhof Gartenhaus".to_owned(), "Kaminhaus Bistro".to_owned()],
             zone_scope: "Dining Hall, Restrooms & Terrace".to_owned(),
             duration_hours: 24 * 180,
             sponsored_by_email: "manager@statera.demo".to_owned(),
@@ -46,7 +46,7 @@ pub(super) fn seed_phase19_staff_and_diagnostics(db: &mut StateraDb, company_id:
             display_name: "Tobias Krause · External IT & Facility Tech".to_owned(),
             role: "technician".to_owned(),
             employment_kind: "external_contractor".to_owned(),
-            allowed_venues: vec!["Seeblick Pavillon".to_owned()],
+            allowed_venues: vec!["Lindenhof Gartenhaus".to_owned()],
             zone_scope: "Server Rack, Wi-Fi APs & POS Printers".to_owned(),
             duration_hours: 8,
             sponsored_by_email: "owner@statera.demo".to_owned(),
@@ -62,11 +62,11 @@ pub(super) fn seed_phase19_staff_and_diagnostics(db: &mut StateraDb, company_id:
             display_name: "Samir Al-Mansoor · Weekend Banquet Temp".to_owned(),
             role: "temp_worker".to_owned(),
             employment_kind: "temp_agency".to_owned(),
-            allowed_venues: vec!["Seeblick Pavillon".to_owned()],
+            allowed_venues: vec!["Lindenhof Gartenhaus".to_owned()],
             zone_scope: "Banquet Hall Setup & Clearing".to_owned(),
             duration_hours: 48,
             sponsored_by_email: "manager@statera.demo".to_owned(),
-            notes: "Weekend banquet agency helper — fail-closed auto-revoke after 48h.".to_owned(),
+            notes: "Weekend banquet agency helper — automatic lease expiry after 48h.".to_owned(),
         },
     )?;
 
@@ -87,7 +87,7 @@ pub(super) fn seed_phase19_staff_and_diagnostics(db: &mut StateraDb, company_id:
         "manager@statera.demo",
         &ReportExternalOutageInput {
             system_key: "pos_printer".to_owned(),
-            venue_name: "Seeblick Pavillon".to_owned(),
+            venue_name: "Lindenhof Gartenhaus".to_owned(),
             severity: "degraded".to_owned(),
             summary: "Epson TM-T88VI kitchen ticket printer offline on LAN; KDS tablet fallback active".to_owned(),
             fallback_mode_active: true,
@@ -96,8 +96,8 @@ pub(super) fn seed_phase19_staff_and_diagnostics(db: &mut StateraDb, company_id:
     )?;
 
     for (venue, zone, kind, title, role, email) in [
-        ("Seeblick Pavillon", "Banquet Hall A", "cleaning", "Sweep & sanitize banquet floor + reset chairs after 120p lunch", "cleaner", "maria.cleaner@statera.demo"),
-        ("Seeblick Pavillon", "Kitchen Pass", "outage_fix", "Inspect Epson TM-T88VI PoE/LAN drop & verify KDS fallback queue", "technician", "tobias.tech@elektro-nord.de"),
+        ("Lindenhof Gartenhaus", "Banquet Hall A", "cleaning", "Sweep & sanitize banquet floor + reset chairs after 120p lunch", "cleaner", "maria.cleaner@statera.demo"),
+        ("Lindenhof Gartenhaus", "Kitchen Pass", "outage_fix", "Inspect Epson TM-T88VI PoE/LAN drop & verify KDS fallback queue", "technician", "tobias.tech@elektro-nord.de"),
         ("Physics & Microscopy Wing", "Optics Lab 101", "safety_check", "Verify Flammables Cabinet A1 TRGS 510 seal & -80°C ULT alarm battery", "lab_technician", ""),
     ] {
         let _ = db.create_facility_task(

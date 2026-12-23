@@ -1,0 +1,13 @@
+id = "community-volunteers-reimbursements"
+name = "Volunteer Reimbursements & Expense Ledger (SKR42/DATEV)"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Nonprofit"
+profile = "community-chapter-de"
+summary = "Replaces ad-hoc reimbursement forms with GoBD OCR invoice intake into SKR42/DATEV (e.V. vs gGmbH) plus 12-month auto-purge volunteer profiles."
+provides_model = "x_community.reimbursement"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_community.reimbursement"]
+fields = ["volunteer_name", "entity_code", "vendor", "invoice_no", "gross_eur", "vat_eur", "approver_id", "gobd_doc_id", "ttl_12m_expires_on", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

@@ -7,7 +7,7 @@ category = "ngo"
 trigger = "ngo.zpp.packet_issued"
 required_module = "ngo-courses-zpp"
 enabled = true
-description = "Tags participant and queues ZPP § 20 SGB V Krankenkasse reimbursement certificate delivery once >= 80% attendance and verbatim paid fee pass the fail-closed gate."
+description = "Tags participant and queues ZPP § 20 SGB V Krankenkasse reimbursement certificate delivery once >= 80% attendance and verbatim paid fee pass the strict verification gate."
 
 [[conditions]]
 field = "attendance_ok"

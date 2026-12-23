@@ -13,8 +13,8 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(
     name = "statera",
-    version,
-    about = "Statera — Formally verified, post-quantum Rust ERP (Omarchy & ONCE native)"
+    version = statera_core::ota_update::compiled_release_version(),
+    about = "Statera — Local-first, modular, verified operations OS"
 )]
 pub struct Cli {
     /// Path to the Statera `SQLite` database file (defaults to `STATERA_DB` or `./statera.db`)
@@ -27,13 +27,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Initialize a company with clean-room German SKR03 chart & external `0600` `ML-DSA-65` audit keys
+    /// Initialize an organization with a German SKR03/SKR04/SKR42/Drittmittel chart & external 0600 audit signing key
     Init {
         #[arg(long, default_value = "Statera GmbH")]
         name: String,
         #[arg(long, default_value = "DE")]
         country: String,
-        #[arg(long, default_value = "hospitality")]
+        #[arg(long, default_value = "de_skr03")]
         preset: String,
         #[arg(long, default_value = "")]
         vat_id: String,
@@ -48,31 +48,31 @@ pub enum Commands {
         #[command(subcommand)]
         action: StockAction,
     },
-    /// Run full self-verification (`ML-DSA-65` audit chain, trial balance, PQC, optional Lean 4 oracle)
+    /// Run full self-verification (signed audit chain, trial balance, external key, optional differential verification)
     Verify {
         #[arg(long)]
         json: bool,
-        /// Optional path to `proof/Oracle.lean` for live Rust-vs-Lean differential verification
-        #[arg(long)]
+        /// Optional path to a formal oracle directory or file for live differential verification
+        #[arg(long = "oracle", alias = "lean-oracle")]
         lean_oracle: Option<PathBuf>,
     },
-    /// Create a consistent online `SQLite` snapshot encrypted with `age1pq1` (`ML-KEM-768+X25519`)
+    /// Create a consistent online SQLite snapshot encrypted for disaster recovery
     Backup {
         #[arg(long)]
         out: PathBuf,
         #[arg(long, env = "STATERA_BACKUP_RECIPIENT")]
         recipient: Option<String>,
-        /// Output path for newly generated `age1pq1` key (MUST NOT be in the same dir as `--out`, `D8`)
+        /// Output path for newly generated backup key (MUST NOT be in the same dir as `--out`)
         #[arg(long)]
         key_out: Option<PathBuf>,
-        /// Immediately decrypt to a temp file and run `verify_all()` to prove backup recoverability (`D8`)
+        /// Immediately decrypt to a temp file and run `verify_all()` to prove backup recoverability
         #[arg(long, default_value_t = false)]
         verify_restore: bool,
         /// Identity file to use for `--verify-restore` when encrypting with `--recipient`
         #[arg(long)]
         identity: Option<PathBuf>,
     },
-    /// Restore an `age1pq1` encrypted backup and immediately self-verify it
+    /// Restore an encrypted disaster-recovery backup and immediately self-verify it
     Restore {
         #[arg(long)]
         input: PathBuf,
@@ -91,12 +91,12 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// `Pons` — Odoo Community compatibility & Tier-1 static pack compiler
+    /// Legacy ERP static pack compiler & migration compatibility tool
     Pons {
         #[command(subcommand)]
         action: PonsAction,
     },
-    /// Launch live stdio MCP JSON-RPC 2.0 server bounded by `AgentGate.lean`
+    /// Launch live stdio MCP JSON-RPC 2.0 server with spend-cap & role bounds
     Mcp {
         #[arg(long, default_value_t = 50_000)]
         max_auto_commit_minor: u64,
@@ -123,7 +123,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: AuthAction,
     },
-    /// Five-tier monotonic lock-date hierarchy (`ReconcileAndLocks.lean`)
+    /// Five-tier monotonic accounting lock-date hierarchy
     Locks {
         #[command(subcommand)]
         action: LockAction,
@@ -153,7 +153,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: CrmAction,
     },
-    /// Auto-Sorting & Auto-Renaming `GoBD` Document Vault (`SQLite FTS5` + optional local Ollama)
+    /// Auto-Sorting & Auto-Renaming `GoBD` Document Vault (local search + optional Ollama)
     Doc {
         #[command(subcommand)]
         action: DocAction,
@@ -168,12 +168,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: HospitalityAction,
     },
-    /// Cedar-compatible RBAC/ABAC policy evaluation
+    /// Role-based access control policy evaluation
     Policy {
         #[command(subcommand)]
         action: PolicyCliAction,
     },
-    /// `IWinter` PQC-signed (`ML-DSA-65`) OTA patch manifests & atomic A/B runner export
+    /// Signed OTA patch manifests & atomic A/B host runner export
     Ota {
         #[command(subcommand)]
         action: crate::cli::ota_cli::OtaCliAction,
@@ -183,7 +183,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: ApprovalAction,
     },
-    /// Lossless importers (Odoo 20.0 & `GoHighLevel` v2 JSON)
+    /// Lossless external ERP & CRM JSON/CSV importers
     Import {
         #[command(subcommand)]
         action: ImportAction,
@@ -199,7 +199,7 @@ pub enum Commands {
         )]
         secret: String,
     },
-    /// Serve Statera HTTP or native `TLS 1.3` `X25519MLKEM768` server
+    /// Serve Statera HTTP or native TLS 1.3 HTTPS server
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -214,42 +214,42 @@ pub enum Commands {
         /// POS fiscal runtime mode (`de_prod` refuses uncertified TSE; `dev_sandbox` marks receipts unverified)
         #[arg(long, env = "STATERA_FISCAL_MODE", default_value = "de_prod")]
         fiscal_mode: String,
-        /// Optional PEM certificate chain to enable native `TLS 1.3`-only `X25519MLKEM768`
+        /// Optional PEM certificate chain to enable native TLS 1.3 HTTPS
         #[arg(long, env = "STATERA_TLS_CERT")]
         tls_cert: Option<PathBuf>,
         /// Optional PEM private key paired with `--tls-cert`
         #[arg(long, env = "STATERA_TLS_KEY")]
         tls_key: Option<PathBuf>,
     },
-    /// Render the Omarchy Server BBS terminal door
+    /// Render the terminal status door
     Door,
     /// Seed a zero-PII multi-entity demo workspace
     SeedDemo,
-    /// One-command Open-Kitchen hospitality demo (seeds German restaurant & launches UI; auto-seals on first Master/Chef passkey)
+    /// One-command interactive demo (seeds sample workspace & launches UI; auto-seals on first Owner passkey)
     Demo {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
         #[arg(long, default_value_t = 8080)]
         port: u16,
     },
-    /// Lossless scoped migration commands (`statera migrate odoo --scope core-books`)
+    /// Lossless scoped migration commands from legacy ERP bundles
     Migrate {
         #[command(subcommand)]
         action: MigrateAction,
     },
-    /// Parallel-period multi-entity diff against Odoo (`statera diff-odoo --all-entities --expected ...`)
-    DiffOdoo {
+    /// Parallel-period multi-entity trial-balance diff against a legacy ERP export
+    DiffLedger {
         #[arg(long, default_value_t = true)]
         all_entities: bool,
         #[arg(long)]
         expected: PathBuf,
     },
-    /// Sign or verify `ML-DSA-65` Ring-2 starter cartridges (`statera cartridges verify --dir cartridges`)
+    /// Sign or verify extension packs (`statera cartridges verify --dir cartridges`)
     Cartridges {
         #[command(subcommand)]
         action: CartridgesAction,
     },
-    /// Enable/disable Ring-1 modules, apply vertical profiles, or install/remove Ring-2 cartridges
+    /// Enable/disable workspace modules, apply organization profiles, or install/remove extension packs
     Module {
         #[command(subcommand)]
         action: ModuleAction,
@@ -281,7 +281,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: crate::cli::prompts_cli::PromptsAction,
     },
-    /// GitHub-linked volunteer upgrades & Omarchy release consolidation (`list`, `link-github`, `propose`, `promote`, `apply-migration`)
+    /// GitHub-linked community upgrades & release consolidation (`list`, `link-github`, `propose`, `promote`, `apply-migration`)
     Upgrades {
         #[command(subcommand)]
         action: crate::cli::upgrades_cli::UpgradesAction,
@@ -302,39 +302,39 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum ModuleAction {
-    /// List Ring-0/1 modules and Ring-2 cartridges for a company
+    /// List workspace modules and installed extension packs for an organization
     List { #[arg(long, default_value_t = 1)] company: u64 },
-    /// Enable a Ring-1 module (and its required dependencies)
+    /// Enable a workspace module (and its required dependencies)
     Enable { id: String, #[arg(long, default_value_t = 1)] company: u64 },
-    /// Disable a Ring-1 module (use --cascade to disable dependent modules)
+    /// Disable a workspace module (use --cascade to disable dependent modules)
     Disable { id: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] cascade: bool },
-    /// Apply a 1-click vertical profile (`hospitality-de`, `agency-crm`, `retail-pos`, `minimal-books`, ...)
+    /// Apply a 1-click organization profile (`hospitality-de`, `agency-crm`, `retail-pos`, `minimal-books`, ...)
     Profile { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
-    /// Install a Ring-2 cartridge (built-in slug or custom extension)
+    /// Install an extension pack (built-in slug or custom extension)
     Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
-    /// Fetch, Ring-2 validate, verify `ML-DSA-65` signature & install a cartridge `manifest.toml` from a GitHub URL over PQC TLS 1.3
+    /// Fetch, validate, verify signature & install an extension `manifest.toml` from a GitHub URL over HTTPS
     InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
-    /// Upload & install a local Ring-2 cartridge `.toml` file (validates `ring = 2`, `x_*` model & optional sibling `signature.hex`)
+    /// Upload & install a local extension `.toml` manifest (validates custom models & optional sibling `signature.hex`)
     Upload { path: PathBuf, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
-    /// Cleanly remove an installed Ring-2 cartridge (preserves `GoBD` history)
+    /// Cleanly remove an installed extension pack (preserves `GoBD` history)
     Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum CartridgesAction {
-    /// Verify `ML-DSA-65` signatures of all starter cartridges in `--dir`
+    /// Verify cryptographic signatures of all starter extension packs in `--dir`
     Verify {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
     },
-    /// Sign all starter cartridges in `--dir` with a canonical `--keyfile` or fresh ephemeral `ML-DSA-65` key (writes pubkey only)
+    /// Sign all starter extension packs in `--dir` with a canonical `--keyfile` or fresh ephemeral release key
     SignPublic {
         #[arg(long, default_value = "cartridges")]
         dir: PathBuf,
         #[arg(long)]
         keyfile: Option<PathBuf>,
     },
-    /// Scaffold a fresh Omarchy-style vertical cartridge pack (NGO, University, Clinic, Club, etc.)
+    /// Scaffold a fresh vertical extension pack (NGO, University, Clinic, Club, etc.)
     Init {
         slug: String,
         #[arg(long, default_value = "cartridges")]
@@ -342,7 +342,7 @@ pub enum CartridgesAction {
         #[arg(long, default_value = "custom")]
         kind: String,
     },
-    /// Browse or search the Community Cartridge Registry (bundled offline or live GitHub URL over PQC TLS 1.3)
+    /// Browse or search the Community Extension Registry (bundled offline or live GitHub URL over HTTPS)
     Registry {
         #[arg(long, default_value = "")]
         query: String,
@@ -353,7 +353,8 @@ pub enum CartridgesAction {
 
 #[derive(Debug, Subcommand)]
 pub enum MigrateAction {
-    Odoo {
+    /// Migrate accounting core books or inventory valuation layers from a legacy ERP export bundle
+    ErpBundle {
         #[arg(long, default_value = "core-books")]
         scope: String,
         #[arg(long)]
@@ -430,8 +431,12 @@ pub enum LedgerAction {
         #[arg(long)] debtor_iban: String,
         #[arg(long)] creditor: String,
         #[arg(long)] creditor_iban: String,
+        #[arg(long)] creditor_town: String,
+        #[arg(long, default_value = "DE")] creditor_country: String,
         #[arg(long)] amount_minor: u64,
         #[arg(long)] remittance: String,
+        #[arg(long, default_value = "unchecked")] vop_status: String,
+        #[arg(long, default_value_t = false)] allow_close_match_override: bool,
         #[arg(long)] out: PathBuf,
     },
     GobdExport { #[arg(long)] out_dir: PathBuf },

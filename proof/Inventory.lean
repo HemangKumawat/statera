@@ -2,7 +2,7 @@
 # Statera.Inventory — Kernel-checked Double-Entry Stock Conservation
 
 Formalizes Statera's inventory engine (`statera-stock`), eliminating the
-zero-SQL-constraint gap found in Odoo 20.0's `stock.quant` / `stock.move`.
+zero-drift conservation invariant across `stock.quant` and `stock.move`.
 Just like money in double-entry accounting, physical units move strictly from
 `sourceLocation` to `destLocation` with zero mass creation or destruction:
 

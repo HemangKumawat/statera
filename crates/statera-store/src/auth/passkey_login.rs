@@ -110,14 +110,43 @@ impl StateraDb {
     /// Excludes ephemeral `sandbox-passkey-%` preview keys so `statera demo` remains Open-Kitchen
     /// until a real hardware/device Master/Chef passkey is enrolled.
     pub fn count_master_passkeys(&self, company_id: CompanyId) -> Result<usize, StoreError> {
-        let count: i64 = self.conn_ref().query_row(
-            "SELECT COUNT(*) FROM passkey_credentials
-             WHERE company_id = ?1 AND revoked = 0 AND role IN ('owner', 'manager')
-               AND credential_id NOT LIKE 'sandbox-passkey-%'",
-            params![to_i64(company_id)?],
+        let cid_i = to_i64(company_id)?;
+        let mut stmt = self.conn_ref().prepare(
+            "SELECT pc.company_id, COALESCE(u.allowed_companies_json, '[]')
+             FROM passkey_credentials pc
+             LEFT JOIN app_users u ON LOWER(u.email) = LOWER(pc.user_email)
+             WHERE pc.revoked = 0
+               AND COALESCE(u.role, pc.role) IN ('owner', 'manager')
+               AND COALESCE(u.active, 1) != 0
+               AND pc.credential_id NOT LIKE 'sandbox-passkey-%'",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut count = 0_usize;
+        for row in rows {
+            let (pc_cid, allowed_json) = row?;
+            let covers = pc_cid == cid_i
+                || serde_json::from_str::<Vec<u64>>(&allowed_json)
+                    .is_ok_and(|list| list.contains(&company_id));
+            if covers {
+                count = count.saturating_add(1);
+            }
+        }
+        Ok(count)
+    }
+
+    /// Count active real Master/Chef (`owner` or `manager`) passkeys across the entire instance.
+    pub fn count_any_master_passkeys(&self) -> Result<usize, StoreError> {
+        let n: i64 = self.conn_ref().query_row(
+            "SELECT COUNT(*) FROM passkey_credentials pc
+             LEFT JOIN app_users u ON LOWER(u.email) = LOWER(pc.user_email)
+             WHERE pc.revoked = 0
+               AND COALESCE(u.role, pc.role) IN ('owner', 'manager')
+               AND pc.credential_id NOT LIKE 'sandbox-passkey-%'
+               AND COALESCE(u.active, 1) != 0",
+            [],
             |r| r.get(0),
         )?;
-        Ok(usize::try_from(count).unwrap_or(0))
+        Ok(usize::try_from(n.max(0)).unwrap_or(0))
     }
 
     /// Load company authentication policy (`passkey_only` defaults to `true` for every company).
@@ -158,6 +187,9 @@ impl StateraDb {
         rp_name: &str,
         actor_email: &str,
     ) -> Result<AuthPolicyRow, StoreError> {
+        if !passkey_only && (self.count_any_master_passkeys()? > 0 || self.is_latched_de_prod()?) {
+            return Err(StoreError::Conflict("cannot disable passkey-only authentication in de_prod or while Owner/Manager passkeys are enrolled".to_owned()));
+        }
         let signer = self.audit_signer()?;
         let now = Utc::now().to_rfc3339();
         let clean_rp = if rp_name.trim().is_empty() {
@@ -207,7 +239,7 @@ impl StateraDb {
         } else {
             let mut stmt = self.conn_ref().prepare(
                 "SELECT credential_id FROM passkey_credentials
-                 WHERE user_email = ?1 AND revoked = 0 ORDER BY id ASC",
+                 WHERE LOWER(user_email) = ?1 AND revoked = 0 ORDER BY id ASC",
             )?;
             stmt.query_map(params![email_norm], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -244,15 +276,15 @@ impl StateraDb {
             return Err(StoreError::Forbidden("expired or used WebAuthn login challenge".to_owned()));
         }
 
-        let cred: Option<(i64, String, String, String, i64, i64)> = tx
+        let cred: Option<(i64, i64, String, String, String, i64, i64)> = tx
             .query_row(
-                "SELECT id, user_email, public_key_hex, alg, sign_count, revoked
+                "SELECT id, company_id, user_email, public_key_hex, alg, sign_count, revoked
                  FROM passkey_credentials WHERE credential_id = ?1",
                 params![proof.credential_id.trim()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        let Some((cred_db_id, cred_email, pk_hex, alg_s, stored_sc, revoked)) = cred else {
+        let Some((cred_db_id, cred_cid, cred_email, pk_hex, alg_s, stored_sc, revoked)) = cred else {
             return Err(StoreError::Forbidden("unknown passkey credential".to_owned()));
         };
         if revoked != 0 {
@@ -265,7 +297,7 @@ impl StateraDb {
         let user_row: Option<(i64, String, String, i64, i64)> = tx
             .query_row(
                 "SELECT id, role, allowed_companies_json, default_company_id, active
-                 FROM app_users WHERE email = ?1",
+                 FROM app_users WHERE LOWER(email) = LOWER(?1)",
                 params![cred_email],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -274,13 +306,30 @@ impl StateraDb {
             return Err(StoreError::Forbidden("passkey account not found".to_owned()));
         };
         let default_cid = to_u64(def_c)?;
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
+            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
+        let active_cid = match proof.company_id {
+            Some(cid) if allowed_companies.contains(&cid) => cid,
+            Some(_) => {
+                return Err(StoreError::Forbidden(
+                    "company not in user allowed_companies".to_owned(),
+                ));
+            }
+            None => {
+                if !allowed_companies.contains(&default_cid) {
+                    return Err(StoreError::Forbidden(
+                        "default company not in user allowed_companies".to_owned(),
+                    ));
+                }
+                default_cid
+            }
+        };
         let allow_synced: bool = tx
             .query_row(
-                "SELECT allow_synced_passkeys FROM company_auth_policy WHERE company_id = ?1",
-                params![to_i64(default_cid)?],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
+                "SELECT MIN(allow_synced_passkeys) FROM company_auth_policy WHERE company_id IN (?1, ?2, ?3)",
+                params![cred_cid, to_i64(active_cid)?, to_i64(default_cid)?],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
             .is_none_or(|v| v != 0);
 
         let pk_bytes = hex::decode(&pk_hex).map_err(statera_pqc::PqcError::from)?;
@@ -308,7 +357,7 @@ impl StateraDb {
             authenticator_data: &auth_data,
             client_data_json: proof.client_data_json_utf8.as_bytes(),
             signature: &sig_bytes,
-            require_user_verified: false,
+            require_user_verified: true,
         })?;
 
         if eval_login_policy(true, active != 0, true, true, LoginMethod::Passkey)
@@ -317,6 +366,17 @@ impl StateraDb {
             return Err(StoreError::Forbidden("account disabled".to_owned()));
         }
 
+        let role = Role::parse(&role_s)
+            .ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
+        let (tok, sess) = Self::create_auth_session_in_tx(
+            &tx,
+            to_u64(uid)?,
+            &cred_email,
+            role,
+            active_cid,
+            &allowed_companies,
+            Some(new_sign_count == 0),
+        )?;
         tx.execute(
             "UPDATE passkey_credentials SET sign_count = ?1, last_used_at = ?2 WHERE id = ?3",
             params![to_i64(new_sign_count)?, now_s, cred_db_id],
@@ -331,34 +391,6 @@ impl StateraDb {
         );
         signer.append_tx(&tx, "auth.passkey_login", audit.as_bytes())?;
         tx.commit()?;
-
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
-            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
-        let active_cid = match proof.company_id {
-            Some(cid) if allowed_companies.contains(&cid) => cid,
-            Some(_) => {
-                return Err(StoreError::Forbidden(
-                    "company not in user allowed_companies".to_owned(),
-                ));
-            }
-            None => {
-                if !allowed_companies.contains(&default_cid) {
-                    return Err(StoreError::Forbidden(
-                        "default company not in user allowed_companies".to_owned(),
-                    ));
-                }
-                default_cid
-            }
-        };
-        let role = Role::parse(&role_s)
-            .ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
-        let (tok, sess) = self.create_auth_session(
-            to_u64(uid)?,
-            &cred_email,
-            role,
-            active_cid,
-            &allowed_companies,
-        )?;
         Ok((tok, sess, new_sign_count))
     }
 

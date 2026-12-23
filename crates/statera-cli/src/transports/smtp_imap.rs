@@ -2,8 +2,6 @@
 //! and `IMAP` (RFC 3501 plaintext / implicit `IMAPS`) clients built directly over
 //! `tokio::net::TcpStream` + `tokio-rustls` (`aws-lc-rs` `X25519MLKEM768`).
 
-use std::fmt::Write as _;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use rustls::pki_types::ServerName;
@@ -13,7 +11,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::transports::imap_client::{ImapSyncOptions, imap_sync_folder};
-pub use crate::transports::mail_mime::{InboundImapMessage, InboundMailAttachment};
+pub use crate::transports::mail_mime::{
+    InboundImapMessage, InboundMailAttachment, OutboundMimeHeaders, SmtpAttachment,
+    format_rfc5322_message,
+};
 
 const MAIL_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_MAIL_LINE_BYTES: u64 = 64 * 1024;
@@ -86,13 +87,49 @@ impl MailTls {
     }
 }
 
+/// Extract a clean bare email address (supporting both `alice@example.de` and `Alice <alice@example.de>`).
+#[must_use]
+pub fn extract_bare_email(raw: &str) -> Option<String> {
+    let candidate = if let (Some(lt), Some(gt)) = (raw.rfind('<'), raw.rfind('>'))
+        && gt > lt
+    {
+        raw[lt + 1..gt].trim()
+    } else {
+        raw.trim()
+    };
+    if candidate.is_empty()
+        || candidate.len() > 254
+        || candidate.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';'))
+    {
+        return None;
+    }
+    let (local, dom) = candidate.split_once('@')?;
+    if local.is_empty() || dom.is_empty() || !dom.contains('.') || dom.starts_with('.') || dom.ends_with('.') {
+        return None;
+    }
+    Some(candidate.to_ascii_lowercase())
+}
+
+/// Parse a comma/semicolon-separated recipient list into deduplicated bare RFC 5322 email addresses.
+#[must_use]
+pub fn extract_bare_email_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';']) {
+        if let Some(addr) = extract_bare_email(part)
+            && !out.iter().any(|x| x == &addr)
+        {
+            out.push(addr);
+        }
+    }
+    out
+}
+
 fn validate_envelope_addr(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>' || c == '\r' || c == '\n')
+        || !value.contains('@')
+        || value.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '\r' | '\n'))
     {
-        return Err(format!("invalid SMTP {label} address (control or angle chars rejected)"));
+        return Err(format!("invalid SMTP {label} address (whitespace, control, angle chars, or missing '@' rejected)"));
     }
     Ok(())
 }
@@ -112,10 +149,10 @@ async fn read_smtp_reply<R: AsyncRead + Unpin>(
         };
         full.push_str(&line);
         if line.len() >= 4 {
-            if let Ok(c) = line[..3].parse::<u16>() {
+            if let Some(pfx) = line.get(..3) && let Ok(c) = pfx.parse::<u16>() {
                 code = c;
             }
-            if line.as_bytes()[3] == b' ' {
+            if line.as_bytes().get(3) == Some(&b' ') {
                 return Ok((code, full.trim().to_owned()));
             }
         } else {
@@ -149,34 +186,17 @@ async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(reply)
 }
 
-fn format_rfc5322_body(env: &SmtpEnvelope<'_>, cc: &str, in_reply_to: &str) -> String {
-    let clean_sub = env.subject.replace(['\r', '\n'], " ");
-    let clean_cc = cc.replace(['\r', '\n'], " ").trim().to_owned();
-    let clean_reply = in_reply_to.replace(['\r', '\n'], "").trim().to_owned();
-    let mut out = format!("From: {}\r\nTo: {}\r\n", env.from, env.to);
-    if !clean_cc.is_empty() {
-        let _ = write!(out, "Cc: {clean_cc}\r\n");
-    }
-    let _ = write!(out, "Subject: {clean_sub}\r\nMessage-ID: <{}>\r\n", env.message_id);
-    if !clean_reply.is_empty() {
-        let wrapped = if clean_reply.starts_with('<') && clean_reply.ends_with('>') {
-            clean_reply
-        } else {
-            format!("<{clean_reply}>")
-        };
-        let _ = write!(out, "In-Reply-To: {wrapped}\r\nReferences: {wrapped}\r\n");
-    }
-    out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n");
-    for line in env.body.lines() {
-        let sanitized = line.replace('\r', "");
-        if sanitized.starts_with('.') {
-            out.push('.');
-        }
-        out.push_str(&sanitized);
-        out.push_str("\r\n");
-    }
-    out.push_str(".\r\n");
-    out
+pub fn format_rfc5322_with_attachments(
+    env: &SmtpEnvelope<'_>,
+    cc_addrs: &[String],
+    in_reply_to: &str,
+    attachments: &[SmtpAttachment<'_>],
+) -> String {
+    let hdr = OutboundMimeHeaders {
+        from: env.from, to: env.to, subject: env.subject,
+        message_id: env.message_id, in_reply_to,
+    };
+    format_rfc5322_message(&hdr, env.body, cc_addrs, attachments)
 }
 
 async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
@@ -184,34 +204,37 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     env: &SmtpEnvelope<'_>,
     cc: &str,
     in_reply_to: &str,
+    attachments: &[SmtpAttachment<'_>],
     already_greeted: bool,
 ) -> Result<String, String> {
+    let ehlo_domain = env.from.split_once('@').map_or("statera.local", |(_, d)| d);
+    let ehlo_cmd = format!("EHLO {ehlo_domain}");
     if already_greeted {
-        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+        let _ = smtp_cmd(&mut io, &ehlo_cmd, "EHLO", 2).await?;
     } else {
         let (code, _banner) = read_smtp_reply(&mut io).await?;
-        if code != 220 {
-            return Err(format!("SMTP banner rejected (code {code})"));
-        }
-        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
+        if code != 220 { return Err(format!("SMTP banner rejected (code {code})")); }
+        let _ = smtp_cmd(&mut io, &ehlo_cmd, "EHLO", 2).await?;
     }
-
     if !env.username.is_empty() {
         let auth_raw = format!("\0{}\0{}", env.username, env.password);
         let auth_b64 = B64.encode(auth_raw.as_bytes());
-        let _ = smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await?;
+        if smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await.is_err() {
+            // Fallback to AUTH LOGIN for Exchange / M365 / legacy German MTAs
+            let _ = smtp_cmd(&mut io, "AUTH LOGIN", "AUTH LOGIN", 3).await?;
+            let _ = smtp_cmd(&mut io, &B64.encode(env.username.as_bytes()), "AUTH LOGIN user", 3).await?;
+            let _ = smtp_cmd(&mut io, &B64.encode(env.password.as_bytes()), "AUTH LOGIN pass", 2).await?;
+        }
     }
     let _ = smtp_cmd(&mut io, &format!("MAIL FROM:<{}>", env.from), "MAIL FROM", 2).await?;
     let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{}>", env.to), "RCPT TO", 2).await?;
-    for raw_cc in cc.split([',', ';']) {
-        let addr = raw_cc.trim();
-        if !addr.is_empty() && addr.contains('@') && validate_envelope_addr("cc", addr).is_ok() {
-            let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{addr}>"), "RCPT TO (CC)", 2).await?;
-        }
+    let cc_addrs = extract_bare_email_list(cc);
+    for addr in &cc_addrs {
+        let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{addr}>"), "RCPT TO (CC)", 2).await?;
     }
     let _ = smtp_cmd(&mut io, "DATA", "DATA", 3).await?;
 
-    let payload = format_rfc5322_body(env, cc, in_reply_to);
+    let payload = format_rfc5322_with_attachments(env, &cc_addrs, in_reply_to, attachments);
     io.get_mut()
         .write_all(payload.as_bytes())
         .await
@@ -250,6 +273,17 @@ pub async fn smtp_send_mail_with_headers(
     in_reply_to: &str,
     allow_local: bool,
 ) -> Result<String, String> {
+    smtp_send_mail_with_attachments(env, cc, in_reply_to, &[], allow_local).await
+}
+
+/// Send an email via native async SMTP with optional `Cc`, `In-Reply-To`, and binary MIME attachments (e.g. PDFs).
+pub async fn smtp_send_mail_with_attachments(
+    env: &SmtpEnvelope<'_>,
+    cc: &str,
+    in_reply_to: &str,
+    attachments: &[SmtpAttachment<'_>],
+    allow_local: bool,
+) -> Result<String, String> {
     validate_envelope_addr("from", env.from)?;
     validate_envelope_addr("to", env.to)?;
     validate_envelope_addr("message_id", env.message_id)?;
@@ -275,13 +309,14 @@ pub async fn smtp_send_mail_with_headers(
         match mode {
             MailTls::Implicit => {
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let server_name = ServerName::try_from(env.host.to_owned())
+                let tls_host = env.host.trim_matches(['[', ']']).to_owned();
+                let server_name = ServerName::try_from(tls_host)
                     .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
                 let tls_stream = TlsConnector::from(tls_cfg)
                     .connect(server_name, tcp)
                     .await
                     .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, false).await
+                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, attachments, false).await
             }
             MailTls::StartTls => {
                 let mut io = BufReader::new(tcp);
@@ -293,13 +328,14 @@ pub async fn smtp_send_mail_with_headers(
                 let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
                 let raw_tcp = io.into_inner();
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let server_name = ServerName::try_from(env.host.to_owned())
+                let tls_host = env.host.trim_matches(['[', ']']).to_owned();
+                let server_name = ServerName::try_from(tls_host)
                     .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
                 let tls_stream = TlsConnector::from(tls_cfg)
                     .connect(server_name, raw_tcp)
                     .await
                     .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, true).await
+                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, attachments, true).await
             }
             MailTls::Plain => {
                 if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
@@ -308,7 +344,7 @@ pub async fn smtp_send_mail_with_headers(
                             .to_owned(),
                     );
                 }
-                run_smtp_dialog(BufReader::new(tcp), env, cc, in_reply_to, false).await
+                run_smtp_dialog(BufReader::new(tcp), env, cc, in_reply_to, attachments, false).await
             }
         }
     })
@@ -334,7 +370,11 @@ async fn run_smtp_probe<S: AsyncRead + AsyncWrite + Unpin>(
     if !username.is_empty() {
         let auth_raw = format!("\0{username}\0{password}");
         let auth_b64 = B64.encode(auth_raw.as_bytes());
-        let _ = smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await?;
+        if smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await.is_err() {
+            let _ = smtp_cmd(&mut io, "AUTH LOGIN", "AUTH LOGIN", 3).await?;
+            let _ = smtp_cmd(&mut io, &B64.encode(username.as_bytes()), "AUTH LOGIN user", 3).await?;
+            let _ = smtp_cmd(&mut io, &B64.encode(password.as_bytes()), "AUTH LOGIN pass", 2).await?;
+        }
     }
     let _ = smtp_cmd(&mut io, "QUIT", "QUIT", 2).await;
     Ok("SMTP authentication verified (no email sent)".to_owned())
@@ -373,7 +413,8 @@ pub async fn smtp_test_connection(
         match mode {
             MailTls::Implicit => {
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let server_name = ServerName::try_from(host_owned.clone())
+                let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
+                let server_name = ServerName::try_from(sni_host)
                     .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
                 let tls_stream = TlsConnector::from(tls_cfg)
                     .connect(server_name, tcp)
@@ -391,7 +432,8 @@ pub async fn smtp_test_connection(
                 let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
                 let raw_tcp = io.into_inner();
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let server_name = ServerName::try_from(host_owned.clone())
+                let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
+                let server_name = ServerName::try_from(sni_host)
                     .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
                 let tls_stream = TlsConnector::from(tls_cfg)
                     .connect(server_name, raw_tcp)
@@ -429,11 +471,12 @@ pub async fn imap_fetch_unseen(
         &ImapSyncOptions {
             folder: "INBOX".to_owned(),
             since_uid: None,
+            older_before_uid: None,
             prev_uid_validity: 0,
             backfill_days: None,
             unseen_only: true,
             limit,
-            allow_local_plain: true,
+            allow_local_plain: false,
         },
     )
     .await?;

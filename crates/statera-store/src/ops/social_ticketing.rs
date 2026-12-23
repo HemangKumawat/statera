@@ -401,4 +401,20 @@ impl StateraDb {
             created_at: now,
         })
     }
+
+    pub fn get_event_ticket_company(&self, ticket_code: &str) -> Result<Option<CompanyId>, StoreError> {
+        let clean = ticket_code.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        let cid_opt: Option<i64> = self
+            .conn_ref()
+            .query_row(
+                "SELECT company_id FROM event_tickets WHERE ticket_code = ?1",
+                params![clean],
+                |r| r.get(0),
+            )
+            .optional()?;
+        cid_opt.map(to_u64).transpose()
+    }
 }

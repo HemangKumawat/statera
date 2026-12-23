@@ -9,14 +9,14 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use statera_core::CompanyId;
-use statera_core::ghl_parity::normalize_phone_e164;
+use statera_core::crm_parity::normalize_phone_e164;
 use statera_core::operations::{BookOutcome, Reservation, confirm_reservation};
 
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::transports::NewOutboxJob;
 
-/// Compact `< 4 KB` zero-dependency embeddable `LiveChat` Widget (`#22`, XSS-safe `textContent`).
-pub const LIVECHAT_WIDGET_JS: &str = r#"(function(){if(window.__stateraChat)return;window.__stateraChat=1;var d=document,b=d.createElement('button');b.textContent='Chat';b.setAttribute('aria-label','Open live chat');b.style.cssText='position:fixed;right:20px;bottom:20px;z-index:9999;padding:10px 16px;border-radius:999px;border:0;background:#0f766e;color:#fff;font:600 14px system-ui;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.2)';var p=d.createElement('div');p.style.cssText='display:none;position:fixed;right:20px;bottom:72px;width:300px;background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:12px;z-index:9999;font:14px system-ui;box-shadow:0 12px 32px rgba(0,0,0,.18)';p.innerHTML='<div style="font-weight:700;margin-bottom:8px">Statera LiveChat</div><div id="sc-log" style="max-height:180px;overflow:auto;margin-bottom:8px;font-size:13px"></div><form id="sc-f" style="display:flex;gap:6px"><input id="sc-i" placeholder="Message..." style="flex:1;padding:6px;border:1px solid #cbd5e1;border-radius:6px"><button type="submit" style="padding:6px 10px;border:0;background:#0f766e;color:#fff;border-radius:6px">Send</button></form>';b.onclick=function(){p.style.display=p.style.display==='none'?'block':'none';};d.body.appendChild(b);d.body.appendChild(p);p.querySelector('#sc-f').onsubmit=function(e){e.preventDefault();var i=p.querySelector('#sc-i'),m=i.value.trim();if(!m)return;i.value='';fetch('/api/v3/public/chat/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({visitor_uid:sessionStorage.scUid||(sessionStorage.scUid='v'+Date.now()),message:m})}).then(function(r){return r.json();}).then(function(j){var l=p.querySelector('#sc-log');var add=function(k,v){var row=d.createElement('div'),s=d.createElement('b');s.textContent=k+': ';row.appendChild(s);row.appendChild(d.createTextNode(String(v)));l.appendChild(row);};add('You',m);add('Team',j.reply||'Received');});};})();"#;
+/// Compact `< 4 KB` zero-dependency embeddable `LiveChat` Widget (`#22`, XSS-safe `textContent`, WCAG + RTL + DSGVO + § 356a BGB).
+pub const LIVECHAT_WIDGET_JS: &str = r#"(function(){if(window.__stateraChat)return;window.__stateraChat=1;var d=document,cs=d.currentScript,orig=(cs&&cs.src)?new URL(cs.src,location.href).origin:location.origin,b=d.createElement('button');b.textContent='Chat';b.setAttribute('aria-label','Open live chat');b.setAttribute('aria-expanded','false');b.style.cssText='position:fixed;inset-inline-end:20px;bottom:20px;z-index:9999;padding:10px 16px;border-radius:999px;border:0;background:#0f766e;color:#fff;font:600 14px system-ui;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.2)';var p=d.createElement('div');p.setAttribute('role','dialog');p.setAttribute('aria-label','Statera LiveChat');p.style.cssText='display:none;position:fixed;inset-inline-end:20px;bottom:72px;width:300px;background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:12px;z-index:9999;font:14px system-ui;box-shadow:0 12px 32px rgba(0,0,0,.18)';p.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-weight:700">Statera LiveChat</span><button id="sc-x" type="button" aria-label="Close live chat" style="border:0;background:transparent;font:700 16px system-ui;cursor:pointer;color:#475569">&times;</button></div><div id="sc-log" role="log" aria-live="polite" aria-relevant="additions" style="max-height:180px;overflow:auto;margin-bottom:8px;font-size:13px"></div><form id="sc-f" style="display:flex;gap:6px"><input id="sc-i" aria-label="Chat message" placeholder="Message..." style="flex:1;padding:6px;border:1px solid #cbd5e1;border-radius:6px"><button type="submit" style="padding:6px 10px;border:0;background:#0f766e;color:#fff;border-radius:6px;cursor:pointer">Send</button></form><div id="sc-leg" style="margin-top:6px;font-size:11px;color:#64748b;display:flex;flex-wrap:wrap;gap:6px"><span>DSGVO: local server</span></div>';var leg=p.querySelector('#sc-leg'),addLink=function(href,txt){if(!href)return;var u;try{u=new URL(href,orig);if(u.protocol!=='https:'&&u.protocol!=='http:')return;}catch(_){return;}var a=d.createElement('a');a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';a.style.color='inherit';a.textContent=txt;leg.appendChild(a);};addLink(orig+'/widerruf','Widerruf (§ 356a BGB)');fetch(orig+'/api/v3/public/legal').then(function(r){return r.ok?r.json():null;}).then(function(j){if(!j)return;addLink(j.impressum_url,'Impressum');addLink(j.datenschutz_url,'Datenschutz');addLink(j.bfsg_statement_url,'Barrierefreiheit');}).catch(function(){});var memUid='',getUid=function(){try{return sessionStorage.scUid||(sessionStorage.scUid='v'+Date.now());}catch(_){return memUid||(memUid='v'+Date.now());}};var toggle=function(open){var show=typeof open==='boolean'?open:p.style.display==='none';p.style.display=show?'block':'none';b.setAttribute('aria-expanded',show?'true':'false');if(show){var inp=p.querySelector('#sc-i');if(inp)inp.focus();}};b.onclick=function(){toggle();};p.querySelector('#sc-x').onclick=function(){toggle(false);b.focus();};d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&p.style.display!=='none'){toggle(false);b.focus();}});d.body.appendChild(b);d.body.appendChild(p);p.querySelector('#sc-f').onsubmit=function(e){e.preventDefault();var i=p.querySelector('#sc-i'),m=i.value.trim();if(!m)return;i.value='';var l=p.querySelector('#sc-log');var add=function(k,v,isErr){var row=d.createElement('div'),s=d.createElement('b');if(isErr){row.setAttribute('role','alert');row.style.color='#b91c1c';}s.textContent=k+': ';row.appendChild(s);row.appendChild(d.createTextNode(String(v)));l.appendChild(row);l.scrollTop=l.scrollHeight;};add('You',m,false);fetch(orig+'/api/v3/public/chat/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({visitor_uid:getUid(),message:m})}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}).then(function(j){add('Team',j.reply||'Received',false);}).catch(function(){add('Error','Could not send message. Please retry.',true);});};})();"#;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SipCallWebhookInput {
@@ -259,8 +259,24 @@ impl StateraDb {
             params![to_i64(calendar_id)?, external_uid],
             |r| r.get(0),
         )?;
+        let safe_uid: String = external_uid
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'))
+            .collect();
+        let mut safe_title = String::with_capacity(title.len());
+        for c in title.chars() {
+            if c.is_control() {
+                continue;
+            }
+            match c {
+                '\\' => safe_title.push_str("\\\\"),
+                ';' => safe_title.push_str("\\;"),
+                ',' => safe_title.push_str("\\,"),
+                _ => safe_title.push(c),
+            }
+        }
         let ical = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Statera//CalDAV//EN\r\nBEGIN:VEVENT\r\nUID:{external_uid}\r\nSUMMARY:{title}\r\nX-STATERA-TZ:Europe/Berlin\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Statera//CalDAV//EN\r\nBEGIN:VEVENT\r\nUID:{safe_uid}\r\nSUMMARY:{safe_title}\r\nX-STATERA-TZ:Europe/Berlin\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         Ok(CalBookingOutcome {
             event_id: to_u64(ev_id)?,

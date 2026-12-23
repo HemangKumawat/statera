@@ -19,13 +19,13 @@ fn err_text(msg: impl Into<String>) -> Value {
 
 fn check_company(cap: &AgentCapability, args: &Value) -> Result<u64, Value> {
     if cap.revoked {
-        return Err(err_text("AgentGate: capability revoked"));
+        return Err(err_text("Authorization guard: capability revoked"));
     }
-    let cid = args.get("company_id").and_then(Value::as_u64).unwrap_or(1);
+    let cid = args.get("company_id").and_then(Value::as_u64).or_else(|| cap.allowed_companies.first().copied()).unwrap_or(1);
     if cap.allowed_companies.contains(&cid) {
         Ok(cid)
     } else {
-        Err(err_text("AgentGate: deny_company"))
+        Err(err_text("Authorization guard: deny_company"))
     }
 }
 
@@ -188,11 +188,14 @@ fn call_blackbox_reports(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
 
 fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) -> Value {
     if cap.revoked {
-        return err_text("AgentGate: capability revoked");
+        return err_text("Authorization guard: capability revoked");
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("catalog");
     if action == "catalog" {
         return ok_text(&adaptive_ui_catalog_schema());
+    }
+    if cap.effective_role == Some(statera_core::banking::Role::AiAgent) {
+        return err_text("Forbidden: AiAgent role may only read the static adaptive UI catalog");
     }
     let cid = match check_company(cap, args) {
         Ok(c) => c,
@@ -200,8 +203,26 @@ fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
     };
     let route = args.get("route").and_then(Value::as_str).unwrap_or("overview").trim();
     let scope = args.get("scope").and_then(Value::as_str).unwrap_or("company");
-    if route == "__plugin_sources__" && matches!(action, "save" | "reset") {
-        return err_text("AgentGate: saved plugin server sources (__plugin_sources__) may only be managed by unscoped Owner via HTTP");
+    if route == "__plugin_sources__" {
+        if matches!(action, "save" | "reset") {
+            return err_text("Authorization guard: saved plugin server sources (__plugin_sources__) may only be managed by unscoped Owner via HTTP");
+        }
+        match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+            Ok(Some(r)) if r != statera_core::banking::Role::Owner => {
+                return err_text("Forbidden: saved plugin server sources (__plugin_sources__) require Owner role");
+            }
+            Err(e) => return err_text(e),
+            _ => {}
+        }
+    }
+    if scope != "user" && matches!(action, "save" | "reset") {
+        match super::phase18_tools::resolve_http_mcp_role(db, cap, cid) {
+            Ok(Some(r)) if !matches!(r, statera_core::banking::Role::Owner | statera_core::banking::Role::Manager) => {
+                return err_text("Forbidden: company-wide adaptive surface mutations require Owner or Manager role");
+            }
+            Err(e) => return err_text(e),
+            _ => {}
+        }
     }
     // User-scoped surfaces are strictly bound to the authenticated caller identity (never cross-user overwrite).
     let caller_identity = cap.agent_id.strip_prefix("http-mcp:").unwrap_or(&cap.agent_id);
@@ -213,7 +234,7 @@ fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
         },
         "save" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot save adaptive surfaces");
+                return err_text("Authorization guard: read-only session cannot save adaptive surfaces");
             }
             let Some(surface) = args.get("surface").filter(|v| v.is_object()) else {
                 return err_text("surface JSON object required");
@@ -225,7 +246,7 @@ fn call_adaptive_surface(db: &StateraDb, cap: &AgentCapability, args: &Value) ->
         }
         "reset" => {
             if !cap.allow_live_commit {
-                return err_text("AgentGate: read-only session cannot reset adaptive surfaces");
+                return err_text("Authorization guard: read-only session cannot reset adaptive surfaces");
             }
             match db.delete_adaptive_surface(cid, owner_email, route) {
                 Ok(deleted) => ok_text(&json!({ "ok": true, "deleted": deleted })),

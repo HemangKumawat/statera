@@ -1,7 +1,7 @@
 //! CRM stage moves, unified `crm_contacts` metadata, inbox snippets, and bank reconciliation.
 
 use chrono::Utc;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use statera_core::CompanyId;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState};
 
@@ -37,31 +37,30 @@ impl StateraDb {
         };
         let now = Utc::now().to_rfc3339();
         let signer = self.audit_signer()?;
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE crm_opportunities SET stage_name = ?1, status = ?2
-             WHERE company_id = ?3 AND id = ?4",
-            params![stage_name, status, to_i64(company_id)?, to_i64(opp_id)?],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound(format!("crm opportunity {opp_id}")));
-        }
-        tx.execute(
-            "INSERT INTO record_chatter
-             (company_id, record_type, record_id, kind, author, body, due_date, done, created_at)
-             VALUES (?1, 'deal', ?2, 'system', 'Statera', ?3, '', 1, ?4)",
-            params![
-                to_i64(company_id)?,
-                to_i64(opp_id)?,
-                format!("Stage changed to {stage_name} ({status})"),
-                now
-            ],
-        )?;
-        let audit = format!("crm.opp.stage|id={opp_id}|stage={stage_name}|status={status}");
-        signer.append_tx(&tx, "crm.opp.stage", audit.as_bytes())?;
-        tx.commit()?;
+        self.run_atomic_tx("update_crm_opportunity_stage", |db| {
+            let changed = db.conn_ref().execute(
+                "UPDATE crm_opportunities SET stage_name = ?1, status = ?2
+                 WHERE company_id = ?3 AND id = ?4",
+                params![stage_name, status, to_i64(company_id)?, to_i64(opp_id)?],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NotFound(format!("crm opportunity {opp_id}")));
+            }
+            db.conn_ref().execute(
+                "INSERT INTO record_chatter
+                 (company_id, record_type, record_id, kind, author, body, due_date, done, created_at)
+                 VALUES (?1, 'deal', ?2, 'system', 'Statera', ?3, '', 1, ?4)",
+                params![
+                    to_i64(company_id)?,
+                    to_i64(opp_id)?,
+                    format!("Stage changed to {stage_name} ({status})"),
+                    now
+                ],
+            )?;
+            let audit = format!("crm.opp.stage|id={opp_id}|stage={stage_name}|status={status}");
+            signer.append_tx_company(db.conn_ref(), company_id, "crm.opp.stage", audit.as_bytes())?;
+            Ok(())
+        })?;
         self.get_crm_opportunity(opp_id)
     }
 
@@ -240,6 +239,37 @@ impl StateraDb {
         }
     }
 
+    pub(crate) fn prior_settled_for_order(
+        &self,
+        company_id: CompanyId,
+        order_ref: &str,
+        exclude_tx_id: Option<u64>,
+    ) -> Result<u64, StoreError> {
+        let cid_i = to_i64(company_id)?;
+        let ex_i = exclude_tx_id.map(to_i64).transpose()?.unwrap_or(-1);
+        let bank_sum: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0) FROM bank_transactions
+             WHERE company_id = ?1 AND (TRIM(matched_ref) = ?2 OR TRIM(matched_ref) = 'INV-' || ?2)
+               AND is_credit = 1 AND move_id IS NOT NULL AND id != ?3",
+            params![cid_i, order_ref, ex_i], |r| r.get(0),
+        )?;
+        let psp_sum: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(gross_minor), 0) FROM payment_webhook_events
+             WHERE company_id = ?1 AND event_kind = 'capture'
+               AND (TRIM(reference) = ?2 OR order_id = (SELECT id FROM sales_orders WHERE company_id = ?1 AND reference = ?2 LIMIT 1))",
+            params![cid_i, order_ref], |r| r.get(0),
+        )?;
+        let ca = self.chart_accounts(company_id)?;
+        let model_sum: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(l.credit_minor), 0) FROM journal_lines l
+             JOIN journal_moves m ON m.id = l.move_id
+             WHERE m.company_id = ?1 AND m.state = 'posted' AND l.account_id = ?2
+               AND m.reference = 'RECON-MODEL-' || ?3",
+            params![cid_i, to_i64(ca.ar)?, order_ref], |r| r.get(0),
+        )?;
+        to_u64(bank_sum.max(0).saturating_add(psp_sum.max(0)).saturating_add(model_sum.max(0)))
+    }
+
     pub fn reconcile_bank_tx(
         &mut self,
         company_id: CompanyId,
@@ -247,53 +277,178 @@ impl StateraDb {
         matched_ref: &str,
     ) -> Result<u64, StoreError> {
         self.run_atomic_tx("reconcile_bank_tx", |db| {
-            let row: Option<(i64, i64, Option<i64>)> = db
+            let row: Option<(i64, i64, Option<i64>, String)> = db
                 .conn_ref()
                 .query_row(
-                    "SELECT amount_minor, is_credit, move_id FROM bank_transactions WHERE company_id = ?1 AND id = ?2",
+                    "SELECT amount_minor, is_credit, move_id, COALESCE(matched_ref, '') FROM bank_transactions WHERE company_id = ?1 AND id = ?2",
                     params![to_i64(company_id)?, to_i64(tx_id)?],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((amount_i, is_credit, existing_move)) = row else {
+            let Some((amount_i, is_credit, existing_move, existing_ref)) = row else {
                 return Err(StoreError::NotFound(format!("bank transaction {tx_id}")));
             };
+            let trimmed_ref = matched_ref.trim();
+            let norm_ref = if is_credit != 0 {
+                trimmed_ref.strip_prefix("INV-").unwrap_or(trimmed_ref)
+            } else {
+                trimmed_ref.strip_prefix("BILL-").unwrap_or(trimmed_ref)
+            };
+            let existing_trim = existing_ref.trim();
+            let norm_existing = if is_credit != 0 {
+                existing_trim.strip_prefix("INV-").unwrap_or(existing_trim)
+            } else {
+                existing_trim.strip_prefix("BILL-").unwrap_or(existing_trim)
+            };
+            if existing_move.is_some()
+                && !norm_existing.is_empty()
+                && !norm_ref.is_empty()
+                && norm_existing != norm_ref
+            {
+                return Err(StoreError::Conflict(format!(
+                    "bank transaction #{tx_id} is already reconciled to '{existing_trim}' and cannot be reassigned to '{trimmed_ref}'"
+                )));
+            }
+            let cid_i = to_i64(company_id)?;
+            let ca = db.chart_accounts(company_id)?;
+            let vendor_adv_acc: u64 = if ca.bank == 1200 { 1518 } else { 1180 };
+            let mut order_gross_opt: Option<u64> = None;
+            let mut bill_gross_opt: Option<u64> = None;
+            if is_credit != 0 && !norm_ref.is_empty() {
+                let ord_row: Option<(i64, String)> = db.conn_ref().query_row(
+                    "SELECT gross_total_minor, state FROM sales_orders WHERE company_id = ?1 AND reference = ?2 AND invoiced = 1",
+                    params![cid_i, norm_ref], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional()?;
+                if let Some((og, st)) = ord_row {
+                    if st == "credited" {
+                        return Err(StoreError::Conflict(format!("sales order '{norm_ref}' was credited (Storno) and has no open AR balance")));
+                    }
+                    order_gross_opt = Some(to_u64(og.max(0))?);
+                }
+            } else if is_credit == 0 && !norm_ref.is_empty() {
+                let bill_row: Option<(i64, String)> = db.conn_ref().query_row(
+                    "SELECT gross_minor, state FROM vendor_bills WHERE company_id = ?1 AND reference = ?2",
+                    params![cid_i, norm_ref], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional()?;
+                if let Some((bg, st)) = bill_row {
+                    if !matches!(st.as_str(), "posted" | "partially_paid" | "paid") {
+                        return Err(StoreError::Conflict(format!(
+                            "vendor bill '{norm_ref}' is in state '{st}' and must be posted before bank reconciliation"
+                        )));
+                    }
+                    bill_gross_opt = Some(to_u64(bg.max(0))?);
+                }
+            }
             let amount = to_u64(amount_i)?;
+            let prior_paid = if is_credit != 0 && order_gross_opt.is_some() {
+                db.prior_settled_for_order(company_id, norm_ref, Some(tx_id))?
+            } else if is_credit == 0 && bill_gross_opt.is_some() {
+                let bill_prefixed = format!("BILL-{norm_ref}");
+                let s: i64 = db.conn_ref().query_row(
+                    "SELECT COALESCE(SUM(amount_minor), 0) FROM bank_transactions
+                     WHERE company_id = ?1 AND (TRIM(matched_ref) = ?2 OR TRIM(matched_ref) = ?3) AND is_credit = 0 AND move_id IS NOT NULL AND id != ?4",
+                    params![cid_i, norm_ref, bill_prefixed, to_i64(tx_id)?], |r| r.get(0),
+                )?;
+                to_u64(s.max(0))?
+            } else { 0 };
+            let overpay = if let Some(og) = order_gross_opt {
+                amount.saturating_sub(og.saturating_sub(prior_paid))
+            } else if let Some(bg) = bill_gross_opt {
+                amount.saturating_sub(bg.saturating_sub(prior_paid))
+            } else { 0 };
+
             let move_id = if let Some(mid) = existing_move {
+                // Imported CAMT.053/MT940 bank txs already posted full amount to AR/AP; reclassify any excess cleanly.
+                let already_reconciled_same = norm_existing == norm_ref && !norm_ref.is_empty();
+                if overpay > 0 && !already_reconciled_same {
+                    let reclass_lines = if is_credit != 0 {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Customer Advances / Overpayments', 'Erhaltene Anzahlungen / Kundenueberzahlungen', 'liability')",
+                            params![cid_i, to_i64(ca.customer_advance_liability)?],
+                        )?;
+                        vec![
+                            JournalLine { company_id, account_id: ca.ar, debit: overpay, credit: 0, label: format!("Reclassify AR overpayment {trimmed_ref}") },
+                            JournalLine { company_id, account_id: ca.customer_advance_liability, debit: 0, credit: overpay, label: format!("Customer overpayment advance {trimmed_ref}") },
+                        ]
+                    } else {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Vendor Advances / Overpayments', 'Geleistete Anzahlungen / Lieferantenueberzahlungen', 'asset')",
+                            params![cid_i, to_i64(vendor_adv_acc)?],
+                        )?;
+                        vec![
+                            JournalLine { company_id, account_id: vendor_adv_acc, debit: overpay, credit: 0, label: format!("Vendor overpayment advance {trimmed_ref}") },
+                            JournalLine { company_id, account_id: ca.ap, debit: 0, credit: overpay, label: format!("Reclassify AP overpayment {trimmed_ref}") },
+                        ]
+                    };
+                    let rjm = JournalMove {
+                        id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
+                        reference: format!("RECLASS-OVERPAY-{tx_id}-{trimmed_ref}"), lines: reclass_lines,
+                    };
+                    let _ = db.post_journal_move(&format!("bank.recon.overpay:{company_id}:{tx_id}"), &rjm)?;
+                }
                 to_u64(mid)?
             } else {
-                let ca = db.chart_accounts(company_id)?;
                 let bank_acc = db.resolve_account_id(company_id, ca.bank)?;
-                let counterpart_acc = db.resolve_account_id(
-                    company_id,
-                    if is_credit != 0 { ca.ar } else { ca.ap },
-                )?;
+                let counterpart_acc = db.resolve_account_id(company_id, if is_credit != 0 { ca.ar } else { ca.ap })?;
+                let clear_amt = amount.saturating_sub(overpay);
                 let lines = if is_credit != 0 {
-                    vec![
-                        JournalLine { company_id, account_id: bank_acc, debit: amount, credit: 0, label: format!("Bank receipt {matched_ref}") },
-                        JournalLine { company_id, account_id: counterpart_acc, debit: 0, credit: amount, label: format!("Clear AR {matched_ref}") },
-                    ]
+                    let mut ls = vec![JournalLine { company_id, account_id: bank_acc, debit: amount, credit: 0, label: format!("Bank receipt {matched_ref}") }];
+                    if clear_amt > 0 {
+                        ls.push(JournalLine { company_id, account_id: counterpart_acc, debit: 0, credit: clear_amt, label: format!("Clear AR {matched_ref}") });
+                    }
+                    if overpay > 0 {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Customer Advances / Overpayments', 'Erhaltene Anzahlungen / Kundenueberzahlungen', 'liability')",
+                            params![cid_i, to_i64(ca.customer_advance_liability)?],
+                        )?;
+                        ls.push(JournalLine { company_id, account_id: ca.customer_advance_liability, debit: 0, credit: overpay, label: format!("Customer overpayment advance {matched_ref}") });
+                    }
+                    ls
                 } else {
-                    vec![
-                        JournalLine { company_id, account_id: counterpart_acc, debit: amount, credit: 0, label: format!("Clear AP {matched_ref}") },
-                        JournalLine { company_id, account_id: bank_acc, debit: 0, credit: amount, label: format!("Bank disbursement {matched_ref}") },
-                    ]
+                    let mut ls = vec![JournalLine { company_id, account_id: bank_acc, debit: 0, credit: amount, label: format!("Bank disbursement {matched_ref}") }];
+                    if clear_amt > 0 {
+                        ls.push(JournalLine { company_id, account_id: counterpart_acc, debit: clear_amt, credit: 0, label: format!("Clear AP {matched_ref}") });
+                    }
+                    if overpay > 0 {
+                        db.conn_ref().execute(
+                            "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind) VALUES (?1, ?2, 'Vendor Advances / Overpayments', 'Geleistete Anzahlungen / Lieferantenueberzahlungen', 'asset')",
+                            params![cid_i, to_i64(vendor_adv_acc)?],
+                        )?;
+                        ls.push(JournalLine { company_id, account_id: vendor_adv_acc, debit: overpay, credit: 0, label: format!("Vendor overpayment advance {matched_ref}") });
+                    }
+                    ls
                 };
                 let jm = JournalMove {
                     id: 0, company_id, period_id: current_period_id(), state: MoveState::Draft,
                     reference: format!("RECON-TX-{tx_id}-{matched_ref}"), lines,
                 };
-                let cmd_key = format!("bank.recon:{company_id}:{tx_id}");
-                db.post_journal_move(&cmd_key, &jm)?.move_id.unwrap_or(0)
+                db.post_journal_move(&format!("bank.recon:{company_id}:{tx_id}"), &jm)?.move_id.unwrap_or(0)
             };
             let signer = db.audit_signer()?;
             let tx = db.conn_mut().savepoint()?;
             tx.execute(
                 "UPDATE bank_transactions SET matched_ref = ?1, move_id = ?2 WHERE company_id = ?3 AND id = ?4",
-                params![matched_ref, to_i64(move_id)?, to_i64(company_id)?, to_i64(tx_id)?],
+                params![matched_ref, to_i64(move_id)?, cid_i, to_i64(tx_id)?],
             )?;
+            if !trimmed_ref.is_empty() {
+                if is_credit != 0 && let Some(og) = order_gross_opt {
+                    let paid_sum = prior_paid.saturating_add(amount);
+                    let next_state = if paid_sum >= og { "paid" } else { "partially_paid" };
+                    tx.execute(
+                        "UPDATE sales_orders SET state = ?1 WHERE company_id = ?2 AND reference = ?3 AND invoiced = 1 AND state != 'credited'",
+                        params![next_state, cid_i, norm_ref],
+                    )?;
+                } else if is_credit == 0 && let Some(bg) = bill_gross_opt {
+                    let paid_sum = prior_paid.saturating_add(amount);
+                    let next_state = if paid_sum >= bg { "paid" } else { "partially_paid" };
+                    tx.execute(
+                        "UPDATE vendor_bills SET state = ?1 WHERE company_id = ?2 AND reference = ?3 AND state IN ('posted', 'partially_paid')",
+                        params![next_state, cid_i, norm_ref],
+                    )?;
+                }
+            }
             let audit = format!("bank.reconcile|tx={tx_id}|ref={matched_ref}|move={move_id}");
-            signer.append_tx(&tx, "bank.reconcile", audit.as_bytes())?;
+            signer.append_tx_company(&tx, company_id, "bank.reconcile", audit.as_bytes())?;
             tx.commit()?;
             Ok(move_id)
         })

@@ -24,7 +24,7 @@ use statera_store::science_lab_store::{
 };
 
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, enforce_venue_access, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, check_venue_store, enforce_cedar, json_err, store_err_response};
 
 pub fn phase18_routes() -> Router<AppState> {
     Router::new()
@@ -84,6 +84,10 @@ async fn api_edge_tuning_overview(
     let allowed = session.allowed_venues;
     match st.pool.read(|db| {
         let mut ov = db.edge_tuning_overview(cid)?;
+        let has_pos = db.is_module_enabled(cid, "hospitality-pos").unwrap_or(false);
+        let has_banquet = db.is_module_enabled(cid, "banquet-events").unwrap_or(false);
+        let has_lab = db.is_module_enabled(cid, "science-lab-ops").unwrap_or(false);
+        let has_ngo = db.is_module_enabled(cid, "ngo-funds-grants").unwrap_or(false);
         if !allowed.is_empty() {
             let edge = db.edge_ops_overview(cid, None)?;
             let vok = |v: &str| !v.trim().is_empty() && allowed.iter().any(|a| a.eq_ignore_ascii_case(v.trim()));
@@ -93,9 +97,21 @@ async fn api_edge_tuning_overview(
             ov.legal_holds.retain(|h| cam_ids.contains(&h.camera_id));
             ov.wifi_tuning_profiles.retain(|p| node_ids.contains(&p.node_id));
         }
-        Ok(ov)
+        Ok((ov, has_pos, has_banquet, has_lab, has_ngo))
     }) {
-        Ok(ov) => (StatusCode::OK, Json(json!({ "ok": true, "tuning": ov, "wifi_presets": WIFI_TUNING_PRESETS }))).into_response(),
+        Ok((ov, has_pos, has_banquet, has_lab, has_ngo)) => {
+            let filtered_presets: Vec<_> = WIFI_TUNING_PRESETS
+                .iter()
+                .filter(|p| match p.slug {
+                    "restaurant_pos_guest" => has_pos,
+                    "banquet_high_density" => has_banquet || has_pos,
+                    "campus_lecture_eduroam" | "research_lab_airgap" => has_lab,
+                    "ngo_small_office_soho" => has_ngo,
+                    _ => true,
+                })
+                .collect();
+            (StatusCode::OK, Json(json!({ "ok": true, "tuning": ov, "wifi_presets": filtered_presets }))).into_response()
+        }
         Err(e) => store_err_response(&e),
     }
 }
@@ -108,13 +124,13 @@ async fn api_edge_upsert_alert_rule(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    match st.pool.write(|db| db.upsert_camera_alert_rule(cid, &inp)) {
-        Ok(id) => {
-            st.emit_for(cid, "edge_ops", &format!("Updated camera alert rule #{id}"));
+    match st.pool.write(|db| {
+        let venue = db.get_edge_camera_venue(cid, inp.camera_id)?;
+        if !session.allowed_venues.is_empty() { check_venue_store(&session, &venue)?; }
+        Ok((db.upsert_camera_alert_rule(cid, &inp)?, venue))
+    }) {
+        Ok((id, venue)) => {
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Updated camera alert rule #{id}"));
             (StatusCode::OK, Json(json!({ "ok": true, "rule_id": id }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -129,14 +145,15 @@ async fn api_edge_create_legal_hold(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_camera_venue(cid, inp.camera_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    inp.locked_by_email = session.user_email;
-    match st.pool.write(|db| db.create_camera_legal_hold(cid, &inp)) {
-        Ok((id, sha)) => {
-            st.emit_for(cid, "edge_ops", &format!("Created DSGVO Art. 6(1)(f) legal hold #{id}"));
+    inp.locked_by_email.clone_from(&session.user_email);
+    match st.pool.write(|db| {
+        let venue = db.get_edge_camera_venue(cid, inp.camera_id)?;
+        if !session.allowed_venues.is_empty() { check_venue_store(&session, &venue)?; }
+        let (id, sha) = db.create_camera_legal_hold(cid, &inp)?;
+        Ok((id, sha, venue))
+    }) {
+        Ok((id, sha, venue)) => {
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Created DSGVO Art. 6(1)(f) legal hold #{id}"));
             (StatusCode::CREATED, Json(json!({ "ok": true, "hold_id": id, "clip_sha3_256": sha }))).into_response()
         }
         Err(e) => store_err_response(&e),
@@ -151,14 +168,14 @@ async fn api_edge_apply_wifi_preset(
     if let Err(r) = enforce_cedar(&session, Action::MutateLedger, false) { return r; }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_wifi_node_venue(cid, inp.node_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
-    match st.pool.write(|db| db.apply_wifi_tuning_preset(cid, &inp)) {
-        Ok(profile) => {
-            st.emit_for(cid, "edge_ops", &format!("Applied Wi-Fi preset '{}' to node #{}", profile.preset_slug, profile.node_id));
-            (StatusCode::OK, Json(json!({ "ok": true, "profile": profile }))).into_response()
+    match st.pool.write(|db| {
+        let venue = db.get_edge_wifi_node_venue(cid, inp.node_id)?;
+        if !session.allowed_venues.is_empty() { check_venue_store(&session, &venue)?; }
+        Ok((db.apply_wifi_tuning_preset(cid, &inp)?, venue))
+    }) {
+        Ok((profile, venue)) => {
+            st.emit_for_venue(cid, &venue, "edge_ops", &format!("Saved Wi-Fi tuning profile '{}' for node #{} (config-only — export snippet to apply on router)", profile.preset_slug, profile.node_id));
+            (StatusCode::OK, Json(json!({ "ok": true, "applied_on_hardware": false, "export_required": true, "profile": profile }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -174,11 +191,11 @@ async fn api_edge_export_wifi_config(
     }
     let cid = session.active_company_id;
     if let Err(r) = require_mod(&st, cid, "venue-edge-ops") { return r; }
-    if !session.allowed_venues.is_empty() {
-        let venue = match st.pool.read(|db| db.get_edge_wifi_node_venue(cid, node_id)) { Ok(v) => v, Err(e) => return store_err_response(&e) };
-        if let Err(r) = enforce_venue_access(&session, &venue) { return r; }
-    }
     let res = st.pool.read(|db| {
+        if !session.allowed_venues.is_empty() {
+            let venue = db.get_edge_wifi_node_venue(cid, node_id)?;
+            check_venue_store(&session, &venue)?;
+        }
         let edge = db.edge_ops_overview(cid, None)?;
         let tuning = db.edge_tuning_overview(cid)?;
         let node = edge.wifi_nodes.into_iter().find(|n| n.id == node_id);

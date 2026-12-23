@@ -1,5 +1,5 @@
 //! Phase 4 differential test vectors: Google Workspace SSO, Workspace Studio governance,
-//! Decision Inbox Safety (42 Lean theorems), and Omarchy Release Consolidation (16 theorems).
+//! Decision Inbox Safety (44 Lean theorems), and Omarchy Release Consolidation (24 theorems).
 
 use statera_core::banking::Role;
 use statera_core::consolidation_release::{
@@ -11,7 +11,7 @@ use statera_core::decision_inbox::{
     UndoClass, admit_floor, mint_auto, score,
 };
 use statera_core::google_sso::{
-    GoogleSsoDecision, SevaRoute, StudioAction, allow_seva_route, allow_studio_action,
+    GoogleSsoDecision, CommunityRoute, StudioAction, allow_community_route, allow_studio_action,
     evaluate_google_sso_claim,
 };
 use statera_core::prompt_commons::{
@@ -91,12 +91,12 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
             if allow_studio_action(Role::Owner, StudioAction::ViewQuietHygiene) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "decision_admit|aol|sepa|0|0|0|0".to_owned(),
-            admit_floor(InboxPack::Aol, DecisionSource::Sepa, SafetyMarks::default()).as_str().to_owned(),
+            "decision_admit|community|sepa|0|0|0|0".to_owned(),
+            admit_floor(InboxPack::Community, DecisionSource::Sepa, SafetyMarks::default()).as_str().to_owned(),
         ),
         (
-            "decision_admit|aol|sepa|1|0|0|0".to_owned(),
-            admit_floor(InboxPack::Aol, DecisionSource::Sepa, SafetyMarks { t1: true, ..Default::default() })
+            "decision_admit|community|sepa|1|0|0|0".to_owned(),
+            admit_floor(InboxPack::Community, DecisionSource::Sepa, SafetyMarks { t1: true, ..Default::default() })
                 .as_str()
                 .to_owned(),
         ),
@@ -132,24 +132,24 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
             .to_owned(),
         ),
         (
-            "seva_route|0|1|admin_finance".to_owned(),
-            if allow_seva_route(Role::Manager, true, SevaRoute::AdminFinance) { "allow" } else { "deny" }.to_owned(),
+            "community_route|0|1|admin_finance".to_owned(),
+            if allow_community_route(Role::Manager, true, CommunityRoute::AdminFinance) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "seva_route|0|1|workspace".to_owned(),
-            if allow_seva_route(Role::Manager, true, SevaRoute::Workspace) { "allow" } else { "deny" }.to_owned(),
+            "community_route|0|1|workspace".to_owned(),
+            if allow_community_route(Role::Manager, true, CommunityRoute::Workspace) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "seva_route|1|1|admin_finance".to_owned(),
-            if allow_seva_route(Role::Owner, true, SevaRoute::AdminFinance) { "allow" } else { "deny" }.to_owned(),
+            "community_route|1|1|admin_finance".to_owned(),
+            if allow_community_route(Role::Owner, true, CommunityRoute::AdminFinance) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "seva_route|0|1|upgrades".to_owned(),
-            if allow_seva_route(Role::Manager, true, SevaRoute::Upgrades) { "allow" } else { "deny" }.to_owned(),
+            "community_route|0|1|upgrades".to_owned(),
+            if allow_community_route(Role::Manager, true, CommunityRoute::Upgrades) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "seva_route|0|1|apps".to_owned(),
-            if allow_seva_route(Role::Manager, true, SevaRoute::Apps) { "allow" } else { "deny" }.to_owned(),
+            "community_route|0|1|apps".to_owned(),
+            if allow_community_route(Role::Manager, true, CommunityRoute::Apps) { "allow" } else { "deny" }.to_owned(),
         ),
         (
             "consol_submit|1|1|1|1|0|private_collaborator".to_owned(),
@@ -176,7 +176,7 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
             if can_approve_private_share(ConsolidationRole::Maintainer) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|0|0|0|public_seva".to_owned(),
+            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|0|0|0|public_community".to_owned(),
             if can_auto_assign(
                 &DonorPolicy {
                     donor_id: 42, opted_in: true, auto_distribute: true, reset_at_sec: 100_000,
@@ -184,14 +184,14 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
                     allow_internal: false, credentials_stored: false,
                 },
                 &PromptTaskState {
-                    requester_id: 7, sensitivity: PromptSensitivity::PublicSeva, is_heavy: true,
+                    requester_id: 7, sensitivity: PromptSensitivity::PublicCommunity, is_heavy: true,
                     lease_active: false, lease_expires_sec: 23_600, completed: false,
                 },
                 20_000,
             ) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "prompt_assign|42|7|100000|86400|0|3|10000|1|1|0|0|0|0|public_seva".to_owned(),
+            "prompt_assign|42|7|100000|86400|0|3|10000|1|1|0|0|0|0|public_community".to_owned(),
             if can_auto_assign(
                 &DonorPolicy {
                     donor_id: 42, opted_in: true, auto_distribute: true, reset_at_sec: 100_000,
@@ -199,14 +199,14 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
                     allow_internal: false, credentials_stored: false,
                 },
                 &PromptTaskState {
-                    requester_id: 7, sensitivity: PromptSensitivity::PublicSeva, is_heavy: true,
+                    requester_id: 7, sensitivity: PromptSensitivity::PublicCommunity, is_heavy: true,
                     lease_active: false, lease_expires_sec: 13_600, completed: false,
                 },
                 10_000,
             ) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|0|0|0|gurudev_t1".to_owned(),
+            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|0|0|0|tier1_strict".to_owned(),
             if can_auto_assign(
                 &DonorPolicy {
                     donor_id: 42, opted_in: true, auto_distribute: true, reset_at_sec: 100_000,
@@ -214,14 +214,14 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
                     allow_internal: false, credentials_stored: false,
                 },
                 &PromptTaskState {
-                    requester_id: 7, sensitivity: PromptSensitivity::GurudevT1, is_heavy: true,
+                    requester_id: 7, sensitivity: PromptSensitivity::Tier1Strict, is_heavy: true,
                     lease_active: false, lease_expires_sec: 23_600, completed: false,
                 },
                 20_000,
             ) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|1|0|0|public_seva".to_owned(),
+            "prompt_assign|42|7|100000|86400|0|3|20000|1|1|0|1|0|0|public_community".to_owned(),
             if can_auto_assign(
                 &DonorPolicy {
                     donor_id: 42, opted_in: true, auto_distribute: true, reset_at_sec: 100_000,
@@ -229,14 +229,14 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
                     allow_internal: false, credentials_stored: true,
                 },
                 &PromptTaskState {
-                    requester_id: 7, sensitivity: PromptSensitivity::PublicSeva, is_heavy: true,
+                    requester_id: 7, sensitivity: PromptSensitivity::PublicCommunity, is_heavy: true,
                     lease_active: false, lease_expires_sec: 23_600, completed: false,
                 },
                 20_000,
             ) { "allow" } else { "deny" }.to_owned(),
         ),
         (
-            "prompt_assign|7|7|100000|86400|0|3|20000|1|1|0|0|0|0|public_seva".to_owned(),
+            "prompt_assign|7|7|100000|86400|0|3|20000|1|1|0|0|0|0|public_community".to_owned(),
             if can_auto_assign(
                 &DonorPolicy {
                     donor_id: 7, opted_in: true, auto_distribute: true, reset_at_sec: 100_000,
@@ -244,7 +244,7 @@ pub(super) fn phase4_differential_cases() -> Vec<(String, String)> {
                     allow_internal: false, credentials_stored: false,
                 },
                 &PromptTaskState {
-                    requester_id: 7, sensitivity: PromptSensitivity::PublicSeva, is_heavy: true,
+                    requester_id: 7, sensitivity: PromptSensitivity::PublicCommunity, is_heavy: true,
                     lease_active: false, lease_expires_sec: 23_600, completed: false,
                 },
                 20_000,

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, SlidersHorizontal } from 'lucide-react';
-import { getJson, postJson } from '../../api';
+import { getJson, humanizeEnum, postJson } from '../../api';
 import { ReorderableSectionGrid, type ReorderableBox } from '../../components/ReorderableSectionGrid';
 
 interface SocialChannel {
@@ -64,37 +64,74 @@ interface SocialOverview {
 
 interface Props {
   venues: string[];
+  isHospitality?: boolean;
   reorganiseMode?: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify }: Props) {
+function providerLabel(provider: string): string {
+  switch (provider) {
+    case 'social_bridge':
+      return 'External Social Bridge';
+    case 'direct_api':
+      return 'Direct API';
+    case 'manual_handoff':
+      return 'Manual Handoff';
+    default:
+      return provider.replaceAll('_', ' ');
+  }
+}
+
+export function SocialAutopilotPanel({ venues, isHospitality = false, reorganiseMode = false, onNotify }: Props) {
   const [venue, setVenue] = useState('');
   const [ov, setOv] = useState<SocialOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
   const [platform, setPlatform] = useState('instagram');
   const [selectedChannelId, setSelectedChannelId] = useState<number>(0);
   const [newChHandle, setNewChHandle] = useState('');
-  const [newChProvider, setNewChProvider] = useState('postiz_bridge');
+  const [newChProvider, setNewChProvider] = useState('social_bridge');
   const [copyText, setCopyText] = useState('');
-  const [mediaRef, setMediaRef] = useState('/media/venue-special.jpg');
-  const [imageAlt, setImageAlt] = useState('Fresh seasonal dish on oak dining table');
-  const [scheduledAt, setScheduledAt] = useState('2026-12-20T17:00:00Z');
+  const [mediaRef, setMediaRef] = useState('/media/announcement.jpg');
+  const [imageAlt, setImageAlt] = useState('Seasonal announcement preview');
+  const [scheduledAt, setScheduledAt] = useState(
+    () => `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 16)}:00Z`
+  );
   const [pubUrl, setPubUrl] = useState<Record<number, string>>({});
   const [pubReach, setPubReach] = useState<Record<number, string>>({});
-  const [commentAuthor, setCommentAuthor] = useState('Instagram Guest');
+  const [commentAuthor, setCommentAuthor] = useState('Community Follower');
   const [commentText, setCommentText] = useState('');
 
+  useEffect(() => {
+    if (venue && !venues.includes(venue)) setVenue('');
+  }, [venues, venue]);
+
+  useEffect(() => {
+    if (selectedChannelId !== 0 && ov && !ov.channels.some((c) => c.id === selectedChannelId)) {
+      setSelectedChannelId(0);
+    }
+  }, [ov, selectedChannelId]);
+
+  const abortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
+    setLoadErr('');
+    setOv(null);
     try {
       const q = venue ? `?venue=${encodeURIComponent(venue)}` : '';
-      const res = await getJson<{ overview: SocialOverview }>(`/api/v3/social-autopilot/overview${q}`);
-      setOv(res.overview);
+      const res = await getJson<{ overview: SocialOverview }>(`/api/v3/social-autopilot/overview${q}`, { signal: controller.signal });
+      if (!controller.signal.aborted) setOv(res.overview);
     } catch (e) {
-      onNotify(String(e), true);
+      if (controller.signal.aborted) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadErr(msg);
+      onNotify(msg, true);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [venue, onNotify]);
 
@@ -105,7 +142,10 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
       if (t === 'social_autopilot' || t === 'marketing' || t === 'reconnect') void load();
     };
     window.addEventListener('statera:live-topic', onTopic);
-    return () => window.removeEventListener('statera:live-topic', onTopic);
+    return () => {
+      abortRef.current?.abort();
+      window.removeEventListener('statera:live-topic', onTopic);
+    };
   }, [load]);
 
   const connectChannel = async (e: React.FormEvent) => {
@@ -113,12 +153,11 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
     if (!newChHandle.trim()) return;
     try {
       await postJson('/api/v3/social-autopilot/channels', {
-        venue_name: venue || venues[0] || 'Seeblick Pavillon',
+        venue_name: venue || venues[0] || 'Main Location',
         platform,
         handle: newChHandle.trim(),
         provider: newChProvider,
         status: 'connected',
-        dsgvo_vvt_ok: true,
       });
       setNewChHandle('');
       onNotify(`Connected ${platform} channel ${newChHandle.trim()}`);
@@ -142,7 +181,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
     try {
       const res = await postJson<{ post_id: number; content_fingerprint: string }>('/api/v3/social-autopilot/posts', {
         channel_id: ch.id,
-        venue_name: venue || ch.venue_name || venues[0] || 'Seeblick Pavillon',
+        venue_name: venue || ch.venue_name || venues[0] || 'Main Location',
         platform: ch.platform || platform,
         copy_text: copyText,
         media_ref: mediaRef,
@@ -150,7 +189,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
         scheduled_at: scheduledAt,
       });
       setCopyText('');
-      onNotify(`Draft #${res.post_id} locked with SHA3-256 fingerprint ${res.content_fingerprint.slice(0, 12)}`);
+      onNotify(`Draft #${res.post_id} locked with fingerprint ${res.content_fingerprint.slice(0, 12)}`);
       await load();
     } catch (err) {
       onNotify(String(err), true);
@@ -162,7 +201,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
       const res = await postJson<{ status: string }>(`/api/v3/social-autopilot/posts/${post.id}/approve`, {
         content_fingerprint: post.content_fingerprint,
       });
-      onNotify(`Post #${post.id} approved -> ${res.status}`);
+      onNotify(`Post #${post.id} approved -> ${humanizeEnum(res.status)}`);
       await load();
     } catch (err) {
       onNotify(String(err), true);
@@ -200,8 +239,8 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
         subject: c.subject,
         theme_tag: c.theme_tag,
         first_answer_date: c.first_answer_date || new Date().toISOString().slice(0, 10),
-        action_taken: c.action_taken || 'Owner followed up with guest',
-        gesture_offered: c.gesture_offered || 'Personal apology + voucher',
+        action_taken: c.action_taken || (isHospitality ? 'Owner followed up with guest' : 'Owner followed up with contact'),
+        gesture_offered: c.gesture_offered || (isHospitality ? 'Personal apology + voucher' : 'Direct response + resolution'),
         follow_up: 'Resolved in Statera',
         guest_satisfied: 'yes',
       });
@@ -218,7 +257,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
       const res = await postJson<{ review_id: number; complaint_id: number | null }>(
         '/api/v3/social-autopilot/sync-comment',
         {
-          venue_name: venue || venues[0] || 'Seeblick Pavillon',
+          venue_name: venue || venues[0] || 'Main Location',
           platform,
           external_comment_id: `social-ui-${Date.now()}`,
           author_name: commentAuthor,
@@ -240,12 +279,20 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
   if (loading && !ov) {
     return <div className="skeleton" style={{ height: 320 }} />;
   }
-  if (!ov) return null;
+  if (!ov) {
+    return (
+      <div role="alert" className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <strong>Social Autopilot unavailable</strong>
+        <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{loadErr || 'Could not load channels.'}</span>
+        <div><button type="button" className="btn btn-sm btn-primary" onClick={() => void load()}>Retry</button></div>
+      </div>
+    );
+  }
 
   const boxes: ReorderableBox[] = [
     {
       id: 'channels',
-      title: 'Connected Channels & Postiz Bridge',
+      title: 'Connected Channels & Publishing Bridge',
       badge: `${ov.channels.length} channels`,
       span: 'half',
       render: () => (
@@ -259,21 +306,21 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
           {ov.channels.map((ch) => (
             <div key={ch.id} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 700, fontSize: 13.5 }}>{ch.handle} <span className="pill">{ch.platform}</span> <span className="pill">{ch.provider}</span></div>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>{ch.handle} <span className="pill">{ch.platform}</span> <span className="pill">{providerLabel(ch.provider)}</span></div>
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {ch.venue_name} · Followers: {ch.followers_count !== null ? ch.followers_count.toLocaleString('de-DE') : `n/a (${ch.missing_reason || 'not_connected'})`}
+                  {ch.venue_name} · Followers: {ch.followers_count !== null ? ch.followers_count.toLocaleString('de-DE') : `n/a (${humanizeEnum(ch.missing_reason || 'not_connected')})`}
                 </div>
               </div>
-              <div style={{ textAlign: 'right', fontSize: 11.5 }}>
-                <span className={`pill ${ch.status === 'connected' ? 'ok' : 'warn'}`}>{ch.status}</span>
+              <div style={{ textAlign: 'end', fontSize: 11.5 }}>
+                <span className={`pill ${ch.status === 'connected' ? 'ok' : 'warn'}`}>{humanizeEnum(ch.status)}</span>
                 {ch.stale_48h && <div style={{ color: 'var(--warn)', marginTop: 3 }}>Idle ≥ 48h</div>}
               </div>
             </div>
           ))}
           <form onSubmit={connectChannel} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
             <input className="input" style={{ flex: 1, minWidth: 140 }} value={newChHandle} onChange={(e) => setNewChHandle(e.target.value)} aria-label="@handle or page name" placeholder="@handle or page name" required />
-            <select className="select" style={{ width: 135 }} value={newChProvider} onChange={(e) => setNewChProvider(e.target.value)}>
-              <option value="postiz_bridge">Postiz Bridge</option>
+            <select className="select" aria-label="Publishing provider" style={{ width: 135 }} value={newChProvider} onChange={(e) => setNewChProvider(e.target.value)}>
+              <option value="social_bridge">External Social API Bridge</option>
               <option value="direct_api">Direct API</option>
               <option value="manual_handoff">Manual Handoff</option>
             </select>
@@ -284,13 +331,13 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
     },
     {
       id: 'composer',
-      title: 'Draft & Schedule Post (SHA3-256 Approval Lock)',
+      title: 'Draft & Schedule Post (Content-Locked Approval)',
       badge: platform === 'x' ? `${copyText.length}/280` : `${copyText.length}/2200`,
       span: 'half',
       render: () => (
         <form onSubmit={draftPost} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <select className="select" value={selectedChannelId} onChange={(e) => {
+            <select className="select" aria-label="Target social channel" value={selectedChannelId} onChange={(e) => {
               const cid = Number(e.target.value);
               setSelectedChannelId(cid);
               const found = ov.channels.find((c) => c.id === cid);
@@ -299,9 +346,9 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
               <option value={0}>Auto channel ({platform})</option>
               {ov.channels.map((c) => <option key={c.id} value={c.id}>{c.handle} ({c.platform})</option>)}
             </select>
-            <select className="select" value={platform} onChange={(e) => setPlatform(e.target.value)}>
+            <select className="select" aria-label="Target social platform" value={platform} onChange={(e) => setPlatform(e.target.value)}>
               <option value="instagram">Instagram (Media + Alt Req)</option>
-              <option value="facebook">Facebook (Postiz / Meta)</option>
+              <option value="facebook">Facebook (Meta / Social Bridge)</option>
               <option value="gbp">Google Business Profile</option>
               <option value="x">X / Twitter (280 char cap)</option>
               <option value="tiktok">TikTok</option>
@@ -330,11 +377,11 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
             <div key={p.id} style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                 <strong>#{p.id} · {p.platform.toUpperCase()} ({p.venue_name})</strong>
-                <span className={`pill ${p.status === 'published' ? 'ok' : p.status === 'scheduled' ? 'info' : 'warn'}`}>{p.status}</span>
+                <span className={`pill ${p.status === 'published' ? 'ok' : p.status === 'scheduled' ? 'info' : 'warn'}`}>{humanizeEnum(p.status)}</span>
               </div>
               <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45 }}>{p.copy_text}</p>
               <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                v{p.version} · SHA3 {p.content_fingerprint.slice(0, 14)} · {p.reach_count !== null ? `Reach ${p.reach_count.toLocaleString('de-DE')}` : p.missing_metrics_reason}
+                v{p.version} · Lock {p.content_fingerprint.slice(0, 14)} · {p.reach_count !== null ? `Reach ${p.reach_count.toLocaleString('de-DE')}` : humanizeEnum(p.missing_metrics_reason)}
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {p.status === 'draft' && (
@@ -344,8 +391,8 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
                 )}
                 {(p.status === 'approved' || p.status === 'scheduled' || p.status === 'published') && (
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', width: '100%' }}>
-                    <input className="input" style={{ flex: 1, minWidth: 150 }} placeholder="https://instagram.com/p/..." value={pubUrl[p.id] ?? ''} onChange={(e) => setPubUrl((m) => ({ ...m, [p.id]: e.target.value }))} />
-                    <input className="input" style={{ width: 96 }} type="number" min={0} placeholder="Reach" value={pubReach[p.id] ?? (p.reach_count ?? '')} onChange={(e) => setPubReach((m) => ({ ...m, [p.id]: e.target.value }))} />
+                    <input className="input" aria-label={`Live post URL for post #${p.id}`} style={{ flex: 1, minWidth: 150 }} placeholder="https://instagram.com/p/..." value={pubUrl[p.id] ?? ''} onChange={(e) => setPubUrl((m) => ({ ...m, [p.id]: e.target.value }))} />
+                    <input className="input" aria-label={`Reach count for post #${p.id}`} style={{ width: 96 }} type="number" min={0} placeholder="Reach" value={pubReach[p.id] ?? (p.reach_count ?? '')} onChange={(e) => setPubReach((m) => ({ ...m, [p.id]: e.target.value }))} />
                     <button type="button" className="btn btn-sm btn-primary" onClick={() => void publishPost(p)}>
                       <Send size={12} /> {p.status === 'published' ? 'Update Reach' : 'Publish & Sync'}
                     </button>
@@ -374,7 +421,7 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {ov.repeat_complaint_themes.map((t) => (
               <span key={t.theme_tag} className={`pill ${t.open_count > 0 ? 'warn' : 'ok'}`}>
-                {t.theme_tag}: {t.count} total ({t.open_count} open)
+                {humanizeEnum(t.theme_tag)}: {t.count} total ({t.open_count} open)
               </span>
             ))}
           </div>
@@ -382,21 +429,21 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
             <table className="table">
               <thead>
                 <tr>
-                  <th>Venue</th><th>Channel</th><th>Theme / SLA</th><th>Subject</th><th>Action &amp; Gesture</th><th>Status</th>
+                  <th>{isHospitality ? 'Venue' : 'Location'}</th><th>Channel</th><th>Theme / SLA</th><th>Subject</th><th>Action &amp; Gesture</th><th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {ov.complaints.map((c) => (
                   <tr key={c.id}>
                     <td><strong>{c.venue_name}</strong></td>
-                    <td className="mono">{c.channel}</td>
-                    <td><span className="pill">{c.theme_tag}</span> <span style={{ fontSize: 11 }}>{c.sla_tier}</span></td>
+                    <td>{humanizeEnum(c.channel)}</td>
+                    <td><span className="pill">{humanizeEnum(c.theme_tag)}</span> <span style={{ fontSize: 11 }}>{humanizeEnum(c.sla_tier)}</span></td>
                     <td>{c.subject}</td>
                     <td style={{ fontSize: 12 }}>{c.action_taken || c.follow_up} {c.gesture_offered ? `· ${c.gesture_offered}` : ''}</td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span className={`pill ${c.guest_satisfied === 'yes' ? 'ok' : 'warn'}`}>
-                          {c.guest_satisfied === 'yes' && <CheckCircle2 size={11} />} {c.guest_satisfied}
+                          {c.guest_satisfied === 'yes' && <CheckCircle2 size={11} />} {humanizeEnum(c.guest_satisfied)}
                         </span>
                         {c.guest_satisfied !== 'yes' && (
                           <button type="button" className="btn btn-sm" onClick={() => void resolveComplaint(c)}>Resolve</button>
@@ -417,13 +464,13 @@ export function SocialAutopilotPanel({ venues, reorganiseMode = false, onNotify 
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="social-autopilot-panel">
       <div className="card card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <strong style={{ fontSize: 15 }}>Postiz-Style Social Autopilot &amp; Sentiment Sync</strong>
+          <strong style={{ fontSize: 15 }}>Social Scheduler &amp; Sentiment Sync</strong>
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            Clean-room Rust scheduler (replaces 7-container AGPL Postiz stack or bridges via REST) · Total synced post reach: <strong className="num">{ov.total_post_reach.toLocaleString('de-DE')}</strong>
+            Built-in social scheduler with optional external publishing bridge · Total synced post reach: <strong className="num">{ov.total_post_reach.toLocaleString('de-DE')}</strong>
           </div>
         </div>
-        <select className="select" style={{ width: 220 }} value={venue} onChange={(e) => setVenue(e.target.value)}>
-          <option value="">All Venues</option>
+        <select className="select" aria-label="Filter location" style={{ width: 220 }} value={venue} onChange={(e) => setVenue(e.target.value)}>
+          <option value="">All Locations</option>
           {venues.map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
       </div>

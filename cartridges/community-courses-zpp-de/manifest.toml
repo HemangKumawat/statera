@@ -1,0 +1,13 @@
+id = "community-courses-zpp-de"
+name = "ZPP § 20 SGB V Prevention Courses & Follow-Ups"
+version = "0.12.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community & Nonprofit"
+profile = "community-chapter-de"
+summary = "German § 20 SGB V Praeventionskurs cohorts, >=80% attendance Krankenkasse certificate packs (zero fabricated dates/claims), alumni follow-ups & CiviCRM sync ref."
+provides_model = "x_zpp.course_pack"
+chart_of_accounts = ["SKR42"]
+custom_objects = ["x_zpp.course_pack"]
+fields = ["course_code", "zpp_concept_id", "instructor_name", "instructor_cert_ref", "city_slug", "cohort_dates", "attendance_pct", "krankenkasse_receipt_ref", "civicrm_ref", "status"]
+capabilities = ["read_model_scoped", "write_custom_field", "emit_signed_webhook"]

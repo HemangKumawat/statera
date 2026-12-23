@@ -1,13 +1,13 @@
 //! Slice S5 Accounting Invariants mirroring `proof/ReconcileAndLocks.lean` 1-to-1:
 //! - Five-tier lock-date hierarchy (monotonic `hard_lock_date`, tax lock across all journals)
-//! - Exact minor-unit partial/full bank reconciliation with local unreconcile (kills `odoo#279278`, `odoo#266543`, `odoo#266662`)
+//! - Exact minor-unit partial/full bank reconciliation with local unreconcile (prevents partial-reconcile & provider residual corruption)
 //! - Exact integer straight-line fixed-asset depreciation schedules (zero cent drift).
 
 use serde::{Deserialize, Serialize};
 
 use crate::MinorUnits;
 
-/// Five-tier Odoo 19/20 lock-date hierarchy (`YYYYMMDD` integers; `0` = unset).
+/// Five-tier Legacy ERP lock-date hierarchy (`YYYYMMDD` integers; `0` = unset).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockDates {
     pub fiscalyear_lock: u64,

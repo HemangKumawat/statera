@@ -55,7 +55,7 @@ function PileHead({
   }
   return (
     <button type="button" className="btn" aria-expanded={open} onClick={onToggle} style={{ justifyContent: 'flex-start' }}>
-      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} className="rtl-flip" />}
       {title}
       <span className="badge badge-neutral">{count}</span>
     </button>

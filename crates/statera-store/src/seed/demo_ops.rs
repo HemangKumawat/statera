@@ -23,16 +23,16 @@ impl StateraDb {
         // 10. 3 German E-Sign Templates + 2 Signing Requests
         let t1 = self.upsert_sign_template(
             1,
-            "Bankettvertrag Seeblick Pavillon",
+            "Bankettvertrag Lindenhof Gartenhaus",
             "Banquet",
-            "BANKETTVERTRAG — SEEBLICK PAVILLON\n\nZwischen Seeblick Gastro Group GmbH (Seestraße 1, 10115 Berlin) und dem Veranstalter wird die verbindliche Raumbelegung samt Bewirtung vereinbart.\n\n1. Anzahlung: 30% bei Vertragsabschluss per SEPA GiroCode.\n2. Finale Gästezahl: verbindlich bis 7 Werktage vor Veranstaltungsbeginn.\n3. Stornierungsbedingungen gemäß Gastro-AGB.",
+            "BANKETTVERTRAG — LINDENHOF GARTENHAUS\n\nZwischen Lindenhof Gastro Group GmbH (Seestraße 1, 10115 Berlin) und dem Veranstalter wird die verbindliche Raumbelegung samt Bewirtung vereinbart.\n\n1. Anzahlung: 30% bei Vertragsabschluss per SEPA GiroCode.\n2. Finale Gästezahl: verbindlich bis 7 Werktage vor Veranstaltungsbeginn.\n3. Stornierungsbedingungen gemäß Gastro-AGB.",
             r#"[{"label":"Unterschrift Veranstalter","required":true},{"label":"Datum","required":true}]"#,
         )?;
         let _ = self.upsert_sign_template(
             1,
             "Catering-AGB & Anzahlungsvereinbarung",
             "Catering",
-            "CATERING-VEREINBARUNG — SEEBLICK GASTRO GROUP GMBH\n\nLieferung, Aufbau, Servicepersonal und Geschirr gemäß vereinbartem Angebot.",
+            "CATERING-VEREINBARUNG — LINDENHOF GASTRO GROUP GMBH\n\nLieferung, Aufbau, Servicepersonal und Geschirr gemäß vereinbartem Angebot.",
             r#"[{"label":"Unterschrift Auftraggeber","required":true}]"#,
         )?;
         let _ = self.upsert_sign_template(
@@ -93,26 +93,26 @@ impl StateraDb {
                 "Document Drop -> GoBD Auto-Sort & Draft Bill",
                 "Extracts supplier/EUR/date from dropped PDF, files into 01_Eingangsrechnungen, prepares draft bill.",
                 "doc.autosorted",
-                "GoBD Lock + ML-DSA-65 Audit Signature",
+                "GoBD Lock + Signed Audit Chain",
                 r#"[{"kind":"action","label":"Auto-Rename Canonical GoBD Path"},{"kind":"action","label":"Notify Buchhaltung"}]"#,
             ),
         ];
         for (name, desc, trig, cond, steps) in wf_specs {
             let _ = self.upsert_workflow_rule(1, name, desc, trig, cond, steps, true);
         }
-        let _ = self.create_trigger_link(1, "hochzeit-2027", "Seeblick Pavillon Hochzeiten 2027", "https://seeblick.example.de/hochzeit");
+        let _ = self.create_trigger_link(1, "hochzeit-2027", "Lindenhof Gartenhaus Hochzeiten 2027", "https://lindenhof.example.de/hochzeit");
         let _ = self.create_trigger_link(1, "kaminhaus-tisch", "Kaminhaus Tischreservierung", "https://kaminhaus.example.de");
-        let _ = self.record_ad_spend(1, "meta_ads", "Seeblick Hochzeiten 2027", 95_000, "2026-12");
+        let _ = self.record_ad_spend(1, "meta_ads", "Lindenhof Hochzeiten 2027", 95_000, "2026-12");
         let _ = self.record_ad_spend(1, "google_ads", "Tagung Berlin Nord", 62_000, "2026-12");
 
         // 12. Team Roster, Weekly Shift Gantt & Attendance Clock
         let emps: &[(&str, &str, &str, &str, u64, bool)] = &[
-            ("Laura Bergmann", "Bankettleitung", "Seeblick Pavillon", "laura@example.de", 2400, true),
-            ("Daniel Schuster", "Küchenchef", "Seeblick Pavillon", "daniel@example.de", 2600, true),
+            ("Laura Bergmann", "Bankettleitung", "Lindenhof Gartenhaus", "laura@example.de", 2400, true),
+            ("Daniel Schuster", "Küchenchef", "Lindenhof Gartenhaus", "daniel@example.de", 2600, true),
             ("Mina Demir", "Serviceleitung", "Kaminhaus Bistro", "mina@example.de", 2100, false),
             ("Jonas Richter", "Chef de Rang", "Kaminhaus Bistro", "jonas@example.de", 1850, false),
             ("Sofia Lindner", "Bar & Schichtleitung", "Ecklokal Nord", "sofia@example.de", 1950, false),
-            ("Leon Wagner", "Service & Bankett", "Seeblick Pavillon", "leon@example.de", 1650, false),
+            ("Leon Wagner", "Service & Bankett", "Lindenhof Gartenhaus", "leon@example.de", 1650, false),
         ];
         let mut eids = Vec::new();
         for (name, role, venue, email, rate, clock_in) in emps {
@@ -123,18 +123,18 @@ impl StateraDb {
             eids.push(eid);
         }
         let shifts: &[(usize, &str, &str, &str, &str, &str)] = &[
-            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-09", "08:00", "16:30"),
-            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-10", "08:30", "18:00"),
-            (0, "Seeblick Pavillon", "Bankettleitung", "2026-12-12", "12:00", "23:30"),
-            (1, "Seeblick Pavillon", "Küche", "2026-12-10", "09:00", "21:00"),
-            (1, "Seeblick Pavillon", "Küche", "2026-12-12", "11:00", "23:00"),
+            (0, "Lindenhof Gartenhaus", "Bankettleitung", "2026-12-09", "08:00", "16:30"),
+            (0, "Lindenhof Gartenhaus", "Bankettleitung", "2026-12-10", "08:30", "18:00"),
+            (0, "Lindenhof Gartenhaus", "Bankettleitung", "2026-12-12", "12:00", "23:30"),
+            (1, "Lindenhof Gartenhaus", "Küche", "2026-12-10", "09:00", "21:00"),
+            (1, "Lindenhof Gartenhaus", "Küche", "2026-12-12", "11:00", "23:00"),
             (2, "Kaminhaus Bistro", "Serviceleitung", "2026-12-11", "16:00", "23:30"),
             (2, "Kaminhaus Bistro", "Serviceleitung", "2026-12-12", "16:00", "23:30"),
             (3, "Kaminhaus Bistro", "Service", "2026-12-11", "17:00", "23:30"),
             (4, "Ecklokal Nord", "Bar", "2026-12-11", "17:00", "01:00"),
             (4, "Ecklokal Nord", "Bar", "2026-12-13", "16:00", "23:30"),
-            (5, "Seeblick Pavillon", "Bankett", "2026-12-12", "13:00", "23:30"),
-            (5, "Seeblick Pavillon", "Bankett", "2026-12-14", "14:00", "21:30"),
+            (5, "Lindenhof Gartenhaus", "Bankett", "2026-12-12", "13:00", "23:30"),
+            (5, "Lindenhof Gartenhaus", "Bankett", "2026-12-14", "14:00", "21:30"),
         ];
         for (eidx, venue, role, date, s, e) in shifts {
             let _ = self.create_staff_shift(1, eids.get(*eidx).copied(), venue, role, date, s, e, "");
@@ -158,7 +158,7 @@ impl StateraDb {
             &NewVendorBill {
                 reference: "RE-4481".to_owned(),
                 supplier_name: "Metro Cash & Carry Berlin".to_owned(),
-                venue_name: "Seeblick Pavillon".to_owned(),
+                venue_name: "Lindenhof Gartenhaus".to_owned(),
                 bill_date: "2026-12-05".to_owned(),
                 due_date: "2026-12-19".to_owned(),
                 net_minor: 119_370,
@@ -208,7 +208,7 @@ impl StateraDb {
         let _ = self.create_purchase_order(1, "PO-2026-301", "Getränke Fachhandel Berlin", "BEV-PILS-KEG30", "Pilsner 30L Fass", 10, 7200);
         let _ = self.create_purchase_order(1, "PO-2026-302", "Frischeparadies Berlin", "FOOD-KALB-KG", "Kalbsrücken Frisch (kg)", 15, 2450);
         let _ = self.create_fixed_asset(1, "Rational iCombi Pro 10-1/1 (Hauptküche)", 1_450_000, 50_000, 60);
-        let _ = self.create_fixed_asset(1, "Seeterrasse Sonnenschirme & Bestuhlung", 680_000, 20_000, 48);
+        let _ = self.create_fixed_asset(1, "Sonnenterrasse Sonnenschirme & Bestuhlung", 680_000, 20_000, 48);
         let _ = self.create_subscription(1, "Havel Consult Partners (Demo)", "Monatliche Tagungs-Flatrate (4 Termine)", ProductKind::Service, 180_000, 1900);
         let _ = self.create_subscription(1, "Nordstern Robotics GmbH (Demo)", "Team-Lunch Abo Kaminhaus", ProductKind::Service, 125_000, 1900);
         for (idx, stamps, pts) in [(0_usize, 7_u64, 340_u64), (2, 4, 180), (6, 9, 520)] {
@@ -217,11 +217,11 @@ impl StateraDb {
             }
         }
         for (proj, venue, title, desc, assignee, prio, due) in [
-            ("Hochzeit Becker", "Seeblick Pavillon", "Sitzplan Großer Saal finalisieren", "110 Gäste inkl. Kindertisch & DJ-Pult", "Laura Bergmann", "high", "2026-12-10"),
-            ("Hochzeit Becker", "Seeblick Pavillon", "Vegane Vorspeisen-Vorbereitung bestätigen", "Zutaten über Frischeparadies bestellen", "Daniel Schuster", "high", "2026-12-11"),
+            ("Hochzeit Becker", "Lindenhof Gartenhaus", "Sitzplan Großer Saal finalisieren", "110 Gäste inkl. Kindertisch & DJ-Pult", "Laura Bergmann", "high", "2026-12-10"),
+            ("Hochzeit Becker", "Lindenhof Gartenhaus", "Vegane Vorspeisen-Vorbereitung bestätigen", "Zutaten über Frischeparadies bestellen", "Daniel Schuster", "high", "2026-12-11"),
             ("Mitarbeiteranfragen", "Kaminhaus Bistro", "Urlaubsantrag Weihnachten prüfen (Staff Request)", "Schichtübergabe mit Jonas abstimmen", "Mina Demir", "normal", "2026-12-12"),
             ("Mitarbeiteranfragen", "Ecklokal Nord", "Neue Espressomühle Wartung anfragen", "Siebträger-Druck schwankt leicht", "Sofia Lindner", "normal", "2026-12-13"),
-            ("Jahresabschluss 2026", "Seeblick Pavillon", "DATEV EXTF & GoBD Belege für Steuerberater prüfen", "Alle 9 Ordner vollständig signiert", "Laura Bergmann", "normal", "2026-12-20"),
+            ("Jahresabschluss 2026", "Lindenhof Gartenhaus", "DATEV EXTF & GoBD Belege für Steuerberater prüfen", "Alle 9 Ordner vollständig signiert", "Laura Bergmann", "normal", "2026-12-20"),
         ] {
             let _ = self.create_project_task(1, proj, venue, title, desc, assignee, prio, due, None);
         }
@@ -258,27 +258,26 @@ impl StateraDb {
         // Multi-Entity HGB § 290 / § 311 Group Showcase (3 controlled + 1 29% minority associate excluded from consolidation)
         let mut all_cids = vec![1_u64];
         for (name, lf, vat, iban, mode, bps) in [
-            ("Seeblick Gastro Group GmbH", "Holding GmbH", "DE299112233", "DE89370400440532013000", ConsolidationMode::ControlledFull, 10_000_u32),
-            ("Seeblick Pavillon Events GmbH", "GmbH", "DE299112244", "DE89370400440532013001", ConsolidationMode::ControlledFull, 10_000_u32),
+            ("Lindenhof Gastro Group GmbH", "Holding GmbH", "DE299112233", "DE89370400440532013000", ConsolidationMode::ControlledFull, 10_000_u32),
+            ("Lindenhof Gartenhaus Events GmbH", "GmbH", "DE299112244", "DE89370400440532013001", ConsolidationMode::ControlledFull, 10_000_u32),
             ("Kaminhaus Gastronomie GmbH", "GmbH", "DE299112255", "DE89370400440532013002", ConsolidationMode::ControlledFull, 10_000_u32),
             ("Hafen-Beteiligung Nord GmbH (29% Associate)", "GmbH", "DE299112266", "DE89370400440532013003", ConsolidationMode::EquityExcluded, 2_900_u32),
         ] {
-            if let Ok(co) = self.upsert_company_entity(name, lf, vat, iban, "Berlin", mode, bps)
-                && !all_cids.contains(&co.id)
-            {
-                all_cids.push(co.id);
+            if let Ok(co) = self.upsert_company_entity(name, lf, vat, iban, "Berlin", mode, bps) {
+                if !all_cids.contains(&co.id) { all_cids.push(co.id); }
+                let _ = self.update_company_letterhead(co.id, "Am Seeufer 12", "13507", "+49 30 5550100", "buchhaltung@lindenhof.example.de", "HRB 210488 B", "Laura Bergmann", "Amtsgericht Charlottenburg");
             }
         }
 
         // Seed Passkey-Only Staff & Owner Accounts across every hospitality tier
         // (zero passwords stored; enrolled with WebAuthn passkeys in production & sandbox preview)
-        let _ = self.set_auth_policy(1, true, true, "Seeblick Gastro Group", "seed");
+        let _ = self.set_auth_policy(1, true, true, "Lindenhof Gastro Group", "seed");
         for (email, dn, role, comps, venues) in [
             ("owner@statera.demo", "Inhaber / Owner (Passkey)", Role::Owner, all_cids.as_slice(), &[][..]),
             ("manager@statera.demo", "Laura Bergmann · Bankettleitung", Role::Manager, &[1_u64, 2_u64][..], &[][..]),
-            ("waiter@statera.demo", "Jonas Richter · Waiter POS (Cashier + Tables)", Role::WaiterPos, &[1_u64][..], &["Seeblick Pavillon", "Kaminhaus Bistro"][..]),
+            ("waiter@statera.demo", "Jonas Richter · Waiter POS (Cashier + Tables)", Role::WaiterPos, &[1_u64][..], &["Lindenhof Gartenhaus", "Kaminhaus Bistro"][..]),
             ("pos@statera.demo", "Mina Demir · Service & POS", Role::WaiterPos, &[1_u64][..], &[][..]),
-            ("ordertaker@statera.demo", "Leon Wagner · Order Taker (No Checkout/Void)", Role::OrderTaker, &[1_u64][..], &["Seeblick Pavillon"][..]),
+            ("ordertaker@statera.demo", "Leon Wagner · Order Taker (No Checkout/Void)", Role::OrderTaker, &[1_u64][..], &["Lindenhof Gartenhaus"][..]),
             ("kitchen@statera.demo", "Daniel Schuster · Kitchen KDS & Auto-86", Role::KitchenKds, &[1_u64][..], &[][..]),
             ("host@statera.demo", "Sofia Lindner · Host Desk (Reservations & Floor)", Role::HostDesk, &[1_u64][..], &[][..]),
             ("steuerberater@statera.demo", "Steuerberater (Read-Only GoBD)", Role::TaxAdvisor, all_cids.as_slice(), &[][..]),
@@ -287,8 +286,8 @@ impl StateraDb {
             let _ = self.create_passkey_invite(1, email, dn, role, comps, &venue_vec, "seed", 168);
         }
 
-        // Seed Zenchef-Replacement Service Shifts, Pacing Rules, Waitlist & Verified Reviews
-        for venue in ["Seeblick Pavillon", "Kaminhaus Bistro", "Ecklokal Nord"] {
+        // Seed Hospitality Service Shifts, Pacing Rules, Waitlist & Verified Reviews
+        for venue in ["Lindenhof Gartenhaus", "Kaminhaus Bistro", "Ecklokal Nord"] {
             let _ = self.upsert_dining_service_shift(
                 1, venue, "Mittag / Lunch", "Mon-Sun", "12:00", "14:00", 30, 90, 24, 1, 12, 0,
             );
@@ -299,18 +298,18 @@ impl StateraDb {
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let _ = self.add_waitlist_entry(
             1,
-            "Seeblick Pavillon",
+            "Lindenhof Gartenhaus",
             &today,
             "19:00",
             "Miriam & Paul König (Waitlist Demo)",
             "koenig@demo.local",
             "+49 170 5550912",
             4,
-            "Gerne Seeterrasse · 1× Vegetarisch",
+            "Gerne Sonnenterrasse · 1× Vegetarisch",
         );
         let _ = self.submit_dining_review(
             1,
-            "Seeblick Pavillon",
+            "Lindenhof Gartenhaus",
             None,
             "Dr. Katrin Richter",
             "k.richter@example.de",
@@ -342,15 +341,15 @@ impl StateraDb {
         Ok(())
     }
 
-    fn seed_reputation_and_presence_demo(&self, company_id: u64) {
+    fn seed_reputation_and_presence_demo(&mut self, company_id: u64) {
         use crate::reputation_store::{IngestReviewInput, UpsertListingInput};
         let reviews = [
-            ("Seeblick Pavillon", "google_maps", "gmaps-demo-1", "Julia Becker", 50, "Traumhafte Aussicht am See, das Essen war frisch und super lecker, Personal sehr freundlich und aufmerksam!", "de", "https://maps.google.com/?cid=seeblick-1", "2026-12-10T18:40:00Z"),
-            ("Seeblick Pavillon", "google_maps", "gmaps-demo-2", "Markus Weber", 30, "Essen und Ambiente am Wasser sind toll, aber am Freitagabend war die Wartezeit auf Getränke leider sehr langsam.", "de", "https://maps.google.com/?cid=seeblick-2", "2026-12-09T21:15:00Z"),
+            ("Lindenhof Gartenhaus", "google_maps", "gmaps-demo-1", "Julia Becker", 50, "Traumhafte Aussicht am See, das Essen war frisch und super lecker, Personal sehr freundlich und aufmerksam!", "de", "https://maps.google.com/?cid=lindenhof-1", "2026-12-10T18:40:00Z"),
+            ("Lindenhof Gartenhaus", "google_maps", "gmaps-demo-2", "Markus Weber", 30, "Essen und Ambiente am Wasser sind toll, aber am Freitagabend war die Wartezeit auf Getränke leider sehr langsam.", "de", "https://maps.google.com/?cid=lindenhof-2", "2026-12-09T21:15:00Z"),
             ("Kaminhaus Bistro", "tripadvisor", "ta-demo-1", "Claire Moreau", 50, "Amazing steak and cozy fireplace atmosphere! Fair prices and super warm staff.", "en", "https://www.tripadvisor.de/Restaurant_Review-kaminhaus", "2026-12-08T19:30:00Z"),
-            ("Seeblick Pavillon", "eventinc", "evinc-demo-1", "Sabine & Lukas", 50, "Perfekte Hochzeit im Seeblick Saal — Organisation, Buffet und Bankett Service waren herausragend!", "de", "https://www.eventinc.de/seeblick-pavillon", "2026-12-07T14:00:00Z"),
+            ("Lindenhof Gartenhaus", "eventinc", "evinc-demo-1", "Sabine & Lukas", 50, "Perfekte Hochzeit im Lindenhof Saal — Organisation, Buffet und Bankett Service waren herausragend!", "de", "https://www.eventinc.de/lindenhof-gartenhaus", "2026-12-07T14:00:00Z"),
             ("Ecklokal Nord", "lieferando", "lief-demo-1", "Daniel K.", 20, "Lieferung hat ewig gedauert und die Suppe kam kalt an, Verpackung war leider ausgelaufen.", "de", "https://www.lieferando.de/ecklokal-nord", "2026-12-11T20:05:00Z"),
-            ("Kaminhaus Bistro", "zenchef", "zc-demo-1", "Dr. Katrin Richter", 50, "Smooth table reservation, delicious menu, excellent wine pairing and fast service.", "en", "https://www.zenchef.com/kaminhaus", "2026-12-11T13:20:00Z"),
+            ("Kaminhaus Bistro", "dining-portal", "dp-demo-1", "Dr. Katrin Richter", 50, "Smooth table reservation, delicious menu, excellent wine pairing and fast service.", "en", "https://dining.example.de/kaminhaus", "2026-12-11T13:20:00Z"),
         ];
         for (venue, plat, ext, author, rt, txt, lang, url, at) in reviews {
             let _ = self.upsert_sentiment_review(company_id, &IngestReviewInput {
@@ -361,11 +360,11 @@ impl StateraDb {
             });
         }
         let listings = [
-            ("Seeblick Pavillon", "maps_profile", "google_maps", "Seeblick Pavillon — Google Business Profile", "https://maps.google.com/?cid=seeblick", "synced", 48_200, 91_400, 3_420, 148, 47, 612, 0, true, ""),
-            ("Seeblick Pavillon", "event_portal", "eventinc", "Seeblick Pavillon — Hochzeits- & Eventlocation (EventInc)", "https://www.eventinc.de/seeblick-pavillon", "drift_detected", 14_900, 28_600, 890, 42, 49, 38, 0, false, "EventInc still lists winter closing 21:00 instead of 23:00 — update hours"),
-            ("Seeblick Pavillon", "event_portal", "hochzeitsportal24", "Seeblick Pavillon — Hochzeitslocation Berlin (HP24)", "https://www.hochzeitsportal24.de/seeblick", "synced", 9_400, 18_200, 510, 29, 48, 24, 0, true, ""),
-            ("Seeblick Pavillon", "social_profile", "instagram", "@seeblick.gastro — Reels, Menus & Event Stories", "https://instagram.com/seeblick.gastro", "synced", 62_500, 118_000, 2_140, 64, 0, 0, 8_420, true, ""),
-            ("Seeblick Pavillon", "event_posting", "facebook", "Silvester Gala & Winter-Menü Event Page", "https://facebook.com/events/seeblick-gala", "synced", 19_800, 34_100, 970, 51, 46, 184, 3_910, true, ""),
+            ("Lindenhof Gartenhaus", "maps_profile", "google_maps", "Lindenhof Gartenhaus — Google Business Profile", "https://maps.google.com/?cid=lindenhof", "synced", 48_200, 91_400, 3_420, 148, 47, 612, 0, true, ""),
+            ("Lindenhof Gartenhaus", "event_portal", "eventinc", "Lindenhof Gartenhaus — Hochzeits- & Eventlocation (EventInc)", "https://www.eventinc.de/lindenhof-gartenhaus", "drift_detected", 14_900, 28_600, 890, 42, 49, 38, 0, false, "EventInc still lists winter closing 21:00 instead of 23:00 — update hours"),
+            ("Lindenhof Gartenhaus", "event_portal", "hochzeitsportal24", "Lindenhof Gartenhaus — Hochzeitslocation Berlin (HP24)", "https://www.hochzeitsportal24.de/lindenhof", "synced", 9_400, 18_200, 510, 29, 48, 24, 0, true, ""),
+            ("Lindenhof Gartenhaus", "social_profile", "instagram", "@lindenhof.gastro — Reels, Menus & Event Stories", "https://instagram.com/lindenhof.gastro", "synced", 62_500, 118_000, 2_140, 64, 0, 0, 8_420, true, ""),
+            ("Lindenhof Gartenhaus", "event_posting", "facebook", "Silvester Gala & Winter-Menü Event Page", "https://facebook.com/events/lindenhof-gala", "synced", 19_800, 34_100, 970, 51, 46, 184, 3_910, true, ""),
             ("Kaminhaus Bistro", "review_portal", "tripadvisor", "Kaminhaus Bistro — TripAdvisor Listing", "https://www.tripadvisor.de/kaminhaus-bistro", "synced", 16_300, 29_500, 740, 18, 46, 295, 0, true, ""),
             ("Ecklokal Nord", "delivery_storefront", "lieferando", "Ecklokal Nord — Lieferando & Wolt Storefront", "https://www.lieferando.de/ecklokal-nord", "synced", 11_700, 24_800, 1_260, 310, 43, 418, 0, true, ""),
         ];

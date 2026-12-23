@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Replayer, type eventWithTime } from 'rrweb';
 import { Play, Pause, RefreshCw, X } from 'lucide-react';
-import { patchJson } from '../api';
+import { getJson, humanizeEnum, patchJson } from '../api';
 import { calc480pDimensions } from '../layout/useViewportProfile';
 
 export interface BlackboxReportSummaryRow {
@@ -42,6 +42,7 @@ interface Props {
 
 export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify }: Props) {
   const [reports, setReports] = useState<BlackboxReportSummaryRow[]>([]);
+  const [listErr, setListErr] = useState('');
   const [selected, setSelected] = useState<BlackboxDetailRow | null>(null);
   const [logTab, setLogTab] = useState<'pre_server' | 'post_server' | 'pre_client' | 'post_client'>('pre_server');
   const [playing, setPlaying] = useState(false);
@@ -49,38 +50,66 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
   const stageRef = useRef<HTMLDivElement | null>(null);
   const replayerRef = useRef<Replayer | null>(null);
 
+  const listAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
   const loadList = async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    setListErr('');
     try {
-      const res = await fetch('/api/v3/blackbox/reports?limit=50', { credentials: 'same-origin' });
-      if (res.ok) {
-        const body = (await res.json()) as { reports?: BlackboxReportSummaryRow[] };
-        setReports(body.reports ?? []);
+      const body = await getJson<{ reports?: BlackboxReportSummaryRow[] }>('/api/v3/blackbox/reports?limit=50', {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setReports(body.reports ?? []);
+    } catch (err) {
+      if (!controller.signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setListErr(err instanceof Error ? err.message : 'Failed to load issue reports');
       }
-    } catch {
-      // Ignore transient errors
     }
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+      return;
+    }
     void loadList();
     const onTopic = (ev: Event) => {
       const topic = (ev as CustomEvent<string>).detail;
       if (topic === 'blackbox' || topic === 'reconnect') void loadList();
     };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
     window.addEventListener('statera:live-topic', onTopic);
-    return () => window.removeEventListener('statera:live-topic', onTopic);
-  }, [open]);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('statera:live-topic', onTopic);
+      window.removeEventListener('keydown', onKey);
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, [open, onClose]);
 
   const openReport = async (id: number) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/v3/blackbox/reports/${id}`, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as { report: BlackboxDetailRow };
-      setSelected(body.report);
-      setPlaying(false);
+      const body = await getJson<{ report: BlackboxDetailRow }>(`/api/v3/blackbox/reports/${id}`, {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setSelected(body.report);
+        setPlaying(false);
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), true);
+      if (!controller.signal.aborted) {
+        onNotify(err instanceof Error ? err.message : String(err), true);
+      }
     }
   };
 
@@ -135,7 +164,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
   const setStatus = async (id: number, status: string) => {
     try {
       await patchJson(`/api/v3/blackbox/reports/${id}`, { status });
-      onNotify(`Report #${id} marked ${status}`);
+      onNotify(`Report #${id} marked ${humanizeEnum(status)}`);
       await loadList();
       if (selected?.id === id) setSelected({ ...selected, status });
     } catch (err) {
@@ -169,7 +198,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
           : selected?.post_client_logs ?? [];
 
   return (
-    <div className="modal-backdrop statera-no-record" role="dialog" aria-modal="true">
+    <div className="modal-backdrop statera-no-record" role="dialog" aria-modal="true" aria-label="Saved Issue & Feedback Reports">
       <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
       <div
         className="modal-card"
@@ -177,16 +206,16 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Voice Blackbox Reports (30s Pre/Post Replay &amp; ±1h RAM Logs)</h3>
+            <h3 style={{ margin: 0, fontSize: 16 }}>Saved Issue &amp; Feedback Reports</h3>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              Accessible directly by AI agents via MCP tool <code>statera_blackbox_reports</code>.
+              Each report bundles your note, a short replay, and recent diagnostic logs for troubleshooting.
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="btn btn-sm" onClick={() => void loadList()}>
               <RefreshCw size={12} /> Refresh
             </button>
-            <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close blackbox inbox">
+            <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close issue reports">
               <X size={16} />
             </button>
           </div>
@@ -194,20 +223,27 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
 
         <div className="bb-replay-grid" style={{ display: 'grid', gridTemplateColumns: '280px minmax(0, 1fr)', gap: 14, minHeight: 420 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', maxHeight: 520 }}>
-            {reports.length === 0 && (
+            {listErr && (
+              <div role="alert" style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <span>Could not load reports: {listErr}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void loadList()}>Retry</button>
+              </div>
+            )}
+            {!listErr && reports.length === 0 && (
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: 12 }}>
-                No voice reports filed yet. Click the floating mic button anytime to capture 30s before + 30s after + ±1h RAM logs.
+                No issue reports filed yet. Click the Report Issue button anytime to attach a short screen replay and recent activity logs.
               </div>
             )}
             {reports.map((r) => (
               <button
                 key={r.id}
                 type="button"
+                aria-pressed={selected?.id === r.id}
                 className="btn"
                 style={{
                   flexDirection: 'column',
                   alignItems: 'flex-start',
-                  textAlign: 'left',
+                  textAlign: 'start',
                   height: 'auto',
                   padding: '9px 10px',
                   borderColor: selected?.id === r.id ? 'var(--brand)' : undefined,
@@ -215,8 +251,8 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                 onClick={() => void openReport(r.id)}
               >
                 <div style={{ display: 'flex', width: '100%', justifyContent: 'space-between', gap: 6 }}>
-                  <span className="badge badge-brand">{r.category}</span>
-                  <span className="badge">{r.status}</span>
+                  <span className="badge badge-brand">{humanizeEnum(r.category)}</span>
+                  <span className="badge">{humanizeEnum(r.status)}</span>
                 </div>
                 <strong style={{ fontSize: 12.5, marginTop: 4 }}>{r.title}</strong>
                 <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
@@ -229,7 +265,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
             {!selected ? (
               <div className="card card-pad" style={{ color: 'var(--ink-muted)' }}>
-                Select a report on the left to inspect its 480p@10fps aspect-scaled replay, voice transcript, and ±1h RAM diagnostic logs.
+                Select a report to inspect its screen replay, notes, and diagnostic logs.
               </div>
             ) : (
               <>
@@ -237,7 +273,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                   <div>
                     <strong style={{ fontSize: 14 }}>#{selected.id} — {selected.title}</strong>
                     <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                      {selected.user_email} ({selected.user_role}) · Viewport {vpW}×{vpH} → 480p replay {target480.width}×{target480.height} @ 10fps
+                      {selected.user_email} ({humanizeEnum(selected.user_role)}) · Screen {vpW}×{vpH} (scaled {target480.width}×{target480.height})
                     </div>
                   </div>
                   {canTriage && (
@@ -246,10 +282,11 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                         <button
                           key={st}
                           type="button"
+                          aria-pressed={selected.status === st}
                           className={`btn btn-sm ${selected.status === st ? 'btn-primary' : ''}`}
                           onClick={() => void setStatus(selected.id, st)}
                         >
-                          {st}
+                          {humanizeEnum(st)}
                         </button>
                       ))}
                     </div>
@@ -276,7 +313,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                   <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 8, background: 'var(--surface-2)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                        In-App DOM Replay ({Math.round(((selected.replay_bytes ?? selected.replay_json.length) || 0) / 1024)} KB, 10fps, scaled {target480.width}×{target480.height})
+                        Page Replay ({Math.round(((selected.replay_bytes ?? selected.replay_json.length) || 0) / 1024)} KB)
                       </span>
                       <button type="button" className="btn btn-sm btn-primary" onClick={togglePlay}>
                         {playing ? <Pause size={12} /> : <Play size={12} />}
@@ -284,27 +321,28 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                       </button>
                     </div>
                     <div style={{ overflow: 'hidden', height: Math.min(260, Math.round(vpH * scale) + 12), position: 'relative' }}>
-                      <div ref={stageRef} style={{ transform: `scale(${scale})`, transformOrigin: 'top left' }} />
+                      <div ref={stageRef} style={{ transform: `scale(${scale})`, transformOrigin: 'top center' }} />
                     </div>
                   </div>
                 )}
 
                 <div>
-                  <div className="seg-toggle" style={{ marginBottom: 6 }}>
-                    <button type="button" className={`seg-btn ${logTab === 'pre_server' ? 'active' : ''}`} onClick={() => setLogTab('pre_server')}>
+                  <div className="seg-toggle" role="tablist" aria-label="Blackbox diagnostic logs" style={{ marginBottom: 6 }}>
+                    <button type="button" role="tab" aria-selected={logTab === 'pre_server'} tabIndex={logTab === 'pre_server' ? 0 : -1} className={`seg-btn ${logTab === 'pre_server' ? 'active' : ''}`} onClick={() => setLogTab('pre_server')}>
                       Server -1h ({selected.pre_server_logs.length})
                     </button>
-                    <button type="button" className={`seg-btn ${logTab === 'post_server' ? 'active' : ''}`} onClick={() => setLogTab('post_server')}>
+                    <button type="button" role="tab" aria-selected={logTab === 'post_server'} tabIndex={logTab === 'post_server' ? 0 : -1} className={`seg-btn ${logTab === 'post_server' ? 'active' : ''}`} onClick={() => setLogTab('post_server')}>
                       Server +1h ({selected.post_server_logs.length})
                     </button>
-                    <button type="button" className={`seg-btn ${logTab === 'pre_client' ? 'active' : ''}`} onClick={() => setLogTab('pre_client')}>
+                    <button type="button" role="tab" aria-selected={logTab === 'pre_client'} tabIndex={logTab === 'pre_client' ? 0 : -1} className={`seg-btn ${logTab === 'pre_client' ? 'active' : ''}`} onClick={() => setLogTab('pre_client')}>
                       Client -1h ({selected.pre_client_logs.length})
                     </button>
-                    <button type="button" className={`seg-btn ${logTab === 'post_client' ? 'active' : ''}`} onClick={() => setLogTab('post_client')}>
+                    <button type="button" role="tab" aria-selected={logTab === 'post_client'} tabIndex={logTab === 'post_client' ? 0 : -1} className={`seg-btn ${logTab === 'post_client' ? 'active' : ''}`} onClick={() => setLogTab('post_client')}>
                       Client +1h ({selected.post_client_logs.length})
                     </button>
                   </div>
                   <pre
+                    role="tabpanel"
                     className="mono"
                     style={{
                       margin: 0,
@@ -317,7 +355,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                     }}
                   >
                     {activeLogs.length === 0
-                      ? 'No events recorded in this window yet (post-1h tail fills live in RAM for 60 min after submission).'
+                      ? 'No events recorded in this window yet (follow-up activity is collected for up to 60 minutes after submission).'
                       : JSON.stringify(activeLogs.slice(-40), null, 2)}
                   </pre>
                 </div>

@@ -16,6 +16,10 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorizedCb = fn;
 }
 
+export function notifyUnauthorized(): void {
+  onUnauthorizedCb?.();
+}
+
 export function handle401(): never {
   onUnauthorizedCb?.();
   throw new UnauthorizedError();
@@ -33,7 +37,7 @@ function extractApiError(data: Record<string, unknown>, fallback: string): strin
   return fallback;
 }
 
-function broadcastChange(): void {
+export function broadcastChange(): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('statera-live');
@@ -49,6 +53,15 @@ export class UnauthorizedError extends Error {
   constructor(message = 'Authentication required') {
     super(message);
     this.name = 'UnauthorizedError';
+  }
+}
+
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
   }
 }
 
@@ -102,18 +115,19 @@ export async function switchActiveCompany(companyId: number): Promise<AuthSessio
   return data.session;
 }
 
-export async function fetchBootstrap(): Promise<BootstrapPayload> {
+export async function fetchBootstrap(opts?: { signal?: AbortSignal }): Promise<BootstrapPayload> {
   let res: Response;
   try {
-    res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin' });
-  } catch {
+    res = await fetch('/api/v2/bootstrap', { credentials: 'same-origin', signal: opts?.signal });
+  } catch (err) {
+    if (opts?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
     void verifyConnectionOrLock();
     throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
   if (res.status >= 502) void verifyConnectionOrLock();
+  else if (res.status < 500) markSyncAlive();
   if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
-  markSyncAlive();
   return res.json() as Promise<BootstrapPayload>;
 }
 
@@ -146,6 +160,9 @@ export function subscribeLiveStream(
     'marketing',
     'social_autopilot',
     'edge_ops',
+    'diagnostics',
+    'facility',
+    'science_lab',
     'ngo',
     'inventory',
     'team',
@@ -154,6 +171,12 @@ export function subscribeLiveStream(
     'transports',
     'ui_surface',
     'blackbox',
+    'forge',
+    'compliance',
+    'meetings',
+    'tse_alert',
+    'workspace',
+    'reconnect',
   ];
   const handlers: Array<[string, EventListener]> = topics.map((t) => {
     const fn: EventListener = () => onEvent(t);
@@ -179,6 +202,22 @@ export function subscribeLiveStream(
     }
     es.close();
   };
+}
+
+export async function postPublicJson<T = Record<string, unknown>>(
+  url: string,
+  body: unknown = {}
+): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(extractApiError(data, `Request failed (${res.status})`));
+  }
+  return data as T;
 }
 
 export async function postJson<T = Record<string, unknown>>(
@@ -209,20 +248,25 @@ export async function postJson<T = Record<string, unknown>>(
   return data as T;
 }
 
-export async function getJson<T = Record<string, unknown>>(url: string): Promise<T> {
+export async function fetchAuthed(url: string, opts?: { signal?: AbortSignal }): Promise<Response> {
   let res: Response;
-  try {
-    res = await fetch(url, { credentials: 'same-origin' });
-  } catch {
-    void verifyConnectionOrLock();
-    throw new SyncOfflineError();
+  try { res = await fetch(url, { credentials: 'same-origin', signal: opts?.signal }); } catch (err) {
+    if (opts?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
+    void verifyConnectionOrLock(); throw new SyncOfflineError();
   }
   if (res.status === 401) handle401();
-  if (res.status < 500) markSyncAlive();
-  else if (res.status >= 502) void verifyConnectionOrLock();
+  if (res.status < 500) markSyncAlive(); else if (res.status >= 502) void verifyConnectionOrLock();
+  return res;
+}
+
+export async function getJson<T = Record<string, unknown>>(
+  url: string,
+  opts?: { signal?: AbortSignal }
+): Promise<T> {
+  const res = await fetchAuthed(url, opts);
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
-    throw new Error(extractApiError(data, `Request failed (${res.status})`));
+    throw new ApiHttpError(res.status, extractApiError(data, `Request failed (${res.status})`));
   }
   return data as T;
 }
@@ -336,68 +380,58 @@ export async function uploadDocumentFile(
 
 export interface SignedDownloadMeta {
   sha3?: string;
-  mlDsaSig?: string;
+  signature?: string;
   backupCipher?: string;
 }
 
 export async function downloadWithRole(url: string, filename: string): Promise<SignedDownloadMeta> {
-  const res = await fetch(url, { credentials: 'same-origin' });
-  if (res.status === 401) handle401();
+  const res = await fetchAuthed(url);
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     throw new Error(String(err.error ?? `Export failed (${res.status})`));
   }
   const sha3 = res.headers.get('x-statera-sha3-256') ?? undefined;
-  const mlDsaSig = res.headers.get('x-statera-ml-dsa-65-signature') ?? undefined;
+  const signature = res.headers.get('x-statera-signature') ?? undefined;
   const backupCipher = res.headers.get('x-statera-backup-cipher') ?? undefined;
   const disp = res.headers.get('content-disposition') ?? '';
   const serverName = disp.match(/filename="([^"]+)"/)?.[1];
   const blob = await res.blob();
   const href = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = href;
-  a.download = serverName || filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  a.href = href; a.download = serverName || filename;
+  document.body.appendChild(a); a.click(); a.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
-  return { sha3, mlDsaSig, backupCipher };
+  return { sha3, signature, backupCipher };
 }
 
-export async function fetchDocDetail(
-  id: number
-): Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }> {
-  const res = await fetch(`/api/v2/docs/${id}`, { credentials: 'same-origin' });
-  if (res.status === 401) handle401();
+export async function fetchDocDetail(id: number): Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }> {
+  const res = await fetchAuthed(`/api/v2/docs/${id}`);
   if (!res.ok) throw new Error(`Doc fetch failed (${res.status})`);
   return res.json() as Promise<{ document: DocVaultRow; extracted_text: string; has_binary: boolean }>;
 }
 
 export async function fetchChatter(recordType: string, recordId: number): Promise<ChatterItem[]> {
-  const res = await fetch(`/api/v2/chatter/${encodeURIComponent(recordType)}/${recordId}`, {
-    credentials: 'same-origin',
-  });
-  if (!res.ok) return [];
+  const res = await fetchAuthed(`/api/v2/chatter/${encodeURIComponent(recordType)}/${recordId}`);
+  if (!res.ok) throw new Error(`Failed to load activity feed (HTTP ${res.status})`);
   const data = (await res.json()) as { items?: ChatterItem[] };
   return data.items ?? [];
 }
 
+export function safeExternalHref(raw?: string | null, allowed: readonly string[] = ['https:', 'http:']): string | null {
+  const s = (raw ?? '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return allowed.includes(u.protocol.toLowerCase()) ? u.toString() : null;
+  } catch { return null; }
+}
+
 export function fmtEur(minor: number): string {
-  const val = (minor || 0) / 100;
-  return new Intl.NumberFormat('de-DE', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: 2,
-  }).format(val);
+  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2 }).format((minor || 0) / 100);
 }
 
 export function fmtEurCompact(minor: number): string {
-  const val = (minor || 0) / 100;
-  return new Intl.NumberFormat('de-DE', {
-    style: 'currency',
-    currency: 'EUR',
-    maximumFractionDigits: 0,
-  }).format(val);
+  return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format((minor || 0) / 100);
 }
 
 /**
@@ -411,26 +445,15 @@ export function parseEurToMinor(raw: string): number {
   const lastComma = cleaned.lastIndexOf(',');
   const lastDot = cleaned.lastIndexOf('.');
   if (lastComma >= 0 && lastDot >= 0) {
-    if (lastComma > lastDot) {
-      normalized = cleaned.replace(/\./g, '').replace(',', '.');
-    } else {
-      normalized = cleaned.replace(/,/g, '');
-    }
+    normalized = lastComma > lastDot ? cleaned.replace(/\./g, '').replace(',', '.') : cleaned.replace(/,/g, '');
   } else if (lastComma >= 0) {
     const after = cleaned.slice(lastComma + 1);
-    normalized =
-      after.length === 3 && /^\d{3}$/.test(after)
-        ? cleaned.replace(/,/g, '')
-        : cleaned.replace(',', '.');
-  } else if (lastDot >= 0) {
-    const after = cleaned.slice(lastDot + 1);
-    if (after.length === 3 && /^\d{3}$/.test(after)) {
-      normalized = cleaned.replace(/\./g, '');
-    }
+    normalized = after.length === 3 && /^\d{3}$/.test(after) ? cleaned.replace(/,/g, '') : cleaned.replace(',', '.');
+  } else if (lastDot >= 0 && /^\d{3}$/.test(cleaned.slice(lastDot + 1))) {
+    normalized = cleaned.replace(/\./g, '');
   }
   const n = Number.parseFloat(normalized);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.round(n * 100);
+  return !Number.isFinite(n) || n < 0 ? 0 : Math.round(n * 100);
 }
 
 export function fmtShortDate(iso: string): string {
@@ -447,3 +470,5 @@ export function fmtDateTime(iso: string): string {
   const timeMatch = iso.match(/T(\d{2}:\d{2})/);
   return timeMatch ? `${datePart} · ${timeMatch[1]}` : datePart;
 }
+
+export { humanizeEnum } from './humanize';

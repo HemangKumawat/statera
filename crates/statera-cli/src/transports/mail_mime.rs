@@ -47,6 +47,8 @@ pub struct InboundImapMessage {
     #[serde(default)]
     pub inline_images: Vec<InlineMailImage>,
     pub attachments: Vec<InboundMailAttachment>,
+    #[serde(default)]
+    pub skipped_attachments: Vec<String>,
 }
 
 /// Strip path separators, traversal prefixes, and control chars from untrusted MIME filenames.
@@ -159,13 +161,25 @@ fn detect_spam_headers(raw: &[u8]) -> bool {
         .position(|w| w == b"\r\n\r\n")
         .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
         .unwrap_or_else(|| raw.len().min(32 * 1024));
-    let header_block = String::from_utf8_lossy(&raw[..head_end.min(32 * 1024)]).to_ascii_lowercase();
-    for line in header_block.lines() {
-        let l = line.trim();
-        if l.starts_with("x-spam-flag:") && l.contains("yes") {
+    let header_block = String::from_utf8_lossy(&raw[..head_end.min(32 * 1024)]);
+    // Unfold RFC 5322 continuation lines (`\r?\n[ \t]+`) so wrapped Authentication-Results headers match.
+    let mut unfolded: Vec<String> = Vec::new();
+    for raw_line in header_block.lines() {
+        let trimmed_end = raw_line.trim_end_matches('\r');
+        if trimmed_end.starts_with([' ', '\t'])
+            && let Some(prev) = unfolded.last_mut()
+        {
+            prev.push(' ');
+            prev.push_str(&trimmed_end.trim().to_ascii_lowercase());
+        } else {
+            unfolded.push(trimmed_end.trim().to_ascii_lowercase());
+        }
+    }
+    for l in unfolded {
+        if l.strip_prefix("x-spam-flag:").is_some_and(|v| v.trim_start().starts_with("yes")) {
             return true;
         }
-        if l.starts_with("x-spam-status:") && l.contains("yes") {
+        if l.strip_prefix("x-spam-status:").is_some_and(|v| v.trim_start().starts_with("yes")) {
             return true;
         }
         if l.starts_with("x-spam-level:") && l.contains("*****") {
@@ -301,35 +315,32 @@ pub fn parse_raw_rfc5322(uid: String, raw: &[u8]) -> Option<InboundImapMessage> 
     }
 
     let mut attachments = Vec::new();
+    let mut skipped_attachments = Vec::new();
     let mut total_att_bytes = 0_usize;
     for (idx, part) in parsed.attachments().enumerate() {
-        if attachments.len() >= MAX_ATTACHMENTS_PER_EMAIL {
-            break;
-        }
         let content_type = part.content_type().map_or_else(
             || "application/octet-stream".to_owned(),
-            |ct| {
-                ct.subtype().map_or_else(
-                    || ct.ctype().to_owned(),
-                    |sub| format!("{}/{sub}", ct.ctype()),
-                )
-            },
+            |ct| ct.subtype().map_or_else(|| ct.ctype().to_owned(), |sub| format!("{}/{sub}", ct.ctype())),
         );
-        let filename = sanitize_attachment_filename(
-            part.attachment_name().unwrap_or(""),
-            idx + 1,
-            &content_type,
-        );
+        let filename = sanitize_attachment_filename(part.attachment_name().unwrap_or(""), idx + 1, &content_type);
         let bytes = part.contents();
-        if is_archivable_attachment(&filename, &content_type, bytes.len())
-            && total_att_bytes.saturating_add(bytes.len()) <= MAX_BATCH_ATTACHMENT_BYTES
-        {
+        if attachments.len() >= MAX_ATTACHMENTS_PER_EMAIL {
+            skipped_attachments.push(format!("'{filename}' skipped (exceeded max {MAX_ATTACHMENTS_PER_EMAIL} attachments)"));
+            continue;
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            skipped_attachments.push(format!("'{filename}' skipped ({} B > {MAX_ATTACHMENT_BYTES} B cap)", bytes.len()));
+            continue;
+        }
+        if total_att_bytes.saturating_add(bytes.len()) > MAX_BATCH_ATTACHMENT_BYTES {
+            skipped_attachments.push(format!("'{filename}' skipped (batch {MAX_BATCH_ATTACHMENT_BYTES} B cap exceeded)"));
+            continue;
+        }
+        if is_archivable_attachment(&filename, &content_type, bytes.len()) {
             total_att_bytes = total_att_bytes.saturating_add(bytes.len());
-            attachments.push(InboundMailAttachment {
-                filename,
-                content_type,
-                bytes: bytes.to_vec(),
-            });
+            attachments.push(InboundMailAttachment { filename, content_type, bytes: bytes.to_vec() });
+        } else if !bytes.is_empty() && !content_type.to_ascii_lowercase().starts_with("image/") {
+            skipped_attachments.push(format!("'{filename}' skipped (unsupported type {content_type})"));
         }
     }
 
@@ -337,18 +348,129 @@ pub fn parse_raw_rfc5322(uid: String, raw: &[u8]) -> Option<InboundImapMessage> 
         return None;
     }
     Some(InboundImapMessage {
-        uid,
-        from_name,
-        from_email,
-        subject,
-        message_id,
-        body,
-        body_html,
-        cc_addresses,
-        in_reply_to,
-        imap_folder: "INBOX".to_owned(),
-        spam_headers_flagged,
-        inline_images,
-        attachments,
+        uid, from_name, from_email, subject, message_id, body, body_html, cc_addresses,
+        in_reply_to, imap_folder: "INBOX".to_owned(), spam_headers_flagged,
+        inline_images, attachments, skipped_attachments,
     })
+}
+
+/// Binary attachment for outbound RFC 5322 `multipart/mixed` emails (e.g., DIN 5008 PDFs, invoices).
+#[derive(Debug, Clone, Copy)]
+pub struct SmtpAttachment<'a> {
+    pub filename: &'a str,
+    pub content_type: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub fn encode_rfc2047_header(raw: &str) -> String {
+    use base64::Engine as _;
+    let clean: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned();
+    if clean.is_ascii() { return clean; }
+    let (mut words, mut chunk) = (Vec::new(), String::new());
+    for ch in clean.chars() {
+        if chunk.len() + ch.len_utf8() > 45 && !chunk.is_empty() {
+            words.push(format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(chunk.as_bytes())));
+            chunk.clear();
+        }
+        chunk.push(ch);
+    }
+    if !chunk.is_empty() {
+        words.push(format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(chunk.as_bytes())));
+    }
+    words.join("\r\n ")
+}
+
+fn dot_stuff_into(out: &mut String, text: &str) {
+    for line in text.lines() {
+        let sanitized = line.replace('\r', "");
+        if sanitized.starts_with('.') { out.push('.'); }
+        out.push_str(&sanitized);
+        out.push_str("\r\n");
+    }
+}
+
+/// Outbound RFC 5322 message header fields passed to [`format_rfc5322_message`].
+#[derive(Debug, Clone, Copy)]
+pub struct OutboundMimeHeaders<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub subject: &'a str,
+    pub message_id: &'a str,
+    pub in_reply_to: &'a str,
+}
+
+/// Format an RFC 5322 plain or `multipart/mixed` email body with optional Base64 attachments.
+#[must_use]
+pub fn format_rfc5322_message(
+    hdr: &OutboundMimeHeaders<'_>,
+    body: &str,
+    cc_addrs: &[String],
+    attachments: &[SmtpAttachment<'_>],
+) -> String {
+    use base64::Engine as _;
+    use std::fmt::Write as _;
+    let clean_sub = encode_rfc2047_header(hdr.subject);
+    let clean_reply: String = hdr.in_reply_to.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned();
+    let date_hdr = chrono::Utc::now().to_rfc2822();
+    let mut out = format!("Date: {date_hdr}\r\nFrom: {}\r\nTo: {}\r\n", hdr.from, hdr.to);
+    if !cc_addrs.is_empty() { let _ = write!(out, "Cc: {}\r\n", cc_addrs.join(", ")); }
+    let _ = write!(out, "Subject: {clean_sub}\r\nMessage-ID: <{}>\r\n", hdr.message_id);
+    if !clean_reply.is_empty() {
+        let wrapped = if clean_reply.starts_with('<') && clean_reply.ends_with('>') { clean_reply } else { format!("<{clean_reply}>") };
+        let _ = write!(out, "In-Reply-To: {wrapped}\r\nReferences: {wrapped}\r\n");
+    }
+    if attachments.is_empty() {
+        out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+        dot_stuff_into(&mut out, body);
+    } else {
+        let bnd = format!("statera-mix-{}", hdr.message_id.chars().filter(char::is_ascii_alphanumeric).take(24).collect::<String>());
+        let _ = write!(out, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{bnd}\"\r\n\r\n--{bnd}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+        dot_stuff_into(&mut out, body);
+        for att in attachments {
+            let safe_fn: String = att.filename.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | '\r' | '\n')).collect();
+            let safe_ct: String = att.content_type.chars().filter(|c| !c.is_control() && !matches!(c, ';' | '\r' | '\n')).collect();
+            let _ = write!(out, "\r\n--{bnd}\r\nContent-Type: {safe_ct}; name=\"{safe_fn}\"\r\nContent-Disposition: attachment; filename=\"{safe_fn}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n");
+            let b64 = base64::engine::general_purpose::STANDARD.encode(att.bytes);
+            for chunk in b64.as_bytes().chunks(76) {
+                if let Ok(s) = std::str::from_utf8(chunk) { out.push_str(s); out.push_str("\r\n"); }
+            }
+        }
+        let _ = write!(out, "--{bnd}--\r\n");
+    }
+    out.push_str(".\r\n");
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct OwnedSmtpAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Extract optional Base64-encoded attachments from an outbox `payload_json` object (capped at 10 MiB total).
+pub fn decode_outbox_attachments(payload: &serde_json::Value) -> Vec<OwnedSmtpAttachment> {
+    use base64::Engine as _;
+    const MAX_TOTAL: usize = 10 * 1024 * 1024;
+    let mut out = Vec::new();
+    let mut total = 0_usize;
+    let Some(arr) = payload.get("attachments").and_then(serde_json::Value::as_array) else {
+        return out;
+    };
+    for item in arr.iter().take(8) {
+        let filename = item.get("filename").and_then(serde_json::Value::as_str).unwrap_or("attachment.pdf");
+        let content_type = item.get("content_type").and_then(serde_json::Value::as_str).unwrap_or("application/pdf");
+        let Some(b64) = item.get("base64").and_then(serde_json::Value::as_str) else { continue };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else { continue };
+        if total.saturating_add(bytes.len()) > MAX_TOTAL {
+            break;
+        }
+        total += bytes.len();
+        out.push(OwnedSmtpAttachment {
+            filename: filename.to_owned(),
+            content_type: content_type.to_owned(),
+            bytes,
+        });
+    }
+    out
 }

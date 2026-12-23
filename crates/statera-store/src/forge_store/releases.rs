@@ -92,7 +92,7 @@ impl StateraDb {
         let rel = self.get_forge_release(company_id, id)?;
         if !rel.signed_ml_dsa_65 || !rel.lean_verified {
             return Err(StoreError::Conflict(
-                "Canary pass requires signed ML-DSA-65 artifact and verified 0-sorry Lean proofs"
+                "Canary pass requires a cryptographically signed artifact and verified safety checks"
                     .to_owned(),
             ));
         }

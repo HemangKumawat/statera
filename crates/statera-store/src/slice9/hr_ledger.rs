@@ -18,6 +18,20 @@ impl StateraDb {
         email: &str,
         hourly_rate_minor: MinorUnits,
     ) -> Result<u64, StoreError> {
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
+        let (rp, _) = self.active_statutory_rulepack(company_id)?;
+        let active = statera_core::statutory_rules::resolve_mindestlohn(&rp, &today);
+        if hourly_rate_minor == 0
+            || statera_core::statutory_rules::eval_mindestlohn(&rp, &today, hourly_rate_minor)
+                == statera_core::statutory_rules::WageCheckDecision::RejectBelowMindestlohn
+        {
+            return Err(StoreError::Integrity(format!(
+                "Hourly wage €{:.2} is below active statutory German Mindestlohn €{:.2}/h ({})",
+                f64::from(u32::try_from(hourly_rate_minor).unwrap_or(u32::MAX)) / 100.0,
+                f64::from(u32::try_from(active.hourly_minor).unwrap_or(u32::MAX)) / 100.0,
+                active.source
+            )));
+        }
         self.conn_ref().execute(
             "INSERT INTO staff_employees (company_id, name, role, venue_name, email, hourly_rate_minor, active)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)

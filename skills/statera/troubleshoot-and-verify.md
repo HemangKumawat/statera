@@ -3,7 +3,7 @@
 ## 1. Run Ground-Truth Sensors First
 ```bash
 statera --db <path> doctor                 # Ledger integrity, active modules, banks, CLIs, ops pulse, open agent_notes
-statera --db <path> verify                 # Full ML-DSA-65 chain + double-entry balance + external 0600 key check
+statera --db <path> verify                 # Full cryptographic audit chain + double-entry balance + external 0600 key check
 statera --db <path> agent notes            # Read the live owner/agent task & bug queue
 ```
 
@@ -14,10 +14,9 @@ statera agent look "http://127.0.0.1:18432/?mode=pro&view=trust" --out /tmp/stat
 ```
 Captures a full-page headless Chromium screenshot for visual layout inspection without opening a visible window.
 
-## 3. Lanyon Spec-to-Proof+Rust Verification (Source Maintainers)
+## 3. Spec-to-Proof+Rust Verification (Source Maintainers)
 ```bash
-python3 scripts/lanyon_synth.py --check    # Must report 0 spec<->proof<->Rust drift
-bash proof/check.sh                        # Kernel-checks all 46 Lean 4 modules (357 theorems, 0 sorryAx) + Oracle
+bash proof/check.sh                        # Verifies spec<->proof<->Rust sync + all 55 proof modules (527 theorems, 0 unproved axioms) + Oracle
 ```
 
 ## 4. Closing the Loop

@@ -115,7 +115,7 @@ impl StateraDb {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?6)
              ON CONFLICT(company_id, mailbox_key, folder) DO UPDATE SET
                uid_validity = excluded.uid_validity,
-               last_uid = excluded.last_uid,
+               last_uid = CASE WHEN mail_sync_cursors.uid_validity = excluded.uid_validity THEN MAX(mail_sync_cursors.last_uid, excluded.last_uid) ELSE excluded.last_uid END,
                last_sync_at = excluded.last_sync_at,
                last_status = excluded.last_status,
                last_error = excluded.last_error,
@@ -197,16 +197,39 @@ impl StateraDb {
         Ok(out)
     }
 
-    /// Park any legacy `pending`/`retrying` inbox email jobs into non-dispatchable `safe_draft`
-    /// before enabling Live Send so historical Safe Drafts are never blasted retroactively.
-    pub fn park_safe_email_inbox_drafts(&mut self, company_id: CompanyId) -> Result<u64, StoreError> {
+    /// Single source of truth for alias-aware live send gating (fails closed if any configured alias is inactive/non-live).
+    pub fn is_channel_live_send_enabled(&self, company_id: CompanyId, ch_a: &str, ch_b: &str, env_var: &str) -> Result<bool, StoreError> {
+        let a = self.get_transport_config(company_id, ch_a)?;
+        let b = self.get_transport_config(company_id, ch_b)?;
+        let mut any_explicit = false;
+        for cfg in [a.as_ref(), b.as_ref()].into_iter().flatten() {
+            any_explicit = true;
+            if !cfg.active || !cfg.mode.eq_ignore_ascii_case("live") { return Ok(false); }
+        }
+        if any_explicit { return Ok(true); }
+        Ok(std::env::var(env_var).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
+    }
+
+    /// Park ALL historical `pending`/`retrying` safe-mode outbox jobs for `channel` (and its alias)
+    /// into non-dispatchable `safe_draft` before enabling Live Send so historical drafts never auto-flush.
+    pub fn park_safe_channel_inbox_drafts(&mut self, company_id: CompanyId, channel: &str) -> Result<u64, StoreError> {
+        let ch = channel.trim().to_ascii_lowercase();
+        let (a, b) = match ch.as_str() {
+            "email" | "smtp" => ("email", "smtp"),
+            "whatsapp" | "openwa" => ("whatsapp", "openwa"),
+            _ => (ch.as_str(), ch.as_str()),
+        };
         let n = self.conn_mut().execute(
             "UPDATE outbox_jobs
              SET status = 'safe_draft', last_error = 'parked before Live Send activation'
-             WHERE company_id = ?1 AND channel = 'email' AND thread_key LIKE 'contact:%'
+             WHERE company_id = ?1 AND LOWER(channel) IN (?2, ?3)
                AND status IN ('pending', 'retrying')",
-            params![to_i64(company_id)?],
+            params![to_i64(company_id)?, a, b],
         )?;
         Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    pub fn park_safe_email_inbox_drafts(&mut self, company_id: CompanyId) -> Result<u64, StoreError> {
+        self.park_safe_channel_inbox_drafts(company_id, "email")
     }
 }

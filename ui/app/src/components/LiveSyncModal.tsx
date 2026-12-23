@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Download, Laptop, Lock, RefreshCw, Wifi, X } from 'lucide-react';
 import { getSyncSnapshot, setStrictSyncLock } from '../sync/syncGuard';
+import { getJson, humanizeEnum } from '../api';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface ConnectedPeer {
   peer_id: string;
@@ -44,28 +46,44 @@ interface Props {
 
 export function LiveSyncControls({ open, connected, hideTrigger = false, onClose, onOpen, onNotify }: Props) {
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
+  const [statusErr, setStatusErr] = useState<string>('');
   const [copiedUrl, setCopiedUrl] = useState<string>('');
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
   const [strictLock, setStrictLock] = useState<boolean>(() => getSyncSnapshot().strictLock);
+  useEscapeKey(open, onClose);
 
+  const statusReqRef = useRef(0);
+  const statusCtrlRef = useRef<AbortController | null>(null);
   const loadStatus = useCallback(async () => {
+    const reqId = ++statusReqRef.current;
+    statusCtrlRef.current?.abort();
+    const ac = new AbortController();
+    statusCtrlRef.current = ac;
     try {
-      const res = await fetch('/api/v3/sync/status', { credentials: 'same-origin' });
-      if (res.ok) {
-        setStatus((await res.json()) as SyncStatusResponse);
-      }
-    } catch {
-      // Transient offline state handled by connected flag
+      const j = await getJson<SyncStatusResponse>('/api/v3/sync/status', { signal: ac.signal });
+      if (ac.signal.aborted || reqId !== statusReqRef.current) return;
+      setStatus(j);
+      setStatusErr('');
+    } catch (e) {
+      if (ac.signal.aborted || reqId !== statusReqRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setStatusErr(e instanceof Error ? e.message : 'Unable to reach sync status endpoint');
     }
   }, []);
 
   useEffect(() => {
     void loadStatus();
-    const timer = window.setInterval(() => {
-      void loadStatus();
-    }, 30_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => { void loadStatus(); }, 30_000);
+    const onTopic = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === 'reconnect') void loadStatus();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => {
+      statusReqRef.current += 1;
+      statusCtrlRef.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('statera:live-topic', onTopic);
+    };
   }, [loadStatus]);
 
   useEffect(() => {
@@ -131,7 +149,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
       )}
 
       {open && createPortal(
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Multi-Computer LAN Auto-Sync and Native App">
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
           <div className="modal-card" style={{ padding: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
@@ -140,7 +158,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
                 <div>
                   <h3 style={{ margin: 0, fontSize: 16 }}>Multi-Computer LAN Auto-Sync &amp; Native App</h3>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    All computers &amp; phones sync live to this single server computer: zero duplicate databases, fail-closed write lock if disconnected.
+                    All computers &amp; phones sync live to this single server computer: zero duplicate databases, automatic write lock if disconnected.
                   </div>
                 </div>
               </div>
@@ -150,13 +168,19 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {statusErr && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5 }}>
+                  <span>{statusErr}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => void loadStatus()}>Retry</button>
+                </div>
+              )}
               <div className="card card-pad" style={{ background: 'var(--surface-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 13 }}>
                     {connected ? 'Live Real-Time Sync Active' : 'Reconnecting to Server…'}
                   </div>
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    Seq #{status?.sync_seq ?? 0}, {peerCount} device(s) online, ML-DSA-65 chain {status?.ledger_tip_ok ? 'verified' : 'checking'} ({status?.ledger_entries ?? 0})
+                    Seq #{status?.sync_seq ?? 0}, {peerCount} device(s) online, audit trail {status?.ledger_tip_ok ? 'verified' : 'checking'} ({status?.ledger_entries ?? 0})
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -173,7 +197,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
 
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-                  Open on another computer, iPad, or waiter phone (same LAN / Tailscale)
+                  Open on another computer, tablet, or team device (same LAN / Tailscale)
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {Array.from(new Set([status?.origin_url, ...(status?.hostname_urls ?? []), ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
@@ -236,7 +260,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
                 />
                 <span>
                   <strong>
-                    <Lock size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                    <Lock size={12} style={{ marginInlineEnd: 4, verticalAlign: '-1px' }} />
                     Strict Full-Screen Lock on Disconnect (accounting/cashier terminals)
                   </strong>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
@@ -267,7 +291,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
                         }}
                       >
                         <div>
-                          <strong>{p.user_email}</strong> <span className="badge">{p.role}</span>
+                          <strong>{p.user_email}</strong> <span className="badge">{humanizeEnum(p.role)}</span>
                         </div>
                         <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
                           connected {new Date(p.connected_at).toLocaleTimeString()}

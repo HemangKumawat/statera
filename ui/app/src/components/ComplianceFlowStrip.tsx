@@ -19,9 +19,8 @@ interface Props {
 }
 
 /**
- * Mini-Note 06 Native Embodiment:
- * 1) Bureaucracy-killing causal dependency map (POS TSE -> Z-Abschluss -> GoBD Vault -> Bank -> DATEV/ELSTER)
- * 2) 3-Band Assurance Reactive Card (`PROMPT`) surfaced right where edge cases appear (1-click act or log to `statera doctor`).
+ * Operational compliance flow strip (POS -> Receipts -> Bank -> Books)
+ * with 1-click vendor suggestion rules and bookkeeping follow-up notes.
  */
 export function ComplianceFlowStrip({ data, onNavigate }: Props) {
   const canMutate = Boolean(data.capabilities?.mutate_ledger);
@@ -36,42 +35,46 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
   const ledgerOk = data.verification?.ok === true;
 
   const allNodes: {
-    label: string;
+    title: string;
     detail: string;
     status: 'verified' | 'prompt';
     route: AppRoute;
     Icon: typeof Receipt;
   }[] = [
     {
-      label: '1. POS & TSE',
+      title: 'POS & TSE',
       detail: openSessions > 0 ? `${openSessions} open shift` : `${data.pos_sessions.length} closed`,
       status: 'verified',
       route: 'pos',
       Icon: Receipt,
     },
     {
-      label: '2. GoBD Receipts',
+      title: 'GoBD Receipts',
       detail: missingReceipts.length > 0 ? `${missingReceipts.length} missing receipt` : `${data.documents.length} filed`,
       status: missingReceipts.length > 0 ? 'prompt' : 'verified',
       route: 'documents',
       Icon: FileWarning,
     },
     {
-      label: '3. FinTS / EBICS',
+      title: 'FinTS / EBICS',
       detail: unmatchedBanks > 0 ? `${unmatchedBanks} to match` : `${banksConnected} bank(s) synced`,
       status: unmatchedBanks > 0 ? 'prompt' : 'verified',
       route: 'accounting',
       Icon: Landmark,
     },
     {
-      label: '4. SKR03 & Exports',
-      detail: ledgerOk ? `${data.verification?.audit_entries_verified ?? 0} ML-DSA links` : 'Audit check needed',
+      title: 'Ledger & Exports',
+      detail: ledgerOk ? `${data.verification?.audit_entries_verified ?? 0} verified entries` : 'Audit check needed',
       status: ledgerOk ? 'verified' : 'prompt',
       route: 'trust',
       Icon: ShieldCheck,
     },
   ];
-  const nodes = allNodes.filter((n) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(n.route));
+  const posEnabled = !data.modules?.allowed_routes || data.modules.allowed_routes.includes('pos');
+  const chartLabel = (data.company.preset || 'de_skr03').replace(/^de_/, '').replace('uni_', '').toUpperCase();
+  const nodes = allNodes
+    .filter((n) => !data.modules?.allowed_routes || data.modules.allowed_routes.includes(n.route))
+    .map((n, idx) => ({ ...n, label: `${idx + 1}. ${n.title}` }));
 
   const activeRules = (data.learned_rules ?? []).filter((r) => !r.quarantined);
   const firstMissing = missingReceipts[0];
@@ -89,11 +92,11 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
       await postJson('/api/v3/ontology/rules', {
         rule_kind: 'bank_vendor_account',
         match_pattern: pattern,
-        target_value: 'Wareneingang / Supplier Review (confirm SKR03/SKR04 account)',
-        niche_note: 'Promoted via 1-click Reactive Assurance Prompt (Mini-Note 06 · PROMPT band)',
+        target_value: `Supplier Expense Review (confirm ${chartLabel} account)`,
+        niche_note: 'Promoted via 1-click bookkeeping suggestion rule',
         assurance_band: 'prompt',
       });
-      setRuleLearned(`Learned PROMPT rule: "${pattern}" (ML-DSA-65 sealed, owner review enabled)`);
+      setRuleLearned(`Saved suggestion rule for "${pattern}" (review enabled)`);
     } catch (err) {
       setRuleLearned(`Could not save rule: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -110,9 +113,9 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
         area: 'accounting',
         severity: 'high',
         title: `Missing GoBD receipt for ${fmtEur(Math.abs(firstMissing.amount_minor))} bank debit`,
-        body_md: `Bank TX #${firstMissing.bank_tx_id} (${firstMissing.booking_date}): ${firstMissing.remittance}. Flagged via Reactive Assurance Card (Mini-Note 06).`,
+        body_md: `Bank TX #${firstMissing.bank_tx_id} (${firstMissing.booking_date}): ${firstMissing.remittance}. Flagged from Overview compliance review.`,
       });
-      setNoteLogged(`Queued for agent/bookkeeper in statera doctor (TX #${firstMissing.bank_tx_id})`);
+      setNoteLogged(`Queued for bookkeeping follow-up (TX #${firstMissing.bank_tx_id})`);
     } catch (err) {
       setNoteLogged(`Could not queue note: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -126,7 +129,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
       <div className="card card-pad" style={{ padding: '12px 16px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Live Compliance Chain (POS → GoBD → Bank → DATEV / ELSTER)
+            {posEnabled ? 'Live Compliance Chain (POS → GoBD → Bank → DATEV / ELSTER)' : 'Live Compliance Chain (GoBD → Bank → DATEV / ELSTER)'}
           </div>
           <span className="badge badge-neutral" style={{ fontSize: 11 }}>
             Click any stage to act directly
@@ -140,7 +143,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
                 onClick={() => onNavigate(n.route)}
                 style={{
                   flex: 1,
-                  textAlign: 'left',
+                  textAlign: 'start',
                   padding: '8px 10px',
                   borderRadius: 'var(--radius-sm)',
                   border: `1px solid ${n.status === 'verified' ? 'var(--border)' : 'var(--warn)'}`,
@@ -167,7 +170,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
                 )}
               </button>
               {idx < nodes.length - 1 && (
-                <ArrowRight size={14} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
+                <ArrowRight size={14} className="rtl-flip" style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
               )}
             </div>
           ))}
@@ -224,7 +227,7 @@ export function ComplianceFlowStrip({ data, onNavigate }: Props) {
                 disabled={busy || !!ruleLearned || alreadyLearned}
                 onClick={() => void promoteVendorRule()}
               >
-                <SlidersHorizontal size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : 'Approve & Learn Rule (SKR03)'}
+                <SlidersHorizontal size={12} /> {ruleLearned || alreadyLearned ? 'Rule Learned' : `Approve & Learn Rule (${chartLabel})`}
               </button>
             )}
             <button type="button" className="btn btn-sm" onClick={() => onNavigate('accounting')}>

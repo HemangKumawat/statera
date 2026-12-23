@@ -6,7 +6,7 @@ use serde::Deserialize;
 use statera_core::CompanyId;
 use statera_core::delivery::{
     CommissionTaxRegime, DeliveryFulfillment, DeliveryPlatform, NormalizedDeliveryItem,
-    WebhookOutcome, can_auto_accept_delivery, compute_delivery_settlement, delivery_line_vat_bps,
+    WebhookOutcome, can_auto_accept_delivery, compute_delivery_settlement,
     evaluate_delivery_webhook, normalize_delivery_payload,
 };
 use statera_pqc::{constant_time_eq, verify_hmac_sha256_hex};
@@ -171,7 +171,7 @@ impl StateraDb {
             .ok_or_else(|| StoreError::NotFound(format!("delivery order {order_id}")))
     }
 
-    /// Read-only pre-flight auth check (uniform `false` for unknown store, disabled channel, or bad signature).
+    /// Read-only pre-flight auth check (uniform `false` for unknown store, disabled module/channel, or bad signature).
     pub fn verify_delivery_webhook_auth(
         &self,
         platform: DeliveryPlatform,
@@ -183,6 +183,9 @@ impl StateraDb {
         let Ok(ch) = self.get_channel_secret_by_store(platform, external_store_id) else {
             return Ok(false);
         };
+        if !self.is_module_enabled(ch.row.company_id, "delivery-aggregators")? {
+            return Ok(false);
+        }
         Ok(ch.row.enabled && verify_channel_auth(&ch, raw_body, sig_header, api_key_header))
     }
 
@@ -196,9 +199,25 @@ impl StateraDb {
         api_key_header: Option<&str>,
         fiscal_mode: FiscalMode,
     ) -> Result<(DeliveryOrderRow, bool), StoreError> {
+        self.ingest_delivery_webhook_inner(platform, external_store_id, raw_body, (sig_header, api_key_header), fiscal_mode, true)
+    }
+
+    pub(super) fn ingest_delivery_webhook_inner(
+        &mut self,
+        platform: DeliveryPlatform,
+        external_store_id: &str,
+        raw_body: &[u8],
+        auth: (Option<&str>, Option<&str>),
+        fiscal_mode: FiscalMode,
+        enforce_module: bool,
+    ) -> Result<(DeliveryOrderRow, bool), StoreError> {
+        let (sig_header, api_key_header) = auth;
         let Ok(ch) = self.get_channel_secret_by_store(platform, external_store_id) else {
             return Err(StoreError::Forbidden("invalid delivery webhook signature".to_owned()));
         };
+        if enforce_module && !self.is_module_enabled(ch.row.company_id, "delivery-aggregators")? {
+            return Err(StoreError::Forbidden("Module 'delivery-aggregators' is disabled for this workspace.".to_owned()));
+        }
         let sig_valid = verify_channel_auth(&ch, raw_body, sig_header, api_key_header);
         if !ch.row.enabled || !sig_valid {
             return Err(StoreError::Forbidden("invalid delivery webhook signature".to_owned()));
@@ -296,6 +315,7 @@ impl StateraDb {
 
         if can_auto_accept_delivery(ch.row.enabled, ch.row.auto_accept, now_unix_u64(), ch.row.paused_until_unix)
             && fiscal_mode == FiscalMode::DevSandbox
+            && !self.is_latched_de_prod()?
         {
             let accepted = self.accept_delivery_order(
                 ch.row.company_id,
@@ -331,62 +351,43 @@ impl StateraDb {
             .into_iter()
             .filter(|c| c.platform == "direct")
             .collect();
-        let ch = if req_venue.is_empty() {
-            all_direct.into_iter().next()
-        } else {
-            all_direct
-                .into_iter()
-                .find(|c| c.venue_name.eq_ignore_ascii_case(req_venue))
-        }
-        .ok_or_else(|| StoreError::NotFound("Direct webshop channel".to_owned()))?;
+        let ch = if req_venue.is_empty() { all_direct.into_iter().next() } else { all_direct.into_iter().find(|c| c.venue_name.eq_ignore_ascii_case(req_venue)) }
+            .ok_or_else(|| StoreError::NotFound("Direct webshop channel".to_owned()))?;
         if !ch.enabled || now_unix_u64() < ch.paused_until_unix {
-            return Err(StoreError::Conflict(
-                "Online ordering is temporarily paused while the kitchen catches up".to_owned(),
-            ));
+            return Err(StoreError::Conflict("Online ordering is temporarily paused while the kitchen catches up".to_owned()));
         }
+        let (rp, _) = self.active_statutory_rulepack(company_id)?;
+        let today = crate::slice9::pos_floor::berlin_today_and_hhmm().0;
         let menu = self.list_menu_items(company_id)?;
         let mut norm_items = Vec::new();
-        let (mut food_7, mut drinks_19) = (0_u64, 0_u64);
+        let (mut food_7, mut drinks_19, mut exempt_0, mut item_pfand, mut food_qty) = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for line in &req.items {
-            if line.qty == 0 {
-                continue;
-            }
-            if line.qty > 1_000 {
-                return Err(StoreError::Integrity("Order line quantity exceeds maximum 1,000".to_owned()));
-            }
-            let m = menu
-                .iter()
-                .find(|x| x.id == line.menu_item_id)
-                .ok_or_else(|| StoreError::NotFound(format!("menu item {}", line.menu_item_id)))?;
+            if line.qty == 0 { continue; }
+            if line.qty > 1_000 { return Err(StoreError::Integrity("Order line quantity exceeds maximum 1,000".to_owned())); }
+            let m = menu.iter().find(|x| x.id == line.menu_item_id).ok_or_else(|| StoreError::NotFound(format!("menu item {}", line.menu_item_id)))?;
             if !m.venue_name.trim().is_empty() && !m.venue_name.trim().eq_ignore_ascii_case(ch.venue_name.trim()) {
                 return Err(StoreError::NotFound(format!("menu item {} not available for venue '{}'", line.menu_item_id, ch.venue_name)));
             }
-            if m.sold_out {
-                return Err(StoreError::Conflict(format!("'{}' is currently 86'd (sold out)", m.name)));
-            }
-            let is_drink = m.category.to_ascii_lowercase().contains("getr")
-                || m.category.to_ascii_lowercase().contains("drink");
-            let vat_bps = delivery_line_vat_bps(!is_drink, false);
+            if m.sold_out { return Err(StoreError::Conflict(format!("'{}' is currently 86'd (sold out)", m.name))); }
             let sub = m.price_minor.saturating_mul(line.qty);
-            if vat_bps == 700 {
-                food_7 = food_7.saturating_add(sub);
-            } else {
-                drinks_19 = drinks_19.saturating_add(sub);
+            let is_pfand_item = statera_core::hospitality::is_pfand_deposit_text(&m.name)
+                || statera_core::hospitality::is_pfand_deposit_text(&m.category);
+            if is_pfand_item {
+                item_pfand = item_pfand.saturating_add(sub);
+                norm_items.push(NormalizedDeliveryItem { external_sku: format!("MENU-{}", m.id), name: m.name.clone(), qty: line.qty, unit_minor: m.price_minor, vat_bps: 0, is_deposit: true, modifiers: Vec::new(), kitchen_note: line.kitchen_note.trim().to_owned() });
+                continue;
             }
-            norm_items.push(NormalizedDeliveryItem {
-                external_sku: format!("MENU-{}", m.id),
-                name: m.name.clone(),
-                qty: line.qty,
-                unit_minor: m.price_minor,
-                vat_bps,
-                is_deposit: false,
-                modifiers: Vec::new(),
-                kitchen_note: line.kitchen_note.trim().to_owned(),
-            });
+            let tax_kind = statera_core::hospitality::MenuItemTaxKind::parse_from_category(&format!("{} {}", m.category, m.name));
+            let is_exempt = matches!(tax_kind, statera_core::hospitality::MenuItemTaxKind::TaxExempt) || m.vat_bps == 0;
+            let eff_kind = if is_exempt { statera_core::hospitality::MenuItemTaxKind::TaxExempt } else { tax_kind };
+            let vat_bps = statera_core::hospitality::hospitality_vat_bps_with_rulepack(&rp, &today, eff_kind, statera_core::hospitality::DiningMode::Takeaway);
+            if matches!(eff_kind, statera_core::hospitality::MenuItemTaxKind::Food | statera_core::hospitality::MenuItemTaxKind::ComboBuffet) {
+                food_qty = food_qty.saturating_add(line.qty);
+            }
+            match vat_bps { 0 => exempt_0 = exempt_0.saturating_add(sub), 700 => food_7 = food_7.saturating_add(sub), _ => drinks_19 = drinks_19.saturating_add(sub) }
+            norm_items.push(NormalizedDeliveryItem { external_sku: format!("MENU-{}", m.id), name: m.name.clone(), qty: line.qty, unit_minor: m.price_minor, vat_bps, is_deposit: false, modifiers: Vec::new(), kitchen_note: line.kitchen_note.trim().to_owned() });
         }
-        if norm_items.is_empty() {
-            return Err(StoreError::Integrity("No valid order lines".to_owned()));
-        }
+        if norm_items.is_empty() { return Err(StoreError::Integrity("No valid order lines".to_owned())); }
         let fulfillment = DeliveryFulfillment::parse_str(&req.fulfillment);
         let delivery_fee = if fulfillment == DeliveryFulfillment::OwnDriver { 250 } else { 0 };
         let packaging_mode = match req.packaging_mode.trim() {
@@ -394,28 +395,16 @@ impl StateraDb {
             "own_container" => "own_container",
             _ => "disposable",
         };
-        let food_qty: u64 = norm_items.iter().filter(|i| i.vat_bps == 700).map(|i| i.qty).sum();
-        let pfand_minor = if packaging_mode == "reusable_pfand" {
-            food_qty.saturating_mul(100)
-        } else {
-            0
-        };
-        let gross = food_7
-            .saturating_add(drinks_19)
-            .saturating_add(delivery_fee)
-            .saturating_add(req.tip_minor)
-            .saturating_add(pfand_minor);
+        let pfand_minor = item_pfand.saturating_add(if packaging_mode == "reusable_pfand" { food_qty.saturating_mul(100) } else { 0 });
+        let gross = food_7.saturating_add(drinks_19).saturating_add(exempt_0).saturating_add(delivery_fee).saturating_add(req.tip_minor).saturating_add(pfand_minor);
         if gross > 50_000_000 {
             return Err(StoreError::Integrity("direct order gross total exceeds €500,000 limit".to_owned()));
         }
         let settle = compute_delivery_settlement(gross, 0, 0, CommissionTaxRegime::DirectZero);
         let code = format!("DIR-{}", statera_pqc::random_token_hex(3)?.to_ascii_uppercase());
+        let checkout_tok = format!("dir-tok-{}", statera_pqc::random_token_hex(16)?);
         let now = Utc::now().to_rfc3339();
-        let venue = if req.venue_name.trim().is_empty() {
-            ch.venue_name.clone()
-        } else {
-            req.venue_name.trim().to_owned()
-        };
+        let venue = if req.venue_name.trim().is_empty() { ch.venue_name.clone() } else { req.venue_name.trim().to_owned() };
         self.conn_ref().execute(
             "INSERT INTO delivery_orders
              (company_id, channel_id, platform, venue_name, external_order_id, display_code,
@@ -425,32 +414,18 @@ impl StateraDb {
               deposit_pfand_minor, gross_total_minor, commission_minor, commission_vat_minor,
               reverse_charge_13b, net_payout_minor, payment_status, prep_mins, promised_at,
               packaging_mode, raw_payload_json, created_at, updated_at)
-             VALUES (?1,?2,'direct',?3,?4,?4,?5,'incoming',?6,?7,?8,?4,?9,?10,?11,?12,?13,?14,?15,?16,?17,0,0,0,?17,'direct_online',?18,'',?19,'{}',?20,?20)",
+             VALUES (?1,?2,'direct',?3,?4,?5,?6,'incoming',?7,?8,?9,?5,?10,?11,?12,?13,?14,?15,?16,?17,?18,0,0,0,?18,'direct_online',?19,'',?20,'{}',?21,?21)",
             params![
-                to_i64(company_id)?,
-                to_i64(ch.id)?,
-                venue,
-                code,
-                fulfillment.as_str(),
-                req.customer_name.trim(),
-                req.customer_phone.trim(),
-                req.delivery_address.trim(),
-                i64::from(req.cutlery_requested),
-                req.allergy_note.trim(),
-                serde_json::to_string(&norm_items)?,
-                to_i64(food_7)?,
-                to_i64(drinks_19)?,
-                to_i64(delivery_fee)?,
-                to_i64(req.tip_minor)?,
-                to_i64(pfand_minor)?,
-                to_i64(settle.booked_gross_revenue)?,
-                to_i64(ch.default_prep_mins)?,
-                packaging_mode,
-                now
+                to_i64(company_id)?, to_i64(ch.id)?, venue, checkout_tok, code, fulfillment.as_str(),
+                req.customer_name.trim(), req.customer_phone.trim(), req.delivery_address.trim(),
+                i64::from(req.cutlery_requested), req.allergy_note.trim(), serde_json::to_string(&norm_items)?,
+                to_i64(food_7)?, to_i64(drinks_19)?, to_i64(delivery_fee)?, to_i64(req.tip_minor)?,
+                to_i64(pfand_minor)?, to_i64(settle.booked_gross_revenue)?, to_i64(ch.default_prep_mins)?,
+                packaging_mode, now
             ],
         )?;
         let id = to_u64(self.conn_ref().last_insert_rowid())?;
-        if ch.auto_accept && fiscal_mode == FiscalMode::DevSandbox {
+        if ch.auto_accept && fiscal_mode == FiscalMode::DevSandbox && !self.is_latched_de_prod()? {
             return self.accept_delivery_order(company_id, id, ch.default_prep_mins, fiscal_mode, None);
         }
         self.get_delivery_order(company_id, id)

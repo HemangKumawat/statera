@@ -1,11 +1,11 @@
 id = "ngo-verein-de"
 name = "German NGO, Charity & Gemeinnuetziger Verein (e.V. / SKR42)"
-version = "0.5.0"
+version = "0.12.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 profile = "ngo-verein-de"
 source_suite = "Statera NGO OS"
-summary = "Complete single-binary NGO OS: SKR42 4-sphere funds & § 10b receipts, public grants, § 20 SGB V ZPP courses & USC check-ins, chapters & outreach CRM, bilingual event broadcast & group relay, Ad Grants/media gates, FTS5 quote/AEO/media watch & lineage-pinned board reports."
+summary = "Complete single-binary NGO OS: SKR42 4-sphere funds & § 10b receipts, public grants, § 20 SGB V ZPP courses & USC check-ins, chapters & outreach CRM, bilingual event broadcast & group relay, Ad Grants/media gates, full-text search quote/AEO/media watch & lineage-pinned board reports."
 provides_model = "x_ngo.donation"
 chart_of_accounts = ["SKR42", "SKR03"]
 vat_regimes = ["kleinunternehmer_19_ustg", "zweckbetrieb_7_pct", "ist_cash_basis"]
@@ -16,8 +16,7 @@ enabled_modules = [
   "support-desk",
   "growth-automation",
   "reputation-reach",
-  "postiz-social-autopilot",
-  "banquet-events",
+  "social-autopilot",
   "projects-field",
   "team-hr-de",
   "omarchy-workflows",

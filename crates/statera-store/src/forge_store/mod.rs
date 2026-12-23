@@ -1,7 +1,7 @@
 //! Persistence & overview aggregator for the opt-in `statera-forge` maintainer control plane.
 //!
 //! Hidden from normal businesses (`default_enabled: false`). When enabled in App Store, turns
-//! Statera into its own release, roadmap, module compatibility matrix, Regulatory & `IWinter` CVE
+//! Statera into its own release, roadmap, module compatibility matrix, Regulatory & Upstream CVE
 //! radar, Voice Blackbox intake triage, and Ring 0/1/2 fleet rollout dashboard.
 
 mod releases;
@@ -170,9 +170,26 @@ impl StateraDb {
     }
 
     pub fn forge_overview(&self, company_id: CompanyId) -> Result<ForgeOverview, StoreError> {
-        let enabled_ids = self.list_company_modules(company_id)?.enabled_ids;
-        let core_version = env!("CARGO_PKG_VERSION").to_owned();
-        let module_matrix = build_forge_compatibility_matrix(&core_version, &enabled_ids);
+        let mod_ov = self.list_company_modules(company_id)?;
+        let installed_cartridges: Vec<_> = mod_ov.cartridges.into_iter().filter(|c| c.installed).collect();
+        let core_version = statera_core::ota_update::compiled_release_version().to_owned();
+        let mut module_matrix = build_forge_compatibility_matrix(&core_version, &mod_ov.enabled_ids);
+        let (core_maj, core_min) = statera_core::forge_control::parse_semver_major_minor(&core_version);
+        for c in installed_cartridges {
+            if let Some(existing) = module_matrix.iter_mut().find(|m| m.kind == "ring2_cartridge" && m.id == c.slug) {
+                existing.enabled_in_workspace = true;
+                existing.version = c.version;
+            } else {
+                module_matrix.push(ForgeMatrixEntry {
+                    id: c.slug, name: c.name, kind: "ring2_cartridge".to_owned(),
+                    category: format!("Cartridge ({})", c.provides_model), version: c.version,
+                    min_core_version: "0.8.0".to_owned(),
+                    compatible: statera_core::forge_control::eval_module_compat(core_maj, core_min, 0, 8),
+                    default_enabled: false, enabled_in_workspace: true,
+                    depends_on: vec![c.required_module],
+                });
+            }
+        }
         let roadmap_items = self.list_forge_roadmap_items(company_id)?;
         let releases = self.list_forge_releases(company_id)?;
         let highest_promoted_seq = self.highest_promoted_forge_seq(company_id)?;

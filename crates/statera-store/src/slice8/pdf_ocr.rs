@@ -32,13 +32,18 @@ fn find_bin(name: &str) -> Option<String> {
 /// Spawn an external text extractor without pipe deadlock: feeds `stdin` and drains `stdout`
 /// concurrently on scoped threads, enforces `MAX_CHILD_STDOUT_BYTES`, and kills the child on timeout.
 fn run_external_extractor(bin: &str, args: &[&str], raw_bytes: &[u8]) -> Option<String> {
-    let mut child = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    cmd.env_clear()
+        .env("LC_ALL", "C.UTF-8")
+        .current_dir(std::env::temp_dir())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    if let Ok(path_val) = std::env::var("PATH") {
+        cmd.env("PATH", path_val);
+    }
+    let mut child = cmd.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let input = raw_bytes.to_vec();

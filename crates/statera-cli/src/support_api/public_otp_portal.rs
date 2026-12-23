@@ -95,7 +95,9 @@ pub async fn public_widget_otp_verify(
     };
     match st.pool.write(|db| db.verify_support_otp(cid, sess.id, &b.code)) {
         Ok(out) => {
-            let bookings = if out.verified {
+            let bookings = if out.verified
+                && crate::web::auth::enforce_module_enabled(&st, cid, "reservations-host").is_ok()
+            {
                 st.pool
                     .read(|db| db.list_verified_guest_reservations(cid, sess.id))
                     .unwrap_or_default()
@@ -152,6 +154,9 @@ pub async fn public_widget_booking_reschedule(
         return json_err(StatusCode::FORBIDDEN, "booking actions are disabled for this support widget");
     }
     let cid = cfg.company_id;
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "reservations-host") {
+        return r;
+    }
     let Some(sess) = st
         .pool
         .read(|db| db.get_support_session_by_token(cid, &b.session_token))
@@ -172,8 +177,9 @@ pub async fn public_widget_booking_reschedule(
         )
     }) {
         Ok(res) => {
-            st.emit_for(
+            st.emit_for_venue(
                 cid,
+                &res.venue_name,
                 "pos",
                 &format!(
                     "Widget OTP rescheduled table booking #{} -> {} {}",
@@ -192,14 +198,44 @@ pub async fn public_support_portal_host(State(st): State<AppState>, headers: Hea
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let cfg_opt = st
-        .pool
-        .read(|db| db.resolve_support_portal_by_host(host))
-        .ok()
-        .flatten()
-        .or_else(|| st.pool.write(|db| db.ensure_support_widget_config(1)).ok());
-    let Some(cfg) = cfg_opt else {
-        return json_err(StatusCode::NOT_FOUND, "support portal not configured");
+    let cfg = match st.pool.read(|db| db.resolve_support_portal_by_host(host)) {
+        Ok(Some(c)) => {
+            if let Err(r) = crate::web::auth::enforce_module_enabled(&st, c.company_id, "support-desk") {
+                return r;
+            }
+            c
+        }
+        Ok(None) => {
+            // Fail closed if Host matches any verified tenant custom domain (even when disabled).
+            match st.pool.read(|db| db.has_custom_support_domain(host)) {
+                Ok(true) => return json_err(StatusCode::FORBIDDEN, "custom support portal domain is disabled"),
+                Ok(false) => {}
+                Err(e) => return store_err_response(&e),
+            }
+            let norm_host = statera_core::support_desk::normalize_host_header(host);
+            let pub_host = std::env::var("STATERA_PUBLIC_URL").ok().map(|u| {
+                statera_core::support_desk::normalize_host_header(
+                    u.trim().trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or(""),
+                )
+            }).filter(|h| !h.is_empty());
+            let is_primary_or_local = norm_host.is_empty()
+                || norm_host == "localhost"
+                || norm_host == "127.0.0.1"
+                || norm_host == "::1"
+                || pub_host.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&norm_host));
+            if !is_primary_or_local {
+                return json_err(StatusCode::NOT_FOUND, "unknown support portal host");
+            }
+            if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "support-desk") {
+                return r;
+            }
+            match st.pool.read(|db| db.get_support_widget_config(1)) {
+                Ok(Some(c)) => c,
+                Ok(None) => return json_err(StatusCode::NOT_FOUND, "support portal not configured"),
+                Err(e) => return store_err_response(&e),
+            }
+        }
+        Err(e) => return store_err_response(&e),
     };
     if !cfg.portal_enabled {
         return json_err(StatusCode::FORBIDDEN, "public support portal is disabled");
@@ -215,6 +251,9 @@ pub async fn public_support_portal_slug(
     let Ok(Some(cfg)) = st.pool.read(|db| db.find_support_widget_by_slug(&slug)) else {
         return json_err(StatusCode::NOT_FOUND, "unknown support portal slug");
     };
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cfg.company_id, "support-desk") {
+        return r;
+    }
     if !cfg.portal_enabled {
         return json_err(StatusCode::FORBIDDEN, "public support portal is disabled");
     }
@@ -231,7 +270,11 @@ fn render_portal_resp(st: &AppState, cfg: &SupportWidgetConfig) -> Response {
         .pool
         .read(|db| db.list_support_kb_docs(cid))
         .unwrap_or_default();
-    Html(render_support_portal_html(cfg, &public_tickets, &kb_docs)).into_response()
+    let legal = st
+        .pool
+        .read(|db| db.get_company_legal_profile(cid))
+        .ok();
+    Html(render_support_portal_html(cfg, &public_tickets, &kb_docs, legal.as_ref())).into_response()
 }
 
 /// `GET /api/v3/support/portal/resolve` — strict HTTP `Host` header tenant resolution check.
@@ -241,19 +284,26 @@ pub async fn public_portal_host_resolve(State(st): State<AppState>, headers: Hea
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     match st.pool.read(|db| db.resolve_support_portal_by_host(host)) {
-        Ok(Some(cfg)) if !cfg.portal_enabled => json_err(StatusCode::NOT_FOUND, "support portal is disabled for this workspace"),
-        Ok(Some(cfg)) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "resolved_by": "http_host_header_only",
-                "company_id": cfg.company_id,
-                "brand_title": cfg.brand_title,
-                "public_key": cfg.public_key,
-                "custom_domain": cfg.custom_domain,
-            })),
-        )
-            .into_response(),
+        Ok(Some(cfg)) => {
+            if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cfg.company_id, "support-desk") {
+                return r;
+            }
+            if !cfg.portal_enabled {
+                return json_err(StatusCode::NOT_FOUND, "support portal is disabled for this workspace");
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "resolved_by": "http_host_header_only",
+                    "company_id": cfg.company_id,
+                    "brand_title": cfg.brand_title,
+                    "public_key": cfg.public_key,
+                    "custom_domain": cfg.custom_domain,
+                })),
+            )
+                .into_response()
+        }
         Ok(None) => json_err(
             StatusCode::NOT_FOUND,
             "no verified custom support domain matches Host header",

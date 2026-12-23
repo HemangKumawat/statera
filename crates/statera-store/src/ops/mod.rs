@@ -6,6 +6,7 @@
 //! - Venue Website/Menu/Events CMS, Signage & `L7`/`L8`/`L9` Linter (`cms_lint`)
 //! - Native Rust Social Planner, Media/Photo Vault & 0%-Fee Event Ticketing (`social_ticketing`)
 
+pub mod cms_html_guard;
 pub mod cms_lint;
 pub mod social_ticketing;
 

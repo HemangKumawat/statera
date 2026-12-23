@@ -1,7 +1,7 @@
 import type { DecisionCardItem } from '../../types';
 
 export function floorPill(item: DecisionCardItem): string {
-  if (item.t1_marked || item.floor === 'gurudev_t1') return 'Tier-1 Strict · Local Device Only';
+  if (item.t1_marked || item.floor === 'tier1_strict' || item.floor.endsWith('_t1')) return 'Tier-1 Strict · Local Device Only';
   if (item.art9_marked || item.floor === 'art9') return 'GDPR Art. 9 · Human Approval Required';
   if (item.floor === 'financial') return 'Human Approval Required · Financial / SEPA';
   if (item.floor === 'privilege') return 'Human Approval Required · Privilege';

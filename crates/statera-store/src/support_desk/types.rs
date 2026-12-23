@@ -66,8 +66,8 @@ pub struct SupportDeflectionMetrics {
     pub resolved_tickets: u64,
     pub open_unanswered_questions: u64,
     pub kb_docs_count: u64,
-    pub intercom_saved_cents: u64,
-    pub zendesk_saved_cents: u64,
+    pub per_resolution_saved_cents: u64,
+    pub per_seat_saved_cents: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

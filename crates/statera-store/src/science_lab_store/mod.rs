@@ -456,7 +456,13 @@ impl StateraDb {
                 retention_until, now_iso,
             ],
         )?;
-        Ok((self.conn.last_insert_rowid(), decision))
+        let id = self.conn.last_insert_rowid();
+        let _ = self.fire_omarchy_workflows_for_event(
+            company_id,
+            "science.dataset.sorted",
+            &serde_json::json!({ "run_id": id, "filename": inp.original_filename.trim(), "state": decision.ingest_state, "rel_path": decision.canonical_rel_path }),
+        );
+        Ok((id, decision))
     }
 
     pub fn register_sci_extension_hook(

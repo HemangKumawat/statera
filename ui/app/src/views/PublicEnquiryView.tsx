@@ -1,25 +1,17 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, FileInput, Send } from 'lucide-react';
+import { PublicLegalFooter } from '../components/PublicLegalFooter';
 import type { CustomForm } from '../types';
 
-async function postPublicJson(url: string, body: unknown): Promise<void> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
-  }
-}
+import { postPublicJson } from '../api';
 
 interface Props {
   slug?: string;
 }
 
-export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
+export function PublicEnquiryView({ slug = '' }: Props) {
   const [customForm, setCustomForm] = useState<CustomForm | null>(null);
+  const [companyId, setCompanyId] = useState<number | null>(null);
   const [formLoaded, setFormLoaded] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
@@ -36,14 +28,23 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   const [consent, setConsent] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
-  const isCustomSlug = slug && slug !== 'banquet-enquiry';
+  const cleanSlug = slug.trim();
+  const isCustomSlug = Boolean(cleanSlug && cleanSlug !== 'banquet-enquiry');
 
   useEffect(() => {
     if (isCustomSlug) return;
-    void fetch('/api/v2/public/slots')
-      .then((r) => r.json())
+    const controller = new AbortController();
+    setLoadErr('');
+    void fetch('/api/v2/public/slots', { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d: { slots?: Array<{ venue_name: string; room_name: string; capacity_seated: number }> }) => {
+        if (controller.signal.aborted) return;
         const seen = new Set<string>();
         const unique: Array<{ venue_name: string; room_name: string; capacity_seated: number }> = [];
         for (const s of d.slots ?? []) {
@@ -59,23 +60,49 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
           setRoom((cur) => cur || unique[0].room_name);
         }
       })
-      .catch(() => setVenueRooms([]));
-  }, [isCustomSlug]);
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setVenueRooms([]);
+          setLoadErr('Räume konnten momentan nicht geladen werden. Sie können Ihre Anfrage trotzdem senden oder erneut laden.');
+        }
+      });
+    return () => controller.abort();
+  }, [isCustomSlug, reloadKey]);
 
   useEffect(() => {
     if (!isCustomSlug) {
+      setCustomForm(null);
       setFormLoaded(true);
       return;
     }
+    const controller = new AbortController();
+    setCustomForm(null);
+    setCompanyId(null);
     setFormLoaded(false);
-    void fetch(`/api/v2/public/forms/${encodeURIComponent(slug)}`)
-      .then((r) => (r.ok ? r.json() : { ok: false }))
-      .then((d: { ok?: boolean; form?: CustomForm }) => {
-        setCustomForm(d.ok && d.form ? d.form : null);
+    setLoadErr('');
+    void fetch(`/api/v2/public/forms/${encodeURIComponent(slug)}`, { signal: controller.signal })
+      .then((r) => {
+        if (r.status === 404) return { ok: false };
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
       })
-      .catch(() => setCustomForm(null))
-      .finally(() => setFormLoaded(true));
-  }, [slug, isCustomSlug]);
+      .then((d: { ok?: boolean; company_id?: number; form?: CustomForm & { company_id?: number } }) => {
+        if (!controller.signal.aborted) {
+          setCustomForm(d.ok && d.form ? d.form : null);
+          setCompanyId(d.company_id ?? d.form?.company_id ?? null);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setCustomForm(null);
+          setLoadErr('Das Formular konnte vorübergehend nicht geladen werden. Bitte versuchen Sie es erneut.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setFormLoaded(true);
+      });
+    return () => controller.abort();
+  }, [slug, isCustomSlug, reloadKey]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,10 +138,25 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
     }
   };
 
+  if (!cleanSlug) {
+    return (
+      <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
+        <div role={loadErr ? 'alert' : undefined} className="card card-pad" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+          <h1 style={{ margin: 0, fontSize: 18 }}>Form Link Required</h1>
+          <p style={{ margin: 0, color: 'var(--ink-muted)', fontSize: 13 }}>
+            Open a published form URL such as <code>/forms/&lt;form-slug&gt;</code>.
+          </p>
+        </div>
+        <PublicLegalFooter companyId={companyId} />
+      </main>
+    );
+  }
+
   if (isCustomSlug && !formLoaded) {
     return (
       <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
         <div className="skeleton" style={{ height: 260 }} />
+        <PublicLegalFooter companyId={companyId} />
       </main>
     );
   }
@@ -122,13 +164,18 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
   if (isCustomSlug && !customForm) {
     return (
       <main style={{ maxWidth: 640, margin: '36px auto', padding: '0 16px 48px' }}>
-        <div className="card card-pad" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
-          <h1 style={{ margin: 0, fontSize: 18 }}>404: Form Not Found</h1>
+        <div role={loadErr ? 'alert' : undefined} className="card card-pad" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+          <h1 style={{ margin: 0, fontSize: 18 }}>{loadErr ? 'Formular vorübergehend nicht erreichbar' : '404: Form Not Found'}</h1>
           <p style={{ margin: 0, color: 'var(--ink-muted)', fontSize: 13 }}>
-            No published form exists for <code>/forms/{slug}</code>.
+            {loadErr || <>No published form exists for <code>/forms/{slug}</code>.</>}
           </p>
-          <a className="btn btn-primary btn-sm" href="/">Back to Statera</a>
+          {loadErr && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setReloadKey((k) => k + 1)}>
+              Erneut laden
+            </button>
+          )}
         </div>
+        <PublicLegalFooter companyId={companyId} />
       </main>
     );
   }
@@ -154,7 +201,6 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
                 <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{customForm.description}</div>
               </div>
             </div>
-            <a className="btn btn-sm" href="/">Back to Statera</a>
           </div>
           <div className="card-pad">
             {submitted ? (
@@ -162,27 +208,31 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
                 <CheckCircle2 size={36} style={{ color: 'var(--ok)', marginBottom: 10 }} />
                 <h2 style={{ margin: '0 0 8px' }}>Vielen Dank!</h2>
                 <p style={{ color: 'var(--ink-muted)', marginBottom: 18 }}>
-                  Ihre Eingaben wurden direkt an CRM, Inbox und aktive Workflows übergeben.
+                  Ihre Anfrage wurde erfolgreich übermittelt. Unser Team meldet sich zeitnah bei Ihnen.
                 </p>
-                <a className="btn btn-primary" href="/">In Statera ansehen</a>
+                <button type="button" className="btn btn-sm" onClick={() => setSubmitted(false)}>
+                  Weitere Anfrage senden
+                </button>
               </div>
             ) : (
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {error && <div className="badge badge-danger">{error}</div>}
+                {error && <div role="alert" className="badge badge-danger">{error}</div>}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
-                    <label className="field-label">Name</label>
-                    <input className="input" required value={name} onChange={(e) => setName(e.target.value)} />
+                    <label htmlFor="cf-name" className="field-label">Name</label>
+                    <input id="cf-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">E-Mail</label>
-                    <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <label htmlFor="cf-email" className="field-label">E-Mail</label>
+                    <input id="cf-email" className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
                   </div>
                 </div>
                 {fields.map((f, idx) => (
                   <div key={idx}>
-                    <label className="field-label">{f.label}</label>
+                    <label htmlFor={`cf-field-${idx}`} className="field-label">{f.label}</label>
                     <input
+                      id={`cf-field-${idx}`}
+                      aria-label={f.label}
                       className="input"
                       required={f.required}
                       value={answers[f.label] ?? ''}
@@ -196,6 +246,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               </form>
             )}
           </div>
+          <PublicLegalFooter companyId={companyId} />
         </div>
       </main>
     );
@@ -210,11 +261,10 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
             <div>
               <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Bankett- &amp; Veranstaltungsanfrage</h1>
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                Direkte Online-Anfrage · Echtzeit-Prüfung &amp; DSGVO-konforme CRM-Übergabe
+                Direkte Online-Anfrage · Unverbindliche Terminprüfung
               </div>
             </div>
           </div>
-          <a className="btn btn-sm" href="/">Back to Statera</a>
         </div>
 
         <div className="card-pad">
@@ -223,31 +273,39 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               <CheckCircle2 size={36} style={{ color: 'var(--ok)', marginBottom: 10 }} />
               <h2 style={{ margin: '0 0 8px' }}>Vielen Dank für Ihre Anfrage!</h2>
               <p style={{ color: 'var(--ink-muted)', marginBottom: 18 }}>
-                Ihre Anfrage wurde direkt in CRM Pipeline (Anfrage), Belegungsplan, Team-Inbox und aktive Workflows übergeben.
+                Wir haben Ihre Veranstaltungsanfrage erhalten und melden uns kurzfristig mit einem persönlichen Angebot.
               </p>
-              <a className="btn btn-primary" href="/">In Statera ansehen</a>
+              <button type="button" className="btn btn-sm" onClick={() => setSubmitted(false)}>
+                Weitere Anfrage senden
+              </button>
             </div>
           ) : (
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {error && <div className="badge badge-danger" style={{ padding: 10 }}>{error}</div>}
+              {loadErr && (
+                <div role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12.5 }}>
+                  <span>{loadErr}</span>
+                  <button type="button" className="btn btn-sm" onClick={() => setReloadKey((k) => k + 1)}>Neu laden</button>
+                </div>
+              )}
+              {error && <div role="alert" className="badge badge-danger" style={{ padding: 10 }}>{error}</div>}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
-                  <label className="field-label">Ihr Name</label>
-                  <input className="input" required value={name} onChange={(e) => setName(e.target.value)} />
+                  <label htmlFor="enq-name" className="field-label">Ihr Name</label>
+                  <input id="enq-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">E-Mail</label>
-                  <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+                  <label htmlFor="enq-email" className="field-label">E-Mail</label>
+                  <input id="enq-email" className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
-                  <label className="field-label">Telefon / WhatsApp</label>
-                  <input className="input" aria-label="+49151" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <label htmlFor="enq-phone" className="field-label">Telefon / WhatsApp</label>
+                  <input id="enq-phone" className="input" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
                 </div>
                 <div>
                   <label className="field-label">Anlass</label>
-                  <select className="select" value={eventType} onChange={(e) => setEventType(e.target.value)}>
+                  <select className="select" aria-label="Anlass" value={eventType} onChange={(e) => setEventType(e.target.value)}>
                     <option value="Hochzeit">Hochzeit</option>
                     <option value="Firmenfeier">Firmenfeier</option>
                     <option value="Tagung">Tagung / Konferenz</option>
@@ -260,6 +318,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
                   <label className="field-label">Standort</label>
                   <select
                     className="select"
+                    aria-label="Standort"
                     value={venue}
                     onChange={(e) => {
                       const nextV = e.target.value;
@@ -275,7 +334,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
                 </div>
                 <div>
                   <label className="field-label">Wunschraum</label>
-                  <select className="select" value={room} onChange={(e) => setRoom(e.target.value)}>
+                  <select className="select" aria-label="Wunschraum" value={room} onChange={(e) => setRoom(e.target.value)}>
                     {venueRooms
                       .filter((r) => !venue || r.venue_name === venue)
                       .map((r) => (
@@ -288,17 +347,17 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
-                  <label className="field-label">Wunschdatum</label>
-                  <input type="date" className="input num" required value={date} onChange={(e) => setDate(e.target.value)} />
+                  <label htmlFor="enq-date" className="field-label">Wunschdatum</label>
+                  <input id="enq-date" type="date" className="input num" required value={date} onChange={(e) => setDate(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">Gästezahl (ca.)</label>
-                  <input type="number" className="input num" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} />
+                  <label htmlFor="enq-guests" className="field-label">Gästezahl (ca.)</label>
+                  <input id="enq-guests" type="number" className="input num" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} />
                 </div>
               </div>
               <div>
-                <label className="field-label">Wünsche / Nachricht</label>
-                <textarea className="textarea" aria-label="Menüwünsche, Sektempfang, Technik" placeholder="Menüwünsche, Sektempfang, Technik..." value={message} onChange={(e) => setMessage(e.target.value)} />
+                <label htmlFor="enq-msg" className="field-label">Wünsche / Nachricht</label>
+                <textarea id="enq-msg" className="textarea" placeholder="Menüwünsche, Sektempfang, Technik..." value={message} onChange={(e) => setMessage(e.target.value)} />
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
                 <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
@@ -310,6 +369,7 @@ export function PublicEnquiryView({ slug = 'banquet-enquiry' }: Props) {
             </form>
           )}
         </div>
+        <PublicLegalFooter companyId={companyId} />
       </div>
     </main>
   );

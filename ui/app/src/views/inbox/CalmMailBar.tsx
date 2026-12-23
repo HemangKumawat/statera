@@ -58,13 +58,14 @@ export function CalmMailBar({
     };
   }, [moreOpen]);
 
+  const showPrimarySpam = counts.probable_spam + counts.spam > 0;
   const primaryTabs: Array<{ id: CalmFilter; label: string; count?: number; title?: string; icon: React.ReactNode }> = [
     { id: 'imbox', label: 'Inbox', count: counts.imbox, title: 'Known correspondents, colleagues, bookings & active reply threads', icon: <Inbox size={13} /> },
     { id: 'all', label: 'All Mail', title: 'All non-blocked mail across buckets', icon: <Inbox size={13} /> },
     { id: 'screener', label: 'Screener', count: counts.screener, title: 'First-time unknown senders only: approve or block in 1 click', icon: <SlidersHorizontal size={13} /> },
     { id: 'paper_trail', label: 'Paper Trail', count: counts.paper_trail, title: 'Receipts, invoices & GoBD-archived paperwork', icon: <FileText size={13} /> },
     { id: 'reply_later', label: 'Reply Later', count: counts.reply_later, title: 'Queued for batch Focus & Reply', icon: <Clock size={13} /> },
-    ...(counts.probable_spam > 0
+    ...(showPrimarySpam
       ? [{ id: 'probable_spam' as CalmFilter, label: 'Spam', count: counts.probable_spam + counts.spam, title: 'Auto-filtered phishing, cold pitches & blocked senders', icon: <ShieldAlert size={13} /> }]
       : []),
   ];
@@ -73,7 +74,9 @@ export function CalmMailBar({
     { id: 'the_feed', label: 'The Feed', count: counts.the_feed, icon: <Newspaper size={13} /> },
     { id: 'set_aside', label: 'Set Aside', count: counts.set_aside, icon: <Archive size={13} /> },
     { id: 'bubble_up', label: 'Bubble Up', count: counts.bubble_up, icon: <SlidersHorizontal size={13} /> },
-    { id: 'probable_spam', label: 'Probable Spam', count: counts.probable_spam, icon: <ShieldAlert size={13} /> },
+    ...(!showPrimarySpam
+      ? [{ id: 'probable_spam' as CalmFilter, label: 'Probable Spam', count: counts.probable_spam, icon: <ShieldAlert size={13} /> }]
+      : []),
     { id: 'spam', label: 'Spam (Blocked)', count: counts.spam, icon: <ShieldBan size={13} /> },
   ];
 
@@ -104,6 +107,7 @@ export function CalmMailBar({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={isActive}
               title={tab.title}
               data-testid={`calm-tab-${tab.id}`}
               className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
@@ -133,6 +137,8 @@ export function CalmMailBar({
           <button
             type="button"
             data-testid="calm-more-filters-btn"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
             className={`btn btn-sm ${activeSecondary ? 'btn-primary' : ''}`}
             style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
             onClick={() => setMoreOpen((v) => !v)}
@@ -164,7 +170,8 @@ export function CalmMailBar({
                 <button
                   key={tab.id}
                   type="button"
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={activeFilter === tab.id}
                   data-testid={`calm-tab-${tab.id}`}
                   className={`nav-item ${activeFilter === tab.id ? 'active' : ''}`}
                   style={{ minHeight: 32, padding: '6px 10px', fontSize: 12.5 }}
@@ -186,9 +193,10 @@ export function CalmMailBar({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        {counts.reply_later > 0 && (
+        {(counts.reply_later > 0 || focusMode) && (
           <button
             type="button"
+            aria-pressed={focusMode}
             className={`btn btn-sm ${focusMode ? 'btn-primary' : ''}`}
             onClick={onToggleFocusMode}
             data-testid="calm-focus-reply-btn"

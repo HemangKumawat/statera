@@ -1,14 +1,14 @@
-# Statera Community Cartridge Registry (Git-Auditable, Zero-Server, PQC TLS 1.3)
+# Statera Community Cartridge Registry (Git-Auditable, Zero-Server, TLS 1.3)
 #
-# Official raw URL:
-#   https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/registry.toml
+# Official registry URL:
+#   https://registry.statera-os.org/cartridges/registry.toml
 #
-# Install any cartridge from CLI or Web UI (Trust -> Modules & Cartridges):
+# Install any extension pack from CLI or Web UI (App Store -> Modules & Extensions):
 #   statera cartridges registry --query ngo
-#   statera module install-url https://github.com/HemangKumawat/statera/blob/main/cartridges/ngo-verein-de/manifest.toml
+#   statera module install-url https://registry.statera-os.org/cartridges/ngo-verein-de/manifest.toml
 #
 # Community submissions: open a PR adding one [[cartridge]] block pointing to your public
-# HTTPS GitHub repo's Ring-2 manifest.toml (strictly namespaced x_* custom models; zero Ring-0 mutation).
+# HTTPS GitHub repo's modular manifest.toml (strictly namespaced x_* custom models; zero modular mutation).
 
 [[cartridge]]
 slug = "hospitality-de"
@@ -20,8 +20,8 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/hospitality-de/manifest.toml"
-summary = "Multi-venue restaurant POS, KDS, Zenchef reservations, Lieferando/Wolt/Uber Eats delivery, Starlight banquet Gantt & GoBD books."
+manifest_url = "https://registry.statera-os.org/cartridges/hospitality-de/manifest.toml"
+summary = "Multi-venue restaurant POS, KDS, table reservations, Lieferando/Wolt/Uber Eats delivery, Hospitality banquet Gantt & GoBD books."
 
 [[cartridge]]
 slug = "ngo-verein-de"
@@ -33,7 +33,7 @@ required_module = "core-ledger"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/ngo-verein-de/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/ngo-verein-de/manifest.toml"
 summary = "DATEV SKR42 4-sphere nonprofit books, § 10b EStG donations, member SEPA pain.008 dues, course/retreat rooms & volunteer shifts."
 
 [[cartridge]]
@@ -46,12 +46,12 @@ required_module = "core-ledger"
 chart = "UNI_DRITTMITTEL"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/university-lab-de/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/university-lab-de/manifest.toml"
 summary = "DFG/BMBF/EU Drittmittel cost centers, conflict-free microscope/lab/lecture-room booking, chemical stock, theses & HiWi WissZeitVG radar."
 
 [[cartridge]]
 slug = "agency-crm"
-name = "Marketing Agency & GoHighLevel Replacement"
+name = "Marketing Agency & Client Operations"
 category = "Agency & CRM"
 profile = "agency-crm"
 provides_model = "x_agency.client_pack"
@@ -59,7 +59,7 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/agency-crm/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/agency-crm/manifest.toml"
 summary = "Calm Mail, multi-tenant sub-accounts, UWG Sec. 7 DOI, CAPI/True Cash ROAS, AI support widget & Omarchy TOML workflows."
 
 [[cartridge]]
@@ -72,7 +72,7 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/retail-pos/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/retail-pos/manifest.toml"
 summary = "Offline Edge POS with BSI TSE, barcode FIFO/AVCO stock, staff shifts & DATEV SKR03 accounting."
 
 [[cartridge]]
@@ -85,7 +85,7 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/services-trades/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/services-trades/manifest.toml"
 summary = "DIN 5008 quotes, E-Sign contracts, field worksheets, fleet & equipment repairs, recurring billing & GoBD vault."
 
 [[cartridge]]
@@ -98,8 +98,8 @@ required_module = "core-ledger"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/manufacturing-mrp/manifest.toml"
-summary = "Lean-proved FIFO/AVCO valuation == GL 3980, multi-level BoM, quality logs & German SKR04 accounting."
+manifest_url = "https://registry.statera-os.org/cartridges/manufacturing-mrp/manifest.toml"
+summary = "Verified FIFO/AVCO valuation == GL 3980, multi-level BoM, quality logs & German SKR04 accounting."
 
 [[cartridge]]
 slug = "property-estate"
@@ -111,15 +111,15 @@ required_module = "core-ledger"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/property-estate/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/property-estate/manifest.toml"
 summary = "Multi-entity HGB consolidation, Compliance Radar L1-L14, lease & bank-guarantee register, E-Sign & GoBD vault."
 
-# --- Uploadable Extra Feature Packs (Odoo Enterprise · StarLight · GoHighLevel · Zenchef & Delivery) ---
+# --- Uploadable Extra Feature Packs (Statera Community · Banquet & Events · Growth CRM · Table Reservations & Delivery) ---
 
 [[cartridge]]
-slug = "extra-odoo-plm"
-name = "Odoo PLM & Engineering Change Orders (ECO)"
-source_suite = "Odoo Enterprise"
+slug = "addon-plm"
+name = "PLM & Engineering Change Orders (ECO)"
+source_suite = "Statera Supply & Ops"
 category = "Manufacturing & PLM"
 profile = "manufacturing-mrp"
 provides_model = "x_plm.eco"
@@ -127,14 +127,14 @@ required_module = "core-ledger"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-plm/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-plm/manifest.toml"
 fields = ["eco_ref", "product_bom", "revision", "change_type", "cost_delta_eur", "approver", "status"]
-summary = "Optional Ring-2 ECO revision control, BoM delta comparison, cost impact review & sign-off (zero core bloat)."
+summary = "Optional ECO revision control, BoM delta comparison, cost impact review & sign-off (zero core bloat)."
 
 [[cartridge]]
-slug = "extra-odoo-quality"
-name = "Odoo Quality Control, Checkpoints & CAPA"
-source_suite = "Odoo Enterprise"
+slug = "addon-quality"
+name = "Quality Control, Checkpoints & CAPA"
+source_suite = "Statera Supply & Ops"
 category = "Quality & Compliance"
 profile = "manufacturing-mrp"
 provides_model = "x_quality.check"
@@ -142,14 +142,14 @@ required_module = "core-ledger"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-quality/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-quality/manifest.toml"
 fields = ["lot_ref", "control_point", "measured_value", "result", "failure_location", "corrective_action", "status"]
-summary = "Optional Ring-2 QA inspections, tolerance checks, failure quarantine locations & corrective action logs."
+summary = "Optional QA inspections, tolerance checks, failure quarantine locations & corrective action logs."
 
 [[cartridge]]
-slug = "extra-odoo-rental"
-name = "Odoo Equipment & Asset Rental Contracts"
-source_suite = "Odoo Enterprise"
+slug = "addon-rental"
+name = "Equipment & Asset Rental Contracts"
+source_suite = "Statera Supply & Ops"
 category = "Rental & Leasing"
 profile = "services-trades"
 provides_model = "x_rental.booking"
@@ -157,14 +157,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-rental/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-rental/manifest.toml"
 fields = ["asset_name", "customer", "pickup_date", "return_date", "deposit_eur", "daily_rate_eur", "status"]
-summary = "Optional Ring-2 time-ranged rental bookings, security deposits, pickup/return handovers & late-fee tracking."
+summary = "Optional time-ranged rental bookings, security deposits, pickup/return handovers & late-fee tracking."
 
 [[cartridge]]
-slug = "extra-odoo-esg"
-name = "Odoo ESG & Scope 1-3 Carbon Ledger"
-source_suite = "Odoo Enterprise"
+slug = "addon-esg"
+name = "ESG & Scope 1-3 Carbon Ledger"
+source_suite = "Statera Supply & Ops"
 category = "ESG & Sustainability"
 profile = "community-custom"
 provides_model = "x_esg.emission"
@@ -172,14 +172,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-esg/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-esg/manifest.toml"
 fields = ["period", "scope", "activity", "quantity", "emission_factor", "co2e_kg", "source_doc", "status"]
-summary = "Optional Ring-2 CSRD/ESG Scope 1-3 greenhouse gas activity register with emission factors & audit doc refs."
+summary = "Optional CSRD/ESG Scope 1-3 greenhouse gas activity register with emission factors & audit doc refs."
 
 [[cartridge]]
-slug = "extra-odoo-appraisals"
-name = "Odoo HR Appraisals, 360 Reviews & Goals"
-source_suite = "Odoo Enterprise"
+slug = "addon-appraisals"
+name = "HR Appraisals, 360 Reviews & Goals"
+source_suite = "Statera Supply & Ops"
 category = "HR & People"
 profile = "community-custom"
 provides_model = "x_hr.appraisal"
@@ -187,14 +187,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-appraisals/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-appraisals/manifest.toml"
 fields = ["employee", "reviewer", "review_date", "goal_summary", "score_1_5", "next_milestone", "status"]
-summary = "Optional Ring-2 periodic performance reviews, OKR goal check-ins & milestone tracking."
+summary = "Optional periodic performance reviews, OKR goal check-ins & milestone tracking."
 
 [[cartridge]]
-slug = "extra-odoo-recruitment"
-name = "Odoo Recruitment Pipeline & DSGVO Purge Tracker"
-source_suite = "Odoo Enterprise"
+slug = "addon-recruitment"
+name = "Recruitment Pipeline & DSGVO Purge Tracker"
+source_suite = "Statera Supply & Ops"
 category = "HR & People"
 profile = "community-custom"
 provides_model = "x_hr.applicant"
@@ -202,14 +202,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-recruitment/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-recruitment/manifest.toml"
 fields = ["candidate_name", "role", "source", "stage", "salary_expectation_eur", "dsgvo_purge_date", "status"]
-summary = "Optional Ring-2 applicant tracking with interview stages & German 6-month DSGVO auto-purge deadlines."
+summary = "Optional applicant tracking with interview stages & German 6-month DSGVO auto-purge deadlines."
 
 [[cartridge]]
-slug = "extra-odoo-intrastat"
-name = "Odoo EU Intrastat & Customs Dispatch Register"
-source_suite = "Odoo Enterprise"
+slug = "addon-intrastat"
+name = "EU Intrastat & Customs Dispatch Register"
+source_suite = "Statera Supply & Ops"
 category = "EU Trade & Customs"
 profile = "manufacturing-mrp"
 provides_model = "x_eu.intrastat"
@@ -217,14 +217,14 @@ required_module = "core-ledger"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-intrastat/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-intrastat/manifest.toml"
 fields = ["period", "direction", "cn8_commodity_code", "partner_country", "net_mass_kg", "invoice_eur", "status"]
-summary = "Optional Ring-2 intra-EU arrival/dispatch CN8 commodity weights & statistical values for Destatis filing."
+summary = "Optional intra-EU arrival/dispatch CN8 commodity weights & statistical values for Destatis filing."
 
 [[cartridge]]
-slug = "extra-odoo-subscriptions"
-name = "Odoo Recurring Subscriptions & Proration Ledger"
-source_suite = "Odoo Enterprise"
+slug = "addon-subscriptions"
+name = "Recurring Subscriptions & Proration Ledger"
+source_suite = "Statera Supply & Ops"
 category = "Billing & Subscriptions"
 profile = "services-trades"
 provides_model = "x_sub.contract"
@@ -232,14 +232,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-subscriptions/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-subscriptions/manifest.toml"
 fields = ["customer", "plan_name", "billing_cycle", "mrr_eur", "next_invoice_date", "auto_renew", "status"]
-summary = "Optional Ring-2 recurring SaaS/retainer/catering subscription plans, MRR & renewal dates."
+summary = "Optional recurring SaaS/retainer/catering subscription plans, MRR & renewal dates."
 
 [[cartridge]]
-slug = "extra-odoo-approvals"
-name = "Odoo Multi-Tier Purchase & Expense Approvals"
-source_suite = "Odoo Enterprise"
+slug = "addon-approvals"
+name = "Multi-Tier Purchase & Expense Approvals"
+source_suite = "Statera Supply & Ops"
 category = "Governance & Approvals"
 profile = "community-custom"
 provides_model = "x_approval.request"
@@ -247,14 +247,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-approvals/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-approvals/manifest.toml"
 fields = ["category", "requester", "amount_eur", "approver_1", "approver_2", "decision_note", "status"]
-summary = "Optional Ring-2 four-eyes approval requests for capex, travel & supplier contracts alongside AgentGate."
+summary = "Optional four-eyes approval requests for capex, travel & supplier contracts alongside spend limits."
 
 [[cartridge]]
-slug = "extra-odoo-knowledge"
-name = "Odoo Internal Knowledge Base & SOP Wiki"
-source_suite = "Odoo Enterprise"
+slug = "addon-knowledge"
+name = "Internal Knowledge Base & SOP Wiki"
+source_suite = "Statera Supply & Ops"
 category = "Knowledge & SOPs"
 profile = "community-custom"
 provides_model = "x_wiki.article"
@@ -262,14 +262,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-odoo-knowledge/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-knowledge/manifest.toml"
 fields = ["title", "space", "owner", "last_reviewed", "tags", "body_markdown", "status"]
-summary = "Optional Ring-2 internal handbooks, kitchen/shift SOPs & onboarding playbooks (or link Ring-3 Writebook)."
+summary = "Optional internal handbooks, kitchen/shift SOPs & onboarding playbooks (or link Local Writebook)."
 
 [[cartridge]]
-slug = "extra-starlight-hotel-pms"
-name = "StarLight Hotel PMS, Room Folios & Housekeeping"
-source_suite = "StarLight"
+slug = "addon-hotel-pms"
+name = "Hospitality Hotel PMS, Room Folios & Housekeeping"
+source_suite = "Statera Events"
 category = "Hotel & Lodging"
 profile = "hospitality-de"
 provides_model = "x_hotel.room_folio"
@@ -277,14 +277,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-hotel-pms/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-hotel-pms/manifest.toml"
 fields = ["room_no", "guest_name", "check_in", "check_out", "housekeeping_state", "minibar_eur", "folio_total_eur", "status"]
-summary = "Optional Ring-2 overnight room folios, check-in/out, housekeeping board & minibar charges for banquet hotels."
+summary = "Optional overnight room folios, check-in/out, housekeeping board & minibar charges for banquet hotels."
 
 [[cartridge]]
-slug = "extra-starlight-av-equipment"
-name = "StarLight Banquet AV, Stage & Furniture Rental"
-source_suite = "StarLight"
+slug = "addon-av-equipment"
+name = "Hospitality Banquet AV, Stage & Furniture Rental"
+source_suite = "Statera Events"
 category = "Banquet & Events"
 profile = "hospitality-de"
 provides_model = "x_banquet.av_item"
@@ -292,14 +292,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-av-equipment/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-av-equipment/manifest.toml"
 fields = ["event_ref", "hall_name", "equipment", "quantity", "setup_time", "teardown_time", "rental_eur", "status"]
-summary = "Optional Ring-2 projectors, PA stages, microphones, dancefloors & chair allocations per banquet hall."
+summary = "Optional projectors, PA stages, microphones, dancefloors & chair allocations per banquet hall."
 
 [[cartridge]]
-slug = "extra-starlight-catering-menu"
-name = "StarLight Wedding & Banquet Menu Configurator"
-source_suite = "StarLight"
+slug = "addon-catering-menu"
+name = "Hospitality Wedding & Banquet Menu Configurator"
+source_suite = "Statera Events"
 category = "Banquet & Events"
 profile = "hospitality-de"
 provides_model = "x_banquet.menu_plan"
@@ -307,14 +307,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-catering-menu/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-catering-menu/manifest.toml"
 fields = ["event_ref", "guest_count", "course_plan", "allergens_summary", "beverage_pkg", "price_per_head_eur", "status"]
-summary = "Optional Ring-2 multi-course buffet/plated menu specs, allergen matrices & beverage flat-rates per event."
+summary = "Optional multi-course buffet/plated menu specs, allergen matrices & beverage flat-rates per event."
 
 [[cartridge]]
-slug = "extra-starlight-spa-wellness"
-name = "StarLight Spa, Sauna & Treatment Scheduler"
-source_suite = "StarLight"
+slug = "addon-spa-wellness"
+name = "Hospitality Spa, Sauna & Treatment Scheduler"
+source_suite = "Statera Events"
 category = "Hotel & Wellness"
 profile = "hospitality-de"
 provides_model = "x_spa.appointment"
@@ -322,14 +322,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-starlight-spa-wellness/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-spa-wellness/manifest.toml"
 fields = ["guest_name", "treatment", "therapist", "room", "start_time", "duration_min", "price_eur", "status"]
-summary = "Optional Ring-2 therapist & treatment room bookings for resort/hotel spas without cluttering restaurant POS."
+summary = "Optional therapist & treatment room bookings for resort/hotel spas without cluttering restaurant POS."
 
 [[cartridge]]
-slug = "extra-ghl-courses-portal"
-name = "GoHighLevel Courses, Memberships & Certificates"
-source_suite = "GoHighLevel"
+slug = "addon-courses-portal"
+name = "Growth Courses, Memberships & Certificates"
+source_suite = "Statera Growth"
 category = "Courses & Memberships"
 profile = "agency-crm"
 provides_model = "x_lms.course"
@@ -337,14 +337,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-courses-portal/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-courses-portal/manifest.toml"
 fields = ["course_title", "cohort", "instructor", "enrolled_count", "certificate_rule", "writebook_url", "status"]
-summary = "Optional Ring-2 course cohorts, member access & completion certificates (pairs natively with Writebook)."
+summary = "Optional course cohorts, member access & completion certificates (pairs natively with Writebook)."
 
 [[cartridge]]
-slug = "extra-ghl-affiliate-referrals"
-name = "GoHighLevel Affiliate & Referral Payout Ledger"
-source_suite = "GoHighLevel"
+slug = "addon-affiliate-referrals"
+name = "Growth Affiliate & Referral Payout Ledger"
+source_suite = "Statera Growth"
 category = "Growth & Affiliates"
 profile = "agency-crm"
 provides_model = "x_aff.referral"
@@ -352,14 +352,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-affiliate-referrals/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-affiliate-referrals/manifest.toml"
 fields = ["affiliate_name", "campaign", "referred_contact", "deal_value_eur", "commission_pct", "payout_eur", "status"]
-summary = "Optional Ring-2 referral attribution, commission tiers & SEPA payout tracking tied to posted revenue."
+summary = "Optional referral attribution, commission tiers & SEPA payout tracking tied to posted revenue."
 
 [[cartridge]]
-slug = "extra-ghl-social-planner"
-name = "GoHighLevel Multi-Network Social Post Planner"
-source_suite = "GoHighLevel"
+slug = "addon-social-planner"
+name = "Growth Multi-Network Social Post Planner"
+source_suite = "Statera Growth"
 category = "Marketing & Social"
 profile = "agency-crm"
 provides_model = "x_social.post"
@@ -367,14 +367,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-social-planner/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-social-planner/manifest.toml"
 fields = ["channel", "scheduled_at", "campaign", "copy_text", "media_ref", "first_comment", "status"]
-summary = "Optional Ring-2 editorial calendar for Instagram, Facebook, LinkedIn & Google Business posts with approval state."
+summary = "Optional editorial calendar for Instagram, Facebook, LinkedIn & Google Business posts with approval state."
 
 [[cartridge]]
-slug = "extra-ghl-reputation-reviews"
-name = "GoHighLevel Reputation, Reviews & Reply Queue"
-source_suite = "GoHighLevel"
+slug = "addon-reputation-reviews"
+name = "Growth Reputation, Reviews & Reply Queue"
+source_suite = "Statera Growth"
 category = "Marketing & Reputation"
 profile = "agency-crm"
 provides_model = "x_rep.review"
@@ -382,14 +382,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-ghl-reputation-reviews/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-reputation-reviews/manifest.toml"
 fields = ["platform", "author", "rating_1_5", "review_excerpt", "reply_draft", "venue", "status"]
-summary = "Optional Ring-2 Google/TripAdvisor/Trustpilot review log, escalation alerts & owner-approved reply queue."
+summary = "Optional Google/TripAdvisor/Trustpilot review log, escalation alerts & owner-approved reply queue."
 
 [[cartridge]]
-slug = "extra-zenchef-vouchers-loyalty"
-name = "Zenchef Gift Vouchers (SKR03 1718) & VIP Loyalty"
-source_suite = "Zenchef & Delivery"
+slug = "addon-vouchers-loyalty"
+name = "Reservations Gift Vouchers (SKR03 1718) & VIP Loyalty"
+source_suite = "Statera Hospitality"
 category = "Hospitality & Loyalty"
 profile = "hospitality-de"
 provides_model = "x_loyalty.voucher"
@@ -397,14 +397,14 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-zenchef-vouchers-loyalty/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/addon-vouchers-loyalty/manifest.toml"
 fields = ["voucher_code", "holder_name", "issued_eur", "remaining_eur", "expires_on", "vip_tier", "status"]
-summary = "Optional Ring-2 Mehrzweckgutschein liability tracker (SKR03 1718), partial redemptions & VIP guest perks."
+summary = "Optional Mehrzweckgutschein liability tracker (SKR03 1718), partial redemptions & VIP guest perks."
 
 [[cartridge]]
 slug = "extra-delivery-virtual-brands"
 name = "Delivery Dark-Kitchen Multi-Brand Virtual Menus"
-source_suite = "Zenchef & Delivery"
+source_suite = "Statera Hospitality"
 category = "Delivery & Ghost Kitchen"
 profile = "ghost-kitchen-de"
 provides_model = "x_delivery.brand"
@@ -412,120 +412,120 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/extra-delivery-virtual-brands/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/extra-delivery-virtual-brands/manifest.toml"
 fields = ["brand_name", "kitchen_venue", "platforms", "commission_pct", "markup_pct", "active_hours", "status"]
-summary = "Optional Ring-2 virtual delivery storefronts sharing one physical kitchen, margin/commission rules & hours."
+summary = "Optional virtual delivery storefronts sharing one physical kitchen, margin/commission rules & hours."
 
 
 [[cartridge]]
-slug = "seva-sankalpa-mentoring"
-name = "SevaHub Sankalpa Mentoring & S1-S8 Timers"
-source_suite = "SevaHub / Art of Living"
+slug = "community-mentoring-commitments"
+name = "Volunteer Commitments & S1-S8 Mentoring"
+source_suite = "Community & Nonprofit"
 category = "NGO & Community Ops"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.sankalpa"
+profile = "community-chapter-de"
+provides_model = "x_community.commitment"
 required_module = "projects-field"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-sankalpa-mentoring/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-mentoring-commitments/manifest.toml"
 fields = ["owner_id", "intention", "starts_on", "due_on", "mentor_id", "team_lead_ids", "centre", "visibility", "extensions_used", "timezone", "status"]
-summary = "6-state Sankalpa mentoring reducer (draft/active/due/meeting/completed/dropped), mentor!=owner separation, S1-S8 timers & append-only audit."
+summary = "6-state volunteer commitment mentoring reducer (draft/active/due/meeting/completed/dropped), mentor!=owner separation, S1-S8 timers & append-only audit."
 
 [[cartridge]]
-slug = "seva-courses-zpp-de"
-name = "SevaHub ZPP § 20 SGB V Prevention Courses & SKY Follow-Ups"
-source_suite = "SevaHub / Art of Living"
+slug = "community-courses-zpp-de"
+name = "ZPP § 20 SGB V Prevention Courses & Follow-Ups"
+source_suite = "Community & Nonprofit"
 category = "NGO & Courses"
-profile = "seva-hub-aol-de"
+profile = "community-chapter-de"
 provides_model = "x_zpp.course_pack"
-required_module = "banquet-events"
+required_module = "ngo-courses-zpp"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-courses-zpp-de/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-courses-zpp-de/manifest.toml"
 fields = ["course_code", "zpp_concept_id", "instructor_name", "instructor_cert_ref", "city_slug", "cohort_dates", "attendance_pct", "krankenkasse_receipt_ref", "civicrm_ref", "status"]
-summary = "German § 20 SGB V Praeventionskurs cohorts, >=80% attendance Krankenkasse certificate packs (zero fabricated dates/claims), SKY follow-ups & O21 CiviCRM sync ref."
+summary = "German § 20 SGB V Praeventionskurs cohorts, >=80% attendance Krankenkasse certificate packs (zero fabricated dates/claims), alumni follow-ups & CiviCRM sync ref."
 
 [[cartridge]]
-slug = "seva-volunteers-reimbursements"
-name = "SevaHub Volunteer Reimbursements (SKR42/DATEV) & AI Sevaks"
-source_suite = "SevaHub / Art of Living"
+slug = "community-volunteers-reimbursements"
+name = "Volunteer Reimbursements & Expense Ledger (SKR42/DATEV)"
+source_suite = "Community & Nonprofit"
 category = "NGO & Finance"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.reimbursement"
+profile = "community-chapter-de"
+provides_model = "x_community.reimbursement"
 required_module = "core-ledger"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-volunteers-reimbursements/manifest.toml"
-fields = ["sevak_name", "entity_code", "vendor", "invoice_no", "gross_eur", "vat_eur", "approver_id", "gobd_doc_id", "ttl_12m_expires_on", "status"]
-summary = "Replaces Tally reimbursement forms with GoBD OCR invoice intake into SKR42/DATEV (e.V. vs gGmbH) plus 12-month auto-purge Call for AI Sevaks profiles."
+manifest_url = "https://registry.statera-os.org/cartridges/community-volunteers-reimbursements/manifest.toml"
+fields = ["volunteer_name", "entity_code", "vendor", "invoice_no", "gross_eur", "vat_eur", "approver_id", "gobd_doc_id", "ttl_12m_expires_on", "status"]
+summary = "Replaces ad-hoc reimbursement forms with GoBD OCR invoice intake into SKR42/DATEV (e.V. vs gGmbH) plus 12-month auto-purge volunteer profiles."
 
 [[cartridge]]
-slug = "seva-outreach-venues"
-name = "SevaHub Outreach Venues, Sponsors & Multi-City Chapters"
-source_suite = "SevaHub / Art of Living"
+slug = "community-outreach-venues"
+name = "Outreach Venues, Sponsors & Multi-City Chapters"
+source_suite = "Community & Nonprofit"
 category = "NGO & Outreach"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.outreach_venue"
-required_module = "growth-automation"
+profile = "community-chapter-de"
+provides_model = "x_community.outreach_venue"
+required_module = "ngo-outreach-chapters"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-outreach-venues/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-outreach-venues/manifest.toml"
 fields = ["venue_name", "country", "postal_code", "venue_type", "niche_score_100", "is_hidden_gem", "sponsor_receipt_10b", "chapter_city_slug", "url", "status"]
 summary = "OSM/niche outreach venue discovery (1-100 score, hidden gems), air-gapped sponsor pipeline with § 10b EStG receipts & single-source multi-city chapter config."
 
 [[cartridge]]
-slug = "seva-governance-commons"
-name = "SevaHub Live Ideas, Gurudev Overwatch & Role Toolkits"
-source_suite = "SevaHub / Art of Living"
+slug = "community-governance-commons"
+name = "Live Ideas, Chapter Focus Queue & Role Toolkits"
+source_suite = "Community & Nonprofit"
 category = "NGO & Governance"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.live_idea"
+profile = "community-chapter-de"
+provides_model = "x_community.live_idea"
 required_module = "projects-field"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-governance-commons/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-governance-commons/manifest.toml"
 fields = ["title", "cluster_id", "parallel_count", "build_on_count", "votes_count", "overwatch_focus", "demand_people_min3", "persona_toolkit", "lead_decision", "status"]
-summary = "Gurudev Overwatch focus queue, Live Ideas clustering/voting, min-3-people quorum-2 self-building demand loop & 5-question Grill-Me persona toolkit onboarding."
+summary = "Chapter focus queue, Live Ideas clustering/voting, min-3-people quorum-2 self-building demand loop & 5-question Guided Role persona toolkit onboarding."
 
 [[cartridge]]
-slug = "seva-meeting-voice-intake"
-name = "SevaHub Meeting Bot, Voice Notes & WA Task Parity"
-source_suite = "SevaHub / Art of Living"
+slug = "community-meeting-voice-intake"
+name = "Meeting Bot, Voice Notes & WA Task Parity"
+source_suite = "Community & Nonprofit"
 category = "NGO & Comms"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.meeting_request"
+profile = "community-chapter-de"
+provides_model = "x_community.meeting_request"
 required_module = "inbox-crm"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-meeting-voice-intake/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-meeting-voice-intake/manifest.toml"
 fields = ["meeting_code", "requester_email", "provider", "scheduled_at", "voice_timing", "wa_task_ref", "category", "explicit_consent_ok", "status"]
-summary = "Org-domain meeting-bot intake (AOL-M-NNNN), pre/post voice-note queue with explicit requester consent (never stamped on passive participants) & WA-T-NNN task parity."
+summary = "Org-domain meeting-bot intake (ORG-M-NNNN), pre/post voice-note queue with explicit requester consent (never stamped on passive participants) & WA-T-NNN task parity."
 
 [[cartridge]]
-slug = "seva-consent-shred-ledger"
-name = "SevaHub Art. 9 Consent, T1 Air-Gap & Deletion Proof Ledger"
-source_suite = "SevaHub / Art of Living"
+slug = "community-consent-shred-ledger"
+name = "Art. 9 Consent, T1 Air-Gap & Deletion Proof Ledger"
+source_suite = "Community & Nonprofit"
 category = "Governance & DSGVO"
-profile = "seva-hub-aol-de"
-provides_model = "x_seva.consent_record"
-required_module = "compliance-estate"
+profile = "community-chapter-de"
+provides_model = "x_community.consent_record"
+required_module = "core-ledger"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/seva-consent-shred-ledger/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/community-consent-shred-ledger/manifest.toml"
 fields = ["subject_ref", "consent_scope", "text_sha256", "kb_tier", "local_only_t1_enforced", "h6_special_cat_cleared", "revoked_at", "deletion_recheck_zero", "status"]
 summary = "GDPR Art. 9(2)(a) verifiable consent registry, cascading store deletion_proof (recheck=0 + 30d restore replay), T1 local-only zero-cloud lock & H6 special-category guard."
 
 [[cartridge]]
-slug = "krishi-whatsapp-campaigns"
-name = "Krishi Deck WhatsApp Campaign Engine (WhaGrOU)"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-whatsapp-campaigns"
+name = "WhatsApp Campaign Engine"
+source_suite = "Statera Growth Ops"
 category = "Marketing & Messaging"
 profile = "agency-crm"
 provides_model = "x_wa.campaign"
@@ -533,14 +533,14 @@ required_module = "growth-automation"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-whatsapp-campaigns/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-whatsapp-campaigns/manifest.toml"
 fields = ["campaign_name", "group_slug", "transport_mode", "daily_cap_250", "jitter_sec_range", "quiet_hours_23_07", "bilingual_divider", "stop_blacklist_count", "status"]
 summary = "Bilingual WhatsApp campaign engine with 250/day cap, 8-25s jitter, 30-send cool-down, 23:00-07:00 quiet hours, immutable STOP blacklist & official Cloud API default."
 
 [[cartridge]]
-slug = "krishi-media-dub-pipeline"
-name = "Krishi Deck Multilingual Media, Clips & Dubbing Pipeline"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-media-dub-pipeline"
+name = "Multilingual Media, Clips & Dubbing Pipeline"
+source_suite = "Statera Growth Ops"
 category = "Media & Production"
 profile = "agency-crm"
 provides_model = "x_media.dub_job"
@@ -548,14 +548,14 @@ required_module = "projects-field"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-media-dub-pipeline/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-media-dub-pipeline/manifest.toml"
 fields = ["source_video_id", "target_locale", "mode", "credits_used", "speaker_similarity", "naturalness_mos", "round_trip_wer", "ai_voice_label_c2pa", "posted_url", "status"]
-summary = "Credit-gated dubbing/subtitles/clips ledger (Stream2Reelz/GurudevSM), QA MOS/WER thresholds, mandatory EU AI Act Art. 50 / C2PA voice labels & zero unauthorized cloning."
+summary = "Credit-gated dubbing/subtitles/clips ledger (Video-to-Reels), QA MOS/WER thresholds, mandatory EU AI Act Art. 50 / C2PA voice labels & zero unauthorized cloning."
 
 [[cartridge]]
-slug = "krishi-compute-capability-gateway"
-name = "Krishi Deck Zero-SSH GPU/LLM Compute Capability Gateway"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-compute-gateway"
+name = "Zero-SSH GPU/LLM Compute Capability Gateway"
+source_suite = "Statera Growth Ops"
 category = "Infrastructure & AI Ops"
 profile = "agency-crm"
 provides_model = "x_compute.capability_key"
@@ -563,44 +563,44 @@ required_module = "core-ledger"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-compute-capability-gateway/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-compute-gateway/manifest.toml"
 fields = ["project_slug", "public_key_id", "use_class", "allowed_models", "license_wall_ok", "max_vram_mib", "vram_measured_smi", "max_gpu_sec_day", "revoked_oneway", "status"]
-summary = "Zero-SSH partner compute keys with Lean-proved commercial vs CC BY-NC/AGPL license wall, local-nvidia-smi measured VRAM + 4 GiB owner floor & one-way instant revoke."
+summary = "Zero-SSH partner compute keys with verified commercial vs CC BY-NC/AGPL license wall, local-nvidia-smi measured VRAM + 4 GiB owner floor & one-way instant revoke."
 
 [[cartridge]]
-slug = "krishi-city-event-press-portal"
-name = "Krishi Deck Cloneable City Event & RBAC Press Portal"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-city-event-press"
+name = "Cloneable City Event & RBAC Press Portal"
+source_suite = "Statera Growth Ops"
 category = "Events & Press"
-profile = "seva-hub-aol-de"
+profile = "community-chapter-de"
 provides_model = "x_event.city_portal"
-required_module = "banquet-events"
+required_module = "ngo-outreach-chapters"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-city-event-press-portal/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-city-event-press/manifest.toml"
 fields = ["city_slug", "event_title", "venue_name", "capacity", "dates_range", "public_kit_url", "press_contacts_rbac_only", "pii_leak_lint_passed", "status"]
-summary = "Build-once multi-city event portals & journalist accreditation with hard Cedar RBAC isolation preventing private press emails/phones from ever serializing into public HTML/JS."
+summary = "Build-once multi-city event portals & journalist accreditation with hard role-based access isolation preventing private press emails/phones from ever serializing into public HTML/JS."
 
 [[cartridge]]
-slug = "krishi-festival-pledge-goals"
-name = "Krishi Deck Festival Pledge & Zero-PII Team Challenges"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-pledge-goals"
+name = "Festival Pledge & Zero-PII Team Challenges"
+source_suite = "Statera Growth Ops"
 category = "Events & Community"
-profile = "seva-hub-aol-de"
+profile = "community-chapter-de"
 provides_model = "x_festival.pledge_goal"
 required_module = "growth-automation"
 chart = "SKR42"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-festival-pledge-goals/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-pledge-goals/manifest.toml"
 fields = ["campaign_slug", "metric_kind", "target_count", "verified_ledger_count", "team_name", "challenge_ends_at", "public_pii_stripped", "status"]
-summary = "Server-rendered acts-of-kindness & meditation pledge counters strictly backed by real ledger rows (never synthetic/inflated counts) & zero-PII team leaderboards."
+summary = "Server-rendered community pledge & goal counters strictly backed by real ledger rows (never synthetic/inflated counts) & zero-PII team leaderboards."
 
 [[cartridge]]
-slug = "krishi-seo-aeo-ads-ops"
-name = "Krishi Deck SEO/AEO llms.txt & Google/Meta Ads CPA Ops"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-seo-aeo-ads"
+name = "SEO/AEO llms.txt & Google/Meta Ads CPA Ops"
+source_suite = "Statera Growth Ops"
 category = "Marketing & SEO"
 profile = "agency-crm"
 provides_model = "x_seo.article"
@@ -608,14 +608,14 @@ required_module = "growth-automation"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-seo-aeo-ads-ops/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-seo-aeo-ads/manifest.toml"
 fields = ["slug", "locale", "topic_cluster", "target_keyword", "aeo_llms_txt_included", "reviewer", "bug_assignee", "ad_spend_eur", "cpa_eur", "status"]
-summary = "Multi-locale SEO/AEO article clusters, llms.txt export, stakeholder bug routing & Google/Meta Ads CPA tracking reconciled directly against Ring-0 True Cash ROAS."
+summary = "Multi-locale SEO/AEO article clusters, llms.txt export, stakeholder bug routing & Google/Meta Ads CPA tracking reconciled directly against True Cash ROAS."
 
 [[cartridge]]
-slug = "krishi-hardware-rfq-eval"
-name = "Krishi Deck Hardware & Event RFQ Supplier Evaluator (NAADA)"
-source_suite = "Krishi Deck / Agency Ops"
+slug = "growth-hardware-rfq"
+name = "Hardware & Event RFQ Supplier Evaluator (Studio Audio)"
+source_suite = "Statera Growth Ops"
 category = "Procurement & Supply"
 profile = "manufacturing-mrp"
 provides_model = "x_rfq.supplier_quote"
@@ -623,7 +623,7 @@ required_module = "inventory-mrp"
 chart = "SKR04"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/krishi-hardware-rfq-eval/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/growth-hardware-rfq/manifest.toml"
 fields = ["project_ref", "supplier_name", "quote_group", "moq", "unit_price_1k_eur", "nre_tooling_eur", "lead_time_days", "certifications", "weighted_score_5", "source_page_ref", "status"]
 summary = "Strict Group A written-price ranking invariant (unpriced quotes never outrank priced quotes), exact source-page citations & CE/RED/RoHS/DIN EN 13501-1 B1 cert gates."
 
@@ -639,9 +639,9 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-eln-experiments/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-eln-experiments/manifest.toml"
 fields = ["eln_code", "title", "project_ref", "author_orcid", "linked_sample_ids", "linked_run_ids", "content_sha3_256", "signed_at", "witness_email", "status"]
-summary = "Immutable SHA3-256 + ML-DSA-65 witnessed Electronic Lab Notebook for patent/IP & DFG GWP compliance, linked to samples & raw datasets."
+summary = "Immutable SHA3-256 + cryptographic witnessed Electronic Lab Notebook for patent/IP & DFG GWP compliance, linked to samples & raw datasets."
 
 [[cartridge]]
 slug = "sci-microscopy-omero-zarr"
@@ -654,7 +654,7 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-microscopy-omero-zarr/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-microscopy-omero-zarr/manifest.toml"
 fields = ["run_uid", "grant_ref", "project_slug", "instrument_ref", "sample_uid", "source_format", "canonical_rel_path", "derived_zarr_path", "sha3_256_manifest", "retention_until", "status"]
 summary = "Deterministic auto-sorter for Zeiss .czi, Leica .lif, Nikon .nd2 & OME-Zarr NGFF 0.5 into immutable FAIR trees or _quarantine/ with 10y DFG retention."
 
@@ -669,7 +669,7 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-core-facility-billing/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-core-facility-billing/manifest.toml"
 fields = ["instrument_ref", "place_name", "user_email", "grant_ref", "safety_briefing_ok", "booking_mode", "billable_minutes", "rate_cents_per_hr", "total_cents", "status"]
 summary = "OpenIRIS-style safety-induction-gated microscope/SEM/cleanroom scheduling with automatic internal/external Drittmittel cost-center billing."
 
@@ -684,7 +684,7 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-gefahrstoff-lims/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-gefahrstoff-lims/manifest.toml"
 fields = ["substance_name", "cas_number", "ghs_pictograms", "h_statements", "cmr_category", "wgk_class", "trgs510_storage_class", "quantity_band", "work_area", "sds_document_ref", "status"]
 summary = "Statutory German hazardous substance register with TRGS 510 cabinet co-storage conflict detection, CMR 40-year exposure flags & 1-click inspector CSV."
 
@@ -699,7 +699,7 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-cryo-sample-biobank/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-cryo-sample-biobank/manifest.toml"
 fields = ["sample_uid", "parent_sample_uid", "sample_kind", "project_ref", "biosafety_level", "freezer_id", "box_id", "grid_coord", "storage_temp_c", "custodian_email", "status"]
 summary = "Barcode/QR sample lineage across -80C freezers and -196C LN2 dewars with box/grid coordinates and S1/S2/S3 biosafety tracking."
 
@@ -714,7 +714,7 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-fair-dfg-archive/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-fair-dfg-archive/manifest.toml"
 fields = ["bag_uid", "grant_ref", "datalad_dataset_id", "invenio_record_id", "doi", "embargo_until", "retention_until", "storage_tier", "fixity_ok", "status"]
 summary = "W3C RO-Crate & DataLad-compatible FAIR bags with DFG GWP Leitlinie 17 10-year immutable retention locks, fixity checks & Zenodo/InvenioRDM DOI links."
 
@@ -729,9 +729,9 @@ required_module = "science-lab-ops"
 chart = "Drittmittel"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/sci-hpc-beamline-runs/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/sci-hpc-beamline-runs/manifest.toml"
 fields = ["run_uid", "grant_ref", "beamline_or_cluster", "nexus_nxentry", "code_git_commit", "gpu_hours", "calibration_ref", "output_manifest_sha3", "status"]
-summary = "Links synchrotron/optics HDF5/NeXus runs and ROG/HPC GPU compute jobs directly to Git commits, calibration logs & Drittmittel budgets."
+summary = "Links synchrotron/optics HDF5/NeXus runs and Local GPU / HPC GPU compute jobs directly to Git commits, calibration logs & Drittmittel budgets."
 
 [[cartridge]]
 slug = "edge-campus-wifi-cctv-presets"
@@ -744,6 +744,6 @@ required_module = "venue-edge-ops"
 chart = "SKR03"
 license = "MIT OR Apache-2.0"
 verified_official = true
-manifest_url = "https://raw.githubusercontent.com/HemangKumawat/statera/main/cartridges/edge-campus-wifi-cctv-presets/manifest.toml"
+manifest_url = "https://registry.statera-os.org/cartridges/edge-campus-wifi-cctv-presets/manifest.toml"
 fields = ["place_name", "place_kind", "wifi_preset_slug", "airgap_instrument_vlan", "eduroam_radsec_host", "cctv_loitering_sec", "local_vlm_enabled", "retention_hours", "status"]
 summary = "Reusable multi-place presets unifying university eduroam/air-gapped Lab Instrument VLANs, gastro guest quotas & DSGVO local CCTV alert rules."

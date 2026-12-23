@@ -18,6 +18,17 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
+function humanModelLabel(model: string): string {
+  return model
+    .replace(/^x_[a-z0-9_]+\./i, '')
+    .replaceAll('_', ' ')
+    .replaceAll('.', ' · ');
+}
+
+function humanFieldLabel(field: string): string {
+  return field.replaceAll('_', ' ');
+}
+
 export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onNotify }: Props) {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [draftRow, setDraftRow] = useState<Record<string, string>>({});
@@ -86,8 +97,8 @@ export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onN
             <h3 className="card-title">{workspace.name}</h3>
             <span className="badge badge-ok">{workspace.records.length} records</span>
           </div>
-          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-            {workspace.provides_model} · {workspace.fields.join(' · ')}
+          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+            {humanModelLabel(workspace.provides_model)} · {workspace.fields.map(humanFieldLabel).join(' · ')}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
@@ -106,8 +117,8 @@ export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onN
             key={field}
             className="input"
             style={{ fontSize: 12, minHeight: 32 }}
-            placeholder={field.replaceAll('_', ' ')}
-            aria-label={`Plugin field ${field}`}
+            placeholder={humanFieldLabel(field)}
+            aria-label={`Plugin field ${humanFieldLabel(field)}`}
             value={draftRow[field] ?? ''}
             onChange={(e) => setDraftRow((prev) => ({ ...prev, [field]: e.target.value }))}
           />
@@ -122,8 +133,8 @@ export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onN
           <thead>
             <tr>
               <th>#</th>
-              {workspace.fields.map((f) => <th key={f}>{f.replaceAll('_', ' ')}</th>)}
-              <th style={{ textAlign: 'right' }}>Action</th>
+              {workspace.fields.map((f) => <th key={f}>{humanFieldLabel(f)}</th>)}
+              <th style={{ textAlign: 'end' }}>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -138,7 +149,7 @@ export function CartridgeRecordDrawer({ slug, busyId, onBusyChange, onClose, onN
                 <tr key={String(rec.id ?? idx)}>
                   <td className="mono">{String(rec.id ?? idx + 1)}</td>
                   {workspace.fields.map((f) => <td key={f} style={{ fontSize: 12 }}>{String(rec[f] ?? '')}</td>)}
-                  <td style={{ textAlign: 'right' }}>
+                  <td style={{ textAlign: 'end' }}>
                     <button
                       type="button"
                       className="btn btn-sm"

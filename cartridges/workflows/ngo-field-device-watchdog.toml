@@ -1,13 +1,13 @@
-# Statera Omarchy Custom Workflow Recipe (NGO OS)
+# Statera Automation Workflow Recipe (NGO Field Device Watchdog)
 slug = "ngo-field-device-watchdog"
 name = "NGO Center Field Device -> Outage-Only Watchdog Alert"
 version = "1.0.0"
-author = "Statera NGO OS"
+author = "Statera NGO"
 category = "ngo"
 trigger = "ngo.field_device.outage"
 required_module = "ngo-watch-knowledge"
 enabled = true
-description = "Fires an outage-only alert when a center field device (Arti / Naada / dining air monitor) misses its heartbeat threshold."
+description = "Fires an outage-only alert when a center sensor, kiosk, or gateway misses its heartbeat threshold."
 
 [[conditions]]
 field = "health"
@@ -17,9 +17,9 @@ value = "outage_alert"
 [[actions]]
 kind = "notify_staff"
 target = "center-ops"
-template = "OUTAGE ALERT: Field device {{device_name}} ({{location}}) missed heartbeat threshold — check power and LAN/Tailscale link"
+template = "OUTAGE ALERT: Field device {{device_name}} ({{location}}) missed heartbeat threshold — check power and network link"
 
 [[actions]]
 kind = "create_task"
 target = "facility-tech"
-template = "Inspect field device {{device_name}} at {{location}} (kind={{device_kind}}) and confirm fresh heartbeat"
+template = "Inspect field device {{device_name}} at {{location}} (health={{health}}) and confirm fresh heartbeat"

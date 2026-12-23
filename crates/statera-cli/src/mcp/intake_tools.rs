@@ -88,7 +88,7 @@ fn require_read_pii_gate(db: &StateraDb, cap: &AgentCapability, cid: u64) -> Res
 
 fn require_write_gate(db: &StateraDb, cap: &AgentCapability, cid: u64, act: PolicyAction) -> Result<(), Value> {
     if !cap.allow_live_commit {
-        return Err(err_text("AgentGate: read-only session cannot mutate intake or documents"));
+        return Err(err_text("Authorization guard: read-only session cannot mutate intake or documents"));
     }
     match resolve_http_mcp_role(db, cap, cid) {
         Ok(Some(role)) => {
@@ -207,31 +207,35 @@ fn handle_intake_action(db: &mut StateraDb, cap: &AgentCapability, args: &Value)
                 .get("auto_commit_min_bps")
                 .and_then(Value::as_u64)
                 .map(|v| u32::try_from(v.clamp(9000, 10_000)).unwrap_or(9500));
-            let mut staged = 0_u64;
-            let mut duplicates = 0_u64;
-            let mut committed = 0_u64;
-            let mut ids = Vec::with_capacity(arr.len());
+            let mut parsed = Vec::with_capacity(arr.len());
             for raw in arr {
-                let inp: StageIntakeInput = match serde_json::from_value(raw.clone()) {
-                    Ok(v) => v,
+                match serde_json::from_value::<StageIntakeInput>(raw.clone()) {
+                    Ok(v) => parsed.push(v),
                     Err(e) => return err_text(format!("invalid intake item: {e}")),
-                };
-                match db.stage_intake_item(cid, &inp, &cap.agent_id) {
-                    Ok(sr) => {
-                        if sr.created { staged += 1; } else { duplicates += 1; }
-                        ids.push(sr.item.id);
-                        if let Some(min_bps) = auto_min
-                            && sr.item.status == "staged"
-                            && sr.item.confidence_bps >= min_bps
-                            && db.commit_intake_item(cid, sr.item.id, vault_dir.as_deref(), &cap.agent_id).is_ok()
-                        {
-                            committed += 1;
-                        }
-                    }
-                    Err(e) => return err_text(e.to_string()),
                 }
             }
-            ok_text(&json!({ "ok": true, "staged": staged, "duplicates_skipped": duplicates, "auto_committed": committed, "ids": ids }))
+            match db.run_atomic_tx("sp_mcp_stage_batch", |tx| {
+                let mut staged = 0_u64;
+                let mut duplicates = 0_u64;
+                let mut committed = 0_u64;
+                let mut ids = Vec::with_capacity(parsed.len());
+                for inp in &parsed {
+                    let sr = tx.stage_intake_item(cid, inp, &cap.agent_id)?;
+                    if sr.created { staged += 1; } else { duplicates += 1; }
+                    ids.push(sr.item.id);
+                    if let Some(min_bps) = auto_min
+                        && sr.item.status == "staged"
+                        && sr.item.confidence_bps >= min_bps
+                    {
+                        tx.commit_intake_item(cid, sr.item.id, vault_dir.as_deref(), &cap.agent_id)?;
+                        committed += 1;
+                    }
+                }
+                Ok((staged, duplicates, committed, ids))
+            }) {
+                Ok((staged, duplicates, committed, ids)) => ok_text(&json!({ "ok": true, "staged": staged, "duplicates_skipped": duplicates, "auto_committed": committed, "ids": ids })),
+                Err(e) => err_text(e.to_string()),
+            }
         }
         "commit" => {
             if let Err(e) = require_write_gate(db, cap, cid, PolicyAction::MutateLedger) {
@@ -268,7 +272,7 @@ fn handle_intake_action(db: &mut StateraDb, cap: &AgentCapability, args: &Value)
                 return err_text("target_company_id is required");
             };
             if !cap.allowed_companies.contains(&target_cid) {
-                return err_text("AgentGate: target_company_id not in allowed_companies");
+                return err_text("Authorization guard: target_company_id not in allowed_companies");
             }
             match db.reassign_intake_company(cid, item_id, target_cid, &cap.agent_id) {
                 Ok(item) => ok_text(&item),
@@ -299,15 +303,21 @@ fn handle_email_batch(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -
         .unwrap_or("mcp_email_import");
     let mut parsed = Vec::with_capacity(arr.len());
     let mut batch_att_bytes = 0_usize;
+    let mut skipped_attachments: Vec<String> = Vec::new();
     for (idx, item) in arr.iter().enumerate() {
-        if let Some(raw) = item.get("raw_rfc5322").and_then(Value::as_str)
-            && let Some(mut m) = parse_raw_rfc5322(format!("mcp-{}", idx + 1), raw.as_bytes())
-        {
+        if let Some(raw) = item.get("raw_rfc5322").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            let Some(mut m) = parse_raw_rfc5322(format!("mcp-{}", idx + 1), raw.as_bytes()) else {
+                return err_text(format!("Email #{} contains unparseable raw_rfc5322", idx + 1));
+            };
+            for sk in &m.skipped_attachments {
+                skipped_attachments.push(format!("email #{}: {sk}", idx + 1));
+            }
             m.attachments.retain(|att| {
                 if batch_att_bytes.saturating_add(att.bytes.len()) <= MAX_BATCH_ATTACHMENT_BYTES {
                     batch_att_bytes = batch_att_bytes.saturating_add(att.bytes.len());
                     true
                 } else {
+                    skipped_attachments.push(format!("email #{}: '{}' skipped (batch byte cap)", idx + 1, att.filename));
                     false
                 }
             });
@@ -316,40 +326,38 @@ fn handle_email_batch(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -
         }
         let mut atts = Vec::new();
         if let Some(raw_atts) = item.get("attachments").and_then(Value::as_array) {
-            for (aidx, a) in raw_atts.iter().take(MAX_ATTACHMENTS_PER_EMAIL).enumerate() {
-                if let (Some(fname), Some(b64)) = (
-                    a.get("filename").and_then(Value::as_str),
-                    a.get("content_base64").and_then(Value::as_str),
-                ) && let Ok(bytes) = B64.decode(b64.trim())
-                {
-                    let ct = a
-                        .get("content_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("application/octet-stream");
-                    let clean = sanitize_attachment_filename(fname, aidx + 1, ct);
-                    if bytes.len() <= MAX_ATTACHMENT_BYTES
-                        && is_archivable_attachment(&clean, ct, bytes.len())
-                        && batch_att_bytes.saturating_add(bytes.len()) <= MAX_BATCH_ATTACHMENT_BYTES
-                    {
-                        batch_att_bytes = batch_att_bytes.saturating_add(bytes.len());
-                        atts.push(InboundMailAttachment {
-                            filename: clean,
-                            content_type: ct.to_owned(),
-                            bytes,
-                        });
-                    }
+            for (aidx, a) in raw_atts.iter().enumerate() {
+                let fname = a.get("filename").and_then(Value::as_str).unwrap_or("");
+                if aidx >= MAX_ATTACHMENTS_PER_EMAIL {
+                    skipped_attachments.push(format!("email #{}: '{fname}' skipped (max {MAX_ATTACHMENTS_PER_EMAIL} attachments)", idx + 1));
+                    continue;
+                }
+                let Some(b64) = a.get("content_base64").and_then(Value::as_str) else {
+                    skipped_attachments.push(format!("email #{}: '{fname}' skipped (missing content_base64)", idx + 1));
+                    continue;
+                };
+                let Ok(bytes) = B64.decode(b64.trim()) else {
+                    skipped_attachments.push(format!("email #{}: '{fname}' skipped (invalid base64)", idx + 1));
+                    continue;
+                };
+                let ct = a.get("content_type").and_then(Value::as_str).unwrap_or("application/octet-stream");
+                let clean = sanitize_attachment_filename(fname, aidx + 1, ct);
+                if bytes.len() > MAX_ATTACHMENT_BYTES || batch_att_bytes.saturating_add(bytes.len()) > MAX_BATCH_ATTACHMENT_BYTES {
+                    skipped_attachments.push(format!("email #{}: '{clean}' skipped (size cap exceeded)", idx + 1));
+                    continue;
+                }
+                if is_archivable_attachment(&clean, ct, bytes.len()) {
+                    batch_att_bytes = batch_att_bytes.saturating_add(bytes.len());
+                    atts.push(InboundMailAttachment { filename: clean, content_type: ct.to_owned(), bytes });
+                } else {
+                    skipped_attachments.push(format!("email #{}: '{clean}' skipped (unsupported type {ct})", idx + 1));
                 }
             }
         }
         parsed.push(InboundImapMessage {
             uid: format!("mcp-{}", idx + 1),
             from_name: item.get("from_name").and_then(Value::as_str).unwrap_or("").to_owned(),
-            from_email: item
-                .get("from_email")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase(),
+            from_email: item.get("from_email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase(),
             subject: item.get("subject").and_then(Value::as_str).unwrap_or("").to_owned(),
             message_id: item.get("message_id").and_then(Value::as_str).unwrap_or("").to_owned(),
             body: item.get("body").and_then(Value::as_str).unwrap_or("").to_owned(),
@@ -360,6 +368,7 @@ fn handle_email_batch(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -
             spam_headers_flagged: item.get("spam_headers_flagged").and_then(Value::as_bool).unwrap_or(false),
             inline_images: Vec::new(),
             attachments: atts,
+            skipped_attachments: Vec::new(),
         });
     }
     let vault_dir = db.default_vault_dir();
@@ -370,6 +379,7 @@ fn handle_email_batch(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -
             "duplicates_skipped": duplicates,
             "attachments_archived": attachments,
             "retired_followups": retired,
+            "skipped_attachments": skipped_attachments,
         })),
         Err(e) => err_text(e.to_string()),
     }

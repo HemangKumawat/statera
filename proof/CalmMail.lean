@@ -186,6 +186,8 @@ theorem rebucket_preserves_gobd_flag
 #print axioms non_human_cannot_block
 #print axioms human_block_moves_existing_preserves_count_and_advances_rev
 #print axioms human_unblock_preserves_count_and_advances_rev
+#print axioms rebucketSenderItems_length
+#print axioms rebucketSenderItems_places_sender
 #print axioms rebucket_preserves_gobd_flag
 
 end Statera.CalmMail

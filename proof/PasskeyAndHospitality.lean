@@ -4,9 +4,9 @@ import BankingAndSecurity
 # Statera.PasskeyAndHospitality — Formal Verification of Passkey-Only Authentication,
 # Single-Use QR Passkey Invites, W3C WebAuthn L3 Synced/Hardware Sign-Count Safety,
 # Granular Hospitality Staff Isolation (`OrderTaker` / `WaiterPos` / `KitchenKds` / `HostDesk`),
-# and Zenchef-Grade Table Service Pacing & Waitlist Promotion Invariants.
+# and Hospitality-Grade Table Service Pacing & Waitlist Promotion Invariants.
 
-All 12 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
+All 16 theorems are kernel-checked by Lean 4 with zero `sorryAx` and zero warnings.
 -/
 
 namespace Statera.PasskeyAndHospitality
@@ -73,7 +73,7 @@ inductive ServiceSlotOutcome where
   | rejectedOverlap
   deriving DecidableEq, Repr
 
-/-- Zenchef-grade dining service slot admission: enforces configurable party size bounds
+/-- Hospitality-grade dining service slot admission: enforces configurable party size bounds
     (no surprise min-party-5 lock-in), kitchen arrival pacing cap per 30-min slot,
     table capacity fit (single or combined table), and non-overlapping reservation guard. -/
 def admitServiceSlot (partySize minParty maxParty slotBookedCovers maxCoversPerSlot : Nat)

@@ -60,8 +60,8 @@ pub(crate) async fn api_ask_meetings(
             StatusCode::OK,
             Json(json!({
                 "ok": true,
-                "mode": "local_fts5",
-                "provider": "SQLite FTS5",
+                "mode": "local_search",
+                "provider": "Local Search Index",
                 "answer": "No matching notes were found across your non-private meetings. Private meetings are excluded by design.",
                 "citations": [],
             })),
@@ -81,17 +81,18 @@ pub(crate) async fn api_ask_meetings(
 
     let (answer, mode, provider) = if let Some(svc) = active {
         let vault_dir = vault_dir_for_db(&st.db_path);
+        let prof = st.pool.read(|db| db.list_company_modules(cid).map(|m| m.active_profile)).ok().flatten();
         let prompt = format!(
             "Answer this question strictly using the meeting excerpts above. Cite [Meeting #ID]. Question: {q}"
         );
-        let out = run_byo_ai_draft(&vault_dir, cid, Some(svc), "meeting_ask", &prompt, &pulse, &snippets).await;
+        let out = run_byo_ai_draft(&vault_dir, cid, Some(svc), prof.as_deref(), "meeting_ask", &prompt, &pulse, &snippets).await;
         if out.mode == "local_deterministic_fallback" {
-            (build_extractive_answer(q, &hits), "local_fts5".to_owned(), "SQLite FTS5".to_owned())
+            (build_extractive_answer(q, &hits), "local_search".to_owned(), "Local Search Index".to_owned())
         } else {
             (out.draft, out.mode, out.provider)
         }
     } else {
-        (build_extractive_answer(q, &hits), "local_fts5".to_owned(), "SQLite FTS5".to_owned())
+        (build_extractive_answer(q, &hits), "local_search".to_owned(), "Local Search Index".to_owned())
     };
 
     (
@@ -178,9 +179,10 @@ pub(crate) async fn api_analyze_meeting(
 
     if let Some(svc) = active {
         let vault_dir = vault_dir_for_db(&st.db_path);
+        let prof = st.pool.read(|db| db.list_company_modules(cid).map(|m| m.active_profile)).ok().flatten();
         let excerpt: String = detail.transcript.chars().take(6000).collect();
         let prompt = format!("Summarize this meeting in 3 crisp sentences focusing on decisions, pricing, and next steps:\n{excerpt}");
-        let out = run_byo_ai_draft(&vault_dir, cid, Some(svc), "meeting_summary", &prompt, &pulse, &[]).await;
+        let out = run_byo_ai_draft(&vault_dir, cid, Some(svc), prof.as_deref(), "meeting_summary", &prompt, &pulse, &[]).await;
         if out.mode != "local_deterministic_fallback" && !out.draft.trim().is_empty() {
             next_summary = out.draft;
             provider = out.provider;
@@ -356,10 +358,7 @@ pub(crate) async fn api_recap_draft(
         let global_dnd = candidate_contacts.iter().any(|c| c.global_dnd);
         let email_dnd = candidate_contacts.iter().any(|c| c.email_dnd != DndStatus::Inactive);
         let resolved_contact_id = candidate_contacts.first().map(|c| c.id);
-        let smtp_live = db
-            .list_transport_configs(cid)?
-            .into_iter()
-            .any(|t| matches!(t.channel.as_str(), "email" | "smtp") && t.active && t.mode == "live");
+        let smtp_live = crate::transports::mail_sync_svc::is_email_live_send_enabled(db, cid);
 
         let decision = decide_recap_dispatch(RecapGateInput {
             is_private: detail.is_private,
@@ -419,7 +418,7 @@ pub(crate) async fn api_recap_draft(
 
     match res {
         Ok((RecapDecision::BlockedPrivate, _, _, _, _)) => {
-            json_err(StatusCode::FORBIDDEN, "Private meetings cannot be recapped or emailed (MeetingCrmSafety.lean)")
+            json_err(StatusCode::FORBIDDEN, "Private meetings cannot be recapped or emailed per private meeting policy")
         }
         Ok((RecapDecision::BlockedDnd, _, _, _, _)) => {
             json_err(StatusCode::CONFLICT, "Recipient contact has Do-Not-Disturb enabled; recap blocked")

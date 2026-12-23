@@ -7,5 +7,5 @@ cli_binary = "codex"
 endpoint_url = ""
 default_model = "o4-mini"
 config_fields = ["model"]
-notes = "Runs on your own signed-in codex CLI login. Draft-only bounded by AgentGate."
+notes = "Runs on your own signed-in codex CLI login. Draft-only bounded by Statera's agent safety guard."
 github_path = "cartridges/services/ai-codex-cli/service.toml"

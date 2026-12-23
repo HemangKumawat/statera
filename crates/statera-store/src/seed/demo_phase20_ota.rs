@@ -1,5 +1,5 @@
-//! Phase 20 (`v0.8.0`) demo seed: `IWinter` PQC-signed OTA policy, staged upstream CVE patch,
-//! held feature release, and multi-venue Ring 0/1/2 fleet nodes.
+//! Phase 20 (`v0.8.0`) demo seed: PQC-signed OTA policy, staged upstream CVE patch,
+//! held feature release, multi-venue Ring 0/1/2 fleet nodes, and public legal profile URLs.
 
 use crate::db::{StateraDb, StoreError, to_i64};
 use crate::ota_store::{StageOtaReleaseInput, UpdateOtaPolicyInput, UpsertOtaFleetNodeInput};
@@ -17,6 +17,18 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
         return Ok(());
     }
 
+    let _ = db.upsert_company_legal_profile(
+        company_id,
+        &crate::compliance_2027_store::UpsertLegalProfileInput {
+            impressum_url: "https://lindenhof-hospitality.example/impressum".to_owned(),
+            datenschutz_url: "https://lindenhof-hospitality.example/datenschutz".to_owned(),
+            bfsg_statement_url: "https://lindenhof-hospitality.example/barrierefreiheit".to_owned(),
+            legal_entity_line: "Lindenhof Hospitality GmbH · Musterstraße 12, 10115 Berlin · Amtsgericht Charlottenburg HRB 12345 B".to_owned(),
+            prior_year_turnover_minor: 45_000_000,
+            kleinunternehmer_active: false,
+        },
+    );
+
     let _ = db.upsert_ota_policy(
         company_id,
         &UpdateOtaPolicyInput {
@@ -29,7 +41,7 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
             hold_reason: String::new(),
             rollout_ring: 1,
             health_watchdog_sec: 60,
-            release_feed_url: "https://github.com/HemangKumawat/statera/releases/latest/download/ota-manifest.json".to_owned(),
+            release_feed_url: statera_core::ota_update::default_ota_feed_url(),
         },
     )?;
 
@@ -41,11 +53,19 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
         )?;
     }
 
+    let base_ver = statera_core::ota_update::compiled_release_version();
+    let base_core = base_ver.split('-').next().unwrap_or(base_ver);
+    let base_seq = statera_core::ota_update::compiled_release_seq();
+    let sec_ver = format!("{base_core}-sec1");
+    let sec_seq = statera_core::ota_update::parse_release_seq(&sec_ver).filter(|&s| s > base_seq).unwrap_or(base_seq + 1_001);
+    let feat_ver = "0.13.0";
+    let feat_seq = statera_core::ota_update::parse_release_seq(feat_ver).unwrap_or(base_seq + 10_000_000);
+
     let _ = db.stage_ota_release(
         company_id,
         &StageOtaReleaseInput {
-            version: "0.8.2-sec1".to_owned(),
-            release_seq: 9,
+            version: sec_ver.clone(),
+            release_seq: sec_seq,
             channel: "security_only".to_owned(),
             severity: "security_patch".to_owned(),
             cves_fixed: vec!["CVE-2026-44102".to_owned(), "RUSTSEC-2026-0091".to_owned()],
@@ -54,29 +74,29 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
                 "libsqlite3-sys 0.40.0 -> 0.40.1 (upstream)".to_owned(),
                 "undici 8.14.1 -> 8.14.2 (upstream)".to_owned(),
             ],
-            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.8.2-sec1-seq9"),
-            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.8.2-sec1-seq9"),
-            container_digest: "ghcr.io/hemangkumawat/statera@sha256:7d3a9f18c4b1e2058821d0c9a3f7e8124b6a1f02d93e7c44110b8a2f9e1c3d55".to_owned(),
+            amd64_sha3_256: statera_pqc::sha3_256_hex(format!("demo-amd64-{sec_ver}-seq{sec_seq}").as_bytes()),
+            arm64_sha3_256: statera_pqc::sha3_256_hex(format!("demo-arm64-{sec_ver}-seq{sec_seq}").as_bytes()),
+            container_digest: format!("{}@sha256:7d3a9f18c4b1e2058821d0c9a3f7e8124b6a1f02d93e7c44110b8a2f9e1c3d55", statera_core::ota_update::default_container_image_repo()),
             schema_reversible: true,
             expires_utc: String::new(),
             ml_dsa_65_sig_hex: String::new(),
             sign_with_local_key: true,
-            notes: "Weekly IWinter upstream dependency patch bundle — zero custom vuln hacks, Trivy 0 CVEs.".to_owned(),
+            notes: "Weekly upstream dependency security patch bundle — zero custom vuln hacks, Trivy 0 CVEs.".to_owned(),
         },
     )?;
 
     let _ = db.stage_ota_release(
         company_id,
         &StageOtaReleaseInput {
-            version: "0.9.0".to_owned(),
-            release_seq: 10,
+            version: feat_ver.to_owned(),
+            release_seq: feat_seq,
             channel: "stable".to_owned(),
             severity: "feature_release".to_owned(),
             cves_fixed: vec![],
             upstream_patches: vec!["Feature minor release (blocked automatically on security_only channel)".to_owned()],
-            amd64_sha3_256: statera_pqc::sha3_256_hex(b"demo-amd64-0.9.0-seq10"),
-            arm64_sha3_256: statera_pqc::sha3_256_hex(b"demo-arm64-0.9.0-seq10"),
-            container_digest: "ghcr.io/hemangkumawat/statera@sha256:9f21b844e0c6a12d558b99c4e71a0322b58e4c11a8d2f6003c7e1a5b9d4c2e11".to_owned(),
+            amd64_sha3_256: statera_pqc::sha3_256_hex(format!("demo-amd64-{feat_ver}-seq{feat_seq}").as_bytes()),
+            arm64_sha3_256: statera_pqc::sha3_256_hex(format!("demo-arm64-{feat_ver}-seq{feat_seq}").as_bytes()),
+            container_digest: format!("{}@sha256:9f21b844e0c6a12d558b99c4e71a0322b58e4c11a8d2f6003c7e1a5b9d4c2e11", statera_core::ota_update::default_container_image_repo()),
             schema_reversible: true,
             expires_utc: String::new(),
             ml_dsa_65_sig_hex: String::new(),
@@ -86,10 +106,10 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
     )?;
 
     for (name, kind, ring, ver, seq, slot, soak_h, soaked) in [
-        ("Staging Test Box", "staging", 0, "0.8.2-sec1", 9, "slot_b", 24, true),
-        ("Kaminhaus Bistro (Canary)", "restaurant", 1, "0.8.2-sec1", 9, "slot_b", 24, true),
-        ("Seeblick Pavillon (Fleet)", "banquet_hall", 2, "0.8.2", 8, "slot_a", 0, false),
-        ("Physics & Microscopy Wing (Lab)", "research_lab", 2, "0.8.2", 8, "slot_a", 0, false),
+        ("Staging Test Box", "staging", 0, sec_ver.as_str(), sec_seq, "slot_b", 24, true),
+        ("Main Bistro (Canary)", "restaurant", 1, sec_ver.as_str(), sec_seq, "slot_b", 24, true),
+        ("Garden Hall (Fleet)", "banquet_hall", 2, base_ver, base_seq, "slot_a", 0, false),
+        ("Physics & Microscopy Wing (Lab)", "research_lab", 2, base_ver, base_seq, "slot_a", 0, false),
     ] {
         let _ = db.upsert_ota_fleet_node(
             company_id,

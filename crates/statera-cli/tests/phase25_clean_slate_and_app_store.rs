@@ -44,7 +44,7 @@ async fn phase25_clean_slate_isolation_arbitrary_combination_and_app_store_guard
             "Venue LabTech",
             Role::LabTechnician,
             &[1],
-            &["Seeblick Pavillon".to_owned()],
+            &["Lindenhof Gartenhaus".to_owned()],
             "owner@statera.demo",
             24,
         )

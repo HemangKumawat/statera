@@ -127,7 +127,7 @@ fn seal(row: &mut ItemRow, pack: InboxPack, marks: ProposeMarks) -> Result<(), S
     row.art9_marked = marks.art9;
     let admitted = admit_floor(pack, source, marks);
     let mut floor = if row.floor.trim().is_empty() { admitted } else { stricter(admitted, SafetyFloor::parse_strict(&row.floor)) };
-    if marks.t1 { floor = SafetyFloor::GurudevT1; } else if marks.art9 { floor = SafetyFloor::Art9; }
+    if marks.t1 { floor = SafetyFloor::Tier1Strict; } else if marks.art9 { floor = SafetyFloor::Art9; }
     let undo = if row.undo_class.trim().is_empty() {
         if matches!(floor, SafetyFloor::Open) { UndoClass::Local } else { UndoClass::Irreversible }
     } else { UndoClass::parse_strict(&row.undo_class) };
@@ -289,19 +289,19 @@ calendar-conflict|calendar_conflict|move_event|local|8500|8000|1|0|calendar|conf
 "#;
 
 const COPY: &str = r"
-aol|release-v2.0-rc1|Omarchy release candidate v2.0-rc1|Review the Omarchy-style release candidate v2.0-rc1 before it ships.
+community|release-v2.0-rc1|Omarchy release candidate v2.0-rc1|Review the Omarchy-style release candidate v2.0-rc1 before it ships.
 hospitality|release-v2.0-rc1|House release candidate v2.0-rc1|Review the house service release candidate v2.0-rc1 before guests see it.
 lab|release-v2.0-rc1|Lab release candidate v2.0-rc1|Review the lab workflow release candidate v2.0-rc1 before instruments change.
 personal|release-v2.0-rc1|Personal release candidate v2.0-rc1|Review your own release candidate v2.0-rc1 before the toolbox changes.
-aol|steward-enroll|Canva/Claude steward enrollment|Grant Canva and Claude steward access. This is a privilege change.
+community|steward-enroll|Canva/Claude steward enrollment|Grant Canva and Claude steward access. This is a privilege change.
 hospitality|steward-enroll|Front-desk steward enrollment|Grant front-desk steward access. This is a privilege change.
 lab|steward-enroll|Instrument steward enrollment|Grant instrument steward access. This is a privilege change.
 personal|steward-enroll|Toolbox steward enrollment|Grant toolbox steward access. This is a privilege change.
-aol|baseline-refine|Best-practice baseline refinement|Refine the best-practice baseline the seva team follows.
+community|baseline-refine|Best-practice baseline refinement|Refine the best-practice baseline the community team follows.
 hospitality|baseline-refine|Service baseline refinement|Refine the service baseline the house follows.
 lab|baseline-refine|Lab baseline refinement|Refine the lab baseline the bench follows.
 personal|baseline-refine|Personal baseline refinement|Refine the baseline you follow on your own work.
-aol|calendar-conflict|Seva calendar conflict|Two seva events overlap. Move one. This card has an inverse.
+community|calendar-conflict|Community calendar conflict|Two community events overlap. Move one. This card has an inverse.
 hospitality|calendar-conflict|House calendar conflict|Two house events overlap. Move one. This card has an inverse.
 lab|calendar-conflict|Lab calendar conflict|Two lab bookings overlap. Move one. This card has an inverse.
 personal|calendar-conflict|Personal calendar conflict|Two personal events overlap. Move one. This card has an inverse.
@@ -337,7 +337,7 @@ fn copy_for(pack: &str, kind: &str) -> Result<(&'static str, &'static str), Stor
 
 const fn steward_bits(pack: InboxPack) -> (&'static str, &'static str) {
     match pack {
-        InboxPack::Aol => (
+        InboxPack::Community => (
             "canva-claude",
             r#"{"tools":["canva","claude"],"role":"steward"}"#,
         ),

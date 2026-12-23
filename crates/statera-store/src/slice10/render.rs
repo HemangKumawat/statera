@@ -87,7 +87,7 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
         };
         let _ = writeln!(stream, "({}) Tj ET", pdf_escape(&heading));
         stream.push_str(
-            "0.78 0.84 0.90 rg BT /F1 8 Tf 44 792 Td (STATERA DIN 5008 | ML-DSA-65 & GoBD VERIFIED DOCUMENT) Tj ET\n",
+            "0.78 0.84 0.90 rg BT /F1 8 Tf 44 792 Td (STATERA DIN 5008 | SIGNED & GoBD VERIFIED DOCUMENT) Tj ET\n",
         );
         let mut y: i32 = 758;
         for line in *chunk {
@@ -229,12 +229,20 @@ impl StateraDb {
 
     /// Generate a cryptographic `GoBD` Steuerberater manifest JSON covering trial balance,
     /// DATEV EXTF, journal moves, and SHA3-256 checksums of all vaulted documents.
-    pub fn build_gobd_steuerberater_bundle(
+    pub fn build_gobd_steuerberater_bundle(&self, company_id: CompanyId) -> Result<serde_json::Value, StoreError> {
+        self.build_gobd_steuerberater_bundle_scoped(company_id, false)
+    }
+
+    pub fn build_gobd_steuerberater_bundle_scoped(
         &self,
         company_id: CompanyId,
+        exclude_sensitive_docs: bool,
     ) -> Result<serde_json::Value, StoreError> {
         let verify = self.verify_company(company_id)?;
-        let docs = self.list_doc_vault(company_id)?;
+        let mut docs = self.list_doc_vault(company_id)?;
+        if exclude_sensitive_docs {
+            docs.retain(|d| !statera_core::docvault::is_non_fiscal_restricted_doc_category(d.category.as_str()));
+        }
         let tb = self.trial_balance(company_id)?;
         let datev = self.export_datev_extf_csv(company_id)?;
         let manifest_hash = sha3_256_hex(datev.as_bytes());
@@ -242,7 +250,7 @@ impl StateraDb {
             "format": "statera.gobd.steuerberater/1",
             "exported_at": Utc::now().to_rfc3339(),
             "company": self.company_name(company_id)?,
-            "verified_ml_dsa_65": verify.ok,
+            "audit_verified": verify.ok,
             "audit_links_verified": verify.audit_entries_verified,
             "datev_extf_sha3_256": manifest_hash,
             "datev_extf_csv": datev,

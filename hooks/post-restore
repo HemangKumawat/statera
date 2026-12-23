@@ -1,9 +1,4 @@
 #!/usr/bin/env sh
 set -eu
 DB="${STATERA_DB:-/storage/statera.db}"
-if [ ! -f "$DB" ]; then
-  echo "ERROR: restored database not found at $DB" >&2
-  exit 1
-fi
-rm -f "${DB}-wal" "${DB}-shm"
-/usr/local/bin/statera --db "$DB" verify --json >/dev/null
+exec /usr/local/bin/statera --db "$DB" container post-restore

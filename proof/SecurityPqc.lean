@@ -1,10 +1,10 @@
 /-!
-# Statera.SecurityPqc — Unified RBAC/RLS Isolation & IWinter Post-Quantum Policy
+# Statera.SecurityPqc — Unified RBAC/RLS Isolation & Hardened Post-Quantum Policy
 
 Formalizes two whole-system security pillars of Statera:
-A. Unified RBAC + Multi-Company Row-Level Isolation (formalizing Odoo 20.0's
+A. Unified RBAC + Multi-Company Row-Level Isolation (formalizing multi-company
    unified `ir.access` model with a strict tenant boundary).
-B. IWinter Post-Quantum Cryptography (PQC) Non-Downgrade & Append-Only Signed
+B. Hardened Post-Quantum Cryptography (PQC) Non-Downgrade & Append-Only Signed
    Audit Chain (`X25519MLKEM768` TLS 1.3 + `ML-DSA-65` signatures + `age1pq1`
    encrypted backups).
 
@@ -16,7 +16,7 @@ Theorems proved (zero `sorryAx`):
 5. `classical_sig_rejected`              — Classical-only audit signatures (downgrades below `ML-DSA-65`) are rejected.
 6. `classical_backup_rejected`           — Classical-only or plaintext backups are rejected.
 7. `non_pq_profile_rejected`             — ANY non-PQ TLS, signature, or backup cipher is universally rejected.
-8. `pqc_admitted_implies_full_iwinter`   — Any admitted crypto profile satisfies all three IWinter PQ guarantees.
+8. `pqc_admitted_implies_full_hardening`   — Any admitted crypto profile satisfies all three hardened PQ guarantees.
 9. `audit_append_preserves_chain`        — Appending a PQ-signed audit entry preserves sequence monotonicity and links `prevHash`.
 10. `valid_chain_tip_determines_history` — Under collision-resistant `H`, two valid chains with equal tip have identical histories.
 -/
@@ -88,7 +88,7 @@ theorem authorized_implies_valid_rule (rules : List AccessRule) (p : Principal)
   exact ⟨h.1.1, h.1.2, h.2⟩
 
 -- ============================================================
--- Part B: IWinter Post-Quantum Cryptographic Policy
+-- Part B: Hardened Post-Quantum Cryptographic Policy
 -- ============================================================
 
 inductive TlsKem where
@@ -134,7 +134,7 @@ def backupIsPostQuantum : BackupCipher → Bool
   | .nativeMlKem1024X25519 => true
   | _ => false
 
-/-- IWinter admission gate: refuses classical-only downgrades or failing CVE scans. -/
+/-- Hardened PQC admission gate: refuses classical-only downgrades or failing CVE scans. -/
 def admitCryptoProfile (c : CryptoProfile) : Bool :=
   tlsIsPostQuantum c.tlsKem &&
   sigIsPostQuantum c.auditSig &&
@@ -167,8 +167,8 @@ theorem non_pq_profile_rejected (c : CryptoProfile)
   · simp [admitCryptoProfile, hs]
   · simp [admitCryptoProfile, hb]
 
-/-- Theorem 7: Any admitted profile satisfies full IWinter PQC + zero-CVE posture. -/
-theorem pqc_admitted_implies_full_iwinter (c : CryptoProfile)
+/-- Theorem 7: Any admitted profile satisfies full hardened PQC + zero-CVE posture. -/
+theorem pqc_admitted_implies_full_hardening (c : CryptoProfile)
     (h : admitCryptoProfile c = true) :
     tlsIsPostQuantum c.tlsKem = true ∧
     sigIsPostQuantum c.auditSig = true ∧
@@ -304,7 +304,7 @@ theorem valid_chain_tip_determines_history
 #print axioms classical_sig_rejected
 #print axioms classical_backup_rejected
 #print axioms non_pq_profile_rejected
-#print axioms pqc_admitted_implies_full_iwinter
+#print axioms pqc_admitted_implies_full_hardening
 #print axioms audit_append_preserves_chain
 #print axioms valid_chain_tip_determines_history
 

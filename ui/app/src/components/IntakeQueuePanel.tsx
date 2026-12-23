@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CheckCheck, FileStack, X } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { getJson, postJson } from '../api';
+import { ApiHttpError, UnauthorizedError, getJson, postJson } from '../api';
 
 interface IntakeItemRow {
   id: number;
@@ -28,7 +28,7 @@ const DOMAIN_META: Record<string, { label: string; dest: string }> = {
   vendor_bill: { label: 'Vendor Bill', dest: 'Accounting → Vendor Bills' },
   email: { label: 'Email', dest: 'Inbox & Contacts' },
   contact: { label: 'Contact', dest: 'Contacts Directory' },
-  opportunity: { label: 'Event Deal', dest: 'CRM Pipeline' },
+  opportunity: { label: 'Pipeline Deal', dest: 'CRM Pipeline' },
   banquet_booking: { label: 'Banquet', dest: 'Banquet Calendar' },
   menu_item: { label: 'Menu Item', dest: 'POS Menu & Prices' },
   property_lease: { label: 'Property Lease', dest: 'Real Estate & Leases' },
@@ -38,23 +38,44 @@ const DOMAIN_META: Record<string, { label: string; dest: string }> = {
 export function IntakeQueuePanel({ data, onRefresh, onNotify }: Props) {
   const [items, setItems] = useState<IntakeItemRow[]>([]);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | 'batch' | null>(null);
+  const reqIdRef = useRef(0);
   const canEdit = Boolean(data.capabilities?.mutate_ledger);
   const stagedHint = data.intake_summary?.staged ?? 0;
 
-  const loadQueue = useCallback(async () => {
+  useEffect(() => {
+    setItems([]);
+    setLoadError(null);
+  }, [data.company.id]);
+
+  const loadQueue = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
     try {
-      const res = await getJson<{ ok: boolean; items?: IntakeItemRow[] }>('/api/v3/intake/items?status=staged&limit=40');
+      const res = await getJson<{ ok: boolean; items?: IntakeItemRow[] }>(
+        '/api/v3/intake/items?status=staged&limit=40',
+        { signal }
+      );
+      if (signal?.aborted || reqId !== reqIdRef.current) return;
       setAccessDenied(false);
+      setLoadError(null);
       if (res.ok) setItems(res.items ?? []);
-    } catch {
-      setAccessDenied(true);
-      setItems([]);
+    } catch (err) {
+      if (signal?.aborted || reqId !== reqIdRef.current || (err instanceof DOMException && err.name === 'AbortError')) return;
+      if (err instanceof UnauthorizedError || (err instanceof ApiHttpError && (err.status === 401 || err.status === 403))) {
+        setAccessDenied(true);
+        setLoadError(null);
+        setItems([]);
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Could not load intake review queue');
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadQueue();
+    const ac = new AbortController();
+    void loadQueue(ac.signal);
+    return () => ac.abort();
   }, [loadQueue, stagedHint, data.event_seq, data.company.id]);
 
   const commitOne = async (item: IntakeItemRow) => {
@@ -126,7 +147,16 @@ export function IntakeQueuePanel({ data, onRefresh, onNotify }: Props) {
     }
   };
 
-  if (accessDenied || items.length === 0) return null;
+  if (accessDenied) return null;
+  if (loadError && items.length === 0) {
+    return (
+      <div role="alert" className="card card-pad" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12.5, color: 'var(--danger)' }}>Could not load intake queue: {loadError}</span>
+        <button type="button" className="btn btn-sm" onClick={() => void loadQueue()}>Retry</button>
+      </div>
+    );
+  }
+  if (items.length === 0) return null;
 
   return (
     <div className="card organic-stage" data-testid="intake-queue-panel" style={{ borderColor: 'color-mix(in srgb, var(--warn) 30%, var(--border))' }}>

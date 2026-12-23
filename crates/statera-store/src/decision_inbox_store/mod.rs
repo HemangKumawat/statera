@@ -28,7 +28,7 @@ topic_rank, payload_hash, key_hash, specificity, has_inverse, t1_marked, art9_ma
 consequence, draft_json, rollback_text, pack, status, due_at, deferred_until, expires_at, \
 quiet_reason, created_at, updated_at";
 
-const LEAN_THEOREMS: u32 = 42;
+const LEAN_THEOREMS: u32 = 44;
 pub(super) const STALE_CARD: &str = "Card changed since opened — refresh and review before acting";
 pub(super) const DEFAULT_ROLLBACK: &str = "This action cannot be undone from here.";
 

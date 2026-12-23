@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { CheckCircle2, Landmark, Send } from 'lucide-react';
 import type { BankTransaction, BootstrapPayload } from '../../types';
-import { fmtEur, fmtShortDate, parseEurToMinor, postJson } from '../../api';
+import { fmtEur, fmtShortDate, humanizeEnum, parseEurToMinor, postJson } from '../../api';
+import { browserSupportsWebAuthn, requestPasskeyStepupToken } from '../../webauthn';
 
 interface Props {
   data: BootstrapPayload;
@@ -12,20 +13,62 @@ interface Props {
 
 export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Props) {
   const canMutate = Boolean(data.capabilities?.mutate_ledger);
+  const presetLower = (data.company?.preset ?? '').toLowerCase();
+  const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42', 'de_uni_drittmittel'].includes(presetLower);
+  const chartLabel = presetLower.includes('skr42') || presetLower.includes('ngo') ? 'SKR42' : presetLower.includes('drittmittel') ? 'Drittmittel' : isSkr04Like ? 'SKR04' : 'SKR03';
   const [selectedTxId, setSelectedTxId] = useState<number>(
     data.bank_transactions.find((t) => !t.matched_ref)?.id ?? data.bank_transactions[0]?.id ?? 0
   );
   const [sepaCreditor, setSepaCreditor] = useState('');
-  const [sepaIban, setSepaIban] = useState('DE44500105175407324931');
-  const [sepaEur, setSepaEur] = useState('1420.50');
+  const [sepaIban, setSepaIban] = useState('');
+  const [sepaTown, setSepaTown] = useState('');
+  const [sepaCountry, setSepaCountry] = useState('DE');
+  const [sepaEur, setSepaEur] = useState('');
+  const [sepaVopStatus, setSepaVopStatus] = useState<'unchecked' | 'match' | 'close_match' | 'no_match'>('unchecked');
+  const vopDispatchAllowed = sepaVopStatus === 'match' || sepaVopStatus === 'close_match';
   const [sepaStepupToken, setSepaStepupToken] = useState('');
   const [sepaBoundMsgId, setSepaBoundMsgId] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [cosignBusy, setCosignBusy] = useState(false);
 
+  const mintPasskeyStepup = async () => {
+    const amt = parseEurToMinor(sepaEur);
+    if (!vopDispatchAllowed) {
+      onNotify('Confirm Verification of Payee (Match or Close Match override) before co-signing', true);
+      return;
+    }
+    if (!sepaIban.trim() || amt <= 0) {
+      onNotify('Enter Creditor IBAN and Amount before passkey co-signing', true);
+      return;
+    }
+    const mid = `PAIN-${Date.now().toString().slice(-6)}`;
+    setCosignBusy(true);
+    try {
+      const tok = await requestPasskeyStepupToken({
+        action: 'approve_sepa',
+        sepa_msg_id: mid,
+        sepa_iban: sepaIban.trim(),
+        sepa_amount_minor: amt,
+        sepa_vop_status: sepaVopStatus,
+        sepa_allow_close_match_override: sepaVopStatus === 'close_match',
+      });
+      setSepaStepupToken(tok);
+      setSepaBoundMsgId(mid);
+      onNotify(`Passkey co-signed SEPA token bound to ${mid} & ${fmtEur(amt)} (180s TTL)`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setCosignBusy(false);
+    }
+  };
+
   const mintTotpStepup = async () => {
+    if (!vopDispatchAllowed) {
+      onNotify('Confirm Verification of Payee (Match or Close Match override) before co-signing', true);
+      return;
+    }
     if (!totpCode.trim()) {
-      onNotify('Enter your 6-digit TOTP authenticator code to mint a SEPA co-sign token', true);
+      onNotify('Enter your 6-digit authenticator code to mint a SEPA co-sign token', true);
       return;
     }
     const amt = parseEurToMinor(sepaEur);
@@ -38,6 +81,8 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
         sepa_msg_id: mid,
         sepa_iban: sepaIban.trim(),
         sepa_amount_minor: amt,
+        sepa_vop_status: sepaVopStatus,
+        sepa_allow_close_match_override: sepaVopStatus === 'close_match',
       });
       if (res.stepup_token) {
         setSepaStepupToken(res.stepup_token);
@@ -60,7 +105,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
       const res = await postJson<{ move_id?: number }>(`/api/v2/bank/transactions/${tx.id}/reconcile`, {
         matched_ref: matchedRef,
       });
-      onNotify(`Reconciled ${fmtEur(tx.amount_minor)} → ${matchedRef} (SKR03 Move #${res.move_id ?? ''})`);
+      onNotify(`Reconciled ${fmtEur(tx.amount_minor)} → ${matchedRef} (${chartLabel} Move #${res.move_id ?? ''})`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -69,19 +114,28 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
 
   const handleSepaBatch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!vopDispatchAllowed) {
+      onNotify('EU Instant Payments VoP blocks dispatch while payee status is Unchecked or No Match', true);
+      return;
+    }
     try {
       const res = await postJson<{ batch?: { outcome: string; msg_id: string } }>('/api/v2/bank/sepa-batch', {
         msg_id: sepaBoundMsgId || `PAIN-${Date.now().toString().slice(-6)}`,
         creditor_name: sepaCreditor.trim(),
         creditor_iban: sepaIban.trim(),
+        creditor_address: { town_name: sepaTown.trim(), country: sepaCountry.trim().toUpperCase() || 'DE' },
         amount_minor: parseEurToMinor(sepaEur),
         remittance: `Payment ${sepaCreditor.trim()}`,
+        vop_status: sepaVopStatus,
+        allow_close_match_override: sepaVopStatus === 'close_match',
         stepup_token: sepaStepupToken.trim() || undefined,
       });
       setSepaCreditor('');
+      setSepaTown('');
+      setSepaVopStatus('unchecked');
       setSepaStepupToken('');
       setSepaBoundMsgId('');
-      onNotify(`SEPA pain.001 ${res.batch?.msg_id ?? ''}: ${res.batch?.outcome ?? 'ok'}`);
+      onNotify(`SEPA pain.001 ${res.batch?.msg_id ?? ''}: ${res.batch?.outcome ? humanizeEnum(res.batch.outcome) : 'OK'}`);
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
@@ -97,7 +151,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
             <h3 className="card-title">Bank Statement Lines (CAMT.053 / EBICS)</h3>
           </div>
           {canMutate && (
-            <button className="btn btn-sm" onClick={onOpenCamt}>
+            <button type="button" className="btn btn-sm" onClick={onOpenCamt}>
               Import CAMT.053 XML
             </button>
           )}
@@ -118,10 +172,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 return (
                   <tr
                     key={tx.id}
-                    role="button"
-                    tabIndex={0}
                     onClick={() => setSelectedTxId(tx.id)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedTxId(tx.id); } }}
                     style={{
                       cursor: 'pointer',
                       background: activeTx?.id === tx.id ? 'var(--brand-soft)' : undefined,
@@ -129,7 +180,14 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                   >
                     <td className="num" style={{ fontSize: 12.5 }}>{fmtShortDate(tx.booking_date)}</td>
                     <td>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{tx.remittance_info || tx.bank_tx_id}</div>
+                      <button
+                        type="button"
+                        className="row-link-btn"
+                        style={{ fontWeight: 600, fontSize: 13 }}
+                        onClick={(e) => { e.stopPropagation(); setSelectedTxId(tx.id); }}
+                      >
+                        {tx.remittance_info || tx.bank_tx_id}
+                      </button>
                       <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{tx.bank_tx_id}</div>
                     </td>
                     <td className="num" style={{ fontWeight: 700, color: tx.is_credit ? 'var(--ok)' : 'var(--danger)' }}>
@@ -177,9 +235,9 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {data.orders.map((ord) => (
+                  {(activeTx.is_credit ? data.orders : []).map((ord) => (
                     <div
-                      key={ord.id}
+                      key={`ord-${ord.id}`}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -192,22 +250,47 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                       <div>
                         <div style={{ fontWeight: 600, fontSize: 13 }}>{ord.reference} · {ord.buyer_name}</div>
                         <div className="num" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                          {fmtEur(ord.gross_total_minor)} ({ord.state})
+                          Invoice · {fmtEur(ord.gross_total_minor)} ({humanizeEnum(ord.state)})
                         </div>
                       </div>
                       {canMutate && (
-                        <button className="btn btn-sm btn-ok" onClick={() => void reconcileWith(activeTx, ord.reference)}>
+                        <button type="button" className="btn btn-sm btn-ok" onClick={() => void reconcileWith(activeTx, ord.reference)}>
                           Match
                         </button>
                       )}
                     </div>
                   ))}
+                  {(!activeTx.is_credit ? (data.vendor_bills ?? []) : []).map((bill) => (
+                    <div
+                      key={`bill-${bill.id}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 10px',
+                        border: '1px solid var(--border)',
+                        borderRadius: 'var(--radius-sm)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{bill.reference} · {bill.supplier_name}</div>
+                        <div className="num" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                          Supplier Bill · {fmtEur(bill.gross_minor)} ({humanizeEnum(bill.state)})
+                        </div>
+                      </div>
+                      {canMutate && (
+                        <button type="button" className="btn btn-sm btn-ok" onClick={() => void reconcileWith(activeTx, bill.reference)}>
+                          Match Bill
+                        </button>
+                      )}
+                    </div>
+                  ))}
                   {canMutate && (
-                    <button
+                    <button type="button"
                       className="btn btn-sm"
                       onClick={() => void reconcileWith(activeTx, `DIRECT-${activeTx.bank_tx_id}`)}
                     >
-                      Post Direct Bank Settlement (SKR03 1200)
+                      Post Direct Bank Settlement ({chartLabel} {isSkr04Like ? '1800' : '1200'})
                     </button>
                   )}
                 </div>
@@ -227,28 +310,58 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
               <input
                 className="input"
                 required
-                aria-label="Supplier / Creditor name (e.g. Wholesale Foods GmbH)" placeholder="Supplier / Creditor name (e.g. Wholesale Foods GmbH)"
+                aria-label="Supplier / Creditor name" placeholder="Supplier / Creditor name"
                 value={sepaCreditor}
                 onChange={(e) => setSepaCreditor(e.target.value)}
               />
               <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 8 }}>
-                <input className="input mono" required value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
-                <input className="input num" required value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
+                <label style={{ display: 'block' }}>
+                  <span className="field-label">Creditor IBAN</span>
+                  <input className="input mono" required placeholder="DE89 3704 0044 0532 0130 00" value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
+                </label>
+                <label style={{ display: 'block' }}>
+                  <span className="field-label">Amount (EUR)</span>
+                  <input className="input num" required placeholder="0.00" value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
+                </label>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input className="input mono" style={{ width: 120 }} aria-label="6-digit TOTP" placeholder="6-digit TOTP" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} />
-                <button type="button" className="btn btn-sm" disabled={cosignBusy} onClick={() => void mintTotpStepup()}>
-                  {cosignBusy ? 'Verifying…' : 'Co-Sign Step-Up'}
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+                <label style={{ display: 'block' }}>
+                  <span className="field-label">Creditor City (EPC Structured Address)</span>
+                  <input className="input" required placeholder="Berlin" value={sepaTown} onChange={(e) => setSepaTown(e.target.value)} />
+                </label>
+                <label style={{ display: 'block' }}>
+                  <span className="field-label">Country (ISO-2)</span>
+                  <input className="input mono" required maxLength={2} placeholder="DE" value={sepaCountry} onChange={(e) => setSepaCountry(e.target.value.toUpperCase())} />
+                </label>
+              </div>
+              <label style={{ display: 'block' }}>
+                <span className="field-label">Verification of Payee (EU VoP)</span>
+                <select className="input" value={sepaVopStatus} onChange={(e) => { setSepaVopStatus(e.target.value as 'unchecked' | 'match' | 'close_match' | 'no_match'); setSepaStepupToken(''); }}>
+                  <option value="unchecked">Unchecked — verify payee name &amp; IBAN first</option>
+                  <option value="match">Exact payee name &amp; IBAN match</option>
+                  <option value="close_match">Close match (dual-control override)</option>
+                  <option value="no_match">No match (blocked by EU VoP)</option>
+                </select>
+              </label>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {browserSupportsWebAuthn() && (
+                  <button type="button" className="btn btn-sm btn-primary" disabled={cosignBusy || !vopDispatchAllowed} onClick={() => void mintPasskeyStepup()}>
+                    {cosignBusy ? 'Verifying…' : 'Co-Sign with Passkey'}
+                  </button>
+                )}
+                <input className="input mono" style={{ width: 120 }} aria-label="6-digit authenticator code" placeholder="6-digit code" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} />
+                <button type="button" className="btn btn-sm" disabled={cosignBusy || !vopDispatchAllowed} onClick={() => void mintTotpStepup()}>
+                  {cosignBusy ? 'Verifying…' : 'Co-Sign Code'}
                 </button>
               </div>
               <input
                 className="input mono"
-                aria-label="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)" placeholder="Server-minted WebAuthn / TOTP stepup_token (auto-filled above or paste)"
+                aria-label="Approval verification token" placeholder="Approval verification token (auto-filled above)"
                 value={sepaStepupToken}
                 onChange={(e) => setSepaStepupToken(e.target.value)}
               />
-              <button type="submit" className="btn btn-primary btn-sm">
-                <Send size={13} /> Sign &amp; Queue SEPA Batch (ML-DSA-65)
+              <button type="submit" className="btn btn-primary btn-sm" disabled={!vopDispatchAllowed}>
+                <Send size={13} /> Sign &amp; Queue SEPA Batch
               </button>
             </form>
           </div>

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Fingerprint, KeyRound, QrCode, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { postJson } from '../api';
+import { getJson, humanizeEnum, postJson } from '../api';
+import { requestPasskeyStepupToken } from '../webauthn';
 
 interface PasskeyCred {
   id: number;
@@ -35,15 +36,15 @@ interface InviteResult {
 }
 
 const ROLE_OPTIONS = [
-  { value: 'cleaner', label: 'Sweeper / Cleaner (Housekeeping)', desc: 'Cleaning & room-turnaround checklists + hazard reporting ONLY. Zero POS prices, ledger, CRM, PII, CCTV, or ELN.' },
-  { value: 'technician', label: 'Facility / IT / HVAC Technician', desc: 'Maintenance tickets, equipment status & opt-in break-glass outage diagnostics ONLY. Zero accounting, payroll, or guest PII.' },
+  { value: 'cleaner', label: 'Sweeper / Cleaner (Housekeeping)', desc: 'Cleaning & turnaround checklists + hazard reporting ONLY. Zero pricing, ledger, CRM, PII, CCTV, or ELN.' },
+  { value: 'technician', label: 'Facility / IT / HVAC Technician', desc: 'Maintenance tickets, equipment status & opt-in break-glass outage diagnostics ONLY. Zero accounting, payroll, or contact PII.' },
   { value: 'lab_technician', label: 'Lab Technician / Safety Officer', desc: 'GefStoffV chemical register, Cryo freezers, equipment calibration & opt-in lab diagnostics. Zero books or payroll.' },
-  { value: 'temp_worker', label: 'Temporary / Seasonal / Zeitarbeit Worker', desc: 'Auto-expiring time-bounded access lease for facility/setup tasks (fail-closed auto-revoke on expiry). Zero books/PII.' },
+  { value: 'temp_worker', label: 'Temporary / Seasonal / Zeitarbeit Worker', desc: 'Auto-expiring time-bounded access lease for facility/setup tasks (automatically revoked on expiry). Zero books/PII.' },
   { value: 'order_taker', label: 'Order Taker (Mobile / Runner)', desc: 'Seat guests, enter per-person dishes & fire KDS. Cannot checkout, void, or see books/CRM.' },
   { value: 'waiter_pos', label: 'Waiter POS (Service & Cashier)', desc: 'Full tables, orders, split-bill Card/Cash checkout, vouchers, Storno voids & KDS. No books/CRM.' },
   { value: 'kitchen_kds', label: 'Kitchen / Bar KDS', desc: 'Kitchen Display tickets & Auto-86 sold-out dish lock only.' },
-  { value: 'host_desk', label: 'Host Desk (Zenchef Reservations)', desc: 'Reservations, waitlist auto-fill, floor check-in & guestbook only.' },
-  { value: 'manager', label: 'Venue Manager', desc: 'Operations, CRM, Zenchef shifts, POS, break-glass diagnostics & floor/facility invites.' },
+  { value: 'host_desk', label: 'Host Desk (Table Reservations)', desc: 'Reservations, waitlist auto-fill, floor check-in & guestbook only.' },
+  { value: 'manager', label: 'Operations Manager', desc: 'Operations, CRM, shifts, diagnostic leases & staff invites.' },
   { value: 'tax_advisor', label: 'Steuerberater (Read-Only GoBD)', desc: 'Read-only ledger, trial balance & DATEV exports.' },
   { value: 'betriebspruefer', label: 'Betriebsprüfer (GoBD Z1 Tax Auditor)', desc: 'Isolated German Finanzamt GoBD Z1 read-only fiscal export scope (zero CRM/HR/PII).' },
   { value: 'owner', label: 'Owner (Full Access)', desc: 'Full executive control, legal entities, passkey policy & SEPA.' },
@@ -62,16 +63,36 @@ const FLOOR_ROLES = new Set([
 
 export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Props) {
   const isOwner = activeRole === 'owner';
-  const visibleRoles = useMemo(
-    () => (isOwner ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => FLOOR_ROLES.has(r.value))),
-    [isOwner]
-  );
+  const enabledIds = data.modules?.enabled_ids;
+  const hasPos = Boolean(enabledIds?.includes('hospitality-pos'));
+  const hasReservations = Boolean(enabledIds?.includes('reservations-host'));
+  const hasLab = Boolean(enabledIds?.includes('science-lab-ops'));
+  const isHospitality = hasPos || hasReservations || Boolean(enabledIds?.includes('banquet-events'));
+  const visibleRoles = useMemo(() => {
+    const base = isOwner ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => FLOOR_ROLES.has(r.value));
+    return base.filter((r) => {
+      if ((r.value === 'order_taker' || r.value === 'waiter_pos' || r.value === 'kitchen_kds') && !hasPos) return false;
+      if (r.value === 'host_desk' && !hasReservations) return false;
+      if (r.value === 'lab_technician' && !hasLab) return false;
+      return true;
+    });
+  }, [isOwner, hasPos, hasReservations, hasLab]);
   const [staff, setStaff] = useState<StaffAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [passkeyOnly, setPasskeyOnly] = useState(true);
+  const reqIdRef = useRef(0);
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [role, setRole] = useState('order_taker');
+  const [role, setRole] = useState(() => {
+    const preferred = hasPos ? 'order_taker' : 'manager';
+    return visibleRoles.some((r) => r.value === preferred) ? preferred : (visibleRoles[0]?.value ?? 'cleaner');
+  });
+  useEffect(() => {
+    if (visibleRoles.length > 0 && !visibleRoles.some((r) => r.value === role)) {
+      setRole(visibleRoles[0].value);
+    }
+  }, [visibleRoles, role]);
   const [venueLock, setVenueLock] = useState('');
   const [busy, setBusy] = useState(false);
   const [lastInvite, setLastInvite] = useState<InviteResult | null>(null);
@@ -81,21 +102,40 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
     [data.venues]
   );
 
-  const loadStaff = useCallback(async () => {
+  const ctrlRef = useRef<AbortController | null>(null);
+  const loadStaff = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++reqIdRef.current;
+    let ac: AbortController | null = null;
+    if (!signal) { ctrlRef.current?.abort(); ac = new AbortController(); ctrlRef.current = ac; }
+    const effSignal = signal ?? ac?.signal;
     try {
-      const res = await fetch('/api/v3/auth/staff', { credentials: 'same-origin' });
-      if (!res.ok) return;
-      const d = (await res.json()) as { staff?: StaffAccount[]; policy?: { passkey_only: boolean } };
+      const d = await getJson<{ staff?: StaffAccount[]; policy?: { passkey_only: boolean } }>('/api/v3/auth/staff', { signal: effSignal });
+      if (effSignal?.aborted || reqId !== reqIdRef.current) return;
       setStaff(d.staff ?? []);
+      setLoadError(null);
       if (d.policy) setPasskeyOnly(d.policy.passkey_only);
+    } catch (err) {
+      if (effSignal?.aborted || reqId !== reqIdRef.current || (err instanceof DOMException && err.name === 'AbortError')) return;
+      setLoadError(err instanceof Error ? err.message : 'Could not load staff accounts');
     } finally {
-      setLoading(false);
+      if (!effSignal?.aborted && reqId === reqIdRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadStaff();
-  }, [loadStaff]);
+    setStaff([]);
+    setLastInvite(null);
+    setLoading(true);
+    setLoadError(null);
+    const ac = new AbortController();
+    void loadStaff(ac.signal);
+    const onTopic = (e: Event) => {
+      const topic = (e as CustomEvent<string>).detail;
+      if (topic === 'security' || topic === 'auth' || topic === 'reconnect') void loadStaff();
+    };
+    window.addEventListener('statera:live-topic', onTopic);
+    return () => { reqIdRef.current += 1; ac.abort(); ctrlRef.current?.abort(); window.removeEventListener('statera:live-topic', onTopic); };
+  }, [loadStaff, data.company.id]);
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,7 +151,7 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
       setLastInvite(res);
       setEmail('');
       setDisplayName('');
-      onNotify(`Passkey QR invite ready for ${res.invite.display_name} (${res.invite.role})`);
+      onNotify(`Passkey QR invite ready for ${res.invite.display_name} (${humanizeEnum(res.invite.role)})`);
       await loadStaff();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -140,13 +180,15 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
           <div>
             <h3 className="card-title">Staff Passkey Accounts &amp; QR Onboarding</h3>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              Zero passwords · Waiters, Order Takers, Kitchen KDS &amp; Host Desk sign in with FaceID / TouchID / YubiKey
+              {isHospitality
+                ? 'Zero passwords · Waiters, Order Takers, Kitchen KDS & Host Desk sign in with FaceID / TouchID / YubiKey'
+                : 'Zero passwords · Team members, Coordinators & Auditors sign in with FaceID / TouchID / YubiKey'}
             </div>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="badge badge-ok">
-            <ShieldCheck size={12} /> {passkeyOnly ? 'Passkey-Only Enforced' : 'Open-Kitchen / Passkeys'}
+            <ShieldCheck size={12} /> {passkeyOnly ? 'Passkey-Only Enforced' : 'Password + Passkeys'}
           </span>
           {isOwner && (
             <button
@@ -155,9 +197,18 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
               onClick={async () => {
                 try {
                   const next = !passkeyOnly;
-                  await postJson('/api/v3/auth/policy', { passkey_only: next });
+                  const stepupToken = await requestPasskeyStepupToken({
+                    action: 'auth_policy',
+                    passkey_only: next,
+                    allow_synced_passkeys: true,
+                  });
+                  await postJson('/api/v3/auth/policy', { passkey_only: next, stepup_token: stepupToken });
                   setPasskeyOnly(next);
-                  onNotify(next ? 'Auth policy sealed to Passkey-Only' : 'Switched to Passkeys + Open-Kitchen');
+                  onNotify(
+                    next
+                      ? 'Auth policy sealed to Passkey-Only'
+                      : 'Switched to Passkeys + Password Fallback'
+                  );
                 } catch (err) {
                   onNotify(err instanceof Error ? err.message : String(err), true);
                 }
@@ -179,26 +230,26 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div>
                 <label className="field-label">Staff Name</label>
-                <input className="input" required aria-label="e.g. Lukas Kellner" placeholder="e.g. Lukas Kellner" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                <input className="input" required aria-label="Staff name" placeholder={isHospitality ? 'e.g. Lukas Kellner' : 'e.g. Alex Meyer'} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
               </div>
               <div>
                 <label className="field-label">Email / Login ID</label>
-                <input className="input" required type="email" aria-label="lukas@restaurant.de" placeholder="lukas@restaurant.de" value={email} onChange={(e) => setEmail(e.target.value)} />
+                <input className="input" required type="email" aria-label="Staff email" placeholder={isHospitality ? 'staff@restaurant.de' : 'member@organization.org'} value={email} onChange={(e) => setEmail(e.target.value)} />
               </div>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 8 }}>
               <div>
-                <label className="field-label">Software Access Tier (Lean-4 Cedar RBAC)</label>
-                <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
+                <label className="field-label">Software Access Role</label>
+                <select className="select" aria-label="Software access role" value={role} onChange={(e) => setRole(e.target.value)}>
                   {visibleRoles.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="field-label">Venue Scope Lock</label>
-                <select className="select" value={venueLock} onChange={(e) => setVenueLock(e.target.value)}>
-                  <option value="">All Venues</option>
+                <label className="field-label">{isHospitality ? 'Venue Scope Lock' : 'Location Scope Lock'}</label>
+                <select className="select" aria-label={isHospitality ? 'Venue scope lock' : 'Location scope lock'} value={venueLock} onChange={(e) => setVenueLock(e.target.value)}>
+                  <option value="">{isHospitality ? 'All Venues' : 'All Locations'}</option>
                   {venueOptions.map((v) => (
                     <option key={v} value={v}>{v}</option>
                   ))}
@@ -217,16 +268,21 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
             {lastInvite ? (
               <>
                 <div style={{ fontWeight: 700, fontSize: 13 }}>
-                  Scan on {lastInvite.invite.display_name}&apos;s Phone / Tablet ({lastInvite.invite.role})
+                  Scan on {lastInvite.invite.display_name}&apos;s Phone / Tablet ({humanizeEnum(lastInvite.invite.role)})
                 </div>
                 {lastInvite.qr_svg && (
-                  <div
-                    style={{ background: '#fff', padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}
-                    dangerouslySetInnerHTML={{ __html: lastInvite.qr_svg }}
-                  />
+                  <div style={{ background: '#fff', padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <img
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(lastInvite.qr_svg)}`}
+                      alt={`Passkey invite QR code for ${lastInvite.invite.display_name}`}
+                      width={180}
+                      height={180}
+                      style={{ display: 'block' }}
+                    />
+                  </div>
                 )}
                 <div style={{ display: 'flex', gap: 6, width: '100%' }}>
-                  <input className="input mono" readOnly value={lastInvite.enroll_url} style={{ fontSize: 11 }} />
+                  <input className="input mono" aria-label="Passkey enrollment URL" readOnly value={lastInvite.enroll_url} style={{ fontSize: 11 }} />
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -254,6 +310,13 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
           </div>
         </div>
 
+        {loadError && (
+          <div role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--danger)', color: 'var(--danger)', fontSize: 12.5 }}>
+            <span>{loadError}</span>
+            <button type="button" className="btn btn-sm" onClick={() => { setLoading(true); void loadStaff(); }}>Retry</button>
+          </div>
+        )}
+
         {loading ? (
           <div className="skeleton" style={{ height: 120 }} />
         ) : (
@@ -263,7 +326,7 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                 <tr>
                   <th>Staff Account</th>
                   <th>Access Tier</th>
-                  <th>Venue Scope</th>
+                  <th>{isHospitality ? 'Venue Scope' : 'Location Scope'}</th>
                   <th>Enrolled Passkeys</th>
                   <th>Actions</th>
                 </tr>
@@ -275,9 +338,9 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                       <div style={{ fontWeight: 700 }}>{acc.display_name}</div>
                       <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{acc.email}</div>
                     </td>
-                    <td><span className="badge badge-info mono">{acc.role}</span></td>
+                    <td><span className="badge badge-info">{humanizeEnum(acc.role)}</span></td>
                     <td style={{ fontSize: 12 }}>
-                      {acc.allowed_venues.length > 0 ? acc.allowed_venues.join(', ') : 'All Venues'}
+                      {acc.allowed_venues.length > 0 ? acc.allowed_venues.join(', ') : (isHospitality ? 'All Venues' : 'All Locations')}
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
