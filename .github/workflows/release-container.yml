@@ -251,20 +251,21 @@ jobs:
           set -euo pipefail
           SEV="feature_release"
           case "$VER" in *sec*|*patch*) SEV="security_patch" ;; esac
-          RELEASE_SEQ="$(python3 -c '
-import re, sys
-s = sys.argv[1]
-m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc|sec|patch)\.?(\d+))?$", s)
-if not m:
-    sys.exit(f"Unsupported release tag syntax for monotonic OTA sequence: {s}")
-maj, mn, pat = int(m.group(1)), int(m.group(2)), int(m.group(3))
-tag, num = m.group(4), int(m.group(5) or 0)
-if mn >= 1000 or pat >= 1000 or num >= 1000 or (tag and num == 0):
-    sys.exit(f"Version component out of monotonic range: {s}")
-# Strict total order: alpha < beta < rc < GA (5000) < sec (6000) < patch (7000)
-offset = {"alpha": 1000, "beta": 2000, "rc": 3000, None: 5000, "sec": 6000, "patch": 7000}[tag] + (num if tag else 0)
-print(((maj * 1000 + mn) * 1000 + pat) * 10000 + offset)
-' "${VER}")"
+          RELEASE_SEQ="$(python3 - "${VER}" <<'PY'
+          import re, sys
+          s = sys.argv[1]
+          m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc|sec|patch)\.?(\d+))?$", s)
+          if not m:
+              sys.exit(f"Unsupported release tag syntax for monotonic OTA sequence: {s}")
+          maj, mn, pat = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          tag, num = m.group(4), int(m.group(5) or 0)
+          if mn >= 1000 or pat >= 1000 or num >= 1000 or (tag and num == 0):
+              sys.exit(f"Version component out of monotonic range: {s}")
+          # Strict total order: alpha < beta < rc < GA (5000) < sec (6000) < patch (7000)
+          offset = {"alpha": 1000, "beta": 2000, "rc": 3000, None: 5000, "sec": 6000, "patch": 7000}[tag] + (num if tag else 0)
+          print(((maj * 1000 + mn) * 1000 + pat) * 10000 + offset)
+          PY
+          )"
           SCHEMA_REV="$(grep -E '^SCHEMA_REVERSIBLE=' rules/release-policy.env | tail -n1 | cut -d= -f2 | tr -d '[:space:]')"
           if [ "${SCHEMA_REV}" != "true" ] && [ "${SCHEMA_REV}" != "false" ]; then
             echo "ERROR: rules/release-policy.env must explicitly declare SCHEMA_REVERSIBLE=true|false" >&2
