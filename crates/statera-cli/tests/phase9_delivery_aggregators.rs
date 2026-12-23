@@ -253,7 +253,10 @@ async fn phase9_lieferando_wolt_ubereats_direct_86_kds_tse_and_reconcile() {
     assert_eq!(status_sync, StatusCode::OK, "{sync_body}");
 
     // Out-of-window date range & mismatched payout MUST fail (409); matching date window + exact payout MUST succeed (200)!
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = lf_json["order"]["created_at"].as_str().map_or_else(
+        || statera_store::slice9::berlin_today_plus_days(0),
+        statera_store::slice9::rfc3339_to_berlin_date,
+    );
     let lf_expected_net = lf_json["order"]["net_payout_minor"].as_u64().expect("lf net");
     let (status_bad_rec, _, _) = send_req(
         &app,
