@@ -127,7 +127,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Trivy Zero-CVE Gate on local OCI archive BEFORE GHCR push
+      - name: Trivy Zero-CVE Gate on local OCI layout BEFORE GHCR push
         id: trivy_scan
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
@@ -148,39 +148,50 @@ jobs:
           sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
           rm -f "${TRIVY_TGZ}" /tmp/trivy
           OCI_TAR="/tmp/statera-${MATRIX_ARCH}.oci.tar"
-          trivy image --input "${OCI_TAR}" --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1
-          SCANNED_DIGEST="$(tar -xOf "${OCI_TAR}" index.json | jq -r '.manifests[0].digest')"
+          OCI_DIR="/tmp/statera-${MATRIX_ARCH}-oci"
+          mkdir -p "${OCI_DIR}"
+          tar -xf "${OCI_TAR}" -C "${OCI_DIR}"
+          rm -f "${OCI_TAR}"
+          trivy image --input "${OCI_DIR}" --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1
+          SCANNED_DIGEST="$(jq -r '.manifests[0].digest' "${OCI_DIR}/index.json")"
           if [ -z "${SCANNED_DIGEST}" ] || [ "${SCANNED_DIGEST}" = "null" ]; then
             echo "Failed to read scanned OCI digest" >&2; exit 1
           fi
           echo "scanned_digest=${SCANNED_DIGEST}" >> "$GITHUB_OUTPUT"
-          rm -f "${OCI_TAR}"
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push Trivy-verified ${{ matrix.platform }} image by immutable digest
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          build-args: STATERA_VERSION=${{ steps.meta.outputs.version }}
-          provenance: false
-          sbom: false
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.arch }}
-
-      - name: Verify pushed manifest matches Trivy-scanned OCI digest & export
+      - name: Push exact Trivy-verified ${{ matrix.platform }} OCI layout (zero TOCTOU) & export digest
         env:
           SCANNED: ${{ steps.trivy_scan.outputs.scanned_digest }}
-          PUSHED: ${{ steps.push.outputs.digest }}
+          MATRIX_ARCH: ${{ matrix.arch }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends skopeo
+          fi
+          OCI_DIR="/tmp/statera-${MATRIX_ARCH}-oci"
+          REF_NAME="$(jq -r '.manifests[0].annotations["org.opencontainers.image.ref.name"] // empty' "${OCI_DIR}/index.json")"
+          MEDIA_TYPE="$(jq -r '.manifests[0].mediaType // empty' "${OCI_DIR}/index.json")"
+          SRC_REF="oci:${OCI_DIR}"
+          if [ -n "${REF_NAME}" ]; then
+            SRC_REF="oci:${OCI_DIR}:${REF_NAME}"
+          fi
+          ALL_FLAG=""
+          if [ "${MEDIA_TYPE}" = "application/vnd.oci.image.index.v1+json" ] || [ "${MEDIA_TYPE}" = "application/vnd.docker.distribution.manifest.list.v2+json" ]; then
+            ALL_FLAG="--all"
+          fi
+          printf '%s' "${GH_TOKEN}" | skopeo login --username "${GH_ACTOR}" --password-stdin ghcr.io
+          skopeo copy \
+            ${ALL_FLAG} \
+            --preserve-digests \
+            --digestfile /tmp/pushed.digest \
+            "${SRC_REF}" \
+            "docker://${IMAGE}:prestage-${MATRIX_ARCH}-${RUN_ID}"
+          PUSHED="$(tr -d '[:space:]' < /tmp/pushed.digest)"
           if [ "${SCANNED}" != "${PUSHED}" ]; then
             echo "TOCTOU digest mismatch: Trivy scanned ${SCANNED} but push produced ${PUSHED}" >&2
             exit 1
