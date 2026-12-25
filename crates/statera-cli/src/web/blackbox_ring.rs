@@ -247,8 +247,8 @@ impl BlackboxRing {
     #[must_use]
     pub fn stats(&self, company_id: u64) -> BlackboxRingStats {
         let now = now_epoch_secs();
-        self.inner.lock().map_or_else(
-            |_| BlackboxRingStats {
+        self.inner.lock().map_or(
+            BlackboxRingStats {
                 ram_only: true,
                 ssd_writes_idle: 0,
                 window_seconds: RING_WINDOW_SECS,
