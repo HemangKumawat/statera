@@ -331,10 +331,9 @@ pub fn config_json_has_nonempty_secret_key(v: &serde_json::Value) -> bool {
         serde_json::Value::Object(obj) => obj.iter().any(|(k, val)| {
             if is_secret_config_key(k) {
                 value_has_nonempty_leaf(val)
-            } else if matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
-                config_json_has_nonempty_secret_key(val)
             } else {
-                false
+                matches!(val, serde_json::Value::Object(_) | serde_json::Value::Array(_))
+                    && config_json_has_nonempty_secret_key(val)
             }
         }),
         serde_json::Value::Array(arr) => arr.iter().any(config_json_has_nonempty_secret_key),

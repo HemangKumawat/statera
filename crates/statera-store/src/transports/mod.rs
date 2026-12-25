@@ -359,20 +359,16 @@ impl StateraDb {
                     "whatsapp" | "openwa" => !wdnd.eq_ignore_ascii_case("inactive"),
                     _ => false,
                 };
-                let promo_revoked = if job.thread_key.starts_with("wf:")
+                let promo_revoked = (job.thread_key.starts_with("wf:")
                     || job.thread_key.starts_with("camp:")
                     || job.thread_key.starts_with("campaign:")
-                    || job.thread_key.starts_with("review:")
-                {
-                    match job.channel.as_str() {
+                    || job.thread_key.starts_with("review:"))
+                    && match job.channel.as_str() {
                         "email" | "smtp" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Email)?,
                         "whatsapp" | "openwa" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Whatsapp)?,
                         "sms" => !self.has_explicit_consent(cid, statera_core::growth::Channel::Sms)?,
                         _ => false,
-                    }
-                } else {
-                    false
-                };
+                    };
                 gdnd != 0 || ch_dnd || promo_revoked
             }
             None => false,

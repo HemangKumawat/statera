@@ -251,7 +251,7 @@ pub(super) async fn api_gutschein_redeem_split(
         if sp && v.vat_rate_bps == 700 && b.drink_19_minor > 0 {
             return Err(statera_store::db::StoreError::Conflict("7% Einzweckgutschein (§ 3 Abs. 14 UStG) can only redeem 7% items".to_owned()));
         }
-        let ku = if sp { false } else { db.check_kleinunternehmer_for_sale(cid, total_minor)? };
+        let ku = !sp && db.check_kleinunternehmer_for_sale(cid, total_minor)?;
         let raw_reg = if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
             use statera_store::tse::TseAdapterKind;
             let regs = db.list_fiscal_registers(cid)?;
@@ -305,7 +305,7 @@ pub(super) async fn api_gutschein_redeem_split(
         db.run_atomic_tx("gutschein_redeem_split", |txdb| {
             let code_u = b.code.trim().to_ascii_uppercase();
             let sp_now = txdb.list_gift_vouchers(cid)?.into_iter().find(|v| v.code == code_u).is_some_and(|v| v.voucher_kind == "single_purpose");
-            let ku_now = if sp_now { false } else { txdb.check_kleinunternehmer_for_sale(cid, total_minor)? };
+            let ku_now = !sp_now && txdb.check_kleinunternehmer_for_sale(cid, total_minor)?;
             let res = txdb.redeem_gift_voucher_split(cid, period, &b.code, b.food_7_minor, b.drink_19_minor, &b.venue_name)?;
             if !matches!(res.outcome, statera_core::hospitality::VoucherRedeemOutcome::Redeemed { .. }) {
                 return Err(statera_store::db::StoreError::Conflict(format!("Voucher {} redemption rejected: {:?}", res.code, res.outcome)));
