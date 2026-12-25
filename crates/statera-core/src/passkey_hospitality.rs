@@ -43,13 +43,7 @@ pub const fn effective_passkey_only(
     policy_passkey_only: bool,
     master_passkeys: usize,
 ) -> bool {
-    if master_passkeys > 0 {
-        true
-    } else if de_prod {
-        policy_passkey_only
-    } else {
-        false
-    }
+    master_passkeys > 0 || (de_prod && policy_passkey_only)
 }
 
 /// Mirrors `Statera.PasskeyAndHospitality.evalLoginPolicy`.

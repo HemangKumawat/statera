@@ -298,24 +298,8 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
           </div>
 
           <div className="card card-pad">
-            <h3 className="card-title" style={{ marginBottom: 8 }}>Install from GitHub URL (HTTPS · Validated)</h3>
-            <form onSubmit={(e) => void installFromUrl(e)} style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-              <input
-                className="input mono"
-                style={{ fontSize: 11.5 }}
-                aria-label="GitHub workflow TOML URL" placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
-                value={githubUrl}
-                onChange={(e) => setGithubUrl(e.target.value)}
-              />
-              <button type="submit" className="btn btn-sm btn-primary" disabled={installingUrl || !githubUrl.trim()}>
-                {installingUrl ? 'Fetching…' : 'Install URL'}
-              </button>
-            </form>
-            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 10 }}>
-              CLI equivalent: <code>statera workflow install &lt;github-url&gt;</code> · <code>statera workflow init &lt;slug&gt;</code> · <code>statera workflow load-dir ./workflows</code>
-            </div>
             <h3 className="card-title" style={{ marginBottom: 8 }}>Cross-Industry Omarchy Starter Recipes</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
               {data.templates.map((t) => (
                 <button
                   key={t.spec.slug}
@@ -327,6 +311,24 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
                 </button>
               ))}
             </div>
+            <details style={{ fontSize: 12 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Advanced: install workflow from custom GitHub URL</summary>
+              <form onSubmit={(e) => void installFromUrl(e)} style={{ display: 'flex', gap: 6, marginTop: 8, marginBottom: 6 }}>
+                <input
+                  className="input mono"
+                  style={{ fontSize: 11.5 }}
+                  aria-label="GitHub workflow TOML URL" placeholder="https://github.com/owner/repo/blob/main/cartridges/workflows/my-rule.toml"
+                  value={githubUrl}
+                  onChange={(e) => setGithubUrl(e.target.value)}
+                />
+                <button type="submit" className="btn btn-sm btn-primary" disabled={installingUrl || !githubUrl.trim()}>
+                  {installingUrl ? 'Fetching…' : 'Install URL'}
+                </button>
+              </form>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                CLI equivalent: <code>statera workflow install &lt;github-url&gt;</code> · <code>statera workflow load-dir ./workflows</code>
+              </div>
+            </details>
           </div>
         </div>
 

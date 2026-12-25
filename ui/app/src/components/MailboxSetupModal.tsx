@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, CheckCircle2, Lock, Mail, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Lock, Mail, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
 import { getJson, postJson } from '../api';
+import { MailboxOAuthSection, type OAuthProvidersInfo } from './MailboxOAuthSection';
 
 interface Props {
   open: boolean;
@@ -21,11 +22,11 @@ interface PresetSpec {
 }
 
 const PRESETS: PresetSpec[] = [
-  { id: 'ionos', label: 'IONOS', imapHost: 'imap.ionos.de', imapPort: 993, smtpHost: 'smtp.ionos.de', smtpPort: 587, tip: 'Standard IONOS mailbox credentials work directly.' },
-  { id: 'gmail', label: 'Gmail', imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 587, tip: 'Create a 16-character Google App Password (Account → Security → App Passwords).' },
-  { id: 'strato', label: 'Strato', imapHost: 'imap.strato.de', imapPort: 993, smtpHost: 'smtp.strato.de', smtpPort: 587, tip: 'Use your full Strato email address as username.' },
-  { id: 'allinkl', label: 'All-Inkl', imapHost: 'kasserver.com', imapPort: 993, smtpHost: 'kasserver.com', smtpPort: 587, tip: 'Replace host with your assigned w0xxxx.kasserver.com hostname.' },
-  { id: 'm365', label: 'Microsoft 365', imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com', smtpPort: 587, tip: 'Ensure Authenticated IMAP/SMTP is enabled in Exchange Admin.' },
+  { id: 'ionos', label: 'IONOS', imapHost: 'imap.ionos.de', imapPort: 993, smtpHost: 'smtp.ionos.de', smtpPort: 587, tip: 'Enter your IONOS email and password — server settings are handled automatically.' },
+  { id: 'gmail', label: 'Gmail', imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 587, tip: 'Sign in with Google OAuth2 (recommended), or use a 16-character App Password for personal Gmail.' },
+  { id: 'strato', label: 'Strato', imapHost: 'imap.strato.de', imapPort: 993, smtpHost: 'smtp.strato.de', smtpPort: 587, tip: 'Enter your Strato email and password — IMAP/SMTP servers are preconfigured.' },
+  { id: 'allinkl', label: 'All-Inkl', imapHost: 'kasserver.com', imapPort: 993, smtpHost: 'kasserver.com', smtpPort: 587, tip: 'Enter your All-Inkl credentials and set your w0xxxx.kasserver.com host under Advanced if needed.' },
+  { id: 'm365', label: 'Microsoft 365', imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com', smtpPort: 587, tip: 'Sign in with Microsoft OAuth2 — no server ports or app passwords needed.' },
   { id: 'custom', label: 'Custom IMAP', imapHost: '', imapPort: 993, smtpHost: '', smtpPort: 587, tip: 'Works with Posteo, mailbox.org, Fastmail, or self-hosted Dovecot.' },
 ];
 
@@ -45,6 +46,8 @@ interface MailStatusResp {
   auto_sync?: boolean;
   backfill_days?: number;
   has_password?: boolean;
+  auth_mode?: 'password' | 'xoauth2';
+  oauth_providers?: OAuthProvidersInfo;
 }
 
 interface TestResp {
@@ -83,6 +86,11 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
   const [testError, setTestError] = useState('');
   const [loadErr, setLoadErr] = useState('');
   const [loadSeq, setLoadSeq] = useState(0);
+  const [authMode, setAuthMode] = useState<'password' | 'xoauth2'>('password');
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvidersInfo | undefined>(undefined);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showGmailAppPw, setShowGmailAppPw] = useState(false);
+  const userPickedPresetRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -95,6 +103,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
 
   useEffect(() => {
     if (!open) return;
+    userPickedPresetRef.current = false;
     const ac = new AbortController();
     setLoading(true);
     setLoadErr('');
@@ -117,19 +126,25 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
     getJson<MailStatusResp>('/api/v3/transports/email/status', { signal: ac.signal })
       .then((res) => {
         if (ac.signal.aborted || !res.ok) return;
-        setPreset(res.provider_preset || 'ionos');
-        setEmailAddress(res.email_address ?? '');
-        setUsername(res.username ?? '');
-        setImapHost(res.configured ? (res.imap_host ?? '') : (res.imap_host || 'imap.ionos.de'));
-        setImapPort(res.imap_port || 993);
-        setImapTls(typeof res.imap_tls === 'boolean' ? res.imap_tls : true);
-        setSmtpHost(res.configured ? (res.smtp_host ?? '') : (res.smtp_host || 'smtp.ionos.de'));
-        setSmtpPort(res.smtp_port || 587);
-        setSmtpTlsMode(res.smtp_tls_mode || 'starttls');
-        setLiveSend(Boolean(res.live_send));
-        setAutoSync(typeof res.auto_sync === 'boolean' ? res.auto_sync : true);
-        setBackfillDays(res.backfill_days || 30);
         setHasSavedPassword(Boolean(res.has_password));
+        setAuthMode(res.auth_mode === 'xoauth2' ? 'xoauth2' : 'password');
+        setOauthProviders(res.oauth_providers);
+        if (!userPickedPresetRef.current) {
+          setPreset(res.provider_preset || 'ionos');
+          setEmailAddress(res.email_address ?? '');
+          setUsername(res.username ?? '');
+          setImapHost(res.configured ? (res.imap_host ?? '') : (res.imap_host || 'imap.ionos.de'));
+          setImapPort(res.imap_port || 993);
+          setImapTls(typeof res.imap_tls === 'boolean' ? res.imap_tls : true);
+          setSmtpHost(res.configured ? (res.smtp_host ?? '') : (res.smtp_host || 'smtp.ionos.de'));
+          setSmtpPort(res.smtp_port || 587);
+          setSmtpTlsMode(res.smtp_tls_mode || 'starttls');
+          setLiveSend(Boolean(res.live_send));
+          setAutoSync(typeof res.auto_sync === 'boolean' ? res.auto_sync : true);
+          setBackfillDays(res.backfill_days || 30);
+          setShowAdvanced((res.provider_preset || 'ionos') === 'custom' || (res.provider_preset || '') === 'allinkl');
+          setShowGmailAppPw((res.provider_preset || '') === 'gmail' && res.auth_mode !== 'xoauth2' && Boolean(res.configured));
+        }
       })
       .catch((e) => {
         if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
@@ -146,6 +161,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
   const activePreset = PRESETS.find((p) => p.id === preset) ?? PRESETS[0];
 
   const selectPreset = (p: PresetSpec) => {
+    userPickedPresetRef.current = true;
     setPreset(p.id);
     if (p.imapHost) setImapHost(p.imapHost);
     setImapPort(p.imapPort);
@@ -155,6 +171,8 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
     setSmtpTlsMode(inferSmtpTlsMode(p.smtpPort, 'starttls'));
     setTestResult(null);
     setTestError('');
+    setShowAdvanced(p.id === 'custom' || p.id === 'allinkl');
+    setShowGmailAppPw(false);
   };
 
   const payload = () => {
@@ -250,6 +268,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
                 <button
                   key={p.id}
                   type="button"
+                  translate="no"
                   aria-pressed={preset === p.id}
                   data-testid={`mail-preset-${p.id}`}
                   className={`btn btn-sm ${preset === p.id ? 'btn-primary' : ''}`}
@@ -262,88 +281,132 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 6 }}>{activePreset.tip}</div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="field-label" htmlFor="mb-email">Email address</label>
-              <input
-                id="mb-email"
-                className="input"
-                type="email"
-                required
-                placeholder="info@your-venue.de"
-                value={emailAddress}
-                onChange={(e) => setEmailAddress(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="mb-pass">Password / App Password</label>
-              <input
-                id="mb-pass"
-                className="input"
-                type="password"
-                autoComplete="new-password"
-                placeholder={hasSavedPassword ? 'Saved in encrypted vault (enter to change)' : 'Sealed in encrypted vault'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
-          </div>
+          {(preset === 'gmail' || preset === 'm365') && (
+            <MailboxOAuthSection
+              provider={preset}
+              liveSend={liveSend}
+              connectedEmail={emailAddress}
+              isConnectedOAuth={authMode === 'xoauth2'}
+              info={oauthProviders}
+              onAppSaved={() => setLoadSeq((n) => n + 1)}
+              onNotify={onNotify}
+            />
+          )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr 1.3fr 0.7fr', gap: 8 }}>
-            <div>
-              <label className="field-label" htmlFor="mb-ih">IMAP Server</label>
-              <input id="mb-ih" className="input" value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="mb-ip">Port</label>
-              <input
-                id="mb-ip"
-                className="input num"
-                type="number"
-                value={imapPort}
-                onChange={(e) => {
-                  const p = Number(e.target.value);
-                  setImapPort(p);
-                  if (p === 993) setImapTls(true);
-                  if (p === 143) setImapTls(false);
-                }}
-              />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="mb-sh">SMTP Server</label>
-              <input id="mb-sh" className="input" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="mb-sp">Port</label>
-              <input
-                id="mb-sp"
-                className="input num"
-                type="number"
-                value={smtpPort}
-                onChange={(e) => {
-                  const p = Number(e.target.value);
-                  setSmtpPort(p);
-                  setSmtpTlsMode(inferSmtpTlsMode(p, smtpTlsMode));
-                }}
-              />
-            </div>
-          </div>
+          {preset === 'gmail' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => setShowGmailAppPw((v) => !v)}
+              data-testid="mail-gmail-app-pw-toggle"
+            >
+              {showGmailAppPw ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Or use a 16-character Google App Password (personal Gmail)
+            </button>
+          )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="field-label" htmlFor="mb-user">Login username (optional if same)</label>
-              <input id="mb-user" className="input" placeholder={emailAddress || 'Same as email'} value={username} onChange={(e) => setUsername(e.target.value)} />
+          {(preset !== 'm365' && (preset !== 'gmail' || showGmailAppPw)) && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>
+                <label className="field-label" htmlFor="mb-email">Email address</label>
+                <input
+                  id="mb-email"
+                  className="input"
+                  type="email"
+                  required
+                  placeholder={preset === 'gmail' ? 'you@gmail.com' : 'info@your-venue.de'}
+                  value={emailAddress}
+                  onChange={(e) => setEmailAddress(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="mb-pass">{preset === 'gmail' ? '16-char Google App Password' : 'Mailbox Password'}</label>
+                <input
+                  id="mb-pass"
+                  className="input"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={hasSavedPassword ? 'Saved in encrypted vault (enter to change)' : 'Sealed in encrypted vault'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
             </div>
-            <div>
-              <label className="field-label" htmlFor="mb-days">Initial history to sync</label>
-              <select id="mb-days" className="select" value={backfillDays} onChange={(e) => setBackfillDays(Number(e.target.value))}>
-                <option value={7}>Last 7 days</option>
-                <option value={30}>Last 30 days (recommended)</option>
-                <option value={90}>Last 90 days</option>
-                <option value={180}>Last 180 days</option>
-              </select>
-            </div>
-          </div>
+          )}
+
+          {preset !== 'custom' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => setShowAdvanced((v) => !v)}
+              data-testid="mail-advanced-toggle"
+            >
+              {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Advanced server settings ({imapHost || 'custom'}:{imapPort})
+            </button>
+          )}
+
+          {(showAdvanced || preset === 'custom') && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr 1.3fr 0.7fr', gap: 8 }}>
+                <div>
+                  <label className="field-label" htmlFor="mb-ih">IMAP Server</label>
+                  <input id="mb-ih" className="input" value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="mb-ip">Port</label>
+                  <input
+                    id="mb-ip"
+                    className="input num"
+                    type="number"
+                    value={imapPort}
+                    onChange={(e) => {
+                      const p = Number(e.target.value);
+                      setImapPort(p);
+                      if (p === 993) setImapTls(true);
+                      if (p === 143) setImapTls(false);
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="mb-sh">SMTP Server</label>
+                  <input id="mb-sh" className="input" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="mb-sp">Port</label>
+                  <input
+                    id="mb-sp"
+                    className="input num"
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => {
+                      const p = Number(e.target.value);
+                      setSmtpPort(p);
+                      setSmtpTlsMode(inferSmtpTlsMode(p, smtpTlsMode));
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div>
+                  <label className="field-label" htmlFor="mb-user">Login username (optional if same)</label>
+                  <input id="mb-user" className="input" placeholder={emailAddress || 'Same as email'} value={username} onChange={(e) => setUsername(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="mb-days">Initial history to sync</label>
+                  <select id="mb-days" className="select" value={backfillDays} onChange={(e) => setBackfillDays(Number(e.target.value))}>
+                    <option value={7}>Last 7 days</option>
+                    <option value={30}>Last 30 days (recommended)</option>
+                    <option value={90}>Last 90 days</option>
+                    <option value={180}>Last 180 days</option>
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 'var(--radius-md)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>

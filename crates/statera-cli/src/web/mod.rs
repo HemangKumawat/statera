@@ -52,6 +52,7 @@ pub struct AppState {
     pub mock_bank_loopback_port: Option<u16>,
     pub google_sso: Option<Arc<google_sso::GoogleSsoConfig>>,
     pub google_sso_states: google_sso::GoogleSsoStateStore,
+    pub mail_oauth_states: crate::transports::mail_oauth::MailOAuthStateStore,
 }
 
 impl AppState {
@@ -93,6 +94,7 @@ impl AppState {
             mock_bank_loopback_port: None,
             google_sso: google_sso::GoogleSsoConfig::from_env_for_mode(fiscal_mode).map(Arc::new),
             google_sso_states: google_sso::GoogleSsoStateStore::default(),
+            mail_oauth_states: crate::transports::mail_oauth::MailOAuthStateStore::default(),
         })
     }
 

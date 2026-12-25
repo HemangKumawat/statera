@@ -77,10 +77,13 @@ statera --db ./company.db verify --json
 
 ---
 
-## External Companion Adapters & Open-Source References
+## Open-Source Core Foundations & Companion Adapters
 
-Statera stays strictly `MIT OR Apache-2.0` with zero copyleft code linked into the core binary, while integrating best-in-class open-source tools as external native sidecars:
+Statera stays strictly `MIT OR Apache-2.0` with zero copyleft code linked into the core binary — adopting battle-tested open-source libraries directly in-process while integrating GPL/AGPL tools strictly as external native sidecars:
 
+- **[OpenUI (`@openuidev/react-lang`)](https://github.com/thesysdev/openui)** (`thesysdev/openui`, `MIT`) — token-efficient OpenUI Lang generative UI runtime powering Statera's **Ask & Build · Generative Studio** (`⌘J`) with closed Zod-validated interactive components (live KPI pulses, charts, tables, interactive German VAT event calculators, checklists, and one-click pinnable mini-apps; zero outbound telemetry).
+- **[Tantivy](https://github.com/quickwit-oss/tantivy)** (`quickwit-oss/tantivy`, `MIT`) — pure-Rust full-text BM25 + fuzzy search engine backing unified `⌘K` global search across inbox, documents, reservations, customers, invoices, and events.
+- **[Lettre](https://github.com/lettre/lettre)** (`lettre/lettre`, `MIT`) — RFC 5322 MIME email & attachment composition paired with Statera's native Gmail / Microsoft 365 OAuth 2.0 (`PKCE S256` + `XOAUTH2`), DNS-pinned SSRF guard, and modern TLS 1.3.
 - **[TailRemote](https://tailremote.com/)** ([`LewisOrton/tailremote`](https://github.com/LewisOrton/tailremote), `AGPL-3.0`, external native C sidecar) — default zero-install browser remote desktop host (`0.5 MB` native C/TailRTC binary over Tailscale `:7443` & LAN, 4K 120fps HEVC/H.264, Display P3 & 10-bit HDR10, Arch/Omarchy Wayland + macOS + Windows, PipeWire audio, virtual displays, Wake-on-LAN).
 - **[Apollo](https://github.com/ClassicOldSong/Apollo) / [Sunshine](https://github.com/LizardByte/Sunshine) / [Wolf](https://github.com/games-on-whales/wolf) / [Selkies](https://github.com/selkies-project/selkies) / [RustDesk](https://github.com/rustdesk/rustdesk) / [JetKVM](https://github.com/jetkvm/kvm) / [PiKVM](https://github.com/pikvm/pikvm) / [NanoKVM](https://github.com/sipeed/NanoKVM)** — external GPU streaming, unattended support, and out-of-band hardware IP-KVM sidecars orchestrated via Statera's passkey-gated Remote Desk & IP-KVM console.
 - **[AqBanking](https://www.aquamaniac.de/) / [Hibiscus](https://www.willuhn.de/products/hibiscus/)** — optional local German FinTS/HBCI & EBICS bridge sidecar (`cartridges/banks/de-aqbanking-hibiscus-bridge/`).

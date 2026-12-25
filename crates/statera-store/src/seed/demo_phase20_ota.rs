@@ -58,8 +58,10 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
     let base_seq = statera_core::ota_update::compiled_release_seq();
     let sec_ver = format!("{base_core}-sec1");
     let sec_seq = statera_core::ota_update::parse_release_seq(&sec_ver).filter(|&s| s > base_seq).unwrap_or(base_seq + 1_001);
-    let feat_ver = "0.13.0";
-    let feat_seq = statera_core::ota_update::parse_release_seq(feat_ver).unwrap_or(base_seq + 10_000_000);
+    let mut ver_parts = base_core.split('.').filter_map(|p| p.parse::<u64>().ok());
+    let (maj, min) = (ver_parts.next().unwrap_or(0), ver_parts.next().unwrap_or(13));
+    let feat_ver = format!("{maj}.{}.0", min + 1);
+    let feat_seq = statera_core::ota_update::parse_release_seq(&feat_ver).unwrap_or(base_seq + 10_000_000);
 
     let _ = db.stage_ota_release(
         company_id,
@@ -88,7 +90,7 @@ pub(super) fn seed_phase20_ota(db: &mut StateraDb, company_id: u64) -> Result<()
     let _ = db.stage_ota_release(
         company_id,
         &StageOtaReleaseInput {
-            version: feat_ver.to_owned(),
+            version: feat_ver.clone(),
             release_seq: feat_seq,
             channel: "stable".to_owned(),
             severity: "feature_release".to_owned(),

@@ -15,6 +15,7 @@ pub use crate::transports::mail_mime::{
     InboundImapMessage, InboundMailAttachment, OutboundMimeHeaders, SmtpAttachment,
     format_rfc5322_message,
 };
+use crate::transports::mail_oauth::{MailCredential, encode_xoauth2_sasl};
 
 const MAIL_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_MAIL_LINE_BYTES: u64 = 64 * 1024;
@@ -199,9 +200,32 @@ pub fn format_rfc5322_with_attachments(
     format_rfc5322_message(&hdr, env.body, cc_addrs, attachments)
 }
 
+async fn smtp_authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut BufReader<S>, username: &str, cred: &MailCredential,
+) -> Result<(), String> {
+    if username.is_empty() { return Ok(()); }
+    match cred {
+        MailCredential::XOAuth2(tok) => {
+            let sasl = encode_xoauth2_sasl(username, tok)?;
+            let _ = smtp_cmd(io, &format!("AUTH XOAUTH2 {sasl}"), "AUTH XOAUTH2", 2).await?;
+            Ok(())
+        }
+        MailCredential::Password(pass) => {
+            let auth_b64 = B64.encode(format!("\0{username}\0{pass}").as_bytes());
+            if smtp_cmd(io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await.is_err() {
+                let _ = smtp_cmd(io, "AUTH LOGIN", "AUTH LOGIN", 3).await?;
+                let _ = smtp_cmd(io, &B64.encode(username.as_bytes()), "AUTH LOGIN user", 3).await?;
+                let _ = smtp_cmd(io, &B64.encode(pass.as_bytes()), "AUTH LOGIN pass", 2).await?;
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     env: &SmtpEnvelope<'_>,
+    cred: &MailCredential,
     cc: &str,
     in_reply_to: &str,
     attachments: &[SmtpAttachment<'_>],
@@ -216,16 +240,7 @@ async fn run_smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
         if code != 220 { return Err(format!("SMTP banner rejected (code {code})")); }
         let _ = smtp_cmd(&mut io, &ehlo_cmd, "EHLO", 2).await?;
     }
-    if !env.username.is_empty() {
-        let auth_raw = format!("\0{}\0{}", env.username, env.password);
-        let auth_b64 = B64.encode(auth_raw.as_bytes());
-        if smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await.is_err() {
-            // Fallback to AUTH LOGIN for Exchange / M365 / legacy German MTAs
-            let _ = smtp_cmd(&mut io, "AUTH LOGIN", "AUTH LOGIN", 3).await?;
-            let _ = smtp_cmd(&mut io, &B64.encode(env.username.as_bytes()), "AUTH LOGIN user", 3).await?;
-            let _ = smtp_cmd(&mut io, &B64.encode(env.password.as_bytes()), "AUTH LOGIN pass", 2).await?;
-        }
-    }
+    smtp_authenticate(&mut io, env.username, cred).await?;
     let _ = smtp_cmd(&mut io, &format!("MAIL FROM:<{}>", env.from), "MAIL FROM", 2).await?;
     let _ = smtp_cmd(&mut io, &format!("RCPT TO:<{}>", env.to), "RCPT TO", 2).await?;
     let cc_addrs = extract_bare_email_list(cc);
@@ -278,179 +293,105 @@ pub async fn smtp_send_mail_with_headers(
 
 /// Send an email via native async SMTP with optional `Cc`, `In-Reply-To`, and binary MIME attachments (e.g. PDFs).
 pub async fn smtp_send_mail_with_attachments(
-    env: &SmtpEnvelope<'_>,
-    cc: &str,
-    in_reply_to: &str,
-    attachments: &[SmtpAttachment<'_>],
-    allow_local: bool,
+    env: &SmtpEnvelope<'_>, cc: &str, in_reply_to: &str, attachments: &[SmtpAttachment<'_>], allow_local: bool,
+) -> Result<String, String> {
+    smtp_send_mail_with_auth(env, &MailCredential::Password(env.password.to_owned()), cc, in_reply_to, attachments, allow_local).await
+}
+
+pub async fn smtp_send_mail_with_auth(
+    env: &SmtpEnvelope<'_>, cred: &MailCredential, cc: &str, in_reply_to: &str, attachments: &[SmtpAttachment<'_>], allow_local: bool,
 ) -> Result<String, String> {
     validate_envelope_addr("from", env.from)?;
     validate_envelope_addr("to", env.to)?;
     validate_envelope_addr("message_id", env.message_id)?;
     let mode = MailTls::parse(env.tls_mode)?;
     tokio::time::timeout(MAIL_IO_TIMEOUT, async move {
-        if mode == MailTls::Plain && !allow_local {
-            return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned());
-        }
+        if mode == MailTls::Plain && !allow_local { return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned()); }
         let policy = if allow_local {
-            match mode {
-                MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
-                MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
-            }
-        } else if crate::egress::is_egress_allowlisted(env.host, env.port) {
-            crate::egress::EgressPolicy::ConnectorOrLocal
-        } else {
-            crate::egress::EgressPolicy::PublicHttps
-        };
-        let tcp = crate::egress::dial_pinned_tcp(env.host, env.port, policy)
-            .await
-            .map_err(|e| format!("SMTP egress/connect failed: {e}"))?;
-
+            match mode { MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly, MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal }
+        } else if crate::egress::is_egress_allowlisted(env.host, env.port) { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::PublicHttps };
+        let tcp = crate::egress::dial_pinned_tcp(env.host, env.port, policy).await.map_err(|e| format!("SMTP egress/connect failed: {e}"))?;
         match mode {
             MailTls::Implicit => {
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let tls_host = env.host.trim_matches(['[', ']']).to_owned();
-                let server_name = ServerName::try_from(tls_host)
-                    .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
-                let tls_stream = TlsConnector::from(tls_cfg)
-                    .connect(server_name, tcp)
-                    .await
-                    .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, attachments, false).await
+                let server_name = ServerName::try_from(env.host.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
+                let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, tcp).await.map_err(|e| format!("SMTPS handshake failed: {e}"))?;
+                run_smtp_dialog(BufReader::new(tls_stream), env, cred, cc, in_reply_to, attachments, false).await
             }
             MailTls::StartTls => {
                 let mut io = BufReader::new(tcp);
-                let (code, _banner) = read_smtp_reply(&mut io).await?;
-                if code != 220 {
-                    return Err(format!("SMTP banner rejected (code {code})"));
-                }
+                let (code, _) = read_smtp_reply(&mut io).await?;
+                if code != 220 { return Err(format!("SMTP banner rejected (code {code})")); }
                 let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
                 let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
-                let raw_tcp = io.into_inner();
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let tls_host = env.host.trim_matches(['[', ']']).to_owned();
-                let server_name = ServerName::try_from(tls_host)
-                    .map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
-                let tls_stream = TlsConnector::from(tls_cfg)
-                    .connect(server_name, raw_tcp)
-                    .await
-                    .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
-                run_smtp_dialog(BufReader::new(tls_stream), env, cc, in_reply_to, attachments, true).await
+                let server_name = ServerName::try_from(env.host.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid SMTP TLS host {}: {e}", env.host))?;
+                let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, io.into_inner()).await.map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
+                run_smtp_dialog(BufReader::new(tls_stream), env, cred, cc, in_reply_to, attachments, true).await
             }
             MailTls::Plain => {
-                if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) {
-                    return Err(
-                        "refusing plaintext SMTP AUTH to public internet host (use starttls or implicit)"
-                            .to_owned(),
-                    );
-                }
-                run_smtp_dialog(BufReader::new(tcp), env, cc, in_reply_to, attachments, false).await
+                if !env.username.is_empty() && !plaintext_peer_allowed(&tcp) { return Err("refusing plaintext SMTP AUTH to public internet host (use starttls or implicit)".to_owned()); }
+                run_smtp_dialog(BufReader::new(tcp), env, cred, cc, in_reply_to, attachments, false).await
             }
         }
-    })
-    .await
-    .map_err(|_| "SMTP operation timed out after 30s".to_owned())?
+    }).await.map_err(|_| "SMTP operation timed out after 30s".to_owned())?
 }
 
 async fn run_smtp_probe<S: AsyncRead + AsyncWrite + Unpin>(
-    mut io: BufReader<S>,
-    username: &str,
-    password: &str,
-    already_greeted: bool,
+    mut io: BufReader<S>, username: &str, cred: &MailCredential, already_greeted: bool,
 ) -> Result<String, String> {
-    if already_greeted {
-        let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
-    } else {
+    if already_greeted { let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?; } else {
         let (code, _) = read_smtp_reply(&mut io).await?;
-        if code != 220 {
-            return Err(format!("SMTP banner rejected (code {code})"));
-        }
+        if code != 220 { return Err(format!("SMTP banner rejected (code {code})")); }
         let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
     }
-    if !username.is_empty() {
-        let auth_raw = format!("\0{username}\0{password}");
-        let auth_b64 = B64.encode(auth_raw.as_bytes());
-        if smtp_cmd(&mut io, &format!("AUTH PLAIN {auth_b64}"), "AUTH PLAIN", 2).await.is_err() {
-            let _ = smtp_cmd(&mut io, "AUTH LOGIN", "AUTH LOGIN", 3).await?;
-            let _ = smtp_cmd(&mut io, &B64.encode(username.as_bytes()), "AUTH LOGIN user", 3).await?;
-            let _ = smtp_cmd(&mut io, &B64.encode(password.as_bytes()), "AUTH LOGIN pass", 2).await?;
-        }
-    }
+    smtp_authenticate(&mut io, username, cred).await?;
     let _ = smtp_cmd(&mut io, "QUIT", "QUIT", 2).await;
     Ok("SMTP authentication verified (no email sent)".to_owned())
 }
 
 /// Non-destructive live SMTP handshake + authentication test (never sends a message).
 pub async fn smtp_test_connection(
-    host: &str,
-    port: u16,
-    tls_mode: &str,
-    username: &str,
-    password: &str,
-    allow_local: bool,
+    host: &str, port: u16, tls_mode: &str, username: &str, password: &str, allow_local: bool,
+) -> Result<String, String> {
+    smtp_test_connection_auth(host, port, tls_mode, username, &MailCredential::Password(password.to_owned()), allow_local).await
+}
+
+pub async fn smtp_test_connection_auth(
+    host: &str, port: u16, tls_mode: &str, username: &str, cred: &MailCredential, allow_local: bool,
 ) -> Result<String, String> {
     let mode = MailTls::parse(tls_mode)?;
-    let host_owned = host.to_owned();
-    let user_owned = username.to_owned();
-    let pass_owned = password.to_owned();
+    let (host_owned, user_owned, cred_owned) = (host.to_owned(), username.to_owned(), cred.clone());
     tokio::time::timeout(std::time::Duration::from_secs(20), async move {
-        if mode == MailTls::Plain && !allow_local {
-            return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned());
-        }
+        if mode == MailTls::Plain && !allow_local { return Err("Plaintext SMTP is disabled in production (use STARTTLS 587 or implicit TLS 465)".to_owned()); }
         let policy = if allow_local {
-            match mode {
-                MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly,
-                MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal,
-            }
-        } else if crate::egress::is_egress_allowlisted(&host_owned, port) {
-            crate::egress::EgressPolicy::ConnectorOrLocal
-        } else {
-            crate::egress::EgressPolicy::PublicHttps
-        };
-        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy)
-            .await
-            .map_err(|e| format!("SMTP connect failed: {e}"))?;
+            match mode { MailTls::Plain => crate::egress::EgressPolicy::LoopbackOnly, MailTls::Implicit | MailTls::StartTls => crate::egress::EgressPolicy::ConnectorOrLocal }
+        } else if crate::egress::is_egress_allowlisted(&host_owned, port) { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::PublicHttps };
+        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy).await.map_err(|e| format!("SMTP connect failed: {e}"))?;
         match mode {
             MailTls::Implicit => {
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
-                let server_name = ServerName::try_from(sni_host)
-                    .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
-                let tls_stream = TlsConnector::from(tls_cfg)
-                    .connect(server_name, tcp)
-                    .await
-                    .map_err(|e| format!("SMTPS handshake failed: {e}"))?;
-                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, false).await
+                let server_name = ServerName::try_from(host_owned.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
+                let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, tcp).await.map_err(|e| format!("SMTPS handshake failed: {e}"))?;
+                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &cred_owned, false).await
             }
             MailTls::StartTls => {
                 let mut io = BufReader::new(tcp);
                 let (code, _) = read_smtp_reply(&mut io).await?;
-                if code != 220 {
-                    return Err(format!("SMTP banner rejected (code {code})"));
-                }
+                if code != 220 { return Err(format!("SMTP banner rejected (code {code})")); }
                 let _ = smtp_cmd(&mut io, "EHLO statera.local", "EHLO", 2).await?;
                 let _ = smtp_cmd(&mut io, "STARTTLS", "STARTTLS", 2).await?;
-                let raw_tcp = io.into_inner();
                 let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-                let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
-                let server_name = ServerName::try_from(sni_host)
-                    .map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
-                let tls_stream = TlsConnector::from(tls_cfg)
-                    .connect(server_name, raw_tcp)
-                    .await
-                    .map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
-                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, true).await
+                let server_name = ServerName::try_from(host_owned.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid SMTP TLS host {host_owned}: {e}"))?;
+                let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, io.into_inner()).await.map_err(|e| format!("SMTP STARTTLS handshake failed: {e}"))?;
+                run_smtp_probe(BufReader::new(tls_stream), &user_owned, &cred_owned, true).await
             }
             MailTls::Plain => {
-                if !user_owned.is_empty() && !plaintext_peer_allowed(&tcp) {
-                    return Err("refusing plaintext SMTP AUTH to public host (use starttls or implicit)".to_owned());
-                }
-                run_smtp_probe(BufReader::new(tcp), &user_owned, &pass_owned, false).await
+                if !user_owned.is_empty() && !plaintext_peer_allowed(&tcp) { return Err("refusing plaintext SMTP AUTH to public host (use starttls or implicit)".to_owned()); }
+                run_smtp_probe(BufReader::new(tcp), &user_owned, &cred_owned, false).await
             }
         }
-    })
-    .await
-    .map_err(|_| "SMTP connection test timed out after 20s".to_owned())?
+    }).await.map_err(|_| "SMTP connection test timed out after 20s".to_owned())?
 }
 
 /// Fetch `UNSEEN` inbound emails via native async IMAP (backward-compatible helper).

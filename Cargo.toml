@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/statera-os/statera"
@@ -76,6 +76,8 @@ wasmi = "0.40"
 tokio-postgres = "0.7"
 url = "2.5"
 libc = "0.2"
+lettre = { version = "0.11.26", default-features = false, features = ["builder"] }
+tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer"] }
 
 [profile.release]
 overflow-checks = true

@@ -274,19 +274,6 @@ export function OtaUpdatesPanel({ isOwner = true, isHospitality = false, isLab =
                 <label className="field-label">Freeze / Hold Reason</label>
                 <input className="input" value={holdReason} onChange={(e) => setHoldReason(e.target.value)} aria-label="Freeze or hold reason" placeholder="e.g. Conference week / year-end close" />
               </div>
-              <div>
-                <label className="field-label">Rollout Tier &amp; Watchdog (s)</label>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <select className="select" aria-label="Rollout tier" value={rolloutRing} onChange={(e) => setRolloutRing(Number(e.target.value))}>
-                    <option value={0}>Staging</option><option value={1}>Canary</option><option value={2}>Stable Fleet</option>
-                  </select>
-                  <input className="input mono" aria-label="Health watchdog timeout seconds" style={{ width: 68 }} type="number" min={15} max={600} value={watchdogSec} onChange={(e) => setWatchdogSec(Number(e.target.value))} />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="ota-feed-url" className="field-label">Signed Release Feed URL</label>
-                <input id="ota-feed-url" className="input mono" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} placeholder="https://github.com/.../ota-manifest.json" />
-              </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
                   <input type="checkbox" checked={autoSec} onChange={(e) => setAutoSec(e.target.checked)} />
@@ -302,6 +289,18 @@ export function OtaUpdatesPanel({ isOwner = true, isHospitality = false, isLab =
                 </label>
               </div>
               <button type="submit" className="btn btn-primary btn-sm"><RefreshCw size={12} /> Save OTA Policy</button>
+              <details style={{ gridColumn: '1 / -1', fontSize: 12 }}>
+                <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Advanced: custom release feed URL, rollout ring &amp; watchdog</summary>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: 8, marginTop: 6 }}>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <select className="select" aria-label="Rollout tier" value={rolloutRing} onChange={(e) => setRolloutRing(Number(e.target.value))}>
+                      <option value={0}>Staging</option><option value={1}>Canary</option><option value={2}>Stable Fleet</option>
+                    </select>
+                    <input className="input mono" aria-label="Health watchdog timeout seconds" style={{ width: 68 }} type="number" min={15} max={600} value={watchdogSec} onChange={(e) => setWatchdogSec(Number(e.target.value))} />
+                  </div>
+                  <input id="ota-feed-url" className="input mono" aria-label="Signed Release Feed URL" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} placeholder="Official Statera GitHub Release feed (default)" />
+                </div>
+              </details>
             </form>
           ) : (
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>

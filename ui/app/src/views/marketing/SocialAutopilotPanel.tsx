@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, SlidersHorizontal, Upload } from 'lucide-react';
 import { getJson, humanizeEnum, postJson } from '../../api';
 import { ReorderableSectionGrid, type ReorderableBox } from '../../components/ReorderableSectionGrid';
+import { SocialBridgeConnectForm } from './SocialBridgeConnectForm';
 
 interface SocialChannel {
   id: number;
@@ -70,16 +71,10 @@ interface Props {
 }
 
 function providerLabel(provider: string): string {
-  switch (provider) {
-    case 'social_bridge':
-      return 'External Social Bridge';
-    case 'direct_api':
-      return 'Direct API';
-    case 'manual_handoff':
-      return 'Manual Handoff';
-    default:
-      return provider.replaceAll('_', ' ');
-  }
+  if (provider === 'social_bridge') return 'External Social Bridge';
+  if (provider === 'direct_api') return 'Direct API';
+  if (provider === 'manual_handoff') return 'Manual Handoff';
+  return provider.replaceAll('_', ' ');
 }
 
 export function SocialAutopilotPanel({ venues, isHospitality = false, reorganiseMode = false, onNotify }: Props) {
@@ -92,11 +87,11 @@ export function SocialAutopilotPanel({ venues, isHospitality = false, reorganise
   const [newChHandle, setNewChHandle] = useState('');
   const [newChProvider, setNewChProvider] = useState('social_bridge');
   const [copyText, setCopyText] = useState('');
-  const [mediaRef, setMediaRef] = useState('/media/announcement.jpg');
-  const [imageAlt, setImageAlt] = useState('Seasonal announcement preview');
-  const [scheduledAt, setScheduledAt] = useState(
-    () => `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 16)}:00Z`
-  );
+  const [mediaRef, setMediaRef] = useState('');
+  const [imageAlt, setImageAlt] = useState('');
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState(() => new Date(Date.now() + 86_400_000).toISOString().slice(0, 16));
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const [pubUrl, setPubUrl] = useState<Record<number, string>>({});
   const [pubReach, setPubReach] = useState<Record<number, string>>({});
   const [commentAuthor, setCommentAuthor] = useState('Community Follower');
@@ -326,6 +321,7 @@ export function SocialAutopilotPanel({ venues, isHospitality = false, reorganise
             </select>
             <button type="submit" className="btn btn-sm btn-primary">Connect Channel</button>
           </form>
+          <SocialBridgeConnectForm onConnected={() => void load()} onNotify={onNotify} />
         </div>
       ),
     },
@@ -354,11 +350,28 @@ export function SocialAutopilotPanel({ venues, isHospitality = false, reorganise
               <option value="tiktok">TikTok</option>
             </select>
           </div>
-          <input className="input" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} aria-label="ISO Schedule" placeholder="ISO Schedule" />
+          <input className="input" type="datetime-local" value={scheduledAt.slice(0, 16)} onChange={(e) => setScheduledAt(e.target.value)} aria-label="Schedule date and time" />
           <textarea className="input" rows={3} value={copyText} onChange={(e) => setCopyText(e.target.value)} aria-label="Write bilingual post copy: any edit automatically resets approval to draft" placeholder="Write bilingual post copy: any edit automatically resets approval to draft..." required />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <input className="input" value={mediaRef} onChange={(e) => setMediaRef(e.target.value)} aria-label="Media path or URL" placeholder="Media path or URL" />
-            <input className="input" value={imageAlt} onChange={(e) => setImageAlt(e.target.value)} aria-label="Accessible image alt text" placeholder="Accessible image alt text" />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input ref={mediaInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" style={{ display: 'none' }} aria-label="Upload social post image" onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f) return;
+              setUploadingMedia(true);
+              try {
+                const r = await fetch('/api/v3/social-autopilot/media', { method: 'POST', credentials: 'same-origin', body: await f.arrayBuffer() });
+                const j = await r.json() as { ok?: boolean; media_url?: string; error?: string };
+                if (!r.ok || !j.media_url) throw new Error(j.error || `Upload failed (${r.status})`);
+                setMediaRef(j.media_url);
+                if (!imageAlt.trim()) setImageAlt(f.name.replace(/\.[^.]+$/, ''));
+                onNotify(`Uploaded image '${f.name}'`);
+              } catch (err) { onNotify(err instanceof Error ? err.message : String(err), true); } finally { setUploadingMedia(false); }
+            }} />
+            <button type="button" className="btn btn-sm" disabled={uploadingMedia} onClick={() => mediaInputRef.current?.click()}>
+              <Upload size={12} /> {uploadingMedia ? 'Uploading…' : mediaRef ? 'Change Photo' : 'Upload Photo'}
+            </button>
+            {mediaRef && <span className="pill ok" style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' }}>Photo attached</span>}
+            <input className="input" style={{ flex: 1, minWidth: 160 }} value={imageAlt} onChange={(e) => setImageAlt(e.target.value)} aria-label="Accessible image alt text" placeholder="Image description (alt text)" />
           </div>
           <button type="submit" className="btn btn-primary btn-sm" data-testid="social-draft-submit">
             <SlidersHorizontal size={13} /> Save Fingerprint-Locked Draft
@@ -390,12 +403,18 @@ export function SocialAutopilotPanel({ venues, isHospitality = false, reorganise
                   </button>
                 )}
                 {(p.status === 'approved' || p.status === 'scheduled' || p.status === 'published') && (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', width: '100%' }}>
-                    <input className="input" aria-label={`Live post URL for post #${p.id}`} style={{ flex: 1, minWidth: 150 }} placeholder="https://instagram.com/p/..." value={pubUrl[p.id] ?? ''} onChange={(e) => setPubUrl((m) => ({ ...m, [p.id]: e.target.value }))} />
-                    <input className="input" aria-label={`Reach count for post #${p.id}`} style={{ width: 96 }} type="number" min={0} placeholder="Reach" value={pubReach[p.id] ?? (p.reach_count ?? '')} onChange={(e) => setPubReach((m) => ({ ...m, [p.id]: e.target.value }))} />
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void publishPost(p)}>
-                      <Send size={12} /> {p.status === 'published' ? 'Update Reach' : 'Publish & Sync'}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+                    <button type="button" className="btn btn-sm btn-primary" style={{ alignSelf: 'flex-start' }} onClick={() => void publishPost(p)}>
+                      <Send size={12} /> {p.status === 'published' ? 'Sync Reach' : 'Publish via Social Bridge'}
                     </button>
+                    <details style={{ fontSize: 11.5 }}>
+                      <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Posted manually? Log link &amp; reach</summary>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                        <input className="input" aria-label={`Live post URL for post #${p.id}`} style={{ flex: 1, minWidth: 140 }} placeholder="https://instagram.com/p/..." value={pubUrl[p.id] ?? ''} onChange={(e) => setPubUrl((m) => ({ ...m, [p.id]: e.target.value }))} />
+                        <input className="input" aria-label={`Reach count for post #${p.id}`} style={{ width: 90 }} type="number" min={0} placeholder="Reach" value={pubReach[p.id] ?? (p.reach_count ?? '')} onChange={(e) => setPubReach((m) => ({ ...m, [p.id]: e.target.value }))} />
+                        <button type="button" className="btn btn-sm" onClick={() => void publishPost(p)}>Save</button>
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

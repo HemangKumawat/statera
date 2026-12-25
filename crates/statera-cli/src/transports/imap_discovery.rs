@@ -243,18 +243,28 @@ pub fn extract_emails_from_headers(raw: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
+use crate::transports::mail_oauth::{MailCredential, encode_xoauth2_sasl};
+
 async fn run_discovery<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     username: &str,
-    password: &str,
+    cred: &MailCredential,
 ) -> Result<ImapDiscoveryResult, String> {
     let greet = read_line(&mut io).await?.unwrap_or_default();
     if !greet.contains("OK") {
         return Err("unexpected IMAP greeting".to_owned());
     }
-    let u = sanitize_quoted(username)?;
-    let p = sanitize_quoted(password)?;
-    let _ = cmd(&mut io, "D1", &format!("LOGIN \"{u}\" \"{p}\"")).await?;
+    match cred {
+        MailCredential::Password(pass) => {
+            let u = sanitize_quoted(username)?;
+            let p = sanitize_quoted(pass)?;
+            let _ = cmd(&mut io, "D1", &format!("LOGIN \"{u}\" \"{p}\"")).await?;
+        }
+        MailCredential::XOAuth2(tok) => {
+            let sasl = encode_xoauth2_sasl(username, tok)?;
+            let _ = cmd(&mut io, "D1", &format!("AUTHENTICATE XOAUTH2 {sasl}")).await?;
+        }
+    }
     let mut warnings: Vec<String> = Vec::new();
     let list_lines = match cmd(&mut io, "D2", "LIST \"\" \"*\"").await {
         Ok((lines, _)) => lines,
@@ -319,16 +329,22 @@ async fn run_discovery<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Best-effort discovery of `Sent` / `Spam` folders and historical `Sent` recipients.
 pub async fn imap_discover_sent_and_spam(
+    host: &str, port: u16, use_tls: bool, username: &str, password: &str, allow_local: bool,
+) -> ImapDiscoveryResult {
+    imap_discover_sent_and_spam_auth(host, port, use_tls, username, &MailCredential::Password(password.to_owned()), allow_local).await
+}
+
+pub async fn imap_discover_sent_and_spam_auth(
     host: &str,
     port: u16,
     use_tls: bool,
     username: &str,
-    password: &str,
+    cred: &MailCredential,
     allow_local: bool,
 ) -> ImapDiscoveryResult {
     let host_owned = host.to_owned();
     let user_owned = username.to_owned();
-    let pass_owned = password.to_owned();
+    let cred_owned = cred.clone();
     let res = tokio::time::timeout(DISCOVERY_TIMEOUT, async move {
         if !use_tls && !allow_local {
             return Err("plaintext disabled".to_owned());
@@ -353,12 +369,12 @@ pub async fn imap_discover_sent_and_spam(
                 .connect(sn, tcp)
                 .await
                 .map_err(|e| e.to_string())?;
-            run_discovery(BufReader::new(stream), &user_owned, &pass_owned).await
+            run_discovery(BufReader::new(stream), &user_owned, &cred_owned).await
         } else {
             if !tcp.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
                 return Err("loopback only".to_owned());
             }
-            run_discovery(BufReader::new(tcp), &user_owned, &pass_owned).await
+            run_discovery(BufReader::new(tcp), &user_owned, &cred_owned).await
         }
     })
     .await;

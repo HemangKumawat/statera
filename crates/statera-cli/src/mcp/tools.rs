@@ -442,17 +442,15 @@ fn handle_post_move(db: &mut StateraDb, cap: &AgentCapability, args: &Value) -> 
     // server-minted `stepup_token` bound to the full lines + reference hash unlocks human co-sign.
     let payload_hash = mcp_post_move_payload_hash(company_id, period_id, idempotency_key, &reference, &lines);
     let expected_caller = cap.agent_id.strip_prefix("http-mcp:");
-    let human_cosigned = if !simulate_only && total_amt > cap.max_auto_commit_minor {
-        match args.get("stepup_token").and_then(Value::as_str) {
+    let human_cosigned = !simulate_only
+        && total_amt > cap.max_auto_commit_minor
+        && match args.get("stepup_token").and_then(Value::as_str) {
             Some(tok) if !tok.trim().is_empty() => match db.consume_stepup_token_for_company(tok, expected_caller, company_id, "mcp_post_move", &payload_hash) {
                 Ok(v) => v,
                 Err(e) => return err_text(format!("step-up verification failed: {e}")),
             },
             _ => false,
-        }
-    } else {
-        false
-    };
+        };
 
     let action = AgentAction {
         company_id,

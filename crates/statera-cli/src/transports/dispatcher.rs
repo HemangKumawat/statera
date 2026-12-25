@@ -18,6 +18,7 @@ use statera_store::pool::DbPool;
 use statera_store::transports::{OutboxJobRow, TransportConfigRow};
 
 use crate::egress;
+use crate::transports::mail_oauth::{MailCredential, resolve_live_mail_credential};
 use crate::transports::mail_sync_svc::poll_due_mailboxes;
 use crate::transports::smtp_imap::SmtpEnvelope;
 use crate::v2_api::vault_dir_for_db;
@@ -37,6 +38,7 @@ pub fn build_pqc_http_client() -> Result<reqwest::Client, String> {
 async fn send_live_channel(
     _client: &reqwest::Client,
     cfg: &TransportConfigRow,
+    mail_cred: Option<&MailCredential>,
     job: &OutboxJobRow,
     webhook_secret: &str,
     pq_webhook_sig: Option<&str>,
@@ -73,12 +75,14 @@ async fn send_live_channel(
                     filename: &a.filename, content_type: &a.content_type, bytes: &a.bytes,
                 })
                 .collect();
-            crate::transports::smtp_imap::smtp_send_mail_with_attachments(&SmtpEnvelope {
+            let fallback_cred = MailCredential::Password(cfg.secret_ref.clone());
+            let effective_cred = mail_cred.unwrap_or(&fallback_cred);
+            crate::transports::smtp_imap::smtp_send_mail_with_auth(&SmtpEnvelope {
                 host: &host, port, tls_mode, username: &cfg.username, password: &cfg.secret_ref,
                 from, to: &job.destination,
                 subject: if job.subject.is_empty() { "Message from Statera" } else { &job.subject },
                 body, message_id: &msg_id,
-            }, cc, in_reply_to, &att_refs, allow_local).await
+            }, effective_cred, cc, in_reply_to, &att_refs, allow_local).await
         }
         "whatsapp" | "openwa" => {
             let provider = extra
@@ -339,9 +343,22 @@ pub async fn dispatch_outbox_with_vault_scoped(
             if st == "dead_letter" { rep.dead_lettered += 1; rep.dead_letters.push((job.company_id, job.id, msg.to_owned())); } else { rep.retrying += 1; }
             Ok(())
         };
+        let mut resolved_mail_cred: Option<MailCredential> = None;
         let cfg_res: Result<Option<TransportConfigRow>, String> = match explicit_cfg {
             Some(mut c) if c.active && c.mode.eq_ignore_ascii_case("live") => {
-                if c.secret_ref.trim().starts_with(super::mail_sync_svc::VAULT_REF_PREFIX) {
+                if matches!(job.channel.as_str(), "email" | "smtp")
+                    && c.secret_ref.trim().starts_with(super::mail_sync_svc::VAULT_REF_PREFIX)
+                {
+                    let Some(vd) = vault_dir else {
+                        fail_job("vault directory unavailable for vault-backed mail secret")?;
+                        continue;
+                    };
+                    match resolve_live_mail_credential(vd, job.company_id, &c.secret_ref, allow_local).await {
+                        Ok(cred) if !cred.is_empty() => resolved_mail_cred = Some(cred),
+                        Ok(_) => { fail_job("vault-backed mail secret is missing or empty")?; continue; }
+                        Err(e) => { fail_job(&e)?; continue; }
+                    }
+                } else if c.secret_ref.trim().starts_with(super::mail_sync_svc::VAULT_REF_PREFIX) {
                     let Some(vd) = vault_dir else {
                         fail_job("vault directory unavailable for vault-backed transport secret")?;
                         continue;
@@ -393,7 +410,7 @@ pub async fn dispatch_outbox_with_vault_scoped(
         let pq_sig = if job.channel == "webhook" {
             pool.write(|db| Ok(db.active_audit_keypair().ok().and_then(|kp| sign_detached_in(SigDomain::Webhook, &kp, job.payload_json.as_bytes()).ok()))).ok().flatten()
         } else { None };
-        match send_live_channel(client, &cfg, &job, webhook_secret, pq_sig.as_deref(), allow_local).await {
+        match send_live_channel(client, &cfg, resolved_mail_cred.as_ref(), &job, webhook_secret, pq_sig.as_deref(), allow_local).await {
             Ok(ext_id) => {
                 pool.write(|db| db.mark_outbox_status(job.id, "sent", &ext_id, "")).map_err(|e| e.to_string())?;
                 rep.sent += 1;

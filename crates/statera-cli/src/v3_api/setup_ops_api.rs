@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::json;
@@ -26,6 +26,10 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v3/pos/tables", post(api_v3_upsert_pos_table))
         .route("/api/v3/auth/totp/enroll", post(api_v3_enroll_totp))
         .route("/api/v3/auth/totp/confirm", post(api_v3_confirm_totp))
+        .route("/api/v3/search", get(super::global_search::api_v3_global_search))
+        .route("/api/v3/ai/generative-ui", post(super::generative_ui_api::api_v3_generative_ui))
+        .route("/api/v3/ai/generative-ui/saved", get(super::generative_ui_api::api_v3_list_saved_surfaces).post(super::generative_ui_api::api_v3_save_surface))
+        .route("/api/v3/ai/generative-ui/saved/{id}", axum::routing::delete(super::generative_ui_api::api_v3_delete_saved_surface))
 }
 
 #[derive(Debug, Deserialize)]

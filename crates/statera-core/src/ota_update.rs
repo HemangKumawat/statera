@@ -411,7 +411,8 @@ mod tests {
         assert!(parse_release_seq("0.12.0-patch1") < parse_release_seq("0.12.1"));
         assert_eq!(parse_release_seq("0.12.0-rc0"), None);
         assert_eq!(parse_release_seq("0.1000.0"), None);
-        assert_eq!(compiled_release_seq(), 120_005_000);
+        assert_eq!(compiled_release_seq(), parse_release_seq(compiled_release_version()).expect("valid pkg version"));
+        assert!(compiled_release_seq() >= 130_005_000);
     }
 
     fn valid_base() -> OtaGateInput {

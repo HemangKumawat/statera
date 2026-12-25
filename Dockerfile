@@ -13,7 +13,7 @@ COPY ui/app ./
 RUN npm run build
 
 FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
-ARG STATERA_VERSION=0.12.0
+ARG STATERA_VERSION=0.13.0
 ENV STATERA_VERSION=${STATERA_VERSION}
 RUN apk add --no-cache build-base cmake clang perl linux-headers
 WORKDIR /src
@@ -56,7 +56,7 @@ RUN apk add --no-cache ca-certificates=20261020-r0 \
     && ln -s /usr/local/bin/statera /rootfs/hooks/post-restore
 
 FROM scratch
-ARG STATERA_VERSION=0.12.0
+ARG STATERA_VERSION=0.13.0
 LABEL org.opencontainers.image.title="Statera" \
       org.opencontainers.image.description="Local-first, modular, AI-native Rust OS for organizations — accounting, POS, CRM, documents, and encrypted backups in one static binary" \
       org.opencontainers.image.url="https://statera-os.org" \

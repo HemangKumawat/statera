@@ -484,15 +484,16 @@ async fn pass8_auth_mcp_stripe_cross_tenant_and_blackbox_gates() {
         let (r_old, _) = db.stage_ota_release(1, &mk("0.9.0", 20)).expect("stage old");
         let old_res = db.apply_ota_release(1, r_old, "owner@statera.demo", true, true, false).expect("eval old");
         assert_eq!(old_res.gate_decision, statera_core::ota_update::OtaApplyDecision::DenyRollback, "release_seq below compiled floor must be denied");
-        let (r1, _) = db.stage_ota_release(1, &mk("0.12.1", 120_015_000)).expect("stage r1");
-        let a1 = db.apply_ota_release(1, r1, "owner@statera.demo", true, true, false).expect("apply r1");
-        assert_eq!(a1.gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap, "expected r1 applied: {a1:?}");
-        assert!(matches!(db.stage_ota_release(1, &mk("0.12.1", 120_015_000)), Err(StoreError::Conflict(_))));
-        let (r2, _) = db.stage_ota_release(1, &mk("0.12.2", 120_025_000)).expect("stage r2");
-        let a2 = db.apply_ota_release(1, r2, "owner@statera.demo", true, true, false).expect("apply r2");
-        assert_eq!(a2.gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap, "expected r2 applied: {a2:?}");
+        let base_c = statera_core::ota_update::compiled_release_version().split('-').next().unwrap_or("0.13.0");
+        let (v1, v2) = (format!("{base_c}-sec1"), format!("{base_c}-sec2"));
+        let (s1, s2) = (statera_core::ota_update::parse_release_seq(&v1).expect("s1"), statera_core::ota_update::parse_release_seq(&v2).expect("s2"));
+        let (r1, _) = db.stage_ota_release(1, &mk(&v1, s1)).expect("stage r1");
+        assert_eq!(db.apply_ota_release(1, r1, "owner@statera.demo", true, true, false).expect("apply r1").gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap);
+        assert!(matches!(db.stage_ota_release(1, &mk(&v1, s1)), Err(StoreError::Conflict(_))));
+        let (r2, _) = db.stage_ota_release(1, &mk(&v2, s2)).expect("stage r2");
+        assert_eq!(db.apply_ota_release(1, r2, "owner@statera.demo", true, true, false).expect("apply r2").gate_decision, statera_core::ota_update::OtaApplyDecision::ApplyAtomicSwap);
         assert!(matches!(db.manual_rollback_ota(1, r1, "owner@statera.demo", "old"), Err(StoreError::Conflict(_))));
         let _ = db.manual_rollback_ota(1, r2, "owner@statera.demo", "revert").expect("rollback r2");
-        assert_eq!(db.get_ota_policy(1).expect("pol").current_version, "0.12.1");
+        assert_eq!(db.get_ota_policy(1).expect("pol").current_version, v1);
     }
 }
