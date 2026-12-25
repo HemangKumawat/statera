@@ -43,6 +43,8 @@ toml.workspace = true
 webpki-roots.workspace = true
 mail-parser.workspace = true
 zip.workspace = true
+lettre.workspace = true
+tantivy.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

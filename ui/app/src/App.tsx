@@ -105,6 +105,18 @@ function WorkspaceApp() {
     }, 4500);
   }, []);
 
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const conn = qs.get('mail_connected');
+    const oauthErr = qs.get('mail_oauth_error');
+    if (!conn && !oauthErr) return;
+    qs.delete('mail_connected'); qs.delete('mail_oauth_error');
+    const clean = `${window.location.pathname}${qs.toString() ? `?${qs.toString()}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', clean);
+    if (conn) { notify(`Connected ${conn === 'm365' ? 'Microsoft 365' : 'Gmail'} mailbox via OAuth2`); setRoute('inbox'); }
+    else if (oauthErr) { notify(`Mailbox OAuth sign-in did not complete (${oauthErr})`, true); }
+  }, [notify]);
+
   const resetEntityWorkspaceState = useCallback(() => {
     setFocusRecord(null); setBanquetDraft(null); setTabHint(null); setSelectedVenue('ALL');
     setVolunteerPreview(false); setInkOpen(false); setIssueRecorderOpen(false);

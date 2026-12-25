@@ -1,7 +1,12 @@
-import { Moon, PenTool, Search, Sun } from 'lucide-react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import { Moon, PenTool, Search, Sparkles, Sun } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from '../types';
 import { type LocaleCode, SUPPORTED_LOCALES, t } from '../i18n';
 import { AmbientLifeline } from './AmbientLifeline';
+
+const GenerativeStudioDrawer = lazy(() =>
+  import('./GenerativeStudioDrawer').then((m) => ({ default: m.GenerativeStudioDrawer })),
+);
 
 interface TopBarControlsProps {
   data: BootstrapPayload | null;
@@ -46,6 +51,19 @@ export function TopBarControls({
   onRefresh,
   onNotify,
 }: TopBarControlsProps) {
+  const [studioOpen, setStudioOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setStudioOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
     <div className="topbar-right">
       <AmbientLifeline
@@ -59,6 +77,29 @@ export function TopBarControls({
         onRefresh={onRefresh}
         onNotify={onNotify}
       />
+      {!simplifiedVolunteer && (
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          onClick={() => setStudioOpen(true)}
+          data-testid="openui-studio-trigger"
+          title="Ask Statera or build an interactive mini-tool (⌘J)"
+        >
+          <Sparkles size={13} />
+          <span>Ask &amp; Build</span>
+        </button>
+      )}
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <GenerativeStudioDrawer
+            open={studioOpen}
+            onClose={() => setStudioOpen(false)}
+            onNavigate={onNavigate}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
       <button type="button" className="cmd-trigger" onClick={onOpenCommand}>
         <Search size={14} />
         <span>{t(locale, 'topbar.search')}</span>

@@ -485,6 +485,7 @@ pub async fn api_v3_export_kassennachschau_zip(
 pub fn attach_tse_protected_routes(router: Router<AppState>) -> Router<AppState> {
     router
         .route("/api/v3/pos/registers", get(api_v3_list_registers).post(api_v3_upsert_register))
+        .route("/api/v3/pos/registers/fiskaly/auto-provision", post(crate::v3_api::fiskaly_provision::api_v3_fiskaly_auto_provision))
         .route("/api/v3/pos/registers/{id}/sign", post(api_v3_sign_register_tx))
         .route("/api/v3/pos/dsfinvk.zip", get(api_v3_export_dsfinvk_zip))
         .route("/api/v3/pos/kassennachschau.zip", get(api_v3_export_kassennachschau_zip))

@@ -7,8 +7,26 @@ import {
 } from 'lucide-react';
 import type { AppRoute, BootstrapPayload } from '../types';
 import { type LocaleCode, t } from '../i18n';
-import { fmtEur } from '../api';
+import { fmtEur, getJson } from '../api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+
+interface TantivyHit {
+  kind: string;
+  id: string;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  tab: string;
+  score: number;
+}
+
+function mapSearchTab(tab: string): AppRoute {
+  if (tab === 'docs') return 'documents';
+  if (tab === 'inbox') return 'inbox';
+  if (tab === 'banquet') return 'banquet';
+  if (tab === 'support') return 'support';
+  return 'overview';
+}
 
 interface Props {
   open: boolean;
@@ -53,11 +71,24 @@ const APP_ITEMS: { route: AppRoute; label: string; hint: string; Icon: typeof In
 
 export function CommandPalette({ open, onClose, data, locale = 'en', allowedRoutes, onNavigate, onSelectRecord, reorganiseMode, onToggleReorganise, onOpenIssueRecorder }: Props) {
   const [q, setQ] = useState('');
+  const [ftHits, setFtHits] = useState<TantivyHit[]>([]);
 
   useEffect(() => {
-    if (!open) setQ('');
+    if (!open) { setQ(''); setFtHits([]); }
   }, [open]);
   useEscapeKey(open, onClose);
+
+  useEffect(() => {
+    const trimmed = q.trim();
+    if (!open || trimmed.length < 2) { setFtHits([]); return; }
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => {
+      void getJson<{ ok: boolean; hits?: TantivyHit[] }>(`/api/v3/search?q=${encodeURIComponent(trimmed)}&limit=8`, { signal: ac.signal })
+        .then((res) => { if (!ac.signal.aborted && res?.hits) setFtHits(res.hits); })
+        .catch(() => { if (!ac.signal.aborted) setFtHits([]); });
+    }, 150);
+    return () => { window.clearTimeout(timer); ac.abort(); };
+  }, [open, q]);
 
   const banquetAllowed = !(allowedRoutes ?? data.modules?.allowed_routes) || Boolean((allowedRoutes ?? data.modules?.allowed_routes)?.includes('banquet'));
 
@@ -149,6 +180,37 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
         </div>
 
         <div style={{ padding: 10, maxHeight: 460, overflowY: 'auto' }}>
+          {ftHits.length > 0 && (
+            <div style={{ marginBottom: 10 }} data-testid="tantivy-search-hits">
+              <div className="nav-group-label">Full-Text Search (BM25 · Fuzzy)</div>
+              {ftHits.map((h) => (
+                <button
+                  key={`${h.kind}-${h.id}`}
+                  type="button"
+                  className="nav-item"
+                  style={{ width: '100%', textAlign: 'start' }}
+                  onClick={() => {
+                    const r = mapSearchTab(h.tab);
+                    const num = Number(h.id);
+                    if (Number.isFinite(num) && num > 0 && (r === 'documents' || r === 'banquet')) {
+                      onSelectRecord(r, num);
+                    } else {
+                      onNavigate(r);
+                    }
+                    onClose();
+                  }}
+                >
+                  <Search size={14} style={{ flexShrink: 0 }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{h.title}</div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {h.kind.toUpperCase()} · {h.subtitle}{h.snippet ? ` — ${h.snippet}` : ''}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
           {matches.deals.length > 0 && (
             <div style={{ marginBottom: 10 }}>
               <div className="nav-group-label">{t(locale, 'cmd.deals')}</div>

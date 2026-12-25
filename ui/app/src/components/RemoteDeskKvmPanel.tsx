@@ -94,6 +94,8 @@ export function RemoteDeskKvmPanel({ venues, activeRole, onNotify }: Props) {
   const [endpoint, setEndpoint] = useState('');
   const [transport, setTransport] = useState('tailscale_p2p');
   const [notes, setNotes] = useState('');
+  const [discoveredPeers, setDiscoveredPeers] = useState<Array<{ name: string; os: string; online: boolean; suggested_endpoint: string }>>([]);
+  const [discovering, setDiscovering] = useState(false);
 
   const [reqHz, setReqHz] = useState(240);
   const [reqHdr10, setReqHdr10] = useState(true);
@@ -389,23 +391,13 @@ export function RemoteDeskKvmPanel({ venues, activeRole, onNotify }: Props) {
               <span className="pill">{h.audio_channels} Opus</span>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => launchDesktop(h)}>
-                <ExternalLink size={12} /> Launch
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => exportConfig(h.id)}>
-                <Download size={12} /> Export Config
-              </button>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => launchDesktop(h)}><ExternalLink size={12} /> Launch</button>
+              <button type="button" className="btn btn-sm" onClick={() => exportConfig(h.id)}><Download size={12} /> Export Config</button>
               {h.supports_out_of_band_kvm && (
                 <>
-                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'power_atx')}>
-                    <Power size={12} /> ATX Power
-                  </button>
-                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'mount_virtual_iso')}>
-                    <HardDrive size={12} /> Mount ISO
-                  </button>
-                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'serial_console')}>
-                    <Terminal size={12} /> Serial
-                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'power_atx')}><Power size={12} /> ATX Power</button>
+                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'mount_virtual_iso')}><HardDrive size={12} /> Mount ISO</button>
+                  <button type="button" className="btn btn-sm" onClick={() => runKvmAction(h, 'serial_console')}><Terminal size={12} /> Serial</button>
                 </>
               )}
             </div>
@@ -427,23 +419,50 @@ export function RemoteDeskKvmPanel({ venues, activeRole, onNotify }: Props) {
 
       {isAdmin && (
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <strong style={{ fontSize: 14 }}>Register Remote Desk or Hardware IP-KVM Host</strong>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 14 }}>Register Remote Desk or Hardware IP-KVM Host</strong>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={discovering}
+              onClick={async () => {
+                setDiscovering(true);
+                try {
+                  const res = await getJson<{ ok: boolean; tailscale_available?: boolean; peers?: Array<{ name: string; os: string; online: boolean; suggested_endpoint: string }> }>('/api/v3/edge/remote/discover');
+                  setDiscoveredPeers(res.peers ?? []);
+                  onNotify(res.peers?.length ? `Found ${res.peers.length} Tailscale peer(s) — click one to autofill` : (res.tailscale_available ? 'No online Tailscale peers found' : 'Tailscale CLI not detected on this host; enter address manually'), !res.peers?.length);
+                } catch (e) { onNotify(String(e), true); } finally { setDiscovering(false); }
+              }}
+            >
+              {discovering ? 'Scanning Tailnet…' : 'Discover Tailscale Peers'}
+            </button>
+          </div>
+          {discoveredPeers.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {discoveredPeers.map((p) => (
+                <button key={p.suggested_endpoint} type="button" className="btn btn-sm" onClick={() => { setHostName(p.name); setEndpoint(p.suggested_endpoint); setAdapterKind('tailremote'); setTransport('tailscale_p2p'); }}>
+                  {p.online ? '● ' : '○ '}{p.name} ({p.os || 'peer'})
+                </button>
+              ))}
+            </div>
+          )}
           <form onSubmit={registerHost} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
             <input className="input" aria-label="Site or venue" placeholder="Site / Venue" value={hostVenue} onChange={(e) => setHostVenue(e.target.value)} required />
             <input className="input" aria-label="Host name" placeholder="Host Name (e.g. Workstation-01)" value={hostName} onChange={(e) => setHostName(e.target.value)} required />
             <select className="select" aria-label="Open-source adapter" value={adapterKind} onChange={(e) => setAdapterKind(e.target.value)}>
-              {ov.adapters.map((a) => (
-                <option key={a.slug} value={a.slug}>{a.name}</option>
-              ))}
+              {ov.adapters.map((a) => (<option key={a.slug} value={a.slug}>{a.name}</option>))}
             </select>
-            <input className="input mono" aria-label="LAN or Tailscale endpoint" placeholder="omarchy-desk.ts.net:7443 or 100.x.y.z:47990" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} required />
-            <select className="select" aria-label="Transport overlay" value={transport} onChange={(e) => setTransport(e.target.value)}>
-              <option value="tailscale_p2p">Tailscale P2P</option>
-              <option value="wireguard_lan">WireGuard / LAN</option>
-              <option value="mgmt_vlan">Mgmt VLAN (OOB)</option>
-            </select>
-            <input className="input" aria-label="Host notes" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            <input className="input mono" aria-label="LAN or Tailscale endpoint" placeholder="machine.ts.net:7443" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} required />
             <button type="submit" className="btn btn-sm btn-primary">Register Host</button>
+            <details style={{ gridColumn: '1 / -1', fontSize: 12 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Advanced network &amp; notes ({transport})</summary>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                <select className="select" aria-label="Transport overlay" value={transport} onChange={(e) => setTransport(e.target.value)}>
+                  <option value="tailscale_p2p">Tailscale P2P</option><option value="wireguard_lan">WireGuard / LAN</option><option value="mgmt_vlan">Mgmt VLAN (OOB)</option>
+                </select>
+                <input className="input" aria-label="Host notes" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </div>
+            </details>
           </form>
         </div>
       )}

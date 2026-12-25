@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Calculator, CheckCircle2, Download, Printer, Receipt, ShieldCheck } from 'lucide-react';
+import { Calculator, CheckCircle2, ChevronDown, ChevronRight, Download, Printer, Receipt, ShieldCheck } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
 import { fmtEur, getJson, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 
@@ -55,6 +55,8 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
   const [regClientId, setRegClientId] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : ''));
   const [regApiKey, setRegApiKey] = useState('');
   const [regApiSecret, setRegApiSecret] = useState('');
+  const [showTseAdvanced, setShowTseAdvanced] = useState(false);
+  const [provisioningTse, setProvisioningTse] = useState(false);
   const [loadErr, setLoadErr] = useState('');
 
   const regAbortRef = useRef<AbortController | null>(null);
@@ -115,6 +117,25 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
   const saveRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      if (regAdapter === 'fiskaly_cloud_v2' && !showTseAdvanced && !regTssId.trim()) {
+        if (!regApiKey.trim() || !regApiSecret.trim()) {
+          onNotify('Enter your Fiskaly API Key and API Secret to auto-provision the TSE.', true);
+          return;
+        }
+        setProvisioningTse(true);
+        const res = await postJson<{ ok: boolean; provisioned_tss?: boolean; provisioned_client?: boolean }>('/api/v3/pos/registers/fiskaly/auto-provision', {
+          register_code: regCode.trim() || 'POS-MAIN-01',
+          venue_name: data.venues[0]?.venue_name ?? '',
+          api_key: regApiKey.trim(),
+          api_secret: regApiSecret.trim(),
+          endpoint: regEndpoint.trim(),
+        });
+        setRegApiKey('');
+        setRegApiSecret('');
+        onNotify(`Fiskaly Cloud TSE v2 connected${res.provisioned_tss ? ' (new TSS initialized)' : ' (existing TSS linked)'}`);
+        loadRegisters();
+        return;
+      }
       const cfg: Record<string, string> = {};
       if (regApiKey.trim()) cfg.api_key = regApiKey.trim();
       if (regApiSecret.trim()) cfg.api_secret = regApiSecret.trim();
@@ -134,6 +155,8 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
       loadRegisters();
     } catch (err) {
       onNotify(String(err), true);
+    } finally {
+      setProvisioningTse(false);
     }
   };
 
@@ -303,18 +326,31 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
             </div>
             {data.session?.role === 'owner' && (
               <form onSubmit={saveRegister} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <input className="input mono" value={regCode} onChange={(e) => setRegCode(e.target.value)} aria-label="Register code" placeholder="Register code" required />
-                <select className="select" aria-label="BSI TSE adapter type" value={regAdapter} onChange={(e) => setRegAdapter(e.target.value as typeof regAdapter)}>
-                  <option value="fiskaly_cloud_v2">Fiskaly Cloud TSE v2</option>
+                <select className="select" style={{ gridColumn: '1 / -1' }} aria-label="BSI TSE adapter type" value={regAdapter} onChange={(e) => setRegAdapter(e.target.value as typeof regAdapter)}>
+                  <option value="fiskaly_cloud_v2">Fiskaly Cloud TSE v2 (Auto-Provision)</option>
                   <option value="swissbit_usb_local">Swissbit USB Local TSE</option>
                   {data.fiscal_mode === 'dev_sandbox' && <option value="dev_sandbox">Sandbox TSE (Testing Only)</option>}
                 </select>
-                <input className="input mono" value={regEndpoint} onChange={(e) => setRegEndpoint(e.target.value)} aria-label="TSE middleware endpoint URL" placeholder="https://kassensichv-middleware.fiskaly.com" />
-                <input className="input mono" value={regTssId} onChange={(e) => setRegTssId(e.target.value)} aria-label="TSS ID (UUIDv4 / Serial)" placeholder="TSS ID (UUIDv4 / Serial)" />
-                <input className="input mono" value={regClientId} onChange={(e) => setRegClientId(e.target.value)} aria-label="Client ID (UUIDv4)" placeholder="Client ID (UUIDv4)" />
-                <input className="input mono" value={regApiKey} onChange={(e) => setRegApiKey(e.target.value)} aria-label="Fiskaly API Key (blank preserves existing)" placeholder="Fiskaly API Key (blank preserves existing)" />
-                <input className="input mono" type="password" value={regApiSecret} onChange={(e) => setRegApiSecret(e.target.value)} aria-label="Fiskaly API Secret (blank preserves)" placeholder="Fiskaly API Secret (blank preserves)" />
-                <button type="submit" className="btn btn-sm btn-primary" style={{ gridColumn: '1 / -1' }}>Save BSI TSE Register</button>
+                {regAdapter === 'fiskaly_cloud_v2' && (
+                  <>
+                    <input className="input mono" value={regApiKey} onChange={(e) => setRegApiKey(e.target.value)} aria-label="Fiskaly API Key" placeholder="Fiskaly API Key" />
+                    <input className="input mono" type="password" value={regApiSecret} onChange={(e) => setRegApiSecret(e.target.value)} aria-label="Fiskaly API Secret" placeholder="Fiskaly API Secret" />
+                  </>
+                )}
+                <button type="button" className="btn btn-sm" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} onClick={() => setShowTseAdvanced((v) => !v)}>
+                  {showTseAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Advanced / Existing TSS &amp; Register IDs
+                </button>
+                {(showTseAdvanced || regAdapter !== 'fiskaly_cloud_v2') && (
+                  <>
+                    <input className="input mono" value={regCode} onChange={(e) => setRegCode(e.target.value)} aria-label="Register code" placeholder="Register code" required />
+                    <input className="input mono" value={regEndpoint} onChange={(e) => setRegEndpoint(e.target.value)} aria-label="TSE middleware endpoint URL" placeholder="https://kassensichv-middleware.fiskaly.com" />
+                    <input className="input mono" value={regTssId} onChange={(e) => setRegTssId(e.target.value)} aria-label="TSS ID (UUIDv4 / Serial)" placeholder="TSS ID (optional — auto-created)" />
+                    <input className="input mono" value={regClientId} onChange={(e) => setRegClientId(e.target.value)} aria-label="Client ID (UUIDv4)" placeholder="Client ID (optional — auto-created)" />
+                  </>
+                )}
+                <button type="submit" className="btn btn-sm btn-primary" disabled={provisioningTse} style={{ gridColumn: '1 / -1' }}>
+                  {provisioningTse ? 'Provisioning Fiskaly TSE…' : regAdapter === 'fiskaly_cloud_v2' && !showTseAdvanced ? 'Connect & Auto-Provision Fiskaly TSE' : 'Save BSI TSE Register'}
+                </button>
               </form>
             )}
           </div>

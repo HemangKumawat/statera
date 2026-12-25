@@ -16,9 +16,10 @@ use statera_store::slice8::DocIngestRequest;
 use statera_store::slice9::FiscalMode;
 use statera_store::transports::UpdateMailCursor;
 
-use crate::transports::imap_client::{ImapSyncOptions, imap_sync_folder};
-use crate::transports::imap_discovery::{ImapDiscoveryResult, imap_discover_sent_and_spam};
+use crate::transports::imap_client::{ImapSyncOptions, imap_sync_folder_auth};
+use crate::transports::imap_discovery::{ImapDiscoveryResult, imap_discover_sent_and_spam_auth};
 use crate::transports::mail_mime::InboundImapMessage;
+use crate::transports::mail_oauth::resolve_live_mail_credential;
 
 pub const MAIL_VAULT_SLUG: &str = "msg-smtp-imap";
 pub const VAULT_REF_PREFIX: &str = "vault:";
@@ -164,8 +165,7 @@ pub async fn sync_company_imap(
         .filter(|s| !s.is_empty())
         .unwrap_or("INBOX")
         .to_owned();
-    let password = try_resolve_mail_secret(vault_dir, company_id, &cfg.secret_ref)
-        .map_err(|e| format!("failed decrypting IMAP vault secret: {e}"))?;
+    let cred = resolve_live_mail_credential(vault_dir, company_id, &cfg.secret_ref, allow_local_plain).await?;
     let mailbox_key = format!("{}@{}", cfg.username.trim(), host);
     let prev_cursor = pool
         .read(|db| db.get_mail_sync_cursor(company_id, &mailbox_key, &folder))
@@ -194,13 +194,13 @@ pub async fn sync_company_imap(
     } else { None };
     let run_discovery_now = folder.eq_ignore_ascii_case("INBOX") && (prev_cursor.is_none() || req.backfill_days.is_some() || existing_spam_folder.is_none());
     let discovery = if run_discovery_now {
-        imap_discover_sent_and_spam(&host, port, use_tls, &cfg.username, &password, allow_local_plain).await
+        imap_discover_sent_and_spam_auth(&host, port, use_tls, &cfg.username, &cred, allow_local_plain).await
     } else { ImapDiscoveryResult::default() };
     let mut warnings: Vec<String> = discovery.warning.into_iter().collect();
 
     let own_mailbox = if cfg.from_address.trim().is_empty() { cfg.username.trim().to_ascii_lowercase() } else { cfg.from_address.trim().to_ascii_lowercase() };
 
-    let mut batch = match imap_sync_folder(&host, port, use_tls, &cfg.username, &password, &opts).await {
+    let mut batch = match imap_sync_folder_auth(&host, port, use_tls, &cfg.username, &cred, &opts).await {
         Ok(b) => b,
         Err(err) => {
             if let Err(ce) = pool.write(|db| db.record_mail_sync_cursor(&UpdateMailCursor {
@@ -227,7 +227,7 @@ pub async fn sync_company_imap(
             older_before_uid: None, prev_uid_validity: prev_spam_cursor.as_ref().map_or(0, |c| c.uid_validity),
             backfill_days: Some(cfg_backfill.min(30)), unseen_only: false, limit: 30, allow_local_plain,
         };
-        match imap_sync_folder(&host, port, use_tls, &cfg.username, &password, &spam_opts).await {
+        match imap_sync_folder_auth(&host, port, use_tls, &cfg.username, &cred, &spam_opts).await {
             Ok(mut sb) => {
                 for msg in &mut sb.messages { msg.imap_folder.clone_from(spam_folder); msg.spam_headers_flagged = true; }
                 let mut sw = Vec::new();

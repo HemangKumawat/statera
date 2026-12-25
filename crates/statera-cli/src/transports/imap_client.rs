@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::transports::mail_mime::{InboundImapMessage, parse_raw_rfc5322};
+use crate::transports::mail_oauth::{MailCredential, encode_xoauth2_sasl};
 
 const IMAP_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_IMAP_LINE: u64 = 64 * 1024;
@@ -138,9 +139,14 @@ async fn imap_cmd<S: AsyncRead + AsyncWrite + Unpin>(
         if trimmed.starts_with(&ok_prefix) {
             return Ok(ImapResponse { lines, literals });
         }
+        if label == "LOGIN" && trimmed.starts_with("+ ") {
+            let _ = io.get_mut().write_all(b"\r\n").await;
+            let _ = io.get_mut().flush().await;
+            continue;
+        }
         if trimmed.starts_with(&bad_prefix) || trimmed.starts_with(&no_prefix) {
             if label == "LOGIN" {
-                return Err("IMAP authentication rejected (check email address and password/app password)".to_owned());
+                return Err("IMAP authentication rejected (check credentials or re-authorize OAuth2)".to_owned());
             }
             return Err(format!("IMAP {label} rejected: {}", trimmed.chars().take(180).collect::<String>()));
         }
@@ -231,10 +237,28 @@ fn format_imap_since(days: u32) -> String {
     )
 }
 
+async fn imap_authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut BufReader<S>, tag: &str, username: &str, cred: &MailCredential,
+) -> Result<(), String> {
+    match cred {
+        MailCredential::Password(pass) => {
+            let u = sanitize_imap_quoted(username, "username")?;
+            let p = sanitize_imap_quoted(pass, "password")?;
+            let _ = imap_cmd(io, tag, &format!("LOGIN \"{u}\" \"{p}\""), "LOGIN").await?;
+            Ok(())
+        }
+        MailCredential::XOAuth2(token) => {
+            let sasl = encode_xoauth2_sasl(username, token)?;
+            let _ = imap_cmd(io, tag, &format!("AUTHENTICATE XOAUTH2 {sasl}"), "LOGIN").await?;
+            Ok(())
+        }
+    }
+}
+
 async fn run_imap_batch<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     username: &str,
-    password: &str,
+    cred: &MailCredential,
     opts: &ImapSyncOptions,
 ) -> Result<ImapSyncBatch, String> {
     let greet = read_line_bounded(&mut io, "IMAP greeting")
@@ -243,13 +267,11 @@ async fn run_imap_batch<S: AsyncRead + AsyncWrite + Unpin>(
     if !greet.contains("OK") {
         return Err("unexpected IMAP server greeting".to_owned());
     }
-    let esc_user = sanitize_imap_quoted(username, "username")?;
-    let esc_pass = sanitize_imap_quoted(password, "password")?;
     let esc_folder = sanitize_imap_quoted(
         if opts.folder.trim().is_empty() { "INBOX" } else { opts.folder.trim() },
         "folder",
     )?;
-    let _ = imap_cmd(&mut io, "A1", &format!("LOGIN \"{esc_user}\" \"{esc_pass}\""), "LOGIN").await?;
+    imap_authenticate(&mut io, "A1", username, cred).await?;
     let sel = imap_cmd(&mut io, "A2", &format!("EXAMINE \"{esc_folder}\""), "EXAMINE").await;
     let sel = match sel {
         Ok(r) => r,
@@ -354,7 +376,7 @@ async fn run_imap_batch<S: AsyncRead + AsyncWrite + Unpin>(
 async fn run_imap_probe<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: BufReader<S>,
     username: &str,
-    password: &str,
+    cred: &MailCredential,
     folder: &str,
 ) -> Result<ImapTestReport, String> {
     let greet = read_line_bounded(&mut io, "IMAP greeting")
@@ -363,13 +385,11 @@ async fn run_imap_probe<S: AsyncRead + AsyncWrite + Unpin>(
     if !greet.contains("OK") {
         return Err("unexpected IMAP server greeting".to_owned());
     }
-    let esc_user = sanitize_imap_quoted(username, "username")?;
-    let esc_pass = sanitize_imap_quoted(password, "password")?;
     let esc_folder = sanitize_imap_quoted(
         if folder.trim().is_empty() { "INBOX" } else { folder.trim() },
         "folder",
     )?;
-    let _ = imap_cmd(&mut io, "T1", &format!("LOGIN \"{esc_user}\" \"{esc_pass}\""), "LOGIN").await?;
+    imap_authenticate(&mut io, "T1", username, cred).await?;
     let sel = imap_cmd(&mut io, "T2", &format!("EXAMINE \"{esc_folder}\""), "EXAMINE").await;
     let sel = match sel {
         Ok(r) => r,
@@ -389,98 +409,58 @@ async fn run_imap_probe<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Fetch inbound emails via native async IMAP (`IMAPS` TLS 1.3 or local loopback plaintext).
 pub async fn imap_sync_folder(
-    host: &str,
-    port: u16,
-    use_tls: bool,
-    username: &str,
-    password: &str,
-    opts: &ImapSyncOptions,
+    host: &str, port: u16, use_tls: bool, username: &str, password: &str, opts: &ImapSyncOptions,
 ) -> Result<ImapSyncBatch, String> {
-    let host_owned = host.to_owned();
-    let user_owned = username.to_owned();
-    let pass_owned = password.to_owned();
-    let opts_owned = opts.clone();
-    let allow_local = opts.allow_local_plain;
+    imap_sync_folder_auth(host, port, use_tls, username, &MailCredential::Password(password.to_owned()), opts).await
+}
+
+pub async fn imap_sync_folder_auth(
+    host: &str, port: u16, use_tls: bool, username: &str, cred: &MailCredential, opts: &ImapSyncOptions,
+) -> Result<ImapSyncBatch, String> {
+    let (host_owned, user_owned, cred_owned, opts_owned, allow_local) = (host.to_owned(), username.to_owned(), cred.clone(), opts.clone(), opts.allow_local_plain);
     tokio::time::timeout(IMAP_SYNC_TIMEOUT, async move {
-        if !use_tls && !allow_local {
-            return Err("Plaintext IMAP is disabled in production (enable IMAPS TLS on port 993)".to_owned());
-        }
+        if !use_tls && !allow_local { return Err("Plaintext IMAP is disabled in production (enable IMAPS TLS on port 993)".to_owned()); }
         let policy = if !allow_local {
-            if crate::egress::is_egress_allowlisted(&host_owned, port) {
-                crate::egress::EgressPolicy::ConnectorOrLocal
-            } else {
-                crate::egress::EgressPolicy::PublicHttps
-            }
-        } else if use_tls {
-            crate::egress::EgressPolicy::ConnectorOrLocal
-        } else {
-            crate::egress::EgressPolicy::LoopbackOnly
-        };
-        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy)
-            .await
-            .map_err(|e| format!("IMAP connect failed: {e}"))?;
+            if crate::egress::is_egress_allowlisted(&host_owned, port) { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::PublicHttps }
+        } else if use_tls { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::LoopbackOnly };
+        let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy).await.map_err(|e| format!("IMAP connect failed: {e}"))?;
         if use_tls {
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let tls_host = host_owned.trim_matches(['[', ']']).to_owned();
-            let server_name = ServerName::try_from(tls_host)
-                .map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
-            let tls_stream = TlsConnector::from(tls_cfg)
-                .connect(server_name, tcp)
-                .await
-                .map_err(|e| format!("IMAPS handshake failed: {e}"))?;
-            run_imap_batch(BufReader::new(tls_stream), &user_owned, &pass_owned, &opts_owned).await
+            let server_name = ServerName::try_from(host_owned.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
+            let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, tcp).await.map_err(|e| format!("IMAPS handshake failed: {e}"))?;
+            run_imap_batch(BufReader::new(tls_stream), &user_owned, &cred_owned, &opts_owned).await
         } else {
-            if !plaintext_peer_allowed(&tcp) {
-                return Err("refusing plaintext IMAP LOGIN to public host (enable TLS)".to_owned());
-            }
-            run_imap_batch(BufReader::new(tcp), &user_owned, &pass_owned, &opts_owned).await
+            if !plaintext_peer_allowed(&tcp) { return Err("refusing plaintext IMAP LOGIN to public host (enable TLS)".to_owned()); }
+            run_imap_batch(BufReader::new(tcp), &user_owned, &cred_owned, &opts_owned).await
         }
-    })
-    .await
-    .map_err(|_| "IMAP sync timed out after 60s".to_owned())?
+    }).await.map_err(|_| "IMAP sync timed out after 60s".to_owned())?
 }
 
 /// Non-destructive live IMAP login + folder check for the Mailbox Setup UI.
 pub async fn imap_test_connection(
-    host: &str,
-    port: u16,
-    use_tls: bool,
-    username: &str,
-    password: &str,
-    folder: &str,
-    allow_local: bool,
+    host: &str, port: u16, use_tls: bool, username: &str, password: &str, folder: &str, allow_local: bool,
 ) -> Result<ImapTestReport, String> {
-    let host_owned = host.to_owned();
-    let user_owned = username.to_owned();
-    let pass_owned = password.to_owned();
-    let folder_owned = folder.to_owned();
+    imap_test_connection_auth(host, port, use_tls, username, &MailCredential::Password(password.to_owned()), folder, allow_local).await
+}
+
+pub async fn imap_test_connection_auth(
+    host: &str, port: u16, use_tls: bool, username: &str, cred: &MailCredential, folder: &str, allow_local: bool,
+) -> Result<ImapTestReport, String> {
+    let (host_owned, user_owned, cred_owned, folder_owned) = (host.to_owned(), username.to_owned(), cred.clone(), folder.to_owned());
     tokio::time::timeout(std::time::Duration::from_secs(20), async move {
-        if !use_tls && !allow_local {
-            return Err("Plaintext IMAP is disabled in production (enable IMAPS TLS on port 993)".to_owned());
-        }
+        if !use_tls && !allow_local { return Err("Plaintext IMAP is disabled in production (enable IMAPS TLS on port 993)".to_owned()); }
         let policy = if !allow_local {
-            if crate::egress::is_egress_allowlisted(&host_owned, port) {
-                crate::egress::EgressPolicy::ConnectorOrLocal
-            } else {
-                crate::egress::EgressPolicy::PublicHttps
-            }
-        } else if use_tls {
-            crate::egress::EgressPolicy::ConnectorOrLocal
-        } else {
-            crate::egress::EgressPolicy::LoopbackOnly
-        };
+            if crate::egress::is_egress_allowlisted(&host_owned, port) { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::PublicHttps }
+        } else if use_tls { crate::egress::EgressPolicy::ConnectorOrLocal } else { crate::egress::EgressPolicy::LoopbackOnly };
         let tcp = crate::egress::dial_pinned_tcp(&host_owned, port, policy).await.map_err(|e| format!("IMAP connect failed: {e}"))?;
         if use_tls {
             let tls_cfg = build_tls13_pqc_client_config().map_err(|e| e.to_string())?;
-            let sni_host = host_owned.trim_matches(['[', ']']).to_owned();
-            let server_name = ServerName::try_from(sni_host).map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
+            let server_name = ServerName::try_from(host_owned.trim_matches(['[', ']']).to_owned()).map_err(|e| format!("invalid IMAP TLS host {host_owned}: {e}"))?;
             let tls_stream = TlsConnector::from(tls_cfg).connect(server_name, tcp).await.map_err(|e| format!("IMAPS handshake failed: {e}"))?;
-            run_imap_probe(BufReader::new(tls_stream), &user_owned, &pass_owned, &folder_owned).await
+            run_imap_probe(BufReader::new(tls_stream), &user_owned, &cred_owned, &folder_owned).await
         } else {
             if !plaintext_peer_allowed(&tcp) { return Err("refusing plaintext IMAP LOGIN to public host (enable TLS)".to_owned()); }
-            run_imap_probe(BufReader::new(tcp), &user_owned, &pass_owned, &folder_owned).await
+            run_imap_probe(BufReader::new(tcp), &user_owned, &cred_owned, &folder_owned).await
         }
-    })
-    .await
-    .map_err(|_| "IMAP connection test timed out after 20s".to_owned())?
+    }).await.map_err(|_| "IMAP connection test timed out after 20s".to_owned())?
 }

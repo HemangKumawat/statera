@@ -52,8 +52,10 @@ async fn phase20_signed_pqc_ota_anti_rollback_and_ab_watchdog() {
     let releases = ov["ota"]["releases"].as_array().expect("releases");
     let base_ver = env!("CARGO_PKG_VERSION");
     let expected_sec = format!("{base_ver}-sec1");
+    let mut parts = base_ver.split('.').filter_map(|p| p.parse::<u64>().ok());
+    let next_feat = format!("{}.{}.0", parts.next().unwrap_or(0), parts.next().unwrap_or(13) + 1);
     let sec_rel = releases.iter().find(|r| r["version"] == expected_sec.as_str()).expect("sec rel");
-    let feat_rel = releases.iter().find(|r| r["version"] == "0.13.0").expect("feat rel");
+    let feat_rel = releases.iter().find(|r| r["version"] == next_feat.as_str()).expect("feat rel");
     assert_eq!(sec_rel["sig_verified"], Value::Bool(true));
     let sec_id = sec_rel["id"].as_i64().expect("sec id");
     let feat_id = feat_rel["id"].as_i64().expect("feat id");
@@ -90,8 +92,8 @@ async fn phase20_signed_pqc_ota_anti_rollback_and_ab_watchdog() {
         "/api/v3/ota/releases/stage",
         &h_owner,
         Some(json!({
-            "version": "0.12.0-tampered",
-            "release_seq": 120_006_009,
+            "version": "0.13.0-tampered",
+            "release_seq": 130_006_009,
             "severity": "security_patch",
             "amd64_sha3_256": valid_sha,
             "arm64_sha3_256": valid_sha,

@@ -289,10 +289,15 @@ export function useEdgeTuningBoxes(
                     <option value="closed_hours">Closed Hours</option><option value="always">Always Armed</option><option value="manual_night">Manual Night</option>
                   </select>
                   <input className="input" type="number" min={10} max={3600} value={newRuleCooldown} onChange={(e) => setNewRuleCooldown(Number(e.target.value))} title="Alert cooldown (sec)" aria-label="Cooldown sec" placeholder="Cooldown sec" />
-                  <input className="input mono" value={newRuleVlmUrl} onChange={(e) => setNewRuleVlmUrl(e.target.value)} aria-label="Local Ollama VLM URL" placeholder="Local Ollama VLM URL" />
-                  <input className="input" value={newRuleNotify} onChange={(e) => setNewRuleNotify(e.target.value)} aria-label="Notify channels (csv)" placeholder="Notify channels (csv)" />
                   <button type="submit" className="btn btn-sm btn-primary"><BellRing size={12} /> Save Alert Rule</button>
                 </div>
+                <details style={{ fontSize: 12 }}>
+                  <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Advanced: Local VLM URL &amp; notify channels</summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                    <input className="input mono" value={newRuleVlmUrl} onChange={(e) => setNewRuleVlmUrl(e.target.value)} aria-label="Local Ollama VLM URL" placeholder="http://127.0.0.1:11434" />
+                    <input className="input" value={newRuleNotify} onChange={(e) => setNewRuleNotify(e.target.value)} aria-label="Notify channels (csv)" placeholder="Notify channels (csv)" />
+                  </div>
+                </details>
                 <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: 'var(--ink-muted)' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" checked={newRuleVlmVerify} onChange={(e) => setNewRuleVlmVerify(e.target.checked)} /> Local VLM verification enabled</label>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><input type="checkbox" checked={newRuleTamperDetect} onChange={(e) => setNewRuleTamperDetect(e.target.checked)} /> Tamper detection watchdog enabled</label>

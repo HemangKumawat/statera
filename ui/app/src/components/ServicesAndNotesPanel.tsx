@@ -319,16 +319,7 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>{s.manifest.notes}</div>
                 {probeMap[s.manifest.slug] && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      fontSize: 11,
-                      padding: '4px 7px',
-                      borderRadius: 4,
-                      background: probeMap[s.manifest.slug].ok ? 'var(--ok-soft, rgba(20,108,67,0.1))' : 'var(--danger-soft, rgba(185,28,28,0.1))',
-                      color: probeMap[s.manifest.slug].ok ? 'var(--ok)' : 'var(--danger)',
-                    }}
-                  >
+                  <div style={{ marginTop: 6, fontSize: 11, padding: '4px 7px', borderRadius: 4, background: probeMap[s.manifest.slug].ok ? 'var(--ok-soft, rgba(20,108,67,0.1))' : 'var(--danger-soft, rgba(185,28,28,0.1))', color: probeMap[s.manifest.slug].ok ? 'var(--ok)' : 'var(--danger)' }}>
                     <strong>{probeMap[s.manifest.slug].ok ? 'VERIFIED' : 'DRIFTED'} · {probeMap[s.manifest.slug].summary}</strong>
                   </div>
                 )}
@@ -360,23 +351,31 @@ export function ServicesAndNotesPanel({ data, isOwner = false, onRefresh, onNoti
             onSubmit={(e) => {
               e.preventDefault();
               void installOrActivate(selectedSvc, {
-                secret: secretInput,
+                secret: selectedSvc.manifest.auth_mode === 'cli_login' || selectedSvc.manifest.auth_mode === 'local_no_auth' ? '' : secretInput,
                 cfg: modelOrUrl ? { target: modelOrUrl } : {},
                 setDefault: selectedSvc.manifest.category.startsWith('ai_'),
               });
             }}
-            style={{ marginTop: 14, padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface)', display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: 8, alignItems: 'end' }}
+            style={{ marginTop: 14, padding: 12, borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'var(--surface)', display: 'flex', flexDirection: 'column', gap: 10 }}
           >
-            <label style={{ display: 'block' }}>
-              <span className="field-label">API Key / Secret for {selectedSvc.manifest.name} (Encrypted Vault)</span>
-              <input className="input mono" type="password" autoComplete="new-password" placeholder="sk-... / token / app-password" value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
-            </label>
-            <label style={{ display: 'block' }}>
-              <span className="field-label">Model or Endpoint (optional)</span>
-              <input className="input mono" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
-            </label>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}>Save &amp; Activate</button>
-            <button type="button" className="btn btn-sm" onClick={() => setSelectedSvc(null)}>Cancel</button>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+              {selectedSvc.manifest.auth_mode === 'cli_login' || selectedSvc.manifest.auth_mode === 'local_no_auth' ? (
+                <div style={{ flex: 1, fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  <strong>{selectedSvc.manifest.name}</strong> uses your local host login — no API key required.
+                </div>
+              ) : (
+                <label style={{ display: 'block', flex: '1 1 240px' }}>
+                  <span className="field-label">{selectedSvc.manifest.name} API Key (Encrypted Vault)</span>
+                  <input className="input mono" type="password" autoComplete="new-password" placeholder={`Enter ${selectedSvc.manifest.name} key`} value={secretInput} onChange={(e) => setSecretInput(e.target.value)} />
+                </label>
+              )}
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null}>Save &amp; Activate</button>
+              <button type="button" className="btn btn-sm" onClick={() => setSelectedSvc(null)}>Cancel</button>
+            </div>
+            <details style={{ fontSize: 12 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>Advanced: custom model or endpoint</summary>
+              <input className="input mono" style={{ marginTop: 6 }} aria-label="Custom model or endpoint" value={modelOrUrl} onChange={(e) => setModelOrUrl(e.target.value)} placeholder={selectedSvc.manifest.default_model || selectedSvc.manifest.endpoint_url} />
+            </details>
           </form>
         )}
       </div>

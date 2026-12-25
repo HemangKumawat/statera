@@ -15,7 +15,8 @@ use statera_store::connectors_store::{read_connector_secret_0600, save_connector
 use statera_store::slice9::FiscalMode;
 use statera_store::transports::UpsertTransportConfig;
 
-use crate::transports::imap_client::imap_test_connection;
+use crate::transports::imap_client::imap_test_connection_auth;
+use crate::transports::mail_oauth::{MailCredential, build_oauth_providers_status, detect_mail_auth_mode, resolve_live_mail_credential};
 use crate::transports::mail_mime::{
     InboundImapMessage, InboundMailAttachment, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_EMAIL,
     MAX_BATCH_ATTACHMENT_BYTES, is_archivable_attachment, parse_raw_rfc5322,
@@ -23,10 +24,9 @@ use crate::transports::mail_mime::{
 };
 use crate::transports::mail_sync_svc::{
     ImapSyncReq, MAIL_VAULT_SLUG, VAULT_REF_PREFIX, ingest_parsed_emails_tx,
-    is_vault_bound_mail_secret, parse_imap_host_port, try_resolve_mail_secret,
-    sync_company_imap,
+    is_vault_bound_mail_secret, parse_imap_host_port, sync_company_imap,
 };
-use crate::transports::smtp_imap::{smtp_test_connection, validate_smtp_tls_mode};
+use crate::transports::smtp_imap::{smtp_test_connection_auth, validate_smtp_tls_mode};
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
@@ -66,6 +66,7 @@ fn saved_smtp_params(saved: Option<&statera_store::transports::TransportConfigRo
 pub async fn api_email_status(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     if !matches!(session.role, Role::Owner | Role::Manager) {
         return json_err(StatusCode::FORBIDDEN, "Only company Owners and Managers can view mailbox settings");
@@ -116,6 +117,8 @@ pub async fn api_email_status(
                 "auto_sync": imap_extra.get("auto_sync").and_then(Value::as_bool).unwrap_or(true),
                 "poll_interval_secs": imap_extra.get("poll_interval_secs").and_then(Value::as_u64).unwrap_or(180),
                 "backfill_days": imap_extra.get("backfill_days").and_then(Value::as_u64).unwrap_or(30),
+                "auth_mode": imap.as_ref().map_or("password", |c| detect_mail_auth_mode(&vault_dir, cid, &c.secret_ref)),
+                "oauth_providers": build_oauth_providers_status(&st, &headers, cid),
                 "has_password": has_vault_secret || has_legacy_pw, "cursors": cursors, "outbox": outbox,
             }))).into_response()
         }
@@ -342,31 +345,27 @@ pub async fn api_email_test(
     }
     let smtp_tls = if raw_smtp_tls_req.is_none() && smtp_port == 465 { "implicit".to_owned() } else { smtp_tls };
 
-    // Never transmit saved vault/legacy password to an unbound, changed, or cross-channel endpoint!
     let supplied_pw = req.password.as_deref().filter(|s| !s.is_empty());
-    let (imap_password, smtp_password) = if let Some(pw) = supplied_pw {
-        (pw.to_owned(), pw.to_owned())
+    let (imap_cred, smtp_cred) = if let Some(pw) = supplied_pw {
+        (MailCredential::Password(pw.to_owned()), MailCredential::Password(pw.to_owned()))
     } else {
         let imap_mismatch = norm_saved_imap.is_empty() || !imap_host.eq_ignore_ascii_case(&norm_saved_imap) || imap_port != saved_imap_port;
         let smtp_mismatch = !smtp_host.is_empty() && (norm_saved_smtp.is_empty() || !smtp_host.eq_ignore_ascii_case(&norm_saved_smtp) || smtp_port != saved_smtp_port);
         if imap_mismatch || smtp_mismatch {
             return json_err(StatusCode::FORBIDDEN, "Enter password to test a new or different IMAP/SMTP host/port");
         }
-        let ipw = match try_resolve_mail_secret(&vault_dir, cid, saved_imap.as_ref().map_or("", |c| c.secret_ref.as_str())) {
-            Ok(v) => v, Err(e) => return store_err_response(&e),
+        let ic = match resolve_live_mail_credential(&vault_dir, cid, saved_imap.as_ref().map_or("", |c| c.secret_ref.as_str()), allow_local).await {
+            Ok(v) => v, Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
         };
-        let spw = match saved_smtp.as_ref() {
-            Some(c) => match try_resolve_mail_secret(&vault_dir, cid, &c.secret_ref) { Ok(v) => v, Err(e) => return store_err_response(&e) },
-            None => String::new(),
+        let sc = match saved_smtp.as_ref() {
+            Some(c) => match resolve_live_mail_credential(&vault_dir, cid, &c.secret_ref, allow_local).await { Ok(v) => v, Err(e) => return json_err(StatusCode::BAD_GATEWAY, e) },
+            None => MailCredential::Password(String::new()),
         };
-        (ipw, spw)
+        (ic, sc)
     };
-
-    let imap_res = imap_test_connection(&imap_host, imap_port, use_tls, &username, &imap_password, "INBOX", allow_local).await;
-    let smtp_res = if smtp_host.is_empty() {
-        None
-    } else {
-        Some(smtp_test_connection(&smtp_host, smtp_port, &smtp_tls, &username, &smtp_password, allow_local).await)
+    let imap_res = imap_test_connection_auth(&imap_host, imap_port, use_tls, &username, &imap_cred, "INBOX", allow_local).await;
+    let smtp_res = if smtp_host.is_empty() { None } else {
+        Some(smtp_test_connection_auth(&smtp_host, smtp_port, &smtp_tls, &username, &smtp_cred, allow_local).await)
     };
     let all_ok = imap_res.is_ok() && smtp_res.as_ref().is_none_or(Result::is_ok);
     let err_summary = match (&imap_res, &smtp_res) {

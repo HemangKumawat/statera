@@ -87,6 +87,7 @@ jobs:
           BRANCH="security/upstream-dependency-patches"
           git config user.name "statera-security-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
           git checkout -B "$BRANCH"
           git add Cargo.lock ui/app/package-lock.json
           git commit -m "security: pull upstream Rust/npm security patches ($(date -u +%Y-%m-%d))"

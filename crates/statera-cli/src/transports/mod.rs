@@ -8,6 +8,8 @@ pub mod imap_client;
 pub mod imap_discovery;
 pub mod mail_api;
 pub mod mail_mime;
+pub mod mail_oauth;
+pub mod mail_oauth_http;
 pub mod mail_sync_svc;
 pub mod payment_checkout;
 pub mod payment_webhooks;
@@ -34,6 +36,7 @@ pub use payment_webhooks::{webhook_mollie, webhook_stripe};
 pub fn attach_transport_public_routes(r: Router<AppState>) -> Router<AppState> {
     r.route("/webhooks/stripe", post(webhook_stripe))
         .route("/webhooks/mollie", post(webhook_mollie))
+        .route("/api/v3/transports/email/oauth/callback", get(mail_oauth::api_email_oauth_callback))
 }
 
 pub fn attach_transport_protected_routes(r: Router<AppState>) -> Router<AppState> {
@@ -50,6 +53,8 @@ pub fn attach_transport_protected_routes(r: Router<AppState>) -> Router<AppState
     .route("/api/v3/transports/email/status", get(mail_api::api_email_status))
     .route("/api/v3/transports/email/setup", post(mail_api::api_email_setup))
     .route("/api/v3/transports/email/test", post(mail_api::api_email_test))
+    .route("/api/v3/transports/email/oauth/app", post(mail_oauth::api_email_oauth_save_app))
+    .route("/api/v3/transports/email/oauth/start", get(mail_oauth::api_email_oauth_start))
     .route("/api/v3/transports/email/ingest-batch", post(mail_api::api_email_ingest_batch))
     .route("/api/v3/payments/webhooks", get(api_list_payment_webhooks))
 }

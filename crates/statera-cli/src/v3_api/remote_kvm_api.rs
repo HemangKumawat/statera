@@ -25,11 +25,54 @@ use crate::web::auth::{AuthCtx, json_err, store_err_response};
 pub fn remote_kvm_routes() -> Router<AppState> {
     Router::new()
         .route("/api/v3/edge/remote/overview", get(api_remote_overview))
+        .route("/api/v3/edge/remote/discover", get(api_remote_discover_peers))
         .route("/api/v3/edge/remote/hosts", post(api_remote_upsert_host))
         .route("/api/v3/edge/remote/hosts/{id}/session", post(api_remote_start_session))
         .route("/api/v3/edge/remote/hosts/{id}/power", post(api_remote_power_action))
         .route("/api/v3/edge/remote/hosts/{id}/export-config", get(api_remote_export_config))
         .route("/api/v3/edge/remote/sessions/{id}/end", post(api_remote_end_session))
+}
+
+async fn api_remote_discover_peers(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+) -> impl IntoResponse {
+    if let Err(r) = require_remote_role(session.role, true) { return r; }
+    if let Err(r) = require_edge_ops_enabled(&st, session.active_company_id) { return r; }
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::process::Command::new("tailscale").args(["status", "--json"]).output(),
+    ).await;
+    let Ok(Ok(cmd)) = out else {
+        return (StatusCode::OK, Json(json!({ "ok": true, "tailscale_available": false, "peers": [] }))).into_response();
+    };
+    if !cmd.status.success() {
+        return (StatusCode::OK, Json(json!({ "ok": true, "tailscale_available": false, "peers": [] }))).into_response();
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&cmd.stdout).unwrap_or_else(|_| json!({}));
+    let mut peers = Vec::new();
+    if let Some(map) = parsed.get("Peer").and_then(serde_json::Value::as_object) {
+        for p in map.values() {
+            let dns = p.get("DNSName").and_then(serde_json::Value::as_str).unwrap_or("").trim_end_matches('.');
+            let host = p.get("HostName").and_then(serde_json::Value::as_str).unwrap_or("");
+            let ip = p.get("TailscaleIPs").and_then(serde_json::Value::as_array)
+                .and_then(|a| a.first()).and_then(serde_json::Value::as_str).unwrap_or("");
+            let target = if dns.is_empty() { ip } else { dns };
+            if target.is_empty() { continue; }
+            peers.push(json!({
+                "name": if host.is_empty() { target } else { host },
+                "dns_name": dns,
+                "ip": ip,
+                "os": p.get("OS").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "online": p.get("Online").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "suggested_endpoint": format!("{target}:7443"),
+                "suggested_adapter": "tailremote",
+                "suggested_transport": "tailscale_overlay",
+            }));
+        }
+    }
+    peers.sort_by(|a, b| b["online"].as_bool().cmp(&a["online"].as_bool()).then_with(|| a["name"].as_str().cmp(&b["name"].as_str())));
+    (StatusCode::OK, Json(json!({ "ok": true, "tailscale_available": true, "peers": peers }))).into_response()
 }
 
 fn require_edge_ops_enabled(

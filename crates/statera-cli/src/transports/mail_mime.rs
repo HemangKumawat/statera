@@ -399,7 +399,8 @@ pub struct OutboundMimeHeaders<'a> {
     pub in_reply_to: &'a str,
 }
 
-/// Format an RFC 5322 plain or `multipart/mixed` email body with optional Base64 attachments.
+/// Format an RFC 5322 plain or `multipart/mixed` email body via battle-tested `lettre::Message`
+/// (with compact fallback for synthetic non-RFC test addresses and SMTP `DATA` dot-stuffing).
 #[must_use]
 pub fn format_rfc5322_message(
     hdr: &OutboundMimeHeaders<'_>,
@@ -407,38 +408,57 @@ pub fn format_rfc5322_message(
     cc_addrs: &[String],
     attachments: &[SmtpAttachment<'_>],
 ) -> String {
-    use base64::Engine as _;
     use std::fmt::Write as _;
+    if let Some(raw) = build_lettre_rfc5322(hdr, body, cc_addrs, attachments) {
+        let mut out = String::with_capacity(raw.len() + 16);
+        dot_stuff_into(&mut out, &raw);
+        out.push_str(".\r\n");
+        return out;
+    }
     let clean_sub = encode_rfc2047_header(hdr.subject);
-    let clean_reply: String = hdr.in_reply_to.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned();
-    let date_hdr = chrono::Utc::now().to_rfc2822();
-    let mut out = format!("Date: {date_hdr}\r\nFrom: {}\r\nTo: {}\r\n", hdr.from, hdr.to);
+    let mut out = format!("Date: {}\r\nFrom: {}\r\nTo: {}\r\nSubject: {clean_sub}\r\nMessage-ID: <{}>\r\n", chrono::Utc::now().to_rfc2822(), hdr.from, hdr.to, hdr.message_id);
     if !cc_addrs.is_empty() { let _ = write!(out, "Cc: {}\r\n", cc_addrs.join(", ")); }
-    let _ = write!(out, "Subject: {clean_sub}\r\nMessage-ID: <{}>\r\n", hdr.message_id);
-    if !clean_reply.is_empty() {
-        let wrapped = if clean_reply.starts_with('<') && clean_reply.ends_with('>') { clean_reply } else { format!("<{clean_reply}>") };
-        let _ = write!(out, "In-Reply-To: {wrapped}\r\nReferences: {wrapped}\r\n");
-    }
-    if attachments.is_empty() {
-        out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
-        dot_stuff_into(&mut out, body);
-    } else {
-        let bnd = format!("statera-mix-{}", hdr.message_id.chars().filter(char::is_ascii_alphanumeric).take(24).collect::<String>());
-        let _ = write!(out, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{bnd}\"\r\n\r\n--{bnd}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
-        dot_stuff_into(&mut out, body);
-        for att in attachments {
-            let safe_fn: String = att.filename.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | '\r' | '\n')).collect();
-            let safe_ct: String = att.content_type.chars().filter(|c| !c.is_control() && !matches!(c, ';' | '\r' | '\n')).collect();
-            let _ = write!(out, "\r\n--{bnd}\r\nContent-Type: {safe_ct}; name=\"{safe_fn}\"\r\nContent-Disposition: attachment; filename=\"{safe_fn}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n");
-            let b64 = base64::engine::general_purpose::STANDARD.encode(att.bytes);
-            for chunk in b64.as_bytes().chunks(76) {
-                if let Ok(s) = std::str::from_utf8(chunk) { out.push_str(s); out.push_str("\r\n"); }
-            }
-        }
-        let _ = write!(out, "--{bnd}--\r\n");
-    }
+    let cr: String = hdr.in_reply_to.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned();
+    if !cr.is_empty() { let w = if cr.starts_with('<') && cr.ends_with('>') { cr } else { format!("<{cr}>") }; let _ = write!(out, "In-Reply-To: {w}\r\nReferences: {w}\r\n"); }
+    out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n");
+    dot_stuff_into(&mut out, body);
     out.push_str(".\r\n");
     out
+}
+
+fn build_lettre_rfc5322(
+    hdr: &OutboundMimeHeaders<'_>, body: &str, cc_addrs: &[String], attachments: &[SmtpAttachment<'_>],
+) -> Option<String> {
+    use lettre::message::{Mailbox, MultiPart, SinglePart, header::{ContentDisposition, ContentTransferEncoding, ContentType}};
+    let mut builder = lettre::Message::builder()
+        .from(hdr.from.parse::<Mailbox>().ok()?)
+        .to(hdr.to.parse::<Mailbox>().ok()?)
+        .subject(hdr.subject)
+        .message_id(Some(format!("<{}>", hdr.message_id)));
+    for cc in cc_addrs { if let Ok(mb) = cc.parse::<Mailbox>() { builder = builder.cc(mb); } }
+    let cr: String = hdr.in_reply_to.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned();
+    if !cr.is_empty() {
+        let w = if cr.starts_with('<') && cr.ends_with('>') { cr } else { format!("<{cr}>") };
+        builder = builder.in_reply_to(w.clone()).references(w);
+    }
+    let msg = if attachments.is_empty() {
+        builder.singlepart(SinglePart::plain(body.to_owned())).ok()?
+    } else {
+        let mut mp = MultiPart::mixed().singlepart(SinglePart::plain(body.to_owned()));
+        for att in attachments {
+            let safe_fn: String = att.filename.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | '\r' | '\n')).collect();
+            let ct = ContentType::parse(att.content_type).or_else(|_| ContentType::parse("application/octet-stream")).ok()?;
+            mp = mp.singlepart(
+                SinglePart::builder()
+                    .header(ct)
+                    .header(ContentDisposition::attachment(&safe_fn))
+                    .header(ContentTransferEncoding::Base64)
+                    .body(att.bytes.to_vec()),
+            );
+        }
+        builder.multipart(mp).ok()?
+    };
+    String::from_utf8(msg.formatted()).ok()
 }
 
 #[derive(Debug, Clone)]
