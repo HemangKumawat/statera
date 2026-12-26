@@ -35,6 +35,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v3/ai/generative-ui", post(super::generative_ui_api::api_v3_generative_ui))
         .route("/api/v3/ai/generative-ui/saved", get(super::generative_ui_api::api_v3_list_saved_surfaces).post(super::generative_ui_api::api_v3_save_surface))
         .route("/api/v3/ai/generative-ui/saved/{id}", axum::routing::delete(super::generative_ui_api::api_v3_delete_saved_surface).patch(super::generative_ui_api::api_v3_patch_saved_surface))
+        .merge(super::mahnung_einvoice_api::router())
 }
 
 #[derive(Debug, Deserialize)]

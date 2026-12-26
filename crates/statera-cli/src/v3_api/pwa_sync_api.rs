@@ -25,20 +25,7 @@ const PWA_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
   <rect x="86" y="86" width="22" height="22" rx="6" fill="#c81e3a"/>
 </svg>"##;
 
-const PWA_MANIFEST_JSON: &str = r##"{
-  "name": "Statera — Modular Self-Hosted Business OS",
-  "short_name": "Statera",
-  "description": "Verified, self-hosted, real-time synced accounting, CRM, operations & adaptive workspace.",
-  "start_url": "/",
-  "scope": "/",
-  "display": "standalone",
-  "orientation": "any",
-  "background_color": "#0e1013",
-  "theme_color": "#c81e3a",
-  "icons": [
-    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
-  ]
-}"##;
+const DEFAULT_THEME_COLOR: &str = "#1E5B53";
 
 const PWA_SW_JS: &str = r"const CACHE = 'statera-shell-v2';
 self.addEventListener('install', (e) => {
@@ -83,6 +70,7 @@ pub fn attach_pwa_public_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/manifest.webmanifest", get(serve_pwa_manifest))
         .route("/sw.js", get(serve_pwa_sw))
         .route("/icon.svg", get(serve_pwa_icon))
+        .route("/api/v2/public/branding", get(super::mahnung_einvoice_api::api_v2_public_branding))
 }
 
 pub fn pwa_and_surface_routes() -> Router<AppState> {
@@ -115,11 +103,47 @@ pub(crate) fn require_any_workspace_role(
     }
 }
 
-async fn serve_pwa_manifest() -> impl IntoResponse {
+async fn serve_pwa_manifest(State(st): State<AppState>) -> impl IntoResponse {
+    let branding = st.pool.read(statera_store::db::StateraDb::get_primary_public_branding).ok();
+    let org_name = branding.as_ref().map(|b| b.name.trim()).filter(|s| !s.is_empty()).unwrap_or("Statera");
+    let display_name = if org_name.eq_ignore_ascii_case("Statera") {
+        "Statera - Modular Self-Hosted Business OS".to_owned()
+    } else {
+        format!("{org_name} - Statera")
+    };
+    let short_name: String = org_name.chars().take(16).collect();
+    let theme_color = branding
+        .as_ref()
+        .map(|b| b.brand_color.trim())
+        .filter(|c| c.starts_with('#') && c.len() == 7)
+        .unwrap_or(DEFAULT_THEME_COLOR);
+    let manifest = json!({
+        "name": display_name,
+        "short_name": short_name,
+        "description": "Verified, self-hosted, real-time synced accounting, CRM, operations & adaptive workspace.",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "any",
+        "background_color": "#F7F6F2",
+        "theme_color": theme_color,
+        "icons": [
+            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+        ],
+        "shortcuts": [
+            { "name": "Inbox", "short_name": "Inbox", "url": "/?view=inbox", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
+            { "name": "POS & Floor", "short_name": "POS", "url": "/?view=pos", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
+            { "name": "Accounting", "short_name": "Books", "url": "/?view=accounting", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
+            { "name": "Ask & Build", "short_name": "Studio", "url": "/?studio=1", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }
+        ]
+    });
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
-        PWA_MANIFEST_JSON,
+        [
+            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        manifest.to_string(),
     )
 }
 

@@ -72,6 +72,10 @@ pub struct VendorBillRow {
     pub state: String,
     pub doc_vault_id: Option<u64>,
     pub move_id: Option<u64>,
+    #[serde(default)]
+    pub supplier_iban: String,
+    #[serde(default)]
+    pub einvoice_format: String,
     pub created_at: String,
 }
 

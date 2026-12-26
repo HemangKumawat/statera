@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, LogOut, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Download, Keyboard, LogOut, ShieldCheck, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import type { LocaleCode, MessageKey } from '../i18n';
 import { SUPPORTED_LOCALES, t } from '../i18n';
@@ -28,6 +28,8 @@ interface Props {
   surfaceSyncTick?: number;
   error?: string;
   onRetry?: () => void;
+  onOpenSetup?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 const ALWAYS_PRIMARY_ROUTES = new Set<AppRoute>([
@@ -79,9 +81,16 @@ function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, 
 
 export function AppSidebar({
   mobileOpen, onCloseMobile, data, session, fiscalMode, locale, onLocaleChange, selectedVenue, onVenue,
-  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false, uxMode, onUxModeChange, surfaceSyncTick = 0, error, onRetry,
+  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false, uxMode, onUxModeChange, surfaceSyncTick = 0, error, onRetry, onOpenSetup, onOpenShortcuts,
 }: Props) {
   const [readyWireOpen, setReadyWireOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<(Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null>(null);
+  useEffect(() => {
+    const onPrompt = (e: Event) => { e.preventDefault(); setInstallPrompt(e as Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }); };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', onPrompt);
+  }, []);
+  const isUnscopedOwner = session.role === 'owner' && (session.allowed_venues?.length ?? 0) === 0;
   const canSavedOpenUi = (session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0;
   const { surfaces: savedSurfaces } = useSavedOpenUiSurfaces(canSavedOpenUi, session.active_company_id, surfaceSyncTick);
   const pinnedSidebarApps = useMemo(() => savedSurfaces.filter((s) => s.pin_sidebar), [savedSurfaces]);
@@ -132,7 +141,15 @@ export function AppSidebar({
     <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
       <div className="sidebar-brand">
         <div className="brand-mark">
-          <div className="brand-cube">S</div>
+          {data?.company.brand_logo_url ? (
+            <img
+              src={data.company.brand_logo_url}
+              alt={data.company.name}
+              style={{ width: 32, height: 32, borderRadius: 9, objectFit: 'contain', background: 'var(--surface-2)', border: '1px solid var(--border)', padding: 2 }}
+            />
+          ) : (
+            <div className="brand-cube">S</div>
+          )}
           <div>
             <div>Statera</div>
             <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)', lineHeight: 1.1 }}>
@@ -274,10 +291,46 @@ export function AppSidebar({
               {fiscalMode === 'dev_sandbox' ? ` · ${t(locale, 'sidebar.preview')}` : ''}
             </div>
           </div>
-          <button type="button" className="btn btn-icon" onClick={onSignOut} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
-            <LogOut size={14} />
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            {onOpenShortcuts && (
+              <button type="button" className="btn btn-icon" onClick={onOpenShortcuts} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" data-testid="sidebar-shortcuts-btn">
+                <Keyboard size={14} />
+              </button>
+            )}
+            <button type="button" className="btn btn-icon" onClick={onSignOut} title={t(locale, 'topbar.signOut')} aria-label={t(locale, 'topbar.signOut')}>
+              <LogOut size={14} />
+            </button>
+          </div>
         </div>
+        {isUnscopedOwner && onOpenSetup && !simplifiedVolunteer && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ width: '100%', justifyContent: 'space-between' }}
+            onClick={() => { onCloseMobile(); onOpenSetup(); }}
+            data-testid="sidebar-setup-wizard-btn"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <SlidersHorizontal size={13} /> Setup &amp; Brand
+            </span>
+            {!data?.company.setup_completed_at && <span className="pill ok" style={{ fontSize: 10 }}>4 steps</span>}
+          </button>
+        )}
+        {installPrompt && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            style={{ width: '100%' }}
+            onClick={async () => {
+              await installPrompt.prompt();
+              await installPrompt.userChoice;
+              setInstallPrompt(null);
+            }}
+            data-testid="sidebar-pwa-install-btn"
+          >
+            <Download size={13} /> Install Desktop App
+          </button>
+        )}
         {showFooter && (
           <button type="button" className="trust-pill" aria-current={route === footerTarget ? 'page' : undefined} onClick={() => onNavigate(footerTarget)}>
             <ShieldCheck size={15} />

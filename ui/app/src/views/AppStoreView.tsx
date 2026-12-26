@@ -449,7 +449,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
       {tab === 'templates' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-testid="store-templates-panel">
           <div className="card card-pad" style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
-            Starter templates configure a clean set of apps for your type of organization in one click. Your ledger and saved records are never deleted — and you can add or remove individual apps anytime in <strong>Browse Store</strong>.
+            Starter templates configure a clean set of apps for your type of organization in one click. Your ledger and saved records are never deleted, and you can add or remove individual apps anytime in <strong>Browse Store</strong>.
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 12 }}>
             {profiles.map((p) => {

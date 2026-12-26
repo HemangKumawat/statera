@@ -10,10 +10,10 @@
 pub mod datev_duo;
 pub mod datev_gobd_elster;
 mod einvoice_cii;
-pub mod einvoice_parse;
+pub mod einvoice_parse; pub mod mahnung_einvoice;
 pub mod pades;
 pub mod pdf_a3_assets;
-pub mod pdf_gutschein;
+pub mod pdf_gutschein; pub mod pdf_mahnung;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
 pub mod sepa_vop;

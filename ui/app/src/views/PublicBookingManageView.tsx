@@ -120,7 +120,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
       setMsg(
         action === 'confirm'
           ? 'Thank you! Your attendance is confirmed on the host desk.'
-          : 'Reservation cancelled — your table has been released immediately.'
+          : 'Reservation cancelled. Your table has been released immediately.'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

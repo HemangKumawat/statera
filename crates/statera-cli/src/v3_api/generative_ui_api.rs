@@ -27,12 +27,13 @@ use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, stor
 const MAX_SAVED_SURFACES: usize = 24;
 static SURFACE_IO_LOCK: Mutex<()> = Mutex::new(());
 const STATERA_OPENUI_SPEC: &str = "\
-Surface(title, subtitle?, children[]) · KpiStrip(items[]) · KpiCard(label, value, hint?, tone?) · \
-ChecklistCard(title, items[]) · ChecklistItem(label, done, hint?) · KeyValueList(title?, rows[]) · \
-KeyValueRow(label, value, tone?) · InfoBanner(title, body, tone?) · QuickQuoteCalc(title, guests, pricePerGuestEur, vatRatePct, includeVenueFeeEur?) · \
-SplitCalculator(title, totalEur, shares, tipPct?, note?) · ProgressRing(label, value, max, unit?, tone?) · \
-FilterableTable(title, columns[], rows[][]) · MiniKanban(title, columns[]) · QuickActionForm(title, actionType, submitLabel, fields[]) · \
-ActionStrip(buttons[]) · ActionButton(label, action, tone?). Tone: ok|warn|danger|info|brand|neutral.";
+Surface(title, subtitle?, badge?, children[]) · HeroBanner(headline, subline, tone?) · \
+LiveMetricStrip(title, topics[]) · SectionGrid(children[]) · MetricTile(label, value, hint?, tone?) · \
+Checklist(title, items[]) · DataTable(title, columns[], rows[][]) · Callout(title, message, tone?) · \
+EventCalculator(title, guests, foodEur, drinkEur, foodVatPct, drinkVatPct) · \
+SplitCalculator(title, totalEur, shares, tipPct?, note?) · ProgressRing(label, percent, hint?) · \
+BarChart(title, items[][]) · FilterableTable(title, columns[], rows[][]) · MiniKanban(title, items[]) · \
+QuickActionForm(title, actionType, fields[], submitLabel) · ActionStrip(buttons[]). Tone: ok|warn|danger|calm|live.";
 
 #[derive(Debug, Deserialize)]
 pub struct GenerativeUiReq {
@@ -230,9 +231,13 @@ fn compose_pulse_openui(f: &LiveGroundFacts, role: Role) -> (String, String) {
         if tax_only { 0 } else { f.contacts_count }, if tax_only { 0 } else { f.contacts_count },
         if tax_only { 0 } else { f.bookings_count }, if tax_only { 0 } else { f.bookings_count },
     );
+    let has_ops_pulse = !tax_only && (f.has_mod("hospitality-pos") || f.has_mod("team-hr-de"));
+    let root_children = if has_ops_pulse { "[hero, live, grid, chart, tbl, actions]" } else { "[hero, grid, chart, tbl, actions]" };
+    let live_def = if has_ops_pulse { "live = LiveMetricStrip(\"Live Floor & Labor Pulse\", [\"pos\", \"kds\", \"accounting\", \"team\"])\n" } else { "" };
     let code = format!(
-        "root = Surface(\"{co} — Live Business Pulse\", \"Real-time workspace snapshot — pin any custom tool to your dashboard\", \"Live Data\", [hero, grid, chart, tbl, actions])\n\
+        "root = Surface(\"{co} Live Business Pulse\", \"Real-time workspace snapshot with live SSE sync\", \"Live Data\", {root_children})\n\
          hero = HeroBanner(\"Welcome back to {co}\", \"Everything below is live from your local database. Ask me to build a calculator, tracker, or guided setup anytime.\", \"live\")\n\
+         {live_def}\
          grid = SectionGrid([m1, m2, m3, m4])\n\
          m1 = MetricTile(\"Documents Vault\", \"{}\", \"GoBD signed archive\", \"ok\")\n\
          m2 = MetricTile(\"Inbox Messages\", \"{}\", \"{}\", \"{}\")\n\
@@ -255,7 +260,7 @@ fn saved_surfaces_path(st: &AppState, company_id: u64) -> PathBuf {
     vault_dir_for_db(&st.db_path).join("openui-surfaces").join(format!("co_{company_id}.json"))
 }
 
-fn read_saved_surfaces(st: &AppState, company_id: u64) -> Vec<SavedOpenUiSurface> {
+pub(super) fn read_saved_surfaces(st: &AppState, company_id: u64) -> Vec<SavedOpenUiSurface> {
     let _guard = SURFACE_IO_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let p = saved_surfaces_path(st, company_id);
     std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -277,18 +282,25 @@ fn write_saved_surfaces_locked(st: &AppState, company_id: u64, items: &[SavedOpe
     std::fs::rename(&tmp, &p).map_err(|e| format!("commit surfaces failed: {e}"))
 }
 
-pub async fn api_v3_generative_ui(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    Json(req): Json<GenerativeUiReq>,
-) -> impl IntoResponse {
+pub(super) struct GenerativeUiOutcome {
+    pub title: String,
+    pub openui_code: String,
+    pub engine: String,
+    pub provider: String,
+}
+
+pub(super) async fn compose_generative_ui_core(
+    st: &AppState,
+    session: &statera_store::auth::AuthenticatedSession,
+    req: &GenerativeUiReq,
+) -> Result<GenerativeUiOutcome, axum::response::Response> {
     let role = session.role;
     if !matches!(role, Role::Owner | Role::Manager | Role::TaxAdvisor | Role::Betriebspruefer) {
-        return json_err(StatusCode::FORBIDDEN, "Generative UI Studio is restricted to Owner, Manager, Tax Advisor, or Auditor roles");
+        return Err(json_err(StatusCode::FORBIDDEN, "Generative UI Studio is restricted to Owner, Manager, Tax Advisor, or Auditor roles"));
     }
     let prompt = req.prompt.trim();
     if prompt.is_empty() || prompt.len() > 2000 {
-        return json_err(StatusCode::BAD_REQUEST, "Prompt must be between 1 and 2000 characters");
+        return Err(json_err(StatusCode::BAD_REQUEST, "Prompt must be between 1 and 2000 characters"));
     }
     let cid = session.active_company_id;
     let allowed_venues = session.allowed_venues.clone();
@@ -331,7 +343,7 @@ pub async fn api_v3_generative_ui(
         }, active_ai, profile_slug, pulse))
     }) {
         Ok(v) => v,
-        Err(e) => return store_err_response(&e),
+        Err(e) => return Err(store_err_response(&e)),
     };
 
     let (title, fallback_code) = compose_grounded_openui(prompt, &facts, role);
@@ -356,9 +368,20 @@ pub async fn api_v3_generative_ui(
         }
     }
 
-    (StatusCode::OK, Json(json!({
-        "ok": true, "title": title, "openui_code": openui_code, "engine": engine, "provider": provider,
-    }))).into_response()
+    Ok(GenerativeUiOutcome { title, openui_code, engine, provider })
+}
+
+pub async fn api_v3_generative_ui(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(req): Json<GenerativeUiReq>,
+) -> impl IntoResponse {
+    match compose_generative_ui_core(&st, &session, &req).await {
+        Ok(out) => (StatusCode::OK, Json(json!({
+            "ok": true, "title": out.title, "openui_code": out.openui_code, "engine": out.engine, "provider": out.provider,
+        }))).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 pub async fn api_v3_list_saved_surfaces(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {

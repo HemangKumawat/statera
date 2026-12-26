@@ -430,7 +430,7 @@ export function RemoteDeskKvmPanel({ venues, activeRole, onNotify }: Props) {
                 try {
                   const res = await getJson<{ ok: boolean; tailscale_available?: boolean; peers?: Array<{ name: string; os: string; online: boolean; suggested_endpoint: string }> }>('/api/v3/edge/remote/discover');
                   setDiscoveredPeers(res.peers ?? []);
-                  onNotify(res.peers?.length ? `Found ${res.peers.length} Tailscale peer(s) — click one to autofill` : (res.tailscale_available ? 'No online Tailscale peers found' : 'Tailscale CLI not detected on this host; enter address manually'), !res.peers?.length);
+                  onNotify(res.peers?.length ? `Found ${res.peers.length} Tailscale peer(s): click one to autofill` : (res.tailscale_available ? 'No online Tailscale peers found' : 'Tailscale CLI not detected on this host; enter address manually'), !res.peers?.length);
                 } catch (e) { onNotify(String(e), true); } finally { setDiscovering(false); }
               }}
             >

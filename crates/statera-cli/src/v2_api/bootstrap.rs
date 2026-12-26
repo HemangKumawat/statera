@@ -206,6 +206,7 @@ pub async fn api_v2_bootstrap(
             "intake_summary".to_owned(),
             if has_inbox { json!(db.intake_summary(cid)?) } else { json!(null) },
         );
+        let branding = db.get_company_branding(cid)?;
         body.insert("company".to_owned(), json!({
             "id": cid, "name": comp.name, "legal_form": comp.legal_form, "vat_id": comp.vat_id,
             "country": comp.country, "preset": comp.preset, "iban": company_iban, "city": comp.city,
@@ -213,6 +214,7 @@ pub async fn api_v2_bootstrap(
             "hrb_ref": comp.hrb_ref, "managing_director": comp.managing_director, "registry_court": comp.registry_court,
             "beraternummer": comp.beraternummer, "mandantennummer": comp.mandantennummer, "steuernummer": comp.steuernummer,
             "voucher_liability_account": comp.voucher_liability_account,
+            "brand_color": branding.brand_color, "brand_logo_url": branding.brand_logo_url, "setup_completed_at": branding.setup_completed_at,
             "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_default(),
             "totp_enrolled": totp_enrolled,
         }));
@@ -424,9 +426,14 @@ fn floor_staff_bootstrap(
         body.insert("session".to_owned(), json!(session));
         body.insert("capabilities".to_owned(), role_capabilities_json(role));
         body.insert("auth_policy".to_owned(), json!(auth_policy));
+        let floor_brand = db.get_company_branding(cid).ok();
         body.insert(
             "company".to_owned(),
-            json!({ "id": cid, "name": company_name, "country": company_country, "iban": "", "bic": "" }),
+            json!({
+                "id": cid, "name": company_name, "country": company_country, "iban": "", "bic": "",
+                "brand_color": floor_brand.as_ref().map_or("", |b| b.brand_color.as_str()),
+                "brand_logo_url": floor_brand.as_ref().map_or("", |b| b.brand_logo_url.as_str()),
+            }),
         );
         body.insert(
             "kpis".to_owned(),

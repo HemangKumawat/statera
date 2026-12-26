@@ -63,7 +63,7 @@ export function ReleaseTrainTab({ data, onChanged, onNotify }: Props) {
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
           Each consolidated migration carries a strictly increasing Unix timestamp and requires both an encrypted rollback
-          snapshot and idempotency — replaying an older migration is refused automatically.
+          snapshot and idempotency; replaying an older migration is refused automatically.
         </p>
 
         {data.is_admin && (

@@ -22,11 +22,11 @@ interface PresetSpec {
 }
 
 const PRESETS: PresetSpec[] = [
-  { id: 'ionos', label: 'IONOS', imapHost: 'imap.ionos.de', imapPort: 993, smtpHost: 'smtp.ionos.de', smtpPort: 587, tip: 'Enter your IONOS email and password — server settings are handled automatically.' },
+  { id: 'ionos', label: 'IONOS', imapHost: 'imap.ionos.de', imapPort: 993, smtpHost: 'smtp.ionos.de', smtpPort: 587, tip: 'Enter your IONOS email and password; server settings are handled automatically.' },
   { id: 'gmail', label: 'Gmail', imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 587, tip: 'Sign in with Google OAuth2 (recommended), or use a 16-character App Password for personal Gmail.' },
-  { id: 'strato', label: 'Strato', imapHost: 'imap.strato.de', imapPort: 993, smtpHost: 'smtp.strato.de', smtpPort: 587, tip: 'Enter your Strato email and password — IMAP/SMTP servers are preconfigured.' },
+  { id: 'strato', label: 'Strato', imapHost: 'imap.strato.de', imapPort: 993, smtpHost: 'smtp.strato.de', smtpPort: 587, tip: 'Enter your Strato email and password; IMAP/SMTP servers are preconfigured.' },
   { id: 'allinkl', label: 'All-Inkl', imapHost: 'kasserver.com', imapPort: 993, smtpHost: 'kasserver.com', smtpPort: 587, tip: 'Enter your All-Inkl credentials and set your w0xxxx.kasserver.com host under Advanced if needed.' },
-  { id: 'm365', label: 'Microsoft 365', imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com', smtpPort: 587, tip: 'Sign in with Microsoft OAuth2 — no server ports or app passwords needed.' },
+  { id: 'm365', label: 'Microsoft 365', imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com', smtpPort: 587, tip: 'Sign in with Microsoft OAuth2 (no server ports or app passwords needed).' },
   { id: 'custom', label: 'Custom IMAP', imapHost: '', imapPort: 993, smtpHost: '', smtpPort: 587, tip: 'Works with Posteo, mailbox.org, Fastmail, or self-hosted Dovecot.' },
 ];
 
@@ -221,7 +221,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
           { backfill_days: backfillDays }
         );
         onNotify(
-          `Mailbox connected — synced ${sync.imported ?? 0} emails & ${sync.attachments_archived ?? 0} attachments`
+          `Mailbox connected: synced ${sync.imported ?? 0} emails & ${sync.attachments_archived ?? 0} attachments`
         );
       } catch (syncErr) {
         onNotify(`Mailbox saved, initial sync paused: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`, true);
@@ -426,8 +426,8 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
               <ShieldCheck size={15} style={{ flexShrink: 0, color: liveSend ? 'var(--warn)' : 'var(--draft)' }} />
               <span>
                 {liveSend
-                  ? `Live Send Active — clicking Send in Inbox will deliver real emails from ${emailAddress || 'this mailbox'}.`
-                  : 'Safe Read & Draft Mode — incoming mail & PDF invoices sync automatically; replies stay saved locally and nothing leaves your server.'}
+                  ? `Live Send Active: clicking Send in Inbox will deliver real emails from ${emailAddress || 'this mailbox'}.`
+                  : 'Safe Read & Draft Mode: incoming mail & PDF invoices sync automatically; replies stay saved locally and nothing leaves your server.'}
               </span>
             </div>
           </div>

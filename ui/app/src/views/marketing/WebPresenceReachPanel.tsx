@@ -139,8 +139,8 @@ export function WebPresenceReachPanel({ venues, isHospitality = false, onNotify 
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>
               {isHospitality
-                ? 'Every external place where your venue appears — Google Maps, EventInc, Hochzeitsportal24, Instagram, Facebook Event Pages, TripAdvisor & Delivery Apps — scraped and rolled up by AI agents.'
-                : 'Every external place where your organization appears — Google Maps, Event Pages, Instagram, Facebook, LinkedIn & review directories — scraped and rolled up by AI agents.'}
+                ? 'Every external place where your venue appears (Google Maps, EventInc, Hochzeitsportal24, Instagram, Facebook Event Pages, TripAdvisor & Delivery Apps), scraped and rolled up by AI agents.'
+                : 'Every external place where your organization appears (Google Maps, Event Pages, Instagram, Facebook, LinkedIn & review directories), scraped and rolled up by AI agents.'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

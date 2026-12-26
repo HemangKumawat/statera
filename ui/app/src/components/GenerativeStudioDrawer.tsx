@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Renderer } from '@openuidev/react-lang';
-import { Bookmark, Code2, LayoutDashboard, Mic, MicOff, PanelLeft, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { Bookmark, Code2, Download, LayoutDashboard, Mic, MicOff, PanelLeft, Send, Sparkles, Trash2, X } from 'lucide-react';
 import type { AppRoute } from '../types';
-import { postJson } from '../api';
+import { downloadWithRole, postJson } from '../api';
 import { stateraOpenUiLibrary } from '../openui/stateraLibrary';
 import {
   OpenUiFormExecutorContext,
@@ -70,30 +70,104 @@ export function GenerativeStudioDrawer({
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const hydratedOpenRef = useRef<string | null>(null);
+  const streamCtrlRef = useRef<AbortController | null>(null);
+  const streamGenRef = useRef(0);
+
+  const cancelStream = useCallback(() => {
+    streamGenRef.current += 1;
+    streamCtrlRef.current?.abort();
+    streamCtrlRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelStream(), [cancelStream]);
+  useEffect(() => { if (!open) cancelStream(); }, [open, companyId, cancelStream]);
 
   const { surfaces: saved, pinSurface, togglePin, removeSurface } = useSavedOpenUiSurfaces(open && canPin, companyId, 0);
 
   const runPrompt = useCallback(async (q: string) => {
     const clean = q.trim();
     if (!clean) return;
+    cancelStream();
+    const gen = streamGenRef.current;
+    const ac = new AbortController();
+    streamCtrlRef.current = ac;
     setBusy(true);
     setPrompt(clean);
     setActiveId(null);
+    setCode('');
     try {
       const spec = stateraOpenUiLibrary.prompt({ additionalRules: ['Keep layouts compact and calm.'] });
-      const res = await postJson<{ ok: boolean; title: string; openui_code: string; provider: string }>('/api/v3/ai/generative-ui', {
-        prompt: clean,
-        openui_prompt_spec: spec,
+      const resp = await fetch('/api/v3/ai/generative-ui/stream', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ prompt: clean, openui_prompt_spec: spec }),
+        signal: ac.signal,
       });
-      setTitle(res.title);
-      setCode(res.openui_code);
-      setEngineLabel(res.provider);
+      if (ac.signal.aborted || gen !== streamGenRef.current) return;
+      const ctype = resp.headers.get('content-type') ?? '';
+      if (resp.status === 404 || resp.status === 405 || resp.status === 501 || (resp.ok && !ctype.includes('text/event-stream'))) {
+        const res = await postJson<{ ok: boolean; title: string; openui_code: string; provider: string }>('/api/v3/ai/generative-ui', {
+          prompt: clean,
+          openui_prompt_spec: spec,
+        });
+        if (gen !== streamGenRef.current) return;
+        setTitle(res.title);
+        setCode(res.openui_code);
+        setEngineLabel(res.provider);
+        return;
+      }
+      if (!resp.ok || !resp.body) {
+        const errJ = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJ.error || `Studio request failed (HTTP ${resp.status})`);
+      }
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      let accLines: string[] = [];
+      let curEvent = '';
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trimEnd();
+        if (line === '') { curEvent = ''; return; }
+        if (line.startsWith('event:')) { curEvent = line.slice(6).trim(); return; }
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload) return;
+        try {
+          const j = JSON.parse(payload) as { title?: string; provider?: string; line?: string; openui_code?: string };
+          if (curEvent === 'meta') {
+            if (j.title) setTitle(j.title);
+            if (j.provider) setEngineLabel(`${j.provider} · streaming`);
+          } else if (curEvent === 'chunk' && typeof j.line === 'string') {
+            accLines = [...accLines, j.line];
+            setCode(accLines.join('\n'));
+          } else if (curEvent === 'done') {
+            if (j.title) setTitle(j.title);
+            if (j.provider) setEngineLabel(j.provider);
+            if (j.openui_code) setCode(j.openui_code);
+          }
+        } catch { /* ignore partial non-JSON keepalive */ }
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (ac.signal.aborted || gen !== streamGenRef.current) return;
+        if (done) {
+          buf += dec.decode();
+          for (const tailLine of buf.split('\n')) processLine(tailLine);
+          break;
+        }
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split('\n');
+        buf = parts.pop() ?? '';
+        for (const rawLine of parts) processLine(rawLine);
+      }
     } catch (err) {
+      if (ac.signal.aborted || gen !== streamGenRef.current || (err instanceof DOMException && err.name === 'AbortError')) return;
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
-      setBusy(false);
+      if (gen === streamGenRef.current) setBusy(false);
     }
-  }, [onNotify]);
+  }, [cancelStream, onNotify]);
 
   useEffect(() => {
     if (!open) {
@@ -241,6 +315,17 @@ export function GenerativeStudioDrawer({
                   >
                     <Bookmark size={13} /> Pin
                   </button>
+                  {activeId && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void downloadWithRole(`/api/v3/ai/generative-ui/saved/${encodeURIComponent(activeId)}/cartridge.toml`, `statera-miniapp-${activeId}.toml`).catch((err) => onNotify(String(err), true))}
+                      title="Export as Omarchy-style shareable .toml cartridge for GitHub"
+                      data-testid="openui-export-toml-btn"
+                    >
+                      <Download size={13} /> .toml
+                    </button>
+                  )}
                 </>
               )}
               <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close Ask & Build Studio">
@@ -293,7 +378,7 @@ export function GenerativeStudioDrawer({
                       type="button"
                       className="btn btn-sm"
                       style={{ border: 0, background: 'transparent', minHeight: 26, padding: '2px 6px' }}
-                      onClick={() => { setActiveId(s.id); setTitle(s.title); setPrompt(s.prompt); setCode(s.openui_code); setEngineLabel('Pinned mini-app'); }}
+                      onClick={() => { cancelStream(); setBusy(false); setActiveId(s.id); setTitle(s.title); setPrompt(s.prompt); setCode(s.openui_code); setEngineLabel('Pinned mini-app'); }}
                     >
                       <Bookmark size={11} /> {s.title}
                     </button>
@@ -317,6 +402,16 @@ export function GenerativeStudioDrawer({
                     >
                       <PanelLeft size={11} />
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 24, padding: '2px 5px' }}
+                      aria-label={`Export ${s.title} as .toml cartridge`}
+                      title="Export .toml cartridge"
+                      onClick={() => void downloadWithRole(`/api/v3/ai/generative-ui/saved/${encodeURIComponent(s.id)}/cartridge.toml`, `statera-miniapp-${s.id}.toml`).catch((err) => onNotify(String(err), true))}
+                    >
+                      <Download size={11} />
+                    </button>
                     <button type="button" className="btn btn-sm" style={{ minHeight: 24, padding: '2px 5px' }} aria-label={`Remove ${s.title}`} onClick={() => void deleteSaved(s.id)}>
                       <Trash2 size={11} />
                     </button>
@@ -325,20 +420,21 @@ export function GenerativeStudioDrawer({
               </div>
             )}
 
-            {busy && <div className="skeleton" style={{ height: 180, borderRadius: 'var(--radius-md)' }} />}
+            {busy && !code && <div className="skeleton" style={{ height: 180, borderRadius: 'var(--radius-md)' }} />}
 
-            {!busy && code && (
+            {code && (
               <div style={{ padding: 4 }}>
                 <OpenUiFormExecutorContext.Provider value={handleAction}>
                   <Renderer
                     response={code}
+                    isStreaming={busy}
                     library={stateraOpenUiLibrary}
                     toolProvider={stateraOpenUiToolProvider}
                     onAction={(ev) => {
                       void handleAction(ev).catch((err) => onNotify(err instanceof Error ? err.message : String(err), true));
                     }}
                     onError={(errs) => {
-                      if (errs.length > 0) onNotify('Adjusted layout for compatibility', false);
+                      if (!busy && errs.length > 0) onNotify('Adjusted layout for compatibility', false);
                     }}
                     publishObservability={false}
                   />
