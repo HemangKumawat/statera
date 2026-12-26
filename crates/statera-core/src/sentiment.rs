@@ -212,16 +212,35 @@ pub fn aspects_for_preset(preset: &str) -> &'static [AspectDefinition] {
     }
 }
 
+/// Match `needle` inside `haystack_lower` strictly on Unicode word boundaries so `"roh"`
+/// never false-matches inside `"froh"` or `"strom"`.
+fn contains_word_boundary(haystack_lower: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    haystack_lower.match_indices(needle).any(|(pos, matched)| {
+        let before_ok = haystack_lower[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack_lower[pos + matched.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        before_ok && after_ok
+    })
+}
+
 fn score_clause(clause_lower: &str, base_from_rating: i32) -> i32 {
     let mut pos: i32 = 0;
     let mut neg: i32 = 0;
     for w in POSITIVE_WORDS {
-        if clause_lower.contains(w) {
+        if contains_word_boundary(clause_lower, w) {
             pos += 1;
         }
     }
     for w in NEGATIVE_WORDS {
-        if clause_lower.contains(w) {
+        if contains_word_boundary(clause_lower, w) {
             neg += 1;
         }
     }
@@ -248,7 +267,7 @@ pub fn analyze_review_sentiment(
         // 5.0★ (50) -> +100, 3.0★ (30) -> 0, 1.0★ (10) -> -100
         (clamped_rating - 30) * 5
     };
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_lowercase();
     let clauses: Vec<&str> = text
         .split(['.', '!', '?', ';', '\n'])
         .map(str::trim)
@@ -261,8 +280,8 @@ pub fn analyze_review_sentiment(
         let mut matched_scores: Vec<i32> = Vec::new();
         let mut best_excerpt = String::new();
         for cl in &clauses_ref {
-            let cl_low = cl.to_ascii_lowercase();
-            if def.keywords.iter().any(|kw| cl_low.contains(kw)) {
+            let cl_low = cl.to_lowercase();
+            if def.keywords.iter().any(|kw| contains_word_boundary(&cl_low, kw)) {
                 matched_scores.push(score_clause(&cl_low, rating_base));
                 if best_excerpt.is_empty() {
                     best_excerpt = cl.chars().take(120).collect();
@@ -301,7 +320,7 @@ pub fn analyze_review_sentiment(
 
     let mut urgent_flags = Vec::new();
     for (needle, flag) in URGENT_MARKERS {
-        if lower.contains(needle) && !urgent_flags.iter().any(|f| f == flag) {
+        if contains_word_boundary(&lower, needle) && !urgent_flags.iter().any(|f| f == flag) {
             urgent_flags.push((*flag).to_owned());
         }
     }
@@ -341,5 +360,13 @@ mod tests {
         assert_eq!(res.sentiment_label, "negative");
         assert!(res.urgent_flags.iter().any(|f| f == "hygiene"));
         assert!(res.urgent_flags.iter().any(|f| f == "billing_dispute"));
+    }
+
+    #[test]
+    fn word_boundaries_prevent_froh_matching_roh() {
+        let ok = analyze_review_sentiment("Wir sind sehr froh ueber den wunderbaren Service!", 50, "hospitality");
+        assert!(ok.urgent_flags.is_empty(), "froh must NOT trigger food_safety via 'roh': {:?}", ok.urgent_flags);
+        let bad = analyze_review_sentiment("Das Haehnchen war innen noch roh!", 10, "hospitality");
+        assert!(bad.urgent_flags.iter().any(|f| f == "food_safety"));
     }
 }

@@ -1,0 +1,194 @@
+name: Extension Registry CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cartridges/**"
+      - "templates/statera-sample-cartridge/**"
+      - ".github/workflows/cartridge-registry-ci.yml"
+  pull_request:
+    paths:
+      - "cartridges/**"
+      - "templates/statera-sample-cartridge/**"
+      - ".github/workflows/cartridge-registry-ci.yml"
+
+permissions: {}
+
+concurrency:
+  group: cartridge-registry-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-registry:
+    name: Validate Extension Registry, Kill-Switch & Confinement
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Validate TOML Schema, Unique Slugs, Reserved Prefixes, x_* Models & Zero Symlinks
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys, tomllib
+
+          errors = []
+
+          def err(msg: str) -> None:
+              errors.append(msg)
+
+          # 1. Zero symlinks in cartridges/ and templates/statera-sample-cartridge/
+          for base in (pathlib.Path("cartridges"), pathlib.Path("templates/statera-sample-cartridge")):
+              if not base.exists():
+                  continue
+              for p in base.rglob("*"):
+                  if p.is_symlink():
+                      err(f"Symlink forbidden: {p}")
+
+          # 2. Validate removed.toml & revoked.toml schemas
+          removed_doc = tomllib.loads(pathlib.Path("cartridges/removed.toml").read_text("utf-8"))
+          revoked_doc = tomllib.loads(pathlib.Path("cartridges/revoked.toml").read_text("utf-8"))
+          if removed_doc.get("schema_version") != 1:
+              err("cartridges/removed.toml must declare schema_version = 1")
+          if revoked_doc.get("schema_version") != 1:
+              err("cartridges/revoked.toml must declare schema_version = 1")
+
+          blanket_revoked = set()
+          for item in revoked_doc.get("revoked", []):
+              slug = str(item.get("slug", "")).strip().lower()
+              if not slug:
+                  err("cartridges/revoked.toml entry missing slug")
+              if "*" in item.get("revoked_versions", []):
+                  blanket_revoked.add(slug)
+
+          # 3. Validate cartridges/registry.toml
+          reg_doc = tomllib.loads(pathlib.Path("cartridges/registry.toml").read_text("utf-8"))
+          entries = reg_doc.get("cartridge", [])
+          if not entries:
+              err("cartridges/registry.toml contains no [[cartridge]] entries")
+
+          slug_re = re.compile(r"^[a-z0-9-]{1,64}$")
+          model_re = re.compile(r"^x_[A-Za-z0-9_.]+$")
+          field_re = re.compile(r"^[a-z0-9_]{1,48}$")
+          sha1_re = re.compile(r"^[0-9a-f]{40}$")
+          sha256_re = re.compile(r"^[0-9a-f]{64}$")
+          reserved_prefixes = ("statera-", "statera.", "core-", "core.")
+          official_model_prefixes = ("x_statera.", "x_core.")
+          allowed_caps = {
+              "read_model_scoped",
+              "write_custom_field",
+              "emit_signed_webhook",
+              "read_company_profile",
+              "ui_panel_render",
+          }
+
+          seen_slugs = set()
+          official_models = set()
+          for idx, entry in enumerate(entries, start=1):
+              slug = str(entry.get("slug", "")).strip()
+              official = bool(entry.get("verified_official", False))
+              if not slug_re.fullmatch(slug):
+                  err(f"registry entry #{idx}: invalid slug '{slug}'")
+              elif slug in seen_slugs:
+                  err(f"registry entry #{idx}: duplicate slug '{slug}'")
+              else:
+                  seen_slugs.add(slug)
+
+              if slug in blanket_revoked:
+                  err(f"registry entry '{slug}': listed as blanket-revoked in cartridges/revoked.toml")
+
+              if not official and slug.startswith(reserved_prefixes):
+                  err(f"registry entry '{slug}': reserved prefix forbidden for community packs")
+
+              model = str(entry.get("provides_model", "")).strip()
+              if not model_re.fullmatch(model):
+                  err(f"registry entry '{slug}': provides_model '{model}' must match x_*")
+              if official:
+                  official_models.add(model.lower())
+              else:
+                  if model.lower().startswith(official_model_prefixes) or model.lower() in official_models:
+                      err(f"registry entry '{slug}': community pack cannot shadow reserved model '{model}'")
+
+              url = str(entry.get("manifest_url", "")).strip()
+              if official:
+                  if url.startswith("https://"):
+                      pass
+                  elif not url or url.startswith("/") or ".." in url.split("/") or not url.endswith("/manifest.toml"):
+                      err(f"official entry '{slug}': manifest_url must be https:// or safe relative <slug>/manifest.toml")
+                  elif not (pathlib.Path("cartridges") / url).is_file():
+                      err(f"official entry '{slug}': relative manifest_url '{url}' does not exist under cartridges/")
+              elif not url.startswith("https://"):
+                  err(f"community entry '{slug}': manifest_url must use https://")
+
+              for f in entry.get("fields", []):
+                  if not field_re.fullmatch(str(f)):
+                      err(f"registry entry '{slug}': invalid field '{f}'")
+              if len(entry.get("fields", [])) > 24:
+                  err(f"registry entry '{slug}': fields exceeds 24 items")
+
+              if not official:
+                  commit_sha = str(entry.get("commit_sha", "")).strip()
+                  manifest_sha = str(entry.get("manifest_sha256", "")).strip()
+                  min_ver = str(entry.get("min_statera_version", "")).strip()
+                  if not sha1_re.fullmatch(commit_sha):
+                      err(f"community entry '{slug}': valid 40-char commit_sha required")
+                  elif commit_sha not in url:
+                      err(f"community entry '{slug}': manifest_url must pin commit_sha '{commit_sha}'")
+                  if not sha256_re.fullmatch(manifest_sha):
+                      err(f"community entry '{slug}': valid 64-char manifest_sha256 required")
+                  if not min_ver:
+                      err(f"community entry '{slug}': min_statera_version required")
+
+          # 4. Validate all bundled manifests + community starter template
+          manifest_paths = sorted(pathlib.Path("cartridges").glob("*/manifest.toml"))
+          sample_manifest = pathlib.Path("templates/statera-sample-cartridge/manifest.toml")
+          if sample_manifest.exists():
+              manifest_paths.append(sample_manifest)
+
+          for mp in manifest_paths:
+              doc = tomllib.loads(mp.read_text("utf-8"))
+              mid = str(doc.get("id", doc.get("slug", ""))).strip()
+              if not slug_re.fullmatch(mid):
+                  err(f"{mp}: invalid id '{mid}'")
+              if doc.get("ring") != 2:
+                  err(f"{mp}: ring must be 2, got {doc.get('ring')!r}")
+              pm = str(doc.get("provides_model", "")).strip()
+              objs = [str(x).strip() for x in doc.get("custom_objects", [])]
+              if pm and not model_re.fullmatch(pm):
+                  err(f"{mp}: provides_model '{pm}' must start with x_")
+              for obj in objs:
+                  if not model_re.fullmatch(obj):
+                      err(f"{mp}: custom_objects entry '{obj}' must start with x_")
+              for cap in doc.get("capabilities", []):
+                  if str(cap) not in allowed_caps:
+                      err(f"{mp}: disallowed capability '{cap}'")
+              flds = doc.get("fields", [])
+              if len(flds) > 24:
+                  err(f"{mp}: fields exceeds 24 columns")
+              for f in flds:
+                  if not field_re.fullmatch(str(f)):
+                      err(f"{mp}: invalid field '{f}'")
+
+          sample_versions = pathlib.Path("templates/statera-sample-cartridge/versions.toml")
+          if sample_versions.exists():
+              vdoc = tomllib.loads(sample_versions.read_text("utf-8"))
+              if vdoc.get("schema_version") != 1:
+                  err(f"{sample_versions}: schema_version must be 1")
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Extension Registry CI PASS: {len(entries)} registry entries + "
+              f"{len(manifest_paths)} manifests validated (0 symlinks, 0 violations)."
+          )
+          PY

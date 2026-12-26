@@ -56,7 +56,7 @@ impl StateraDb {
         let mut stmt = self.conn_ref().prepare(
             "SELECT t.id, t.venue_name, t.floor_name, t.table_number, t.label, t.seats,
                     t.x_pct, t.y_pct, t.shape, t.status,
-                    COALESCE(c.guest_count, 0), COALESCE(c.note, ''), COALESCE(c.items_json, '[]')
+                    COALESCE(c.guest_count, 0), COALESCE(c.note, ''), COALESCE(c.items_json, '[]'), COALESCE(c.paid_minor, 0)
              FROM pos_tables t
              LEFT JOIN pos_table_checks c ON c.table_id = t.id
              WHERE t.company_id = ?1
@@ -64,19 +64,10 @@ impl StateraDb {
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
             Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, String>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, i64>(10)?,
-                r.get::<_, String>(11)?,
-                r.get::<_, String>(12)?,
+                r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?, r.get::<_, String>(9)?, r.get::<_, i64>(10)?, r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?, r.get::<_, i64>(13)?,
             ))
         })?;
         let (today, _) = berlin_today_and_hhmm();
@@ -96,9 +87,10 @@ impl StateraDb {
         };
         let mut out = Vec::new();
         for item in rows {
-            let (id, venue_name, floor_name, table_number, label, seats, x_pct, y_pct, shape, raw_status, guest_count, check_note, items_json) = item?;
+            let (id, venue_name, floor_name, table_number, label, seats, x_pct, y_pct, shape, raw_status, guest_count, check_note, items_json, paid_minor_i) = item?;
             let tid = to_u64(id)?;
             let gc = to_u64(guest_count)?;
+            let paid_minor = u64::try_from(paid_minor_i.max(0)).unwrap_or(0);
             let items: Vec<PosCheckItem> = serde_json::from_str(&items_json).unwrap_or_default();
             let check_total_minor: u64 = items
                 .iter()
@@ -133,6 +125,7 @@ impl StateraDb {
                 check_note,
                 items,
                 check_total_minor,
+                paid_minor,
                 active_reservation: res_for_tbl,
             });
         }
@@ -251,19 +244,14 @@ impl StateraDb {
             }
         }
         tx.execute(
-            "INSERT INTO pos_table_checks (table_id, company_id, guest_count, note, items_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO pos_table_checks (table_id, company_id, guest_count, note, items_json, paid_minor, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
              ON CONFLICT(table_id) DO UPDATE SET
-               guest_count = excluded.guest_count, note = excluded.note, items_json = excluded.items_json, updated_at = excluded.updated_at
+               guest_count = excluded.guest_count, note = excluded.note, items_json = excluded.items_json,
+               paid_minor = CASE WHEN excluded.items_json = '[]' THEN 0 ELSE pos_table_checks.paid_minor END,
+               updated_at = excluded.updated_at
              WHERE pos_table_checks.company_id = excluded.company_id",
-            params![
-                to_i64(table_id)?,
-                to_i64(company_id)?,
-                to_i64(guest_count)?,
-                note,
-                items_json,
-                now
-            ],
+            params![to_i64(table_id)?, to_i64(company_id)?, to_i64(guest_count)?, note, items_json, now],
         )?;
         tx.execute(
             "UPDATE pos_tables SET status = ?1 WHERE company_id = ?2 AND id = ?3",
@@ -301,6 +289,12 @@ impl StateraDb {
             let table = db.list_pos_tables(company_id)?.into_iter().find(|t| t.id == table_id)
                 .ok_or_else(|| StoreError::NotFound(format!("pos table {table_id}")))?;
             if table.check_total_minor == 0 { return Err(StoreError::Integrity("Cannot checkout an empty table check".to_owned())); }
+            if table.paid_minor > 0 {
+                return Err(StoreError::Integrity(format!(
+                    "Table check already has {} minor units settled via equal-split; use partial checkout for the remaining balance",
+                    table.paid_minor
+                )));
+            }
             let gross_before_voucher = table.check_total_minor.checked_add(tip_minor)
                 .ok_or_else(|| StoreError::Integrity("POS checkout total overflow".to_owned()))?;
             let pre_pfand: u64 = table.items.iter()

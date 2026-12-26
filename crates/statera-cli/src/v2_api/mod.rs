@@ -189,6 +189,10 @@ pub fn attach_v2_protected_routes(router: Router<AppState>) -> Router<AppState> 
             post(commerce_bank::api_v2_import_camt),
         )
         .route(
+            "/api/v2/bank/import-csv",
+            post(commerce_bank::api_v2_import_bank_csv),
+        )
+        .route(
             "/api/v2/bank/transactions/{id}/reconcile",
             post(commerce_bank::api_v2_reconcile_tx),
         )

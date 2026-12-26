@@ -79,9 +79,7 @@ fn parse_psd2_json_entries(body: &Value) -> Result<Vec<Camt053Entry>, String> {
 }
 
 fn bank_egress_policy(mock_port: Option<u16>, endpoint: &str, is_bridge: bool) -> EgressPolicy {
-    if is_bridge
-        || mock_port.is_some_and(|p| reqwest::Url::parse(endpoint.trim()).is_ok_and(|u| u.host_str() == Some("127.0.0.1") && u.port() == Some(p)))
-    {
+    if is_bridge || mock_port.is_some_and(|p| reqwest::Url::parse(endpoint.trim()).is_ok_and(|u| u.host_str() == Some("127.0.0.1") && u.port() == Some(p))) {
         EgressPolicy::LoopbackOnly
     } else {
         EgressPolicy::PublicHttps
@@ -228,17 +226,12 @@ pub async fn api_v3_upsert_bank_rail(State(st): State<AppState>, AuthCtx(session
 
 #[derive(Debug, Deserialize)]
 pub struct RailSyncBody {
-    #[serde(default)]
-    pub from_date: String,
-    #[serde(default)]
-    pub to_date: String,
+    #[serde(default)] pub from_date: String,
+    #[serde(default)] pub to_date: String,
 }
 
 pub async fn api_v3_sync_bank_rail(
-    State(st): State<AppState>,
-    AuthCtx(session): AuthCtx,
-    AxumPath(rail_id): AxumPath<u64>,
-    Json(b): Json<RailSyncBody>,
+    State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(rail_id): AxumPath<u64>, Json(b): Json<RailSyncBody>,
 ) -> impl IntoResponse {
     if session.role != statera_core::banking::Role::Owner || !session.allowed_venues.is_empty() {
         return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may trigger live bank rail sync");
@@ -256,27 +249,18 @@ pub async fn api_v3_sync_bank_rail(
         Ok(pair) => pair,
         Err(msg) => return json_err(StatusCode::BAD_GATEWAY, msg),
     };
-    let period = current_period_id();
     match st.pool.write(|db| {
-        let rep = db.import_bank_entries(cid, period, &rail.iban, entries)?;
+        let rep = db.import_bank_entries(cid, current_period_id(), &rail.iban, entries)?;
         db.mark_bank_rail_synced(cid, rail.id)?;
         Ok(rep)
     }) {
-        Ok(rep) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "meta": meta, "report": rep })),
-        )
-            .into_response(),
+        Ok(rep) => (StatusCode::OK, Json(json!({ "ok": true, "meta": meta, "report": rep }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Mt940ImportBody {
-    #[serde(default)]
-    pub bank_account: String,
-    pub mt940_text: String,
-}
+pub struct Mt940ImportBody { #[serde(default)] pub bank_account: String, pub mt940_text: String }
 
 pub async fn api_v3_import_mt940(State(st): State<AppState>, AuthCtx(session): AuthCtx, Json(b): Json<Mt940ImportBody>) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
@@ -404,64 +388,64 @@ pub async fn api_v3_eric_transmit(State(st): State<AppState>, AuthCtx(session): 
 #[derive(Debug, Deserialize)]
 pub struct BridgeSepaDispatchBody {
     pub msg_id: String, pub creditor_iban: String, pub amount_minor: u64, pub pain001_xml: String,
-    #[serde(default)] pub vop_status: Option<String>,
-    #[serde(default)] pub allow_close_match_override: bool,
-    #[serde(default)] pub stepup_token: Option<String>,
+    #[serde(default)] pub recipient_name: String, #[serde(default)] pub purpose: String,
+    #[serde(default)] pub vop_status: Option<String>, #[serde(default)] pub allow_close_match_override: bool, #[serde(default)] pub stepup_token: Option<String>,
+}
+
+fn xml_local_inner<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
+    let mut scan = xml;
+    while let Some(lt) = scan.find('<') {
+        let rest = &scan[lt + 1..];
+        let gt = rest.find('>')?;
+        let hdr = rest[..gt].trim();
+        let tok = hdr.split_whitespace().next().unwrap_or("");
+        if !hdr.starts_with('/') && !hdr.ends_with('/') && tok.rsplit_once(':').map_or(tok, |(_, l)| l) == local {
+            let body = &rest[gt + 1..];
+            if let Some(end) = body.find(&format!("</{tok}>")) { let v = body[..end].trim(); return (!v.is_empty()).then_some(v); }
+        }
+        scan = &rest[gt + 1..];
+    }
+    None
 }
 
 /// Forward a Passkey-approved SEPA `pain.001` batch to a Ring-3 AqBanking/Hibiscus bridge.
 pub async fn api_v3_dispatch_sepa_via_bridge(
     State(st): State<AppState>, AuthCtx(session): AuthCtx, AxumPath(rail_id): AxumPath<u64>, Json(b): Json<BridgeSepaDispatchBody>,
 ) -> impl IntoResponse {
-    if session.role != Role::Owner || !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may dispatch SEPA batches via local banking bridge");
-    }
+    if session.role != Role::Owner || !session.allowed_venues.is_empty() { return json_err(StatusCode::FORBIDDEN, "Only unscoped Owner may dispatch SEPA batches via local banking bridge"); }
     let (msg_id, cred_iban) = (b.msg_id.trim(), b.creditor_iban.trim().to_ascii_uppercase());
-    if b.pain001_xml.trim().is_empty() || msg_id.is_empty() || cred_iban.is_empty() || b.amount_minor == 0 || msg_id.contains('|') || cred_iban.contains('|') {
-        return json_err(StatusCode::BAD_REQUEST, "valid msg_id, creditor_iban, positive amount_minor, and pain001_xml required");
-    }
+    if b.pain001_xml.trim().is_empty() || msg_id.is_empty() || cred_iban.is_empty() || b.amount_minor == 0 || msg_id.contains('|') || cred_iban.contains('|') { return json_err(StatusCode::BAD_REQUEST, "valid msg_id, creditor_iban, positive amount_minor, and pain001_xml required"); }
     let cid = session.active_company_id;
     let rail = match st.pool.read(|db| db.get_bank_rail_config(cid, rail_id)) {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_err(StatusCode::NOT_FOUND, "bank rail config not found"),
-        Err(e) => return store_err_response(&e),
+        Ok(Some(r)) => r, Ok(None) => return json_err(StatusCode::NOT_FOUND, "bank rail config not found"), Err(e) => return store_err_response(&e),
     };
-    if rail.rail_kind != BankRailKind::AqBankingBridge {
-        return json_err(StatusCode::BAD_REQUEST, "SEPA bridge dispatch requires an aqbanking_bridge rail");
-    }
+    if rail.rail_kind != BankRailKind::AqBankingBridge { return json_err(StatusCode::BAD_REQUEST, "SEPA bridge dispatch requires an aqbanking_bridge rail"); }
     let vop = statera_store::german::VopStatus::parse(b.vop_status.as_deref().unwrap_or("unchecked"));
-    if let Err(e) = statera_store::german::validate_sepa_pain001_dispatch_xml_bound(
-        &b.pain001_xml, &rail.iban, &cred_iban, b.amount_minor, vop, b.allow_close_match_override, Some(msg_id),
-    ) {
-        return store_err_response(&e);
-    }
+    if let Err(e) = statera_store::german::validate_sepa_pain001_dispatch_xml_bound(&b.pain001_xml, &rail.iban, &cred_iban, b.amount_minor, vop, b.allow_close_match_override, Some(msg_id)) { return store_err_response(&e); }
     let xml_hash = statera_pqc::sha3_256_hex(b.pain001_xml.as_bytes());
     let payload_hash = statera_pqc::sha3_256_hex(format!("sepa-bridge|{cid}|{msg_id}|{cred_iban}|{}|{vop:?}|{}|{xml_hash}", b.amount_minor, b.allow_close_match_override).as_bytes());
     let stepup = match b.stepup_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(tok) => match st.pool.write(|db| db.consume_stepup_token_strict(tok, &session.user_email, "approve_sepa", &payload_hash)) {
-            Ok(v) => v, Err(e) => return store_err_response(&e),
-        },
+        Some(tok) => match st.pool.write(|db| db.consume_stepup_token_strict(tok, &session.user_email, "approve_sepa", &payload_hash)) { Ok(v) => v, Err(e) => return store_err_response(&e) },
         None => false,
     };
     if let Err(resp) = enforce_cedar(&session, Action::ApproveSepaBatch, stepup) { return resp; }
     let base = if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd || rail.endpoint.trim().is_empty() {
-        match std::env::var("STATERA_AQBANKING_BRIDGE_URL") {
-            Ok(u) if !u.trim().is_empty() => u.trim().to_owned(),
-            _ => return json_err(StatusCode::SERVICE_UNAVAILABLE, "STATERA_AQBANKING_BRIDGE_URL required for DeProd SEPA bridge dispatch"),
-        }
-    } else {
-        rail.endpoint.trim().to_owned()
-    };
-    // Enforce Lean-4 evaluate_sepa_batch + period lock + ML-DSA-65 audit chain BEFORE touching the bridge.
+        match std::env::var("STATERA_AQBANKING_BRIDGE_URL") { Ok(u) if !u.trim().is_empty() => u.trim().to_owned(), _ => return json_err(StatusCode::SERVICE_UNAVAILABLE, "STATERA_AQBANKING_BRIDGE_URL required for DeProd SEPA bridge dispatch") }
+    } else { rail.endpoint.trim().to_owned() };
+    let xml_recip = xml_local_inner(&b.pain001_xml, "Cdtr").and_then(|s| xml_local_inner(s, "Nm"));
+    let recipient_opt = if b.recipient_name.trim().is_empty() { xml_recip.map(str::to_owned) } else { Some(b.recipient_name.trim().to_owned()) };
+    let recipient_name = recipient_opt.clone().unwrap_or_else(|| "Bridge Beneficiary".to_owned());
+    let purpose = if b.purpose.trim().is_empty() { xml_local_inner(&b.pain001_xml, "Ustrd").map_or_else(|| format!("SEPA bridge dispatch {msg_id}"), str::to_owned) } else { b.purpose.trim().to_owned() };
+    // Enforce evaluate_sepa_batch + period lock + audit chain BEFORE touching the bridge.
     let batch_id = match st.pool.write(|db| {
         let comp = db.get_company(cid)?;
         let batch = db.persist_sepa_batch_xml(
             cid, current_period_id(),
             &statera_store::slice8::SepaBatchRequest {
                 msg_id: msg_id.to_owned(), execution_date: statera_store::slice9::berlin_today_and_hhmm().0,
-                debtor_name: comp.name, debtor_iban: rail.iban.clone(), creditor_name: "Bridge Beneficiary".to_owned(),
+                debtor_name: comp.name, debtor_iban: rail.iban.clone(), creditor_name: recipient_name.clone(),
                 creditor_iban: cred_iban.clone(), amount_minor: b.amount_minor,
-                remittance_info: format!("SEPA bridge dispatch {msg_id}"), threshold_minor: 500_000, passkey_cosigned: stepup,
+                remittance_info: purpose.clone(), threshold_minor: 500_000, passkey_cosigned: stepup,
             },
             &b.pain001_xml, "bank.sepa.bridge_dispatch",
         )?;
@@ -471,7 +455,15 @@ pub async fn api_v3_dispatch_sepa_via_bridge(
         Ok((id, outcome)) => return (StatusCode::CONFLICT, Json(json!({ "ok": false, "batch_id": id, "outcome": outcome, "error": format!("SEPA bridge dispatch blocked by dual-control / period lock ({outcome:?})") }))).into_response(),
         Err(e) => return store_err_response(&e),
     };
-    let env = json!({ "protocol": "statera.thread/1", "action": "sepa_transfer", "batch_id": batch_id, "iban": rail.iban, "bic": rail.bic, "msg_id": msg_id, "pain001_xml": b.pain001_xml });
+    let mut env = json!({
+        "protocol": "statera.thread/1", "action": "sepa_transfer", "dry_run": false,
+        "batch_id": batch_id, "iban": rail.iban, "from_iban": rail.iban, "bic": rail.bic,
+        "msg_id": msg_id, "to_iban": cred_iban, "creditor_iban": cred_iban,
+        "amount_minor": b.amount_minor, "purpose": purpose, "pain001_xml": b.pain001_xml,
+    });
+    if let Some(rn) = recipient_opt && let Some(obj) = env.as_object_mut() {
+        obj.insert("recipient_name".to_owned(), json!(rn));
+    }
     let Ok(raw) = serde_json::to_vec(&env) else { return json_err(StatusCode::INTERNAL_SERVER_ERROR, "serialize failed"); };
     let sig = compute_hmac_sha256_hex(st.webhook_secret.as_bytes(), &raw);
     let client = match pqc_client_for_url(&base, EgressPolicy::LoopbackOnly, std::time::Duration::from_secs(20)).await {

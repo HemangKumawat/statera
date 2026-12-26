@@ -1,0 +1,2 @@
+d /var/lib/statera 0700 statera statera -
+d /etc/statera 0750 root statera -

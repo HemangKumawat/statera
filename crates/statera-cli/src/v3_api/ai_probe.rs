@@ -193,14 +193,14 @@ async fn probe_local_ollama(
     };
     let tags_url = format!("{}/api/tags", base.trim_end_matches('/'));
     let Ok((client, parsed)) =
-        pqc_client_for_url(&tags_url, EgressPolicy::LoopbackOnly, PROBE_TIMEOUT).await
+        pqc_client_for_url(&tags_url, EgressPolicy::ConnectorOrLocal, PROBE_TIMEOUT).await
     else {
         return ServiceProbeResult {
             ok: false,
             slug,
             check_kind: "local_http".to_owned(),
             latency_ms: elapsed(),
-            summary: "Ollama endpoint must be loopback (127.0.0.1 / localhost / ::1)".to_owned(),
+            summary: "Ollama endpoint blocked by local/LAN egress policy".to_owned(),
             detail: tags_url,
         };
     };

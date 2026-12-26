@@ -7,7 +7,7 @@ import {
   type ResponsiveLayouts,
 } from 'react-grid-layout';
 import { absoluteStrategy } from 'react-grid-layout/core';
-import { ArrowDown, ArrowUp, GripVertical, Lock, Monitor, RotateCcw, Unlock, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Lock, RotateCcw, Unlock, Users } from 'lucide-react';
 import {
   ADAPTIVE_BREAKPOINTS,
   ADAPTIVE_COLS,
@@ -231,7 +231,7 @@ export function AdaptiveBentoGrid({
     (nextLayouts: ResponsiveLayouts<ViewportTier>) => {
       if (isSyncWriteLocked()) return;
       if (syncStateRef.current === 'offline_cache') {
-        onNotify?.('Layout sync is offline — click Retry Sync before saving layout changes.', true);
+        onNotify?.('Layout sync is offline: click Retry Sync before saving layout changes.', true);
         return;
       }
       try {
@@ -336,11 +336,12 @@ export function AdaptiveBentoGrid({
     if (idx < 0 || target < 0 || target >= cur.length) return;
     const a = cur[idx];
     const b = cur[target];
-    const nextTier = cur.map((it) => {
-      if (it.i === a.i) return { ...it, x: b.x, y: b.y };
-      if (it.i === b.i) return { ...it, x: a.x, y: a.y };
-      return it;
+    const swapped = cur.map((it) => {
+      if (it.i === a.i) return { ...it, x: Math.min(Math.max(0, activeCols - it.w), b.x), y: b.y };
+      if (it.i === b.i) return { ...it, x: Math.min(Math.max(0, activeCols - it.w), a.x), y: a.y };
+      return { ...it };
     });
+    const nextTier = verticalCompactor.compact(swapped, activeCols);
     const nextAll: ResponsiveLayouts<ViewportTier> = { ...mergedLayouts, [activeTier]: nextTier };
     setLayouts(nextAll);
     persistLayouts(nextAll);
@@ -361,12 +362,8 @@ export function AdaptiveBentoGrid({
       {reorganiseMode && (
       <div className="bento-toolbar" data-testid="adaptive-bento-toolbar">
         <div className="bento-toolbar-group">
-          <span className="badge badge-info" title="Live screen geometry & auto-snap column count">
-            <Monitor size={12} />
-            {viewport.width}×{viewport.height}, {viewport.aspectLabel}, {activeCols} cols
-          </span>
-          <span style={{ color: 'var(--ink-muted)' }}>
-            Rearrange Mode ON: drag any card handle or tap arrows to snap-reorder &amp; sync
+          <span style={{ color: 'var(--ink-secondary)', fontWeight: 600 }}>
+            Customize Layout: drag any card handle or use arrows to reorder &amp; sync
           </span>
         </div>
         <div className="bento-toolbar-group">
@@ -392,7 +389,7 @@ export function AdaptiveBentoGrid({
             </div>
           )}
           <span className={`badge ${syncState === 'synced' ? 'badge-ok' : syncState === 'save_error' ? 'badge-danger' : syncState === 'saving' || syncState === 'offline_cache' ? 'badge-warn' : ''}`}>
-            {syncState === 'synced' ? 'Synced across computers' : syncState === 'saving' ? 'Syncing…' : syncState === 'offline_cache' ? 'Local cache (sync retry)' : syncState === 'save_error' ? 'Save failed — retry' : 'Auto-Snap'}
+            {syncState === 'synced' ? 'Synced across computers' : syncState === 'saving' ? 'Syncing…' : syncState === 'offline_cache' ? 'Local cache (sync retry)' : syncState === 'save_error' ? 'Save failed, retry' : 'Auto-Snap'}
           </span>
           {(syncState === 'offline_cache' || syncState === 'save_error') && (
             <button type="button" className="btn btn-sm" onClick={() => void loadRemoteSurface()}>

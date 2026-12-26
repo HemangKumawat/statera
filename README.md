@@ -1,90 +1,137 @@
 # Statera
 
-> **The local-first, modular, AI-native open-source operating system for real organizations.**
-> Single Rust binary (`MIT OR Apache-2.0`) unifying double-entry accounting, CRM, inbox & calm email, document vault, point-of-sale & reservations, German statutory compliance (`GoBD`, `SKR03`/`SKR04`/`SKR42`/`Drittmittel`, `DATEV`, `ELSTER`, `BSI TSE`), edge infrastructure ops, and a self-hosted AI support desk — modularized for Restaurants, Nonprofits (`e.V.`), Universities & Research Labs, Agencies, Trades, Manufacturing & Holding Groups.
+> **One static Rust binary for double-entry accounting, operations, and German statutory compliance — $0/seat, self-hosted, formally verified.**
 
-*Statera* (Latin: precision balance scale) is built on one physical principle: **an organization is a set of conservation laws and state machines.** Money is conserved across double-entry accounts. Inventory mass and FIFO valuation layers equal the GL stock account to the cent. Posted legal documents and hard lock dates never move backward. Half-open venue/asset reservations never double-book. Automations never loop infinitely or violate EU DSGVO opt-outs. Cash drawers reconcile to the cent. Encrypted transport, backups, and tamper-evident audit chains protect your organization from day one.
+[Quick Start](#quick-start) · [Self-Hosting](docs/SELF-HOSTING.md) · [German Compliance Pack](docs/compliance-de/README.md) · [Migration Guides](docs/migration/from-legacy-erp.md) · [Extension Store](cartridges/REGISTRY-SCHEMA.md) · [**Deutsch**](README_de_DE.md)
 
-1. **Formally Verified Core:** Every critical business invariant — double-entry balance, EN 16931 VAT conservation, passkey progressive auto-seal, temporary staff access leases & break-glass diagnostics, signed OTA A/B rollback, AI support desk prompt quarantine & OTP gating, German tax & audit readiness (`UStVA`, `Bewirtung 70/30`, `GWG`, `§ 19 UStG`, `Kassenminusprüfung`, `Lückenprüfung`, Benford, read-only auditor role), HGB consolidation, `Ist` cash-basis VAT, FX revaluation, AVCO/FIFO stock equality, labor-law caps, retention vs crypto-shredding, bank sync idempotency, non-destructive Calm Mail screening, delivery aggregators, declarative `*.toml` workflows, sandboxed extensions, and AI spend bounds — is machine-checked in `proof/` (`bash proof/check.sh`, 527 theorems across 55 modules, 0 unproven axioms, 594 live differential test vectors).
-2. **True Three-Layer Modularity & 50 Signed Extension Packs:** Single stripped binary (`#![forbid(unsafe_code)]`, 0 Clippy warnings, every source file ≤ 500 LOC, 0 container CVEs), SQLite WAL (optional PostgreSQL 16+ `SERIALIZABLE`), adaptive browser & PWA workspace (`EN`/`DE`/`HI`/`AR` + Chalk/Obsidian themes + offline write protection), **31 toggleable workspace modules** enforced server-side across REST, `/json/2/`, and MCP, **15 one-click organization profiles** (`hospitality-starter`, `hospitality-de`, `ghost-kitchen-de`, `fine-dining-de`, `ngo-verein-de`, `ngo-international`, `community-chapter-de`, `university-lab-de`, `agency-crm`, `retail-pos`, `services-trades`, `manufacturing-mrp`, `property-estate`, `community-custom`, `minimal-books`), **50 cryptographically signed extension packs**, **15 German bank drivers** (including local `AqBanking`/`Hibiscus`), and **16 BYO-AI & service connectors**.
-3. **AI-Native Control Plane:** Embedded runtime agent skills (`skills/statera/`, `statera-make-cartridge`, `statera-make-workflow`) linked into your local CLI agents via `statera agent skills-link`, self-describing `statera commands --json`, `GET /llms.txt`, live company-filtered `GET /api/v1/agent/manifest.json`, **82-tool + 8-resource MCP server** over both stdio (`statera mcp`) and remote HTTP (`POST /api/v3/mcp`), 22-model `/json/2/` CRUD + `read_group`, `statera agent make`, headless `statera agent look`, and 1-click **Agent Handoff Packet**.
-4. **Modern Cryptography & Self-Verifying Backups:** Mandatory TLS 1.3 encrypted transport, signed SHA3-256 `GoBD` audit chains, signed tax-advisor exports & extension packs, and encrypted disaster-recovery bundles with automated `--verify-restore`.
+*Statera* (Latin: precision balance scale) unifies double-entry accounting (`SKR03` / `SKR04` / `SKR42` / `Drittmittel`), calm email & CRM, GoBD document vault, hospitality POS & table reservations, nonprofit & research-lab operations, and an 82-tool AI control plane inside a single `#![forbid(unsafe_code)]` Rust binary (`MIT OR Apache-2.0`).
+
+Built on one engineering principle: **an organization is a set of conservation laws and state machines.** Debits equal credits to the cent. Posted records and lock dates never move backward. Inventory layers match the stock ledger account. Half-open room and table bookings never overlap. Outbound workflows respect EU DSGVO opt-outs and spend ceilings.
 
 ---
 
-## Layout
+## Footprint & Verified Architecture
 
-- `specifications/` — Single-source formal specifications (`*.toml`) compiled deterministically into both `proof/generated/` and `crates/statera-core/src/verified_kernels/` (zero drift enforced in CI).
-- `proof/` — Machine-checked formal verification suite (`bash proof/check.sh`).
-- `skills/` — Embedded runtime agent skills (`statera agent skills-link`) and MCP `statera://skills/statera`.
-- `AGENTS.md` & `.statera/notes/` — Contributor Agent Operations Pack, live `statera doctor`, and Owner ↔ Agent Reference Notes.
-- `cartridges/` — **50 signed extension packs** (`cartridges/registry.toml`), **15 German bank drivers** (`cartridges/banks/`), **16 BYO-AI & service connectors** (`cartridges/services/`), and **15 declarative `*.toml` workflows** (`cartridges/workflows/`).
-- `crates/` — `#![forbid(unsafe_code)]` four-crate Rust workspace (core business kernels, cryptography crate, persistence store, and unified server/CLI), every `.rs/.ts/.tsx/.css` file ≤ 500 LOC.
-- `ui/app/` & `ui/rune/` — Embedded React SPA + native desktop cockpit.
-- `Dockerfile`, `hooks/`, `deploy/` — Reproducible rootless multi-arch `FROM scratch` container (`linux/amd64` + `linux/arm64`), Omarchy, ONCE & German AqBanking packaging.
+| Dimension | Measured Fact (`v0.16.0`) |
+|---|---|
+| **Single Binary** | ~40 MB stripped static Rust binary (`#![forbid(unsafe_code)]`, 0 Clippy warnings, every source file `<= 500` LOC) |
+| **Container Image** | `ghcr.io/hemangkumawat/statera:0.16.0` — rootless `1000:1000`, `FROM scratch` multi-arch (`linux/amd64` + `linux/arm64`), 0 CVEs (Trivy gated before push) |
+| **Formal Proofs** | **527 machine-checked theorems** across **55 proof modules** (`bash proof/check.sh`, 0 unproven axioms, 594 live differential test vectors) |
+| **Storage** | Embedded SQLite WAL (single portable file, encrypted self-verifying backups) + optional PostgreSQL 16+ `SERIALIZABLE` parity (`--features postgres`) |
+| **Workspace Modularity** | **1 always-on Core Spine** + **30 toggleable workspace modules** + **15 organization profiles** + **50 signed extension packs** |
+| **Interface** | Embedded React 19 + Vite PWA (`EN` / `DE` / `HI` / `AR` RTL, Chalk & Obsidian themes, passkey WebAuthn + TOTP step-up, offline write guard) |
+| **AI Control Plane** | 82-tool + 8-resource MCP server (stdio + HTTP), `/json/2/` CRUD API, `/llms.txt`, OpenUI Generative Studio (`⌘J`), Safe Draft Mode by default |
+| **Cryptography** | Mandatory TLS 1.3 transport, modern cryptographic signatures over `SHA3-256` append-only audit chains & exports, hybrid encrypted disaster-recovery archives |
 
 ---
 
-## Quick Start
+## Quick Start (60 Seconds)
 
-### 3-Second Demo (Auto-Seals on First Owner Passkey)
+### 1. Instant 3-Second Demo (Auto-Seals on First Owner Passkey)
 ```bash
+curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sh
 statera demo --port 8080
+# Open http://localhost:8080
 ```
 
-### Option A: Single Multi-Arch Container (`Podman` / `Docker` / `ONCE`)
+### 2. Docker Compose / Podman (`FROM scratch`, 0 CVEs)
 ```bash
-# Multi-arch (linux/amd64 + linux/arm64), FROM scratch distroless image, non-root 1000:1000, 0 CVEs
-podman run -d --name statera \
+git clone https://github.com/HemangKumawat/statera.git && cd statera
+cp .env.example .env
+# Edit .env: set STATERA_WEBHOOK_SECRET and STATERA_PUBLIC_URL
+docker compose up -d
+```
+
+Or run the published multi-arch container directly:
+```bash
+docker run -d --name statera \
   -p 127.0.0.1:8432:8080 \
   -v statera-data:/storage \
-  -e STATERA_HOST_PORT="8432" \
-  -e STATERA_COMPANY="My Organization GmbH" \
+  -e STATERA_PUBLIC_URL="https://ops.example.de" \
+  -e STATERA_TRUST_PROXY="1" \
+  -e STATERA_COMPANY="Muster GmbH" \
   -e STATERA_COUNTRY="DE" \
   -e STATERA_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
-  ghcr.io/statera-os/statera:0.12.0
-# Open http://localhost:8432
+  ghcr.io/hemangkumawat/statera:0.16.0
 ```
+See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) for Caddy, Nginx, Traefik, Tailscale Serve LAN passkeys, UID `1000:1000` bind mounts, and automated encrypted `--verify-restore` drills.
 
-### Option B: Linux Native Install (`deploy/omarchy/install.sh`)
+### 3. CLI, Verification & AI Agent Setup
 ```bash
-bash deploy/omarchy/install.sh
-```
+# Initialize a clean German organization and verify all invariants
+statera --db ./company.db init --name "Muster GmbH" --country DE --preset de_skr03
+statera --db ./company.db verify --json
 
-### Option C: CLI, Modularity, Verification & AI-Native Control Plane
-```bash
-# 1. Run formal verification suite (527 theorems across 55 modules, 0 drift)
-bash proof/check.sh
+# Switch workspace profile (e.g. hospitality-starter, ngo-verein-de, university-lab-de, agency-crm)
+statera --db ./company.db module profile hospitality-starter
 
-# 2. Initialize a clean organization & start the server
-statera --db ./company.db init --name "My Organization GmbH" --country DE
-statera --db ./company.db serve --host 127.0.0.1 --port 8432 --fiscal-mode dev_sandbox
-
-# 3. Link embedded AI agent skills & inspect live capabilities
+# Link embedded AI agent skills & inspect live company-scoped tools
 statera agent skills-link
 statera agent mcp-config --url http://127.0.0.1:8432
-statera commands --json
-statera --db ./company.db agent manifest
 statera --db ./company.db doctor
-statera --db ./company.db mcp
-
-# 4. Modular profiles, 50 signed extension packs & self-verification
-statera --db ./company.db module profile community-chapter-de
-statera cartridges registry --query community
-statera --db ./company.db module upload cartridges/addon-hotel-pms/manifest.toml
-statera --db ./company.db verify --json
 ```
 
 ---
 
-## Open-Source Core Foundations & Companion Adapters
+## Honest Feature Readiness Matrix
 
-Statera stays strictly `MIT OR Apache-2.0` with zero copyleft code linked into the core binary — adopting battle-tested open-source libraries directly in-process while integrating GPL/AGPL tools strictly as external native sidecars:
+Statera separates production-ready native capabilities from optional companion sidecars and planned hardware bridges:
 
-- **[OpenUI (`@openuidev/react-lang`)](https://github.com/thesysdev/openui)** (`thesysdev/openui`, `MIT`) — token-efficient OpenUI Lang generative UI runtime powering Statera's **Ask & Build · Generative Studio** (`⌘J`) with closed Zod-validated interactive components (live KPI pulses, charts, tables, interactive German VAT event calculators, checklists, and one-click pinnable mini-apps; zero outbound telemetry).
-- **[Tantivy](https://github.com/quickwit-oss/tantivy)** (`quickwit-oss/tantivy`, `MIT`) — pure-Rust full-text BM25 + fuzzy search engine backing unified `⌘K` global search across inbox, documents, reservations, customers, invoices, and events.
-- **[Lettre](https://github.com/lettre/lettre)** (`lettre/lettre`, `MIT`) — RFC 5322 MIME email & attachment composition paired with Statera's native Gmail / Microsoft 365 OAuth 2.0 (`PKCE S256` + `XOAUTH2`), DNS-pinned SSRF guard, and modern TLS 1.3.
-- **[rust_xlsxwriter](https://github.com/jmcnamara/rust_xlsxwriter)** (`Apache-2.0`) & **[calamine](https://github.com/tafia/calamine)** (`MIT`) — pure-Rust zero-C native Excel `.xlsx` multi-sheet export (Accounting Journal/SuSa/Bills, Contacts, Banquet, Inventory) and spreadsheet contact import with formula-injection neutralization.
-- **[TailRemote](https://tailremote.com/)** ([`LewisOrton/tailremote`](https://github.com/LewisOrton/tailremote), `AGPL-3.0`, external native C sidecar) — default zero-install browser remote desktop host (`0.5 MB` native C/TailRTC binary over Tailscale `:7443` & LAN, 4K 120fps HEVC/H.264, Display P3 & 10-bit HDR10, Arch/Omarchy Wayland + macOS + Windows, PipeWire audio, virtual displays, Wake-on-LAN).
-- **[Apollo](https://github.com/ClassicOldSong/Apollo) / [Sunshine](https://github.com/LizardByte/Sunshine) / [Wolf](https://github.com/games-on-whales/wolf) / [Selkies](https://github.com/selkies-project/selkies) / [RustDesk](https://github.com/rustdesk/rustdesk) / [JetKVM](https://github.com/jetkvm/kvm) / [PiKVM](https://github.com/pikvm/pikvm) / [NanoKVM](https://github.com/sipeed/NanoKVM)** — external GPU streaming, unattended support, and out-of-band hardware IP-KVM sidecars orchestrated via Statera's passkey-gated Remote Desk & IP-KVM console.
-- **[AqBanking](https://www.aquamaniac.de/) / [Hibiscus](https://www.willuhn.de/products/hibiscus/)** — optional local German FinTS/HBCI & EBICS bridge sidecar (`cartridges/banks/de-aqbanking-hibiscus-bridge/`).
+| Readiness Tier | Included Capabilities |
+|---|---|
+| **Production-Ready Core & Native Modules** | Double-entry accounting (`SKR03` / `SKR04` / `SKR42` / `Drittmittel`), 38-column `DATEV EXTF v700` DUO export (`Beleglink` + `KOST1`/`KOST2`), `GoBD Z3` IDEA ZIP, `XRechnung 3.0.2` / `ZUGFeRD 2.3` E-Rechnung parsing & auto-drafting, 3-stage DIN 5008 Mahnung + EPC GiroCode QR, Fiskaly Cloud TSE v2 + `DSFinV-K 2.3` + `§ 146a Abs. 4 AO` Kassenmeldung register, POS / KDS / Table Reservations / Branded Vouchers, Calm Mail + native Gmail & Microsoft 365 OAuth2 (`XOAUTH2`), Meeting Intelligence & Promise CRM, native pure-Rust Excel (`.xlsx`) & CSV importers/exporters, Tantivy global search (`⌘K`), OpenUI Generative Studio (`⌘J`), 82-tool MCP server, and encrypted self-verifying backups. |
+| **Bridge-Backed Integrations (Optional Sidecars)** | Local German FinTS 3.0 / HBCI / SEPA bank sync via `deploy/bridges/aqbanking_bridge.py` (`aqbanking-cli` / Hibiscus), official German Finanzamt ELSTER ERiC transmission via `deploy/bridges/eric_sidecar.py` (XML staging works natively with Mein ELSTER even without the sidecar), External Social Scheduler bridge, and Tailscale / TailRemote Remote Desk discovery. |
+| **Registry & Audit-Ledger Modules (Hardware Bridges Planned)** | Multi-venue DSGVO CCTV & Wi-Fi compliance registries, out-of-band hardware IP-KVM power audit ledger, and Science Lab filename convention & ELN / `TRGS 510` chemical safety registry (local sensor/camera/hardware controller bridges are planned). |
+
+> **German Tax & Legal Clarity (`§ 5 UWG`):** Statera is engineered to support GoBD-compliant bookkeeping (immutability of posted entries, gapless audit logging, Z1/Z3 export, and an editable BStBK/AWV procedural documentation template). Because GoBD compliance depends on each organization's internal processes, software cannot carry a blanket "GoBD certificate." See the [German Steuerberater, Verein & University Trust Pack](docs/compliance-de/README.md).
+
+---
+
+## Self-Hosted App Store & Extension Package Manager
+
+Statera keeps its core small and predictable through a strict three-layer architecture:
+
+1. **Core Ledger & Trust Spine (Always On):** Passkey WebAuthn + TOTP step-up, policy-enforced role access, double-entry ledger, bank reconciliation, GoBD Document Vault, and tamper-evident audit chain.
+2. **30 Toggleable Workspace Modules:** Enable only what your organization needs per legal entity via `statera module enable|disable|profile` or the in-app **App Store**. Disabled modules are blocked server-side across REST, `/json/2/`, SSE, and MCP.
+3. **Installable Extension Packs (`cartridges/`):** 50 signed starter packs, 15 German bank drivers, 16 BYO-AI & service connectors, and 15 declarative `*.toml` workflows. Community packs are confined to `x_*` custom models and fuel-metered zero-import WASM — they cannot mutate core ledger tables.
+
+```bash
+# Search the offline-bundled or HTTPS community registry
+statera cartridges registry --query ngo
+
+# Install a verified pack or upload a local manifest
+statera --db ./company.db module upload cartridges/addon-hotel-pms/manifest.toml
+
+# Scaffold your own community extension pack
+statera cartridges init my-clinic-pack
+```
+
+Ready to publish an extension? Read [cartridges/REGISTRY-SCHEMA.md](cartridges/REGISTRY-SCHEMA.md) or clone [templates/statera-sample-cartridge/](templates/statera-sample-cartridge/).
+
+---
+
+## Documentation & Guides
+
+- **Deployment:** [Self-Hosting Production Guide](docs/SELF-HOSTING.md) (Docker Compose, Caddy/Nginx/Traefik, Tailscale Serve, PostgreSQL 16 `SERIALIZABLE`, DR drills)
+- **German Compliance Pack (`docs/compliance-de/`):**
+  - [Index & Steuerberater Overview](docs/compliance-de/README.md)
+  - [Muster-Verfahrensdokumentation (BStBK/AWV 5-Chapter Template)](docs/compliance-de/MUSTER-VERFAHRENSDOKUMENTATION.md)
+  - [DATEV EXTF v700 Musterexport + Validated SKR03 CSV](docs/compliance-de/DATEV-EXTF-MUSTEREXPORT.md)
+  - [KassenSichV, ELSTER Kassenmeldung & DSFinV-K Checklist](docs/compliance-de/KASSENSICHV-ELSTER-DSFINVK-CHECKLISTE.md)
+  - [DSGVO Art. 28 AVV, Art. 30 VvV & Art. 32 TOMs Template](docs/compliance-de/DSGVO-AVV-TOMS-VVV-VORLAGE.md)
+  - [German University Lab DSB & Personalrat Brief](docs/compliance-de/HOCHSCHULE-DSB-KURZPROFIL.md)
+- **10-Minute Migration Guides:**
+  - [From Legacy Python ERPs](docs/migration/from-legacy-erp.md)
+  - [From SaaS Table-Booking Portals](docs/migration/from-booking-portals.md)
+  - [From Cloud Bookkeeping CSV / DATEV Exports](docs/migration/from-cloud-accounting-csv.md)
+  - [From SaaS Marketing CRMs](docs/migration/from-marketing-crm.md)
+- **Architecture & Community:** [Architecture Map](docs/ARCHITECTURE-MAP.md) · [Codebase Map](docs/CODEBASE_MAP.md) · [Roadmap](docs/OMARCHY-AND-PLUGIN-ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Governance](GOVERNANCE.md) · [AI Policy](AI_POLICY.md) · [Security Policy](SECURITY.md)
+
+---
+
+## Open-Source Foundations
+
+Statera is dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) with zero copyleft code linked into the core binary:
+
+- **In-Process Core Libraries:** [OpenUI (`@openuidev/react-lang`)](https://github.com/thesysdev/openui) (`MIT`), [Tantivy](https://github.com/quickwit-oss/tantivy) (`MIT`), [Lettre](https://github.com/lettre/lettre) (`MIT`), [rust_xlsxwriter](https://github.com/jmcnamara/rust_xlsxwriter) (`Apache-2.0`), and [calamine](https://github.com/tafia/calamine) (`MIT`).
+- **Optional External Sidecars (Separate Process):** [AqBanking](https://www.aquamaniac.de/) / [Hibiscus](https://www.willuhn.de/products/hibiscus/) for local German FinTS/EBICS, official German Finanzamt ELSTER ERiC CLI wrapper, and [TailRemote](https://github.com/LewisOrton/tailremote) / [Apollo](https://github.com/ClassicOldSong/Apollo) / [Sunshine](https://github.com/LizardByte/Sunshine) / [RustDesk](https://github.com/rustdesk/rustdesk) / [JetKVM](https://github.com/jetkvm/kvm) / [PiKVM](https://github.com/pikvm/pikvm) for remote desk and hardware IP-KVM orchestration.

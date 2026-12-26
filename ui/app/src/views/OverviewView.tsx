@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react';
-import { FileSignature, ShieldCheck, SlidersHorizontal, Store, TrendingUp } from 'lucide-react';
+import { FileSignature, SlidersHorizontal, TrendingUp } from 'lucide-react';
 import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import { fmtDateTime, fmtEur, fmtEurCompact, humanizeEnum, postJson } from '../api';
 import { AdaptiveBentoGrid, type BentoTileSpec } from '../components/AdaptiveBentoGrid';
-import { ComplianceFlowStrip } from '../components/ComplianceFlowStrip';
 import { EdgeOpsOverviewTile } from '../components/EdgeOpsOverviewTile';
 import { ReachOverviewTile } from '../components/ReachOverviewTile';
-import { WorkspaceGateStrip } from '../components/WorkspaceGateStrip';
+import { OverviewHeader } from './overview/OverviewHeader';
 import { OVERVIEW_DEFAULT_LAYOUTS } from '../layout/overviewLayouts';
 import type { ViewportProfile } from '../layout/useViewportProfile';
 import { PinnedOpenUiTile } from '../openui/PinnedOpenUiTile';
@@ -19,6 +18,7 @@ interface Props {
   surfaceSyncTick: number;
   syncLocked?: boolean;
   reorganiseMode?: boolean;
+  onToggleReorganise?: () => void;
   uxMode: UxMode;
   selectedVenue: string;
   onNavigate: (route: AppRoute) => void;
@@ -30,8 +30,16 @@ interface Props {
 const HOSPITALITY_STAGES = ['Anfrage', 'Qualifiziert', 'Besichtigung', 'Angebot', 'Option', 'Gewonnen'];
 const GENERAL_STAGES = ['Inquiry', 'Qualified', 'Proposal', 'Won'];
 
+function stageMeterTone(stage: string): string {
+  const s = stage.trim().toLowerCase();
+  if (s === 'won' || s === 'gewonnen' || s === 'closed won' || s === 'abgeschlossen') return 'ok';
+  if (s === 'option' || s === 'proposal' || s === 'angebot' || s === 'negotiation' || s === 'verhandlung') return 'warn';
+  if (s === 'qualified' || s === 'qualifiziert' || s === 'besichtigung' || s === 'viewing') return 'info';
+  return '';
+}
+
 export function OverviewView({
-  data, session, viewport, surfaceSyncTick, syncLocked = false, reorganiseMode = false,
+  data, session, viewport, surfaceSyncTick, syncLocked = false, reorganiseMode = false, onToggleReorganise,
   uxMode, selectedVenue, onNavigate, onJump, onRefresh, onNotify,
 }: Props) {
   const [aiBrief, setAiBrief] = useState<{ provider: string; draft: string } | null>(null);
@@ -44,7 +52,7 @@ export function OverviewView({
     selectedVenue === 'ALL'
       ? data.banquet_bookings
       : data.banquet_bookings.filter((b) => b.venue_name === selectedVenue);
-  const postedRevenue = data.roas?.total_posted_revenue_minor ?? 0;
+  const postedRevenue = data.core_posted_revenue_minor ?? data.roas?.total_posted_revenue_minor ?? 0;
   const totalSpend = data.roas?.total_ad_spend_minor ?? 0;
   const roasRatio = totalSpend > 0 ? (postedRevenue / totalSpend).toFixed(2) : '—';
 
@@ -151,7 +159,7 @@ export function OverviewView({
       {
         id: 'revenue',
         title: growthEnabled ? 'Posted Revenue & True ROAS' : 'Posted Revenue',
-        badge: 'Ledger Verified',
+        badge: data.verification?.ok ? 'Ledger Verified' : 'Check Ledger',
         render: () => (
           <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', gap: 14 }}>
             <div className="adaptive-split">
@@ -274,7 +282,7 @@ export function OverviewView({
                       <div style={{ fontWeight: 600, fontSize: 12.5 }}>{st.stage}</div>
                       <div className="meter-track" style={{ height: 9 }}>
                         <div
-                          className={`meter-fill ${st.stage === 'Gewonnen' ? 'ok' : st.stage === 'Option' ? 'warn' : ''}`}
+                          className={`meter-fill ${stageMeterTone(st.stage)}`}
                           style={{ width: `${Math.max(st.count > 0 ? 6 : 0, Math.round((st.total / maxStageVal) * 100))}%` }}
                         />
                       </div>
@@ -416,51 +424,19 @@ export function OverviewView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {aiBrief && (
-        <div className="card card-pad" style={{ borderColor: 'var(--brand)', background: 'var(--surface-2)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <strong style={{ fontSize: 13 }}>
-              <SlidersHorizontal size={13} style={{ marginInlineEnd: 6, verticalAlign: '-2px', color: 'var(--brand)' }} />
-              AI Owner Brief (Draft-Only · {humanizeEnum(aiBrief.provider)})
-            </strong>
-            <button type="button" className="btn btn-sm" onClick={() => setAiBrief(null)}>Dismiss</button>
-          </div>
-          <pre className="prose-cap" style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 12.5, lineHeight: 1.5 }}>{aiBrief.draft}</pre>
-        </div>
-      )}
-
-      {uxMode === 'simple' && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: '-0.02em' }}>
-              Today at {data.company.name}
-            </h2>
-            <p className="prose-cap" style={{ margin: '2px 0 0', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-              {[
-                banquetEnabled ? `${data.venues.length} halls` : null,
-                posEnabled ? `${data.pos_tables.length} POS tables` : null,
-                inboxEnabled ? `${data.inbox_messages.length} inbox threads` : null,
-                `${data.documents.length} archived documents`,
-              ].filter(Boolean).join(' · ')}
-            </p>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className="badge badge-ok" style={{ padding: '5px 11px', fontSize: 12 }}>
-              <ShieldCheck size={13} />
-              Ledger balanced
-            </span>
-            {canNav('apps') && (
-              <button type="button" className="btn btn-sm" onClick={() => onNavigate('apps')} data-testid="overview-open-app-store">
-                <Store size={13} /> App Store
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {uxMode === 'pro' && <ComplianceFlowStrip data={data} onNavigate={onNavigate} />}
-
-      <WorkspaceGateStrip data={data} mode="overview" onNavigate={canNav('documents') ? onNavigate : undefined} />
+      <OverviewHeader
+        data={data}
+        uxMode={uxMode}
+        reorganiseMode={reorganiseMode}
+        onToggleReorganise={onToggleReorganise}
+        banquetEnabled={banquetEnabled}
+        posEnabled={posEnabled}
+        inboxEnabled={inboxEnabled}
+        canNav={canNav}
+        aiBrief={aiBrief}
+        onDismissBrief={() => setAiBrief(null)}
+        onNavigate={onNavigate}
+      />
 
       <AdaptiveBentoGrid
         route="overview"

@@ -50,6 +50,7 @@ pub async fn api_v2_save_table_check(
 pub struct TableCheckoutBody {
     #[serde(default = "default_card")] pub method: String, #[serde(default)] pub tip_minor: u64,
     #[serde(default)] pub voucher_code: Option<String>, #[serde(default)] pub certified_tse: Option<TseStamp>,
+    #[serde(default)] pub partial_amount_minor: Option<u64>, #[serde(default)] pub split_label: Option<String>,
 }
 
 fn default_card() -> String { "card".to_owned() }
@@ -256,6 +257,12 @@ pub async fn api_v2_checkout_table(
         if let Err(resp) = enforce_venue_access(&session, vn) { return resp; }
     }
     let method = if b.method.eq_ignore_ascii_case("cash") { PaymentMethod::Cash } else { PaymentMethod::Card };
+    if let Some(partial_amt) = b.partial_amount_minor {
+        if b.voucher_code.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            return json_err(StatusCode::BAD_REQUEST, "Gift vouchers cannot be combined with equal-split partial checkout; clear voucher code or use full/item checkout");
+        }
+        return crate::v3_api::pos_partial_api::run_partial_table_checkout(&st, &session, id, table_opt.as_ref(), partial_amt, b.split_label.as_deref(), method, b.tip_minor, b.certified_tse).await;
+    }
     let expected_items_hash = table_opt.as_ref().and_then(|t| serde_json::to_vec(&t.items).ok()).map(|v| statera_pqc::sha3_256_hex(&v));
     let auto_signed = b.certified_tse.is_none();
     let (tse_stamp, signed_reg) = match b.certified_tse {
@@ -477,11 +484,7 @@ pub async fn api_v2_public_sign_complete(
         let mut wf_runs = 0_usize;
         if newly_signed {
             wf_runs = db.fire_event_workflows(req.company_id, "contract_signed", None).len();
-            if let Err(e) = db.fire_omarchy_workflows_for_event(
-                req.company_id,
-                "esign.completed",
-                &json!({ "request_id": req.id, "title": req.title, "signer_name": req.signer_name, "signer_email": req.signer_email }),
-            ) {
+            if let Err(e) = db.fire_omarchy_workflows_for_event(req.company_id, "esign.completed", &json!({ "request_id": req.id, "title": req.title, "signer_name": req.signer_name, "signer_email": req.signer_email })) {
                 eprintln!("[esign] esign.completed workflow failed for req #{}: {e}", req.id);
                 wf_warnings.push("esign.completed: follow-up workflow deferred".to_owned());
             }
@@ -489,9 +492,7 @@ pub async fn api_v2_public_sign_complete(
         Ok((req, newly_signed, wf_runs, wf_warnings))
     }) {
         Ok((req, newly_signed, wf_runs, wf_warnings)) => {
-            if newly_signed {
-                st.emit_for(req.company_id, "sign", &format!("Contract #{} signed", req.id));
-            }
+            if newly_signed { st.emit_for(req.company_id, "sign", &format!("Contract #{} signed", req.id)); }
             (StatusCode::OK, Json(json!({ "ok": true, "already_signed": !newly_signed, "request": req, "workflow_runs_fired": wf_runs, "workflow_warnings": wf_warnings }))).into_response()
         }
         Err(e) => store_err_response(&e),

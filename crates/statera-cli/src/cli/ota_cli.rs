@@ -151,7 +151,7 @@ pub fn run_ota_cli_with_mode(
                 return Err("container_digest must be empty or a valid digest-pinned OCI ref (<repo>@sha256:<64hex> or sha256:<64hex>)".into());
             }
             let now = Utc::now();
-            let expires = (now + Duration::days(14)).to_rfc3339();
+            let expires = (now + Duration::days(90)).to_rfc3339();
             let payload = canonical_ota_signing_payload(
                 &version,
                 seq,

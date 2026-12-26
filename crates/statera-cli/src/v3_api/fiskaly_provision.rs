@@ -53,7 +53,7 @@ async fn fiskaly_discover_or_create_tss(
     client: &reqwest::Client,
     base: &str,
     bearer: &str,
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool, Option<String>, Option<String>), String> {
     let list_url = format!("{base}/api/v2/tss?states=INITIALIZED");
     let list_resp = client.get(&list_url).bearer_auth(bearer).send().await
         .map_err(|e| format!("Fiskaly TSS list failed: {e}"))?;
@@ -65,7 +65,7 @@ async fn fiskaly_discover_or_create_tss(
                 (st == "INITIALIZED").then(|| item.get("_id").and_then(Value::as_str)).flatten()
             }))
         {
-            return Ok((id.to_owned(), false));
+            return Ok((id.to_owned(), false, None, None));
         }
     }
     let tss_id = new_uuid_v4()?;
@@ -76,14 +76,15 @@ async fn fiskaly_discover_or_create_tss(
         return Err(format!("Fiskaly TSS creation rejected (HTTP {})", create_resp.status().as_u16()));
     }
     let created: Value = crate::egress::read_response_json_capped(create_resp, 256 * 1024, "fiskaly tss create").await?;
-    let admin_puk = created.get("admin_puk").and_then(Value::as_str).unwrap_or("");
+    let admin_puk = created.get("admin_puk").and_then(Value::as_str).unwrap_or("").trim().to_owned();
     let patch_uninit = client.patch(&tss_url).bearer_auth(bearer)
         .json(&json!({ "state": "UNINITIALIZED" })).send().await
         .map_err(|e| format!("Fiskaly TSS state UNINITIALIZED failed: {e}"))?;
     if !patch_uninit.status().is_success() {
         return Err(format!("Fiskaly TSS UNINITIALIZED rejected (HTTP {})", patch_uninit.status().as_u16()));
     }
-    let admin_pin = format!("statera-{}", &tss_id[..8]);
+    let admin_pin = statera_pqc::random_token_hex(8)
+        .map_err(|e| format!("CSPRNG failed generating Fiskaly admin PIN: {e}"))?;
     if !admin_puk.is_empty() {
         let _ = client.patch(format!("{tss_url}/admin")).bearer_auth(bearer)
             .json(&json!({ "admin_puk": admin_puk, "new_admin_pin": admin_pin })).send().await;
@@ -96,7 +97,8 @@ async fn fiskaly_discover_or_create_tss(
     if !patch_init.status().is_success() {
         return Err(format!("Fiskaly TSS initialization rejected (HTTP {})", patch_init.status().as_u16()));
     }
-    Ok((tss_id, true))
+    let puk_opt = (!admin_puk.is_empty()).then_some(admin_puk);
+    Ok((tss_id, true, Some(admin_pin), puk_opt))
 }
 
 async fn fiskaly_discover_or_create_client(
@@ -175,7 +177,7 @@ pub async fn api_v3_fiskaly_auto_provision(
     let Some(bearer) = auth_json.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
         return json_err(StatusCode::BAD_GATEWAY, "Fiskaly auth response missing access_token");
     };
-    let (tss_id, provisioned_tss) = match fiskaly_discover_or_create_tss(&client, &base, bearer).await {
+    let (tss_id, provisioned_tss, admin_pin_opt, admin_puk_opt) = match fiskaly_discover_or_create_tss(&client, &base, bearer).await {
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
     };
@@ -184,6 +186,15 @@ pub async fn api_v3_fiskaly_auto_provision(
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
     };
+    let mut cfg_obj = serde_json::Map::new();
+    cfg_obj.insert("api_key".to_owned(), Value::String(api_key.to_owned()));
+    cfg_obj.insert("api_secret".to_owned(), Value::String(api_secret.to_owned()));
+    if let Some(ref pin) = admin_pin_opt {
+        cfg_obj.insert("admin_pin".to_owned(), Value::String(pin.clone()));
+    }
+    if let Some(ref puk) = admin_puk_opt {
+        cfg_obj.insert("admin_puk".to_owned(), Value::String(puk.clone()));
+    }
     let reg_input = NewFiscalRegister {
         register_code: reg_code.to_owned(),
         venue_name: b.venue_name.trim().to_owned(),
@@ -191,16 +202,33 @@ pub async fn api_v3_fiskaly_auto_provision(
         endpoint: base,
         tss_id,
         client_id,
-        config_json: json!({ "api_key": api_key, "api_secret": api_secret }).to_string(),
+        config_json: Value::Object(cfg_obj).to_string(),
         registered_elster: false,
     };
     let cid = session.active_company_id;
+    let vault_dir = crate::v2_api::vault_dir_for_db(&st.db_path);
     match st.pool.write(|db| db.upsert_fiscal_register_with_mode(cid, &reg_input, st.fiscal_mode)) {
         Ok(register) => {
+            if admin_pin_opt.is_some() || admin_puk_opt.is_some() {
+                let escrow = json!({
+                    "admin_pin": admin_pin_opt.as_deref().unwrap_or(""),
+                    "admin_puk": admin_puk_opt.as_deref().unwrap_or(""),
+                })
+                .to_string();
+                if let Err(e) = statera_store::vault_pq::save_connector_secret_pq(
+                    &vault_dir,
+                    cid,
+                    &format!("fiscal_reg:{}", register.id),
+                    &escrow,
+                ) {
+                    return store_err_response(&e);
+                }
+            }
             st.emit_for(cid, "pos", &format!("Connected Fiskaly Cloud TSE v2 register '{}'", register.register_code));
             (StatusCode::OK, Json(json!({
                 "ok": true, "register": register,
                 "provisioned_tss": provisioned_tss, "provisioned_client": provisioned_client,
+                "admin_puk": admin_puk_opt,
             }))).into_response()
         }
         Err(e) => store_err_response(&e),

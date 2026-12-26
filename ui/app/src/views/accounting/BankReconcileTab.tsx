@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Landmark, Send } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Landmark, Send, Upload } from 'lucide-react';
 import type { BankTransaction, BootstrapPayload } from '../../types';
 import { fmtEur, fmtShortDate, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 import { browserSupportsWebAuthn, requestPasskeyStepupToken } from '../../webauthn';
@@ -32,6 +32,29 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt, sepaPr
   const [sepaBoundMsgId, setSepaBoundMsgId] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [cosignBusy, setCosignBusy] = useState(false);
+  const [csvBusy, setCsvBusy] = useState(false);
+  const bankCsvInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportBankCsv = async (file?: File) => {
+    if (!file) return;
+    setCsvBusy(true);
+    try {
+      const csv_text = await file.text();
+      const res = await postJson<{ imported?: number; matched_invoices?: number; report?: { imported?: number; matched_invoices?: number } }>(
+        '/api/v2/bank/import-csv',
+        { bank_account: data.company.iban, csv_text, csv: csv_text }
+      );
+      const imported = res.report?.imported ?? res.imported ?? 0;
+      const matched = res.report?.matched_invoices ?? res.matched_invoices ?? 0;
+      onNotify(`Bank CSV imported: ${imported} line(s), ${matched} auto-matched`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setCsvBusy(false);
+      if (bankCsvInputRef.current) bankCsvInputRef.current.value = '';
+    }
+  };
 
   useEffect(() => {
     if (!sepaPrefill) return;
@@ -165,9 +188,29 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt, sepaPr
             <h3 className="card-title">Bank Statement Lines (CAMT.053 / EBICS)</h3>
           </div>
           {canMutate && (
-            <button type="button" className="btn btn-sm" onClick={onOpenCamt}>
-              Import CAMT.053 XML
-            </button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                ref={bankCsvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="Upload bank statement CSV"
+                hidden
+                onChange={(e) => void handleImportBankCsv(e.target.files?.[0])}
+                data-testid="bank-csv-upload-input"
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={csvBusy}
+                onClick={() => bankCsvInputRef.current?.click()}
+                data-testid="bank-csv-import-btn"
+              >
+                <Upload size={13} /> {csvBusy ? 'Importing…' : 'Import Bank CSV'}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={onOpenCamt}>
+                Import CAMT.053 XML
+              </button>
+            </div>
           )}
         </div>
         <div className="table-wrap">
@@ -351,7 +394,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt, sepaPr
               <label style={{ display: 'block' }}>
                 <span className="field-label">Verification of Payee (EU VoP)</span>
                 <select className="input" value={sepaVopStatus} onChange={(e) => { setSepaVopStatus(e.target.value as 'unchecked' | 'match' | 'close_match' | 'no_match'); setSepaStepupToken(''); }}>
-                  <option value="unchecked">Unchecked — verify payee name &amp; IBAN first</option>
+                  <option value="unchecked">Unchecked: verify payee name &amp; IBAN first</option>
                   <option value="match">Exact payee name &amp; IBAN match</option>
                   <option value="close_match">Close match (dual-control override)</option>
                   <option value="no_match">No match (blocked by EU VoP)</option>

@@ -333,3 +333,101 @@
 @media (max-width: 960px) {
   .reorderable-box.span-half { grid-column: span 12; }
 }
+
+/* Thin top-slice Quick Tools bar & calm Preferences popover */
+.quick-tools-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 24px;
+  background: color-mix(in srgb, var(--surface) 76%, var(--bg));
+  border-bottom: 1px solid var(--border);
+}
+
+.quick-tools-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  flex: 1;
+}
+
+.quick-tools-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  min-height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-micro) var(--ease-organic), border-color var(--dur-micro), color var(--dur-micro);
+}
+
+.quick-tool-chip:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.quick-tool-chip.active {
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  color: var(--brand);
+}
+
+.quick-tool-pin-now {
+  border-style: dashed;
+  color: var(--ink-muted);
+}
+
+.prefs-popover {
+  position: fixed;
+  width: min(316px, calc(100vw - 24px));
+  z-index: 56;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prefs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prefs-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 960px) {
+  .quick-tools-bar {
+    padding: 4px 12px;
+  }
+}

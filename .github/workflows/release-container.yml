@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. 0.15.0)"
+        description: "Image tag (e.g. 0.16.0)"
         required: true
-        default: "0.15.0"
+        default: "0.16.0"
 
 permissions: {}
 
@@ -120,7 +120,9 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          build-args: STATERA_VERSION=${{ steps.meta.outputs.version }}
+          build-args: |
+            STATERA_VERSION=${{ steps.meta.outputs.version }}
+            STATERA_RELEASE_REPO=${{ github.repository }}
           provenance: false
           sbom: false
           outputs: type=oci,dest=/tmp/statera-${{ matrix.arch }}.oci.tar
@@ -353,6 +355,59 @@ jobs:
             --allow-same-seq \
             --binary "${OTA_DIR}/statera-linux-arm64"
 
+      - name: "Package Tarballs, Linux Packages (nFPM deb/rpm/archlinux/apk) & SHA256SUMS"
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          VER: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          OTA_DIR="/tmp/statera-ota-release"
+          NFPM_VER="2.49.2"
+          NFPM_ASSET="nfpm_${NFPM_VER}_Linux_x86_64.tar.gz"
+          NFPM_SHA256="494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+          NFPM_TGZ="/tmp/${NFPM_ASSET}"
+          curl --proto '=https' --tlsv1.2 -sfL --retry 3 --retry-delay 5 \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/${NFPM_ASSET}" \
+            -o "${NFPM_TGZ}"
+          echo "${NFPM_SHA256}  ${NFPM_TGZ}" | sha256sum -c -
+          tar -xzf "${NFPM_TGZ}" -C /tmp nfpm
+          chmod 0755 /tmp/nfpm
+          rm -f "${NFPM_TGZ}"
+
+          for ARCH in amd64 arm64; do
+            STAGE_DIR="/tmp/statera-tar-${ARCH}"
+            mkdir -p "${STAGE_DIR}"
+            install -m 0755 "${OTA_DIR}/statera-linux-${ARCH}" "${STAGE_DIR}/statera"
+            cp LICENSE LICENSE-MIT LICENSE-APACHE "${STAGE_DIR}/"
+            tar -czf "${OTA_DIR}/statera-v${VER}-linux-${ARCH}.tar.gz" -C "${STAGE_DIR}" statera LICENSE LICENSE-MIT LICENSE-APACHE
+            rm -f "${STAGE_DIR}/statera" "${STAGE_DIR}/LICENSE" "${STAGE_DIR}/LICENSE-MIT" "${STAGE_DIR}/LICENSE-APACHE"
+            rmdir "${STAGE_DIR}"
+
+            for PKG_FMT in deb rpm archlinux apk; do
+              STATERA_VERSION="${VER}" \
+              STATERA_ARCH="${ARCH}" \
+              STATERA_BIN="${OTA_DIR}/statera-linux-${ARCH}" \
+              /tmp/nfpm package \
+                --config packaging/nfpm.yaml \
+                --packager "${PKG_FMT}" \
+                --target "${OTA_DIR}/"
+            done
+          done
+          rm -f /tmp/nfpm
+
+          (
+            cd "${OTA_DIR}"
+            shopt -s nullglob
+            SUM_FILES=(
+              statera-linux-amd64
+              statera-linux-arm64
+              "statera-v${VER}-linux-amd64.tar.gz"
+              "statera-v${VER}-linux-arm64.tar.gz"
+              *.deb *.rpm *.pkg.tar.zst *.apk
+            )
+            sha256sum "${SUM_FILES[@]}" > SHA256SUMS
+          )
+
       - name: Promote verified multi-arch digest to live :ver and :latest tags
         id: manifest
         env:
@@ -376,7 +431,7 @@ jobs:
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
 
-      - name: Publish Verified SBOM, Multi-Arch Binaries & Signed OTA Feed to GitHub Release
+      - name: Publish Verified SBOM, Multi-Arch Binaries, Packages & Signed OTA Feed to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -384,14 +439,37 @@ jobs:
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           RELEASE_TAG="v${VER#v}"
           OTA_DIR="/tmp/statera-ota-release"
-          ASSETS=("${OTA_DIR}/ota-manifest.json" /tmp/statera-sbom.cdx.json "${OTA_DIR}/statera-linux-amd64" "${OTA_DIR}/statera-linux-arm64")
+          SUMMARY="Automated multi-arch distroless scratch release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, SHA256SUMS, Linux packages, and cryptographically signed OTA manifest)."
+          ASSETS=(
+            "${OTA_DIR}/ota-manifest.json"
+            "${OTA_DIR}/SHA256SUMS"
+            /tmp/statera-sbom.cdx.json
+            "${OTA_DIR}/statera-linux-amd64"
+            "${OTA_DIR}/statera-linux-arm64"
+            "${OTA_DIR}/statera-v${VER}-linux-amd64.tar.gz"
+            "${OTA_DIR}/statera-v${VER}-linux-arm64.tar.gz"
+            "${OTA_DIR}"/*.deb
+            "${OTA_DIR}"/*.rpm
+            "${OTA_DIR}"/*.pkg.tar.zst
+            "${OTA_DIR}"/*.apk
+          )
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               "${ASSETS[@]}" \
               --clobber
+            NOTES_FILE="/tmp/statera-release-notes.md"
+            printf '%s\n\n' "${SUMMARY}" > "${NOTES_FILE}"
+            if GEN_BODY="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${RELEASE_TAG}" --jq '.body' 2>/dev/null)" && [ -n "${GEN_BODY}" ]; then
+              printf '%s\n' "${GEN_BODY}" >> "${NOTES_FILE}"
+            fi
+            gh release edit "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --notes-file "${NOTES_FILE}"
+            rm -f "${NOTES_FILE}"
           else
             PRE_FLAG=""
             case "${VER}" in *-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;; esac
@@ -399,6 +477,30 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               ${PRE_FLAG} \
               --title "Statera ${RELEASE_TAG}" \
-              --notes "Automated multi-arch distroless scratch release (${DIGEST}, Trivy 0 CVE, CycloneDX SBOM, cryptographically signed binary SHA3-256 OTA manifest)." \
+              --generate-notes \
+              --notes "${SUMMARY}" \
               "${ASSETS[@]}"
           fi
+
+      - name: Clean up temporary GHCR prestage and staging tags (best-effort)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          API_PREFIX="users/${OWNER}/packages/container/statera/versions"
+          VERSIONS_JSON="$(gh api --paginate "${API_PREFIX}" 2>/dev/null || true)"
+          if [ -z "${VERSIONS_JSON}" ]; then
+            API_PREFIX="orgs/${OWNER}/packages/container/statera/versions"
+            VERSIONS_JSON="$(gh api --paginate "${API_PREFIX}" 2>/dev/null || true)"
+          fi
+          if [ -z "${VERSIONS_JSON}" ]; then
+            echo "::notice::Skipped GHCR temporary tag cleanup (package versions API unavailable with current token permissions)."
+            exit 0
+          fi
+          TMP_IDS="$(printf '%s' "${VERSIONS_JSON}" | jq -r '.[] | select((.metadata.container.tags | length > 0) and (.metadata.container.tags | all(startswith("prestage-") or startswith("staging-")))) | .id')"
+          for VID in ${TMP_IDS}; do
+            gh api -X DELETE "${API_PREFIX}/${VID}" >/dev/null 2>&1 \
+              || echo "::notice::Could not delete temporary GHCR package version ${VID} (continuing)."
+          done

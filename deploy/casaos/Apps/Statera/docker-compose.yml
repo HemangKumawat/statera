@@ -1,0 +1,105 @@
+name: statera
+services:
+  statera:
+    image: ghcr.io/hemangkumawat/statera:0.16.0
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    network_mode: bridge
+    ports:
+      - target: 8080
+        published: "8432"
+        protocol: tcp
+    environment:
+      - TZ=Europe/Berlin
+      - PORT=8080
+      - STATERA_DB=/storage/statera.db
+      - STATERA_FISCAL_MODE=de_prod
+      - STATERA_PROFILE=minimal-books
+      - STATERA_COMPANY=My Company GmbH
+      - STATERA_COUNTRY=DE
+      - STATERA_OWNER_EMAIL=owner@statera.local
+      - STATERA_HOST_PORT=8432
+      - STATERA_WEBHOOK_SECRET=
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/storage
+        target: /storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/statera", "container", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    x-casaos:
+      envs:
+        - container: STATERA_PROFILE
+          description:
+            en_US: Initial organization profile (minimal-books, hospitality-starter, ngo-verein-de, university-lab-de, agency-crm, retail-pos)
+            de_DE: Initiales Organisationsprofil (minimal-books, hospitality-starter, ngo-verein-de, university-lab-de, agency-crm, retail-pos)
+        - container: STATERA_COMPANY
+          description:
+            en_US: Organization display name created on first boot
+            de_DE: Organisationsname für die Ersteinrichtung
+        - container: STATERA_COUNTRY
+          description:
+            en_US: Two-letter ISO country code (e.g. DE, AT, CH)
+            de_DE: Zweistelliger ISO-Ländercode (z. B. DE, AT, CH)
+        - container: STATERA_WEBHOOK_SECRET
+          description:
+            en_US: Optional webhook secret (leave empty to auto-generate in /storage on first boot)
+            de_DE: Optionales Webhook-Geheimnis (leer lassen für automatische Erstellung in /storage beim ersten Start)
+      ports:
+        - container: "8080"
+          description:
+            en_US: Statera Web UI HTTP Port
+            de_DE: Statera Web-Oberfläche HTTP-Port
+      volumes:
+        - container: /storage
+          description:
+            en_US: Persistent SQLite ledger, audit keys, and encrypted backup storage
+            de_DE: Dauerhafter Speicher für SQLite-Buchhaltung, Prüfschlüssel und verschlüsselte Backups
+
+x-casaos:
+  id: org.statera.app
+  name: Statera
+  version: "0.16.0"
+  architectures:
+    - amd64
+    - arm64
+  main: statera
+  author: Statera Contributors
+  developer: Statera Contributors
+  category: Finance
+  icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.png
+  thumbnail: ""
+  screenshot: []
+  title:
+    en_US: Statera
+    de_DE: Statera
+  tagline:
+    en_US: Local-first modular Rust ERP, accounting, CRM, and document vault
+    de_DE: Lokale modulare Rust-Plattform für Buchhaltung, CRM und Dokumentenarchiv
+  description:
+    en_US: >
+      Statera is a local-first, single-binary Rust operations platform unifying double-entry
+      accounting (SKR03/SKR04/SKR42/Drittmittel, GoBD, DATEV, XRechnung/ZUGFeRD, ELSTER, BSI TSE),
+      DSGVO-compliant CRM, calm inbox, searchable document vault, Passkey-only WebAuthn login,
+      and encrypted disaster-recovery backups in one hardened rootless container.
+    de_DE: >
+      Statera ist eine lokal betriebene, modulare Rust-Betriebsplattform mit doppelter Buchführung
+      (SKR03/SKR04/SKR42/Drittmittel, GoBD, DATEV, XRechnung/ZUGFeRD, ELSTER, BSI TSE),
+      DSGVO-konformem CRM, Posteingang, Dokumentenarchiv, Passkey-Anmeldung und verschlüsselten
+      Backups in einem gehärteten Rootless-Container.
+  port_map: "8432"
+  scheme: http
+  index: "/"
+  website: https://github.com/HemangKumawat/statera
+  repo: https://github.com/HemangKumawat/statera
+  support: https://github.com/HemangKumawat/statera/issues
+  docs: https://github.com/HemangKumawat/statera#readme

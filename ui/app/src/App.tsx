@@ -12,6 +12,7 @@ import { KeyboardShortcutsModal, useWorkspaceShortcuts } from './components/Keyb
 import { LoginGate } from './components/LoginGate';
 import { SetupWizardModal } from './components/SetupWizardModal';
 import { SyncLockBanner } from './components/SyncLockBanner';
+import { QuickToolsBar } from './components/QuickToolsBar';
 import { TopBarControls } from './components/TopBarControls';
 import { applyBrandTheme, usePublicBranding } from './utils/brandTheme';
 import { requestOpenStudioSurface } from './openui/useOpenUiStudio';
@@ -430,6 +431,8 @@ function WorkspaceApp() {
           />
         </header>
 
+        <QuickToolsBar companyId={session.active_company_id} userEmail={session.user_email} data={data} route={effectiveRoute} locale={locale} allowedRoutes={allowedRoutes} navGroups={navGroups} onNavigate={navigate} />
+
         <SyncLockBanner snapshot={syncSnap} onRetryNow={retrySyncNow} onToggleStrict={setStrictLock} />
 
         <main key={`${session.user_email}:${session.active_company_id}`} className="workspace" data-sync-locked={syncLocked ? 'true' : undefined} data-ink-fold={`workspace:${route}:${selectedVenue}`}>
@@ -445,7 +448,7 @@ function WorkspaceApp() {
           ) : (
             <RouteStage
               data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick}
-              syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode}
+              syncLocked={syncLocked} reorganiseMode={reorganiseMode} onToggleReorganise={() => setReorganiseMode((v) => !v)} uxMode={uxMode}
               selectedVenue={selectedVenue} fiscalMode={fiscalMode} effectiveRoute={effectiveRoute}
               focusRecord={focusRecord} onClearFocus={clearFocus} banquetDraft={banquetDraft}
               onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }}
@@ -477,10 +480,10 @@ function WorkspaceApp() {
           onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
         />
       )}
-      {hasVoiceBlackbox && issueRecorderOpen && session.role !== 'betriebspruefer' && session.role !== 'tax_advisor'
+      {hasVoiceBlackbox && session.role !== 'betriebspruefer' && session.role !== 'tax_advisor'
         && Boolean(data && data.company.id === session.active_company_id) && (
           <Suspense fallback={null}>
-            <FloatingMicBlackbox key={session.active_company_id} enabled canTriage={(session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0} route={route} locale={locale} viewport={viewport} onNotify={notify} />
+            <FloatingMicBlackbox key={session.active_company_id} enabled canTriage={(session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0} hudOpen={issueRecorderOpen} onHudOpenChange={setIssueRecorderOpen} route={route} locale={locale} viewport={viewport} onNotify={notify} />
           </Suspense>
         )}
       {toast && (

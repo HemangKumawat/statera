@@ -223,11 +223,15 @@ pub fn render_cartridge_manifest_toml(
     )
 }
 
-/// Parse and enforce strict Ring-2 confinement on a declarative cartridge `manifest.toml`.
+/// Parse and enforce strict extension-layer confinement on a declarative cartridge `manifest.toml`
+/// or an exported `kind = "openui_miniapp"` mini-app `.toml`.
 /// Uses strict RFC-compliant TOML parsing (no nested-table flattening, quote-safe arrays/comments)
-/// and rejects `ring != 2`, invalid slugs/fields, unknown capabilities, or non-`x_*` models.
+/// and rejects invalid slugs/fields, unknown capabilities, or non-`x_*` models.
 pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridgeManifest, String> {
     let doc = toml::from_str::<toml::Table>(raw).map_err(|e| format!("Invalid cartridge manifest TOML: {e}"))?;
+    if toml_str(&doc, "kind").is_some_and(|k| k.trim().eq_ignore_ascii_case("openui_miniapp")) {
+        return parse_openui_miniapp_manifest(&doc);
+    }
     let slug = toml_str(&doc, "id").or_else(|| toml_str(&doc, "slug")).unwrap_or_default().trim().to_ascii_lowercase();
     let mut name = toml_str(&doc, "name").unwrap_or_default().trim().to_owned();
     let version = toml_str(&doc, "version").unwrap_or_else(|| crate::ota_update::compiled_release_version().to_owned());
@@ -292,6 +296,103 @@ pub fn parse_and_validate_cartridge_manifest(raw: &str) -> Result<ParsedCartridg
         custom_objects,
         fields,
     })
+}
+
+fn parse_openui_miniapp_manifest(doc: &toml::Table) -> Result<ParsedCartridgeManifest, String> {
+    if let Some(ring_val) = doc.get("ring")
+        && ring_val != &toml::Value::Integer(2)
+    {
+        return Err("OpenUI mini-app cartridge cannot mutate core layers (ring must be omitted or 2)".to_owned());
+    }
+    let meta = doc
+        .get("cartridge")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| "OpenUI mini-app TOML requires a [cartridge] table".to_owned())?;
+    let openui = doc
+        .get("openui")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| "OpenUI mini-app TOML requires an [openui] table".to_owned())?;
+    let code = toml_str(openui, "code").unwrap_or_default();
+    if code.trim().is_empty() || code.len() > 24_000 || !code.contains("Surface(") {
+        return Err("OpenUI mini-app [openui].code must contain a valid Surface(...) definition (<= 24 KiB)".to_owned());
+    }
+    let slug = toml_str(meta, "slug")
+        .or_else(|| toml_str(meta, "id"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if slug.is_empty() || slug.len() > 64 || !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err("OpenUI mini-app [cartridge].slug must be 1..=64 ASCII [a-z0-9-] chars".to_owned());
+    }
+    if crate::modules::find_module(&slug).is_some() {
+        return Err(format!("OpenUI mini-app slug '{slug}' collides with a built-in workspace module ID"));
+    }
+    let mut name = toml_str(meta, "name").unwrap_or_default().trim().to_owned();
+    if name.is_empty() {
+        name.clone_from(&slug);
+    }
+    let version = toml_str(meta, "version")
+        .unwrap_or_else(|| crate::ota_update::compiled_release_version().to_owned());
+    let summary = toml_str(meta, "description")
+        .or_else(|| toml_str(meta, "summary"))
+        .unwrap_or_else(|| "Imported OpenUI Mini-App".to_owned());
+    let provides_model = format!("x_miniapp_{}.entry", slug.replace('-', "_"));
+    let raw_fields = toml_str_list(meta, "fields")?;
+    let fields = validate_fields(&raw_fields)?;
+    Ok(ParsedCartridgeManifest {
+        slug,
+        name,
+        version,
+        ring: 2,
+        source_suite: "OpenUI Mini-App".to_owned(),
+        summary,
+        profile: None,
+        provides_model: provides_model.clone(),
+        chart_of_accounts: Vec::new(),
+        custom_objects: vec![provides_model],
+        fields,
+    })
+}
+
+fn scan_toml_for_forbidden_keys(val: &toml::Value, forbidden: &[&str]) -> Result<(), String> {
+    match val {
+        toml::Value::Table(tbl) => {
+            for (k, v) in tbl {
+                if forbidden.iter().any(|f| k.eq_ignore_ascii_case(f)) {
+                    return Err(format!("Unsigned community packs must be pure declarative schemas (forbidden key '{k}')"));
+                }
+                scan_toml_for_forbidden_keys(v, forbidden)?;
+            }
+        }
+        toml::Value::Array(arr) => {
+            for item in arr {
+                scan_toml_for_forbidden_keys(item, forbidden)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Verify that an unsigned community extension pack is strictly pure-declarative `x_*` schema-only
+/// (zero executable code keys at any nesting depth and zero shadowing of any built-in or official slug/model).
+pub fn validate_unsigned_community_manifest(raw: &str, parsed: &ParsedCartridgeManifest) -> Result<(), String> {
+    const FORBIDDEN_EXEC_KEYS: &[&str] = &[
+        "wasm", "wasm_path", "wasm_base64", "wasm_url", "wasm_bytes", "binary", "exec", "command", "script",
+    ];
+    let doc = toml::from_str::<toml::Value>(raw).map_err(|e| format!("Invalid community manifest TOML: {e}"))?;
+    scan_toml_for_forbidden_keys(&doc, FORBIDDEN_EXEC_KEYS)?;
+    let clean_slug = parsed.slug.trim().to_ascii_lowercase();
+    let reg_all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
+    let shadows_slug = crate::modules::find_builtin_cartridge(&clean_slug).is_some()
+        || find_registry_entry(&reg_all, &clean_slug).is_some();
+    let shadows_model = std::iter::once(parsed.provides_model.as_str())
+        .chain(parsed.custom_objects.iter().map(String::as_str))
+        .any(|m| is_official_reserved_model(m, &reg_all));
+    if shadows_slug || shadows_model {
+        return Err(format!("Unsigned community pack cannot shadow official cartridge slug or model ('{clean_slug}')"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

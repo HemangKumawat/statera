@@ -47,7 +47,7 @@ export function NgoHomeView({ data, session, onNavigate }: Props) {
         {canNav('accounting') && (
           <button type="button" className="card card-pad col-3" style={{ textAlign: 'start', cursor: 'pointer' }} onClick={() => onNavigate('accounting')}>
             <div className="kpi-label">Posted Ledger Funds</div>
-            <div className="kpi-value num">{fmtEur(data.roas?.total_posted_revenue_minor ?? 0)}</div>
+            <div className="kpi-value num">{fmtEur(data.core_posted_revenue_minor ?? data.roas?.total_posted_revenue_minor ?? 0)}</div>
             <div className="kpi-sub">{data.kpis.unmatched_bank_count} bank items to reconcile</div>
           </button>
         )}

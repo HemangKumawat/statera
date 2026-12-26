@@ -6,8 +6,11 @@
 #![forbid(unsafe_code)]
 
 mod funds_courses;
+mod gl_wiring;
 mod outreach_studio_watch;
 mod social_syndicator;
+
+pub use gl_wiring::NgoZppPacketDetail;
 
 pub use funds_courses::{
     CreateCourseInput, CreateGrantInput, IssueZppPacketInput, NgoCourseRow, NgoDonationRow,

@@ -120,24 +120,12 @@ pub struct UpsertShiftBody {
     pub no_show_fee_minor: u64,
 }
 
-fn default_days() -> String {
-    "Mon-Sun".to_owned()
-}
-const fn default_30() -> u64 {
-    30
-}
-const fn default_120() -> u64 {
-    120
-}
-const fn default_24() -> u64 {
-    24
-}
-const fn default_1() -> u64 {
-    1
-}
-const fn default_12() -> u64 {
-    12
-}
+fn default_days() -> String { "Mon-Sun".to_owned() }
+const fn default_30() -> u64 { 30 }
+const fn default_120() -> u64 { 120 }
+const fn default_24() -> u64 { 24 }
+const fn default_1() -> u64 { 1 }
+const fn default_12() -> u64 { 12 }
 
 pub async fn api_reservations_upsert_shift(
     State(st): State<AppState>,
@@ -433,6 +421,69 @@ pub async fn api_reservations_external_sync(
                 st.emit_for_venue(cid, &reservation.venue_name, "pos", &format!("External {provider} sync ({action}): reservation #{}", reservation.id));
             }
             (StatusCode::OK, Json(json!({ "ok": true, "action": action, "deduplicated": deduplicated, "reservation": reservation }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BookingCsvImportBody {
+    #[serde(alias = "csv")]
+    pub csv_text: String,
+    #[serde(default)]
+    pub venue_name: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Bulk-import external booking portal CSV rows into `pos_table_reservations` (`POST /api/v3/reservations/import-csv`).
+pub async fn api_reservations_import_csv(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<BookingCsvImportBody>,
+) -> impl IntoResponse {
+    if session.role == Role::AiAgent {
+        return json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from guest dining reservations & PII");
+    }
+    if let Err(resp) = enforce_cedar(&session, Action::BookTable, false) { return resp; }
+    let cid = session.active_company_id;
+    if let Err(resp) = require_reservations_module(&st, cid) { return resp; }
+    let default_venue = if b.venue_name.trim().is_empty() {
+        st.pool.read(|db| Ok(db.list_pos_tables(cid)?.first().map_or_else(|| "Main Venue".to_owned(), |t| t.venue_name.clone()))).unwrap_or_else(|_| "Main Venue".to_owned())
+    } else {
+        b.venue_name.trim().to_owned()
+    };
+    let rows = match statera_store::german::csv_importers::parse_bookings_csv_rows(&b.csv_text, &default_venue) {
+        Ok(r) => r,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+    for r in &rows {
+        if let Err(resp) = enforce_venue_access(&session, &r.venue_name) { return resp; }
+    }
+    let src = if b.source.trim().is_empty() { "csv_import".to_owned() } else { b.source.trim().to_owned() };
+    match st.pool.write(|db| {
+        let (mut imported, mut skipped, mut errors) = (0_u64, 0_u64, Vec::new());
+        for row in rows {
+            let existing = db.list_dining_reservations(cid, Some(&row.res_date), Some(&row.venue_name))?;
+            if existing.iter().any(|e| e.guest_name.eq_ignore_ascii_case(&row.guest_name) && e.start_time == row.start_time && e.status != "cancelled") {
+                skipped += 1;
+                continue;
+            }
+            match db.book_dining_reservation(cid, &DiningBookRequest {
+                venue_name: row.venue_name, res_date: row.res_date, start_time: row.start_time,
+                party_size: row.party_size, guest_name: row.guest_name, guest_email: row.guest_email,
+                guest_phone: row.guest_phone, dietary_tags: String::new(), notes: row.notes,
+                source: src.clone(), preferred_table_id: None,
+            }) {
+                Ok(_) => imported += 1,
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        Ok((imported, skipped, errors))
+    }) {
+        Ok((imported, skipped, errors)) => {
+            if imported > 0 { st.emit_for(cid, "pos", &format!("Imported {imported} dining reservation(s) via CSV")); }
+            (StatusCode::OK, Json(json!({ "ok": true, "imported": imported, "skipped": skipped, "errors": errors }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

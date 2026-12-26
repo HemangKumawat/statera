@@ -6,7 +6,9 @@ mod contacts_bank;
 mod esign;
 mod hr_ledger;
 pub(crate) mod pos_floor;
+pub mod pos_partial_split;
 pub use pos_floor::berlin_today_and_hhmm;
+pub use pos_partial_split::{PartialCheckoutOutcome, compute_pos_item_vat_buckets, scale_vat_buckets_proportional};
 
 /// Current wall-clock time in `Europe/Berlin` (`CET` UTC+1 / `CEST` UTC+2).
 pub fn berlin_now() -> chrono::DateTime<chrono::Utc> { pos_floor::utc_to_berlin(chrono::Utc::now()) }
@@ -110,33 +112,21 @@ pub struct NewBanquetBooking {
     pub venue_name: String,
     pub room_name: String,
     pub title: String,
-    #[serde(default)]
-    pub contact_id: Option<u64>,
-    #[serde(default)]
-    pub opportunity_id: Option<u64>,
-    #[serde(default)]
-    pub contact_name: String,
-    #[serde(default)]
-    pub event_type: String,
-    #[serde(default)]
-    pub guests: u64,
+    #[serde(default)] pub contact_id: Option<u64>,
+    #[serde(default)] pub opportunity_id: Option<u64>,
+    #[serde(default)] pub contact_name: String,
+    #[serde(default)] pub event_type: String,
+    #[serde(default)] pub guests: u64,
     pub occ_from: String,
     pub occ_until: String,
-    #[serde(default)]
-    pub event_start: String,
-    #[serde(default)]
-    pub event_end: String,
-    #[serde(default = "default_anfrage")]
-    pub state: String,
-    #[serde(default)]
-    pub option_expires_at: String,
-    #[serde(default)]
-    pub notes: String,
+    #[serde(default)] pub event_start: String,
+    #[serde(default)] pub event_end: String,
+    #[serde(default = "default_anfrage")] pub state: String,
+    #[serde(default)] pub option_expires_at: String,
+    #[serde(default)] pub notes: String,
 }
 
-fn default_anfrage() -> String {
-    "anfrage".to_owned()
-}
+fn default_anfrage() -> String { "anfrage".to_owned() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactMetaRow {
@@ -195,16 +185,13 @@ pub struct PosTableReservationRow {
 pub struct NewTableReservation {
     pub table_id: u64,
     pub guest_name: String,
-    #[serde(default)]
-    pub guest_email: String,
-    #[serde(default)]
-    pub guest_phone: String,
+    #[serde(default)] pub guest_email: String,
+    #[serde(default)] pub guest_phone: String,
     pub party_size: u64,
     pub res_date: String,
     pub start_time: String,
     pub end_time: String,
-    #[serde(default)]
-    pub notes: String,
+    #[serde(default)] pub notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +211,8 @@ pub struct PosTableRow {
     pub check_note: String,
     pub items: Vec<PosCheckItem>,
     pub check_total_minor: MinorUnits,
+    #[serde(default)]
+    pub paid_minor: MinorUnits,
     #[serde(default)]
     pub active_reservation: Option<PosTableReservationRow>,
 }

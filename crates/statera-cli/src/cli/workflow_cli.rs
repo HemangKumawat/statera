@@ -412,12 +412,18 @@ pub async fn run_cartridges_cli(action: CartridgesAction) -> Result<(), Box<dyn 
 
 pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), Box<dyn std::error::Error>> {
     let out = match action {
-        ModuleAction::InstallUrl { url, company, apply_profile } => {
-            let (resolved, raw, parsed, sig_ok) = crate::cli::plugin_store_url::fetch_store_cartridge_manifest(&url, false).await?;
+        ModuleAction::InstallUrl { url, company, apply_profile, allow_community_unsigned } => {
+            let (resolved, raw, parsed, sig_ok) = crate::cli::plugin_store_url::fetch_store_cartridge_manifest(&url, allow_community_unsigned).await?;
+            if !sig_ok {
+                statera_core::cartridge_registry::validate_unsigned_community_manifest(&raw, &parsed)?;
+                if apply_profile {
+                    return Err("Refusing --apply-profile on unsigned community pack (requires valid release signature.hex)".into());
+                }
+            }
             let mut db = StateraDb::open(db_path)?;
-            let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
+            let prof_opt = if sig_ok { apply_profile.then_some(parsed.profile.as_deref()).flatten() } else { None };
             let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-            json!({ "ok": true, "source_url": resolved, "signature_verified": sig_ok, "cartridge": row })
+            json!({ "ok": true, "source_url": resolved, "signature_verified": sig_ok, "community_unsigned": !sig_ok, "cartridge": row })
         }
         other => {
             let mut db = StateraDb::open(db_path)?;
@@ -427,7 +433,7 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
                 ModuleAction::Disable { id, company, cascade } => serde_json::to_value(db.set_company_module(company, &id, false, cascade)?)?,
                 ModuleAction::Profile { slug, company } => serde_json::to_value(db.apply_vertical_profile(company, &slug)?)?,
                 ModuleAction::Install { slug, company, name, model } => serde_json::to_value(db.install_cartridge(company, &slug, name.as_deref(), model.as_deref(), None)?)?,
-                ModuleAction::Upload { path, company, apply_profile } => {
+                ModuleAction::Upload { path, company, apply_profile, allow_community_unsigned } => {
                     let raw = fs::read_to_string(&path)?;
                     let parsed = parse_and_validate_cartridge_manifest(&raw)?;
                     let sig_ok = if let Some(sig_path) = path.parent().map(|d| d.join("signature.hex")).filter(|p| p.is_file()) {
@@ -438,24 +444,18 @@ pub async fn run_module_cli(db_path: &Path, action: ModuleAction) -> Result<(), 
                         true
                     } else { false };
                     let is_de_prod = db.is_latched_de_prod()? || statera_store::slice9::FiscalMode::from_env() == statera_store::slice9::FiscalMode::DeProd;
-                    if is_de_prod && !sig_ok {
-                        return Err("Production fiscal mode (de_prod) requires valid pinned signature.hex for local cartridge upload".into());
+                    if is_de_prod && !sig_ok && !allow_community_unsigned {
+                        return Err("Production fiscal mode (de_prod) requires valid pinned signature.hex or explicit --allow-community-unsigned for local pure-declarative x_* packs".into());
                     }
-                    let reg_all = parse_registry_toml(statera_core::cartridge_registry::BUNDLED_REGISTRY_TOML);
-                    let shadows_slug = reg_all.iter().any(|c| c.slug.eq_ignore_ascii_case(&parsed.slug))
-                        || statera_core::modules::BUILTIN_CARTRIDGES.iter().any(|c| c.slug.eq_ignore_ascii_case(&parsed.slug));
-                    let shadows_model = std::iter::once(parsed.provides_model.as_str())
-                        .chain(parsed.custom_objects.iter().map(String::as_str))
-                        .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
-                    if !sig_ok && (shadows_slug || shadows_model) {
-                        return Err(format!("Unsigned cartridge '{}' cannot shadow official catalog or built-in slug/model", parsed.slug).into());
+                    if !sig_ok {
+                        statera_core::cartridge_registry::validate_unsigned_community_manifest(&raw, &parsed)?;
+                        if apply_profile {
+                            return Err("Refusing --apply-profile on unsigned local cartridge (requires valid sibling signature.hex)".into());
+                        }
                     }
-                    if apply_profile && !sig_ok {
-                        return Err("Refusing --apply-profile on unsigned local cartridge (requires valid sibling signature.hex)".into());
-                    }
-                    let prof_opt = apply_profile.then_some(parsed.profile.as_deref()).flatten();
+                    let prof_opt = if sig_ok { apply_profile.then_some(parsed.profile.as_deref()).flatten() } else { None };
                     let row = db.apply_profile_and_install_cartridge(company, prof_opt, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(&raw))?;
-                    json!({ "ok": true, "path": path, "signature_verified": sig_ok, "fields": parsed.fields, "cartridge": row })
+                    json!({ "ok": true, "path": path, "signature_verified": sig_ok, "community_unsigned": !sig_ok, "fields": parsed.fields, "cartridge": row })
                 }
                 ModuleAction::Remove { slug, company } => { db.remove_cartridge(company, &slug)?; json!({ "ok": true, "removed": slug }) }
                 ModuleAction::InstallUrl { .. } => unreachable!(),

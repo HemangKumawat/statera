@@ -2,9 +2,9 @@ manifestVersion: 1
 id: statera
 name: "Statera"
 tagline: "Local-first, modular, AI-native operating system for organizations"
-icon: https://raw.githubusercontent.com/statera-os/statera/main/assets/icon.png
+icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.png
 category: finance
-version: "0.12.0"
+version: "0.16.0"
 port: 8432
 web:
   service: web
@@ -16,6 +16,6 @@ description: >-
   MCP interface, GoBD/DATEV/ELSTER/XRechnung/ZUGFeRD accounting, BSI TSE POS, Calm Mail,
   Passkey-only WebAuthn, and full encrypted Disaster Recovery backups.
 developer: "Statera Contributors"
-website: https://statera-os.org
-repo: https://github.com/statera-os/statera
-submitter: "statera-os"
+website: https://github.com/HemangKumawat/statera
+repo: https://github.com/HemangKumawat/statera
+submitter: "HemangKumawat"

@@ -15,7 +15,7 @@ use statera_store::connectors_store::save_connector_secret_0600;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
-use crate::web::auth::{AuthCtx, enforce_cedar, json_err, store_err_response};
+use crate::web::auth::{AuthCtx, deny_external_fiscal, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 const MAX_SOCIAL_MEDIA_BYTES: usize = 10 * 1024 * 1024;
 
@@ -59,6 +59,8 @@ pub async fn api_social_upload_media(
     body: Bytes,
 ) -> impl IntoResponse {
     if let Err(r) = enforce_cedar(&session, Action::EditCrm, false) { return r; }
+    if let Err(r) = deny_venue_scoped(&session, "social autopilot media upload") { return r; }
+    if let Err(r) = deny_external_fiscal(&session, "social autopilot media upload") { return r; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.is_module_enabled(cid, "social-autopilot")) {
         Ok(true) => {}
@@ -99,6 +101,11 @@ pub async fn api_social_get_media(
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Social media access requires Owner or Manager role");
+    }
+    if let Err(r) = deny_venue_scoped(&session, "social autopilot media") { return r; }
+    if let Err(r) = deny_external_fiscal(&session, "social autopilot media") { return r; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.is_module_enabled(cid, "social-autopilot")) {
         Ok(true) => {}

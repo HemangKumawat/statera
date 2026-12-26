@@ -1,0 +1,87 @@
+name: statera
+arch: ${STATERA_ARCH}
+platform: linux
+version: ${STATERA_VERSION}
+section: utils
+priority: optional
+maintainer: "Hemang Kumawat <https://github.com/HemangKumawat/statera>"
+description: |
+  Local-first, modular, AI-native Rust operations platform for organizations.
+  Unifies double-entry accounting (SKR03/SKR04/SKR42/Drittmittel, GoBD, DATEV,
+  ELSTER, XRechnung/ZUGFeRD, BSI TSE), CRM, calm inbox, document vault,
+  Passkey-only WebAuthn authentication, and self-verifying encrypted backups
+  in a single static binary.
+vendor: "Statera Contributors"
+homepage: "https://github.com/HemangKumawat/statera"
+license: "MIT OR Apache-2.0"
+
+contents:
+  - src: ${STATERA_BIN}
+    dst: /usr/bin/statera
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+
+  - src: ./packaging/systemd/statera.service
+    dst: /usr/lib/systemd/system/statera.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./packaging/systemd/statera.sysusers
+    dst: /usr/lib/sysusers.d/statera.conf
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./packaging/systemd/statera.tmpfiles
+    dst: /usr/lib/tmpfiles.d/statera.conf
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./.env.example
+    dst: /etc/statera/statera.env.example
+    type: config|noreplace
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./LICENSE
+    dst: /usr/share/licenses/statera/LICENSE
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./LICENSE-MIT
+    dst: /usr/share/licenses/statera/LICENSE-MIT
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: ./LICENSE-APACHE
+    dst: /usr/share/licenses/statera/LICENSE-APACHE
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - dst: /var/lib/statera
+    type: dir
+    file_info:
+      mode: 0700
+
+  - dst: /etc/statera
+    type: dir
+    file_info:
+      mode: 0750
+
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh

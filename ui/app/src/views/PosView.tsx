@@ -123,7 +123,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
 
   const addItemToTable = (item: MenuItem) => {
     if (!activeTable) return;
-    if (item.sold_out) return onNotify(`${item.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
+    if (item.sold_out) return onNotify(`${item.name} is 86'd (Sold Out): kitchen must restore it first`, true);
     const targetSeat = activeSeat;
     const existingIdx = activeTable.items.findIndex((i) => i.menu_item_id === item.id && (i.seat_no ?? null) === targetSeat);
     const next = existingIdx >= 0
@@ -248,11 +248,13 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
                   </span>
                 </div>
 
+                <div className="floor-canvas-scroll">
                 <div className="floor-canvas">
                   {floorTables.map((t) => {
                     const occ = t.status === 'occupied' || t.items.length > 0 || t.guest_count > 0;
                     const resv = !occ && t.status === 'reserved';
                     const sel = activeTable?.id === t.id;
+                    const shownMinor = t.remaining_minor !== undefined && (t.paid_minor ?? 0) > 0 ? t.remaining_minor : t.check_total_minor;
                     return (
                       <button
                         key={t.id}
@@ -273,7 +275,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
                         </div>
                         {occ && t.check_total_minor > 0 && (
                           <div className="num" style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--brand)', marginTop: 4 }}>
-                            {fmtEur(t.check_total_minor)}
+                            {fmtEur(shownMinor)}{(t.paid_minor ?? 0) > 0 && t.remaining_minor !== undefined ? ' left' : ''}
                           </div>
                         )}
                         {occ && t.check_total_minor === 0 && (
@@ -294,6 +296,7 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
                       </button>
                     );
                   })}
+                </div>
                 </div>
               </div>
 

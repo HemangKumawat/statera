@@ -104,7 +104,15 @@ pub(crate) fn require_any_workspace_role(
 }
 
 async fn serve_pwa_manifest(State(st): State<AppState>) -> impl IntoResponse {
-    let branding = st.pool.read(statera_store::db::StateraDb::get_primary_public_branding).ok();
+    let (branding, enabled_mods) = st
+        .pool
+        .read(|db| {
+            let b = db.get_primary_public_branding().ok();
+            let mods = db.list_company_modules(1).map(|m| m.enabled_ids).unwrap_or_default();
+            Ok((b, mods))
+        })
+        .unwrap_or_else(|_| (None, Vec::new()));
+    let has_mod = |id: &str| enabled_mods.iter().any(|m| m == id);
     let org_name = branding.as_ref().map(|b| b.name.trim()).filter(|s| !s.is_empty()).unwrap_or("Statera");
     let display_name = if org_name.eq_ignore_ascii_case("Statera") {
         "Statera - Modular Self-Hosted Business OS".to_owned()
@@ -117,6 +125,21 @@ async fn serve_pwa_manifest(State(st): State<AppState>) -> impl IntoResponse {
         .map(|b| b.brand_color.trim())
         .filter(|c| c.starts_with('#') && c.len() == 7)
         .unwrap_or(DEFAULT_THEME_COLOR);
+    let mut shortcuts = Vec::new();
+    if has_mod("inbox-crm") {
+        shortcuts.push(json!({ "name": "Inbox", "short_name": "Inbox", "url": "/?view=inbox", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
+    }
+    if has_mod("hospitality-pos") {
+        shortcuts.push(json!({ "name": "POS & Floor", "short_name": "POS", "url": "/?view=pos", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
+    }
+    if enabled_mods.iter().any(|m| m.starts_with("ngo-")) {
+        shortcuts.push(json!({ "name": "Nonprofit Hub", "short_name": "NGO", "url": "/?view=ngo", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
+    }
+    if has_mod("science-lab-ops") {
+        shortcuts.push(json!({ "name": "Science Lab", "short_name": "Lab", "url": "/?view=science", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
+    }
+    shortcuts.push(json!({ "name": "Accounting", "short_name": "Books", "url": "/?view=accounting", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
+    shortcuts.push(json!({ "name": "Ask & Build", "short_name": "Studio", "url": "/?studio=1", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }));
     let manifest = json!({
         "name": display_name,
         "short_name": short_name,
@@ -130,12 +153,7 @@ async fn serve_pwa_manifest(State(st): State<AppState>) -> impl IntoResponse {
         "icons": [
             { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
         ],
-        "shortcuts": [
-            { "name": "Inbox", "short_name": "Inbox", "url": "/?view=inbox", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
-            { "name": "POS & Floor", "short_name": "POS", "url": "/?view=pos", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
-            { "name": "Accounting", "short_name": "Books", "url": "/?view=accounting", "icons": [{ "src": "/icon.svg", "sizes": "any" }] },
-            { "name": "Ask & Build", "short_name": "Studio", "url": "/?studio=1", "icons": [{ "src": "/icon.svg", "sizes": "any" }] }
-        ]
+        "shortcuts": shortcuts,
     });
     (
         StatusCode::OK,
@@ -327,6 +345,11 @@ async fn api_sync_status(
     }
     .and_then(|p| p.trim().parse::<u16>().ok())
     .map(|p| p.to_string());
+    let host_only = host_hdr.strip_prefix('[').and_then(|r| r.split_once(']').map(|(h, _)| h))
+        .unwrap_or_else(|| host_hdr.split(':').next().unwrap_or(host_hdr));
+    let is_loopback_bind = matches!(host_only, "127.0.0.1" | "::1" | "localhost")
+        || std::env::var("STATERA_BIND_ADDR").is_ok_and(|b| b.starts_with("127.0.0.1") || b.starts_with("[::1]"));
+    let in_container = std::path::Path::new("/.dockerenv").exists() || std::path::Path::new("/run/.containerenv").exists();
     let (lan_urls, hostname_urls) = if is_admin {
         let ips: Vec<String> = discover_lan_ipv4s()
             .iter()
@@ -342,9 +365,10 @@ async fn api_sync_status(
                 hosts.push(trimmed.to_owned());
             }
         }
-        if let Ok(hn) = std::fs::read_to_string("/etc/hostname") {
+        if !in_container && let Ok(hn) = std::fs::read_to_string("/etc/hostname") {
             let clean = hn.trim();
-            if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+            let looks_like_container_id = clean.len() == 12 && clean.bytes().all(|b| b.is_ascii_hexdigit());
+            if !clean.is_empty() && !looks_like_container_id && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
                 let mdns = if clean.contains('.') { clean.to_owned() } else { format!("{clean}.local") };
                 let u = match port_part {
                     Some(p) => format!("{scheme}://{mdns}:{p}"),
@@ -358,6 +382,22 @@ async fn api_sync_status(
         (ips, hosts)
     } else {
         (Vec::new(), Vec::new())
+    };
+    let origin_url = format!("{scheme}://{host_hdr}");
+    let qr_target = hostname_urls
+        .first()
+        .or_else(|| lan_urls.first())
+        .cloned()
+        .unwrap_or_else(|| origin_url.clone());
+    let lan_qr_svg = if is_admin {
+        statera_core::banking::render_qr_svg_with_label(&qr_target, 180, "Statera LiveSync QR").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let bind_warning = if is_loopback_bind && hostname_urls.is_empty() {
+        Some("Server is currently accessed via loopback (127.0.0.1 / localhost). To connect tablets or phones on your LAN, bind 0.0.0.0 behind HTTPS/Tailscale and set STATERA_PUBLIC_URL.")
+    } else {
+        None
     };
     let tip = match st.pool.read(statera_store::db::StateraDb::verify_tip_fast) {
         Ok(t) => t,
@@ -374,9 +414,11 @@ async fn api_sync_status(
             "ledger_entries": tip.1,
             "connected_peers": peers,
             "connected_peer_count": peers.len(),
-            "origin_url": format!("{scheme}://{host_hdr}"),
+            "origin_url": origin_url,
             "lan_urls": lan_urls,
             "hostname_urls": hostname_urls,
+            "lan_qr_svg": lan_qr_svg,
+            "bind_warning": bind_warning,
             "passkey_origin_hint": "WebAuthn Passkeys & PWA install require HTTPS on a real hostname (e.g. Tailscale MagicDNS, *.local mDNS with TLS, or reverse-proxy domain) or localhost — raw http://<LAN-IP> cannot bind Passkeys.",
             "pwa_installable": true,
             "auto_sync_transport": "sse+reconnect-catchup",

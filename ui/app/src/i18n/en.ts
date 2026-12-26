@@ -35,7 +35,7 @@ export const EN_MESSAGES = {
   'navGroup.hospitalityGrowth': 'Hospitality & Growth',
   'navGroup.peopleGrowth': 'People & Growth',
   'sidebar.diagnostics': 'Diagnostics',
-  'sidebar.readyToWire': 'Ready to wire',
+  'sidebar.readyToWire': 'More tools',
   'sidebar.allVenues': 'All Venues ({count})',
   'sidebar.allLocations': 'All Locations ({count})',
   'sidebar.workspace': 'Workspace',

@@ -1,0 +1,44 @@
+# Statera — Hardened Rootless Docker Compose Stack
+# Start immediately with: docker compose up -d
+# Open http://localhost:8432 (check `docker compose logs statera` for the first-boot /enroll/<token> link)
+services:
+  statera:
+    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "127.0.0.1:${STATERA_PORT:-8432}:8080"
+    environment:
+      TZ: "${TZ:-Europe/Berlin}"
+      PORT: "8080"
+      STATERA_DB: /storage/statera.db
+      STATERA_FISCAL_MODE: "${STATERA_FISCAL_MODE:-de_prod}"
+      STATERA_PROFILE: "${STATERA_PROFILE:-minimal-books}"
+      STATERA_COMPANY: "${STATERA_COMPANY:-My Company GmbH}"
+      STATERA_COUNTRY: "${STATERA_COUNTRY:-DE}"
+      STATERA_OWNER_EMAIL: "${STATERA_OWNER_EMAIL:-owner@statera.local}"
+      STATERA_HOST_PORT: "${STATERA_PORT:-8432}"
+      # Leave blank to auto-generate and persist a random secret on first boot in /storage
+      STATERA_WEBHOOK_SECRET: "${STATERA_WEBHOOK_SECRET:-}"
+      STATERA_PUBLIC_URL: "${STATERA_PUBLIC_URL:-}"
+      STATERA_TRUST_PROXY: "${STATERA_TRUST_PROXY:-0}"
+      STATERA_TRUSTED_PROXY_IPS: "${STATERA_TRUSTED_PROXY_IPS:-}"
+      STATERA_ALLOWED_ORIGINS: "${STATERA_ALLOWED_ORIGINS:-}"
+      STATERA_BACKUP_RECIPIENT: "${STATERA_BACKUP_RECIPIENT:-}"
+    volumes:
+      - statera_storage:/storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/statera", "container", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  statera_storage:

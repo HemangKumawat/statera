@@ -68,6 +68,12 @@ export function AppStoreRemoteBar({
   }, []);
 
   useEffect(() => {
+    if (!isOwner) {
+      setSources([]);
+      setSourcesLoaded(true);
+      setSourcesLoadError('');
+      return;
+    }
     let active = true;
     setSourcesLoaded(false);
     setSourcesLoadError('');
@@ -90,12 +96,12 @@ export function AppStoreRemoteBar({
         setSourcesLoaded(false);
       });
     return () => { active = false; };
-  }, [syncRev]);
+  }, [isOwner, syncRev]);
 
   const persistSources = async (next: SavedPluginSource[]): Promise<boolean> => {
     if (!isOwner) return false;
     if (!sourcesLoaded || sourcesLoadError) {
-      onNotify('Saved plugin sources have not loaded cleanly yet — retry loading before modifying.', true);
+      onNotify('Saved plugin sources have not loaded cleanly yet: retry loading before modifying.', true);
       return false;
     }
     try {
@@ -175,7 +181,7 @@ export function AppStoreRemoteBar({
     try {
       const res = await postJson<{ cartridge?: { slug: string; name: string } }>(
         '/api/v3/modules/cartridges/upload',
-        { manifest_toml: raw, apply_profile: false }
+        { manifest_toml: raw, apply_profile: false, allow_community_unsigned: allowUnsigned }
       );
       onNotify(`Installed "${res.cartridge?.name ?? res.cartridge?.slug ?? 'plugin'}" from .toml`);
       setManifestToml('');

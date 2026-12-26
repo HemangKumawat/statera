@@ -1,0 +1,38 @@
+[Unit]
+Description=Statera Local-First Operations OS
+Documentation=https://github.com/HemangKumawat/statera
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=statera
+Group=statera
+UMask=0077
+StateDirectory=statera
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/statera
+EnvironmentFile=-/etc/statera/statera.env
+ExecStart=/usr/bin/statera --db /var/lib/statera/statera.db serve --host 127.0.0.1 --port 8432 --fiscal-mode de_prod
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/statera
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

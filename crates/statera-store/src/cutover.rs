@@ -180,9 +180,11 @@ fn collect_all_toml_files(root: &Path, out: &mut std::collections::BTreeSet<std:
 
 fn collect_cartridge_targets(dir: &Path) -> Result<Vec<(String, std::path::PathBuf, std::path::PathBuf)>, StoreError> {
     let mut targets = Vec::new();
-    let reg = dir.join("registry.toml");
-    if reg.is_file() {
-        targets.push(("registry.toml".to_owned(), reg, dir.join("registry.toml.sig")));
+    for top in ["registry.toml", "removed.toml", "revoked.toml"] {
+        let p = dir.join(top);
+        if p.is_file() {
+            targets.push((top.to_owned(), p, dir.join(format!("{top}.sig"))));
+        }
     }
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(|e| StoreError::Integrity(format!("read cartridges dir: {e}")))?

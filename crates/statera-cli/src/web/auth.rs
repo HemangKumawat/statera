@@ -210,8 +210,8 @@ pub(crate) fn request_is_https_with_peer(st: &AppState, h: &axum::http::HeaderMa
 
 pub(crate) fn csrf_origin_matches_host(st: &AppState, h: &axum::http::HeaderMap, peer: Option<std::net::SocketAddr>) -> bool {
     let proxy_trusted = crate::web::origin_security::peer_is_trusted_proxy(peer);
-    let peer_loopback = peer.is_some_and(|a| a.ip().to_canonical().is_loopback());
-    crate::web::origin_security::csrf_origin_matches_host_for_mode(h, proxy_trusted, st.tls_enabled, st.fiscal_mode, peer_loopback)
+    let peer_local_or_bridge = peer.is_some_and(|a| crate::web::origin_security::is_loopback_or_private_bridge_ip(a.ip()));
+    crate::web::origin_security::csrf_origin_matches_host_for_mode(h, proxy_trusted, st.tls_enabled, st.fiscal_mode, peer_local_or_bridge)
 }
 
 pub fn csrf_origin_matches_host_with_proxy(h: &axum::http::HeaderMap, proxy_trusted: bool) -> bool {

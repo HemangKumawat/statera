@@ -1,12 +1,13 @@
-# Statera Extension & Release Roadmap
+# Statera Extension & Release Roadmap (`v0.16.0`)
 
-## Shipped in `v0.12.0`
-- **Core Ledger & German Statutory Compliance:** SKR03, SKR04, SKR42, and University Drittmittel charts; DATEV EXTF v700 with strict preflight linter; GoBD Z3 IDEA ZIP; ELSTER UStVA/EÜR XML; XRechnung 3.0 & ZUGFeRD 2.3; Kleinunternehmer § 19 UStG enforcement; Einzweckgutschein (§ 3 Abs. 14) & Mehrzweckgutschein (§ 3 Abs. 15 UStG); BSI TSE + historical DSFinV-K; signed 1-click Steuerberater pack.
-- **Modularity & Confinement:** 31 toggleable modules enforced across REST, `/json/2/`, and MCP; 15 one-click organization profiles; 50 cryptographically signed extension packs; fuel-metered, zero-import WASM sandbox; clean orphan-model removal on uninstall.
-- **Security, Auth & DR:** Progressive passkey auto-seal; 2-step TOTP enrollment & persistent replay-safe step-up; WebAuthn & TOTP step-up for SEPA, key export, and Remote Desk/IP-KVM; time-boxed break-glass diagnostic leases; signed A/B OTA updates with anti-rollback floor; self-verifying encrypted Disaster Recovery bundles.
-- **AI-Native Operations:** Embedded runtime skills (`statera agent skills-link`), `statera commands --json`, live company-scoped `GET /api/v1/agent/manifest.json`, 82-tool MCP server, Calm Mail with Safe Draft single-source-of-truth, and universal raw-data intake.
+## Shipped (`v0.12.0` – `v0.16.0`)
+- **Core Ledger & German Statutory Compliance:** `SKR03`, `SKR04`, `SKR42`, and University `Drittmittel` charts; 38-column `DATEV EXTF v700` DUO export (`Beleglink` + `KOST1`/`KOST2`) with strict preflight linter; `GoBD Z3` IDEA ZIP; `ELSTER` UStVA/EÜR/Kassenmeldung XML; `XRechnung 3.0.2` & `ZUGFeRD 2.3` E-Rechnung parsing & auto-drafting; 3-stage DIN 5008 Mahnung + EPC GiroCode QR; `§ 19 UStG` Kleinunternehmer guard; `Einzweckgutschein` & configurable `Mehrzweckgutschein` (`1718`/`1796`/`3272`); Fiskaly Cloud TSE v2 + `DSFinV-K 2.3`; signed Steuerberater export pack.
+- **Modularity & Community Extension Store:** `1` always-on Core Spine + `30` toggleable workspace modules enforced across REST, `/json/2/`, SSE, and MCP; `15` organization profiles; `50` cryptographically signed extension packs; `cartridges/removed.toml` & `cartridges/revoked.toml` security kill-switch; ready-to-clone starter template (`templates/statera-sample-cartridge/`); automated `.github/workflows/cartridge-registry-ci.yml`; fuel-metered zero-import WASM sandbox.
+- **Calm Productivity & AI Control Plane:** Native Gmail & Microsoft 365 OAuth 2.0 (`XOAUTH2`) + `lettre` MIME email; Tantivy full-text global search (`⌘K`); pure-Rust Excel (`.xlsx`) multi-sheet export & contact import; OpenUI Generative Studio (`⌘J`) with pinnable Bento tiles; 4-step Setup Wizard & org branding; 82-tool + 8-resource MCP server; embedded agent skills (`statera agent skills-link`).
+- **Security, Auth & Distribution:** Progressive passkey auto-seal; WebAuthn + TOTP step-up; signed A/B OTA updates with anti-rollback floor; self-verifying encrypted Disaster Recovery bundles (`--verify-restore`); zero-CVE rootless multi-arch `FROM scratch` image (`ghcr.io/hemangkumawat/statera:0.16.0`); German Steuerberater/Verein/University Trust Pack (`docs/compliance-de/`); 4 vendor-neutral 10-minute migration guides; bilingual static website (`website/`).
 
 ## Next Milestones
-- Expand native i18n coverage beyond navigation and shell controls into full view interiors.
-- Community extension registry CI automation for third-party signed `manifest.toml` PRs.
-- Expanded local hardware bridge adapters for POS receipt printers, cash drawers, and German AqBanking TAN flows.
+1. **Hardware Bridge Ecosystem (Optional External Sidecars):** Local ESC/POS receipt printer & cash-drawer daemon, Swissbit USB hardware TSE bridge, and lab/edge sensor bridges for the CCTV/Wi-Fi, IP-KVM, and Science Lab registries.
+2. **Full-View Native i18n Expansion:** Extend `DE`, `HI`, and `AR` RTL translations from shell navigation and key workflows into every secondary view interior.
+3. **Interactive Bank TAN Flows & Full PostgreSQL Runtime Parity:** Expand `deploy/bridges/aqbanking_bridge.py` interactive photoTAN/pushTAN flows and promote the `--features postgres` `SERIALIZABLE` parity layer to full multi-node runtime operation.
+4. **Community Ecosystem Packaging:** Publish native templates for Dokploy, Umbrel, CasaOS, Runtipi, and Proxmox community scripts, and expand third-party community extension packs via `cartridges/registry.toml`.

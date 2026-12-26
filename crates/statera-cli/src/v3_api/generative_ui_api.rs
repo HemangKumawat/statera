@@ -21,19 +21,22 @@ use statera_core::docvault::is_non_fiscal_restricted_doc_category;
 
 use crate::v2_api::vault_dir_for_db;
 use crate::v3_api::ai_runner::run_byo_ai_draft;
+use crate::v3_api::generative_ui_composer::{
+    LiveGroundFacts, compose_grounded_openui, sanitize_openui_prompt_spec,
+};
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, json_err, store_err_response};
 
 const MAX_SAVED_SURFACES: usize = 24;
 static SURFACE_IO_LOCK: Mutex<()> = Mutex::new(());
 const STATERA_OPENUI_SPEC: &str = "\
-Surface(title, subtitle?, badge?, children[]) · HeroBanner(headline, subline, tone?) · \
-LiveMetricStrip(title, topics[]) · SectionGrid(children[]) · MetricTile(label, value, hint?, tone?) · \
-Checklist(title, items[]) · DataTable(title, columns[], rows[][]) · Callout(title, message, tone?) · \
+Surface(title, subtitle?, badge?, children[]) · HeroBanner(headline, subline, tone?: calm|live|warn) · \
+LiveMetricStrip(title, topics[]) · SectionGrid(children[]) · MetricTile(label, value, hint?, tone?: calm|ok|warn) · \
+Checklist(title, items[]) · DataTable(title, columns[], rows[][]) · Callout(title, message, tone?: info|draft|warn) · \
 EventCalculator(title, guests, foodEur, drinkEur, foodVatPct, drinkVatPct) · \
 SplitCalculator(title, totalEur, shares, tipPct?, note?) · ProgressRing(label, percent, hint?) · \
 BarChart(title, items[][]) · FilterableTable(title, columns[], rows[][]) · MiniKanban(title, items[]) · \
-QuickActionForm(title, actionType, fields[], submitLabel) · ActionStrip(buttons[]). Tone: ok|warn|danger|calm|live.";
+QuickActionForm(title, actionType, fields[], submitLabel) · ActionStrip(buttons[]).";
 
 #[derive(Debug, Deserialize)]
 pub struct GenerativeUiReq {
@@ -82,29 +85,6 @@ pub struct PatchSurfaceBody {
 
 const fn default_true() -> bool { true }
 
-struct LiveGroundFacts {
-    company_name: String,
-    docs_count: usize,
-    inbox_count: usize,
-    contacts_count: usize,
-    bookings_count: usize,
-    mail_connected: bool,
-    tse_count: usize,
-    enabled_modules: Vec<String>,
-    recent_docs: Vec<(String, String, String)>,
-    upcoming_bookings: Vec<(String, String, u64)>,
-}
-
-impl LiveGroundFacts {
-    fn has_mod(&self, slug: &str) -> bool {
-        self.enabled_modules.iter().any(|m| m == slug)
-    }
-}
-
-fn esc_lang(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ").chars().take(180).collect()
-}
-
 fn extract_openui_program(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let candidate = if let Some(start) = trimmed.find("```") {
@@ -121,141 +101,6 @@ fn extract_openui_program(raw: &str) -> Option<String> {
     }
 }
 
-fn compose_grounded_openui(prompt: &str, f: &LiveGroundFacts, role: Role) -> (String, String) {
-    let low = prompt.trim().to_ascii_lowercase();
-    let co = esc_lang(&f.company_name);
-    let tax_only = matches!(role, Role::TaxAdvisor | Role::Betriebspruefer);
-    let can_task = f.has_mod("projects-field");
-    let form_action = if can_task { "create_task" } else { "create_note" };
-
-    if !tax_only && (low.contains("tip") || low.contains("trinkgeld") || low.contains("split") || low.contains("shift") || low.contains("pool") || low.contains("aufteil")) {
-        let code = format!(
-            "root = Surface(\"Shift Tip-Pool & Revenue Split\", \"{co} · Instant interactive team calculator\", \"Interactive Tool\", [hero, calc, actions])\n\
-             hero = HeroBanner(\"Fair shift splits in 2 seconds\", \"Adjust total pot, team headcount, and kitchen share — every person's exact Euro share updates live.\", \"calm\")\n\
-             calc = SplitCalculator(\"Evening Shift Tip Pool\", 480, 6, 25, \"Kitchen Share %\")\n\
-             actions = ActionStrip([\"Event Quote Calculator|prompt:Build an event pricing calculator\", \"Open Team & Shifts|navigate:team\", \"Business Pulse|prompt:How is business today?\"])"
-        );
-        return ("Shift Tip-Pool Calculator".to_owned(), code);
-    }
-
-    if !tax_only && (low.contains("calc") || low.contains("quote") || low.contains("event") || low.contains("pricing") || low.contains("banquet") || low.contains("kalkul") || low.contains("angebot")) {
-        let code = format!(
-            "root = Surface(\"Interactive Event & Menu Quote Calculator\", \"{co} · Live German 7%/19% USt split\", \"Interactive Tool\", [hero, calc, form, actions])\n\
-             hero = HeroBanner(\"Price an event in seconds\", \"Slide guest count, food & drink rates to see exact German 7%/19% VAT, net, and gross totals live.\", \"calm\")\n\
-             calc = EventCalculator(\"Banquet & Catering Pricing\", 60, 48, 26, 7, 19)\n\
-             form = QuickActionForm(\"Save Follow-up for This Quote\", \"{form_action}\", [\"Title\", \"Notes\"], \"Save Quote Follow-up\")\n\
-             actions = ActionStrip([\"Open Banquet Calendar|navigate:banquet\", \"Open Documents Vault|navigate:documents\", \"Tip-Pool Splitter|prompt:Build a shift tip-pool splitter\"])"
-        );
-        return ("Event & Menu Quote Calculator".to_owned(), code);
-    }
-
-    if !tax_only && (low.contains("setup") || low.contains("connect") || low.contains("gmail") || low.contains("microsoft") || low.contains("email") || low.contains("tse") || low.contains("start") || low.contains("onboard") || low.contains("einricht")) {
-        let done_steps = usize::from(f.mail_connected) + usize::from(f.tse_count > 0) + usize::from(f.docs_count > 0);
-        let pct = (done_steps * 100) / 4;
-        let mail_state = if f.mail_connected { "done:Business mailbox connected (live sync active)" } else { "todo:Connect Gmail, Microsoft 365 (OAuth2), or IONOS mailbox" };
-        let tse_state = if f.tse_count > 0 { "done:BSI TSE fiscal register linked" } else { "todo:Connect Fiskaly Cloud TSE v2 (just API Key + Secret)" };
-        let docs_state = if f.docs_count > 0 { "done:GoBD Document Vault active with archived files" } else { "todo:Drop your first PDF invoice into Documents Vault" };
-        let code = format!(
-            "root = Surface(\"Guided Business Setup\", \"{co} · Zero-jargon launchpad\", \"Guided Setup\", [hero, ring, list, actions])\n\
-             hero = HeroBanner(\"Get {co} running in 3 simple steps\", \"Technical plumbing stays tucked under Advanced. Click any button below to connect.\", \"live\")\n\
-             ring = ProgressRing(\"Workspace Readiness\", {pct}, \"{done_steps} of 4 milestones active\")\n\
-             list = Checklist(\"Launch Readiness\", [\"{mail_state}\", \"{tse_state}\", \"{docs_state}\", \"todo:Enable extra modules in App Store (POS, Banquet, HR, Lab, Edge Ops)\"])\n\
-             actions = ActionStrip([\"Connect Gmail / Microsoft 365|open_mailbox\", \"Auto-Provision Fiskaly TSE|navigate:pos\", \"Open App Store|navigate:apps\", \"Open Settings & Backups|navigate:trust\"])"
-        );
-        return ("Guided Business Setup".to_owned(), code);
-    }
-
-    if low.contains("tax") || low.contains("datev") || low.contains("gobd") || low.contains("invoice") || low.contains("steuer") || low.contains("rechnung") || low.contains("accounting") {
-        let mut doc_rows = Vec::new();
-        for (name, folder, date) in f.recent_docs.iter().take(12) {
-            doc_rows.push(format!("[\"{}\", \"{}\", \"{}\"]", esc_lang(name), esc_lang(folder), esc_lang(date)));
-        }
-        if doc_rows.is_empty() {
-            doc_rows.push("[\"No archived documents yet\", \"Upload a PDF in Documents\", \"-\"]".to_owned());
-        }
-        let rows_lit = doc_rows.join(", ");
-        let code = format!(
-            "root = Surface(\"Accounting, GoBD & Tax Advisor View\", \"{co} · Live compliance & archive snapshot\", \"GoBD Ready\", [hero, grid, tbl, actions])\n\
-             hero = HeroBanner(\"Clean books, one-click Steuerberater packs\", \"All archived PDFs are cryptographically signed, auto-sorted, and ready for 38-col DATEV EXTF & Excel export.\", \"calm\")\n\
-             grid = SectionGrid([m1, m2, m3])\n\
-             m1 = MetricTile(\"GoBD Documents\", \"{}\", \"Auto-sorted & hash-chained\", \"ok\")\n\
-             m2 = MetricTile(\"Fiscal TSE Registers\", \"{}\", \"KassenSichV / DSFinV-K ready\", \"calm\")\n\
-             m3 = MetricTile(\"Active Modules\", \"{}\", \"Strictly gated per workspace\", \"calm\")\n\
-             tbl = FilterableTable(\"Searchable GoBD Vault Documents\", [\"Document\", \"Folder\", \"Date\"], [{rows_lit}])\n\
-             actions = ActionStrip([\"Open Accounting & DATEV|navigate:accounting\", \"Open Documents Vault|navigate:documents\", \"Open Settings & Audit Packs|navigate:trust\"])",
-            f.docs_count, f.tse_count, f.enabled_modules.len(),
-        );
-        return ("Accounting & GoBD Tax View".to_owned(), code);
-    }
-
-    if !tax_only && (low.contains("build") || low.contains("tracker") || low.contains("checklist") || low.contains("mini-app") || low.contains("form") || low.contains("tool") || low.contains("haccp") || low.contains("board") || low.contains("kanban") || low.contains("erstell")) {
-        let clean_title = esc_lang(prompt.trim());
-        let code = format!(
-            "root = Surface(\"{clean_title}\", \"{co} · Custom interactive mini-app (pin to Overview or Sidebar)\", \"Mini-App\", [hero, board, list, form, actions])\n\
-             hero = HeroBanner(\"Your custom workspace mini-app is live\", \"Move cards across stages, tick checklist steps, log live records into Statera, or Pin this tool to your dashboard.\", \"calm\")\n\
-             board = MiniKanban(\"Live Operations Board\", [\"todo|Verify opening readiness|Shift lead\", \"doing|Daily walk-through & temperature check|Ops\", \"done|Previous shift closed cleanly|Verified\"])\n\
-             list = Checklist(\"Working Checklist\", [\"todo:Confirm owner & shift handoff\", \"todo:Verify key items before opening\", \"todo:Log follow-ups directly via the form below\"])\n\
-             form = QuickActionForm(\"Log Entry into Statera\", \"{form_action}\", [\"Title\", \"Details\"], \"Save to Workspace\")\n\
-             actions = ActionStrip([\"Open Projects & Tasks|navigate:projects\", \"Open Contacts|navigate:contacts\", \"Business Pulse|prompt:How is business today?\"])"
-        );
-        return (prompt.trim().chars().take(60).collect(), code);
-    }
-
-    compose_pulse_openui(f, role)
-}
-
-fn compose_pulse_openui(f: &LiveGroundFacts, role: Role) -> (String, String) {
-    let co = esc_lang(&f.company_name);
-    let tax_only = matches!(role, Role::TaxAdvisor | Role::Betriebspruefer);
-    let mut rows = Vec::new();
-    if !tax_only {
-        for (title, venue, guests) in f.upcoming_bookings.iter().take(10) {
-            rows.push(format!("[\"{}\", \"{}\", \"{guests} guests\"]", esc_lang(title), esc_lang(venue)));
-        }
-    }
-    if rows.is_empty() {
-        for (name, folder, date) in f.recent_docs.iter().take(10) {
-            rows.push(format!("[\"{}\", \"{}\", \"{}\"]", esc_lang(name), esc_lang(folder), esc_lang(date)));
-        }
-    }
-    if rows.is_empty() {
-        rows.push("[\"Ready for your first record\", \"Connect email or add a booking\", \"Live\"]".to_owned());
-    }
-    let rows_lit = rows.join(", ");
-    let table_title = if !tax_only && !f.upcoming_bookings.is_empty() { "Upcoming Events & Bookings" } else { "Latest Archived Documents" };
-    let col3 = if !tax_only && !f.upcoming_bookings.is_empty() { "Party Size" } else { "Date" };
-    let bar_items = format!(
-        "[[\"Documents\", {}, \"{}\"], [\"Inbox\", {}, \"{}\"], [\"Contacts\", {}, \"{}\"], [\"Bookings\", {}, \"{}\"]]",
-        f.docs_count.max(1), f.docs_count,
-        if tax_only { 0 } else { f.inbox_count }, if tax_only { 0 } else { f.inbox_count },
-        if tax_only { 0 } else { f.contacts_count }, if tax_only { 0 } else { f.contacts_count },
-        if tax_only { 0 } else { f.bookings_count }, if tax_only { 0 } else { f.bookings_count },
-    );
-    let has_ops_pulse = !tax_only && (f.has_mod("hospitality-pos") || f.has_mod("team-hr-de"));
-    let root_children = if has_ops_pulse { "[hero, live, grid, chart, tbl, actions]" } else { "[hero, grid, chart, tbl, actions]" };
-    let live_def = if has_ops_pulse { "live = LiveMetricStrip(\"Live Floor & Labor Pulse\", [\"pos\", \"kds\", \"accounting\", \"team\"])\n" } else { "" };
-    let code = format!(
-        "root = Surface(\"{co} Live Business Pulse\", \"Real-time workspace snapshot with live SSE sync\", \"Live Data\", {root_children})\n\
-         hero = HeroBanner(\"Welcome back to {co}\", \"Everything below is live from your local database. Ask me to build a calculator, tracker, or guided setup anytime.\", \"live\")\n\
-         {live_def}\
-         grid = SectionGrid([m1, m2, m3, m4])\n\
-         m1 = MetricTile(\"Documents Vault\", \"{}\", \"GoBD signed archive\", \"ok\")\n\
-         m2 = MetricTile(\"Inbox Messages\", \"{}\", \"{}\", \"{}\")\n\
-         m3 = MetricTile(\"Contacts\", \"{}\", \"Active directory\", \"calm\")\n\
-         m4 = MetricTile(\"Bookings\", \"{}\", \"Scheduled events\", \"calm\")\n\
-         chart = BarChart(\"Workspace Activity Mix\", {bar_items})\n\
-         tbl = FilterableTable(\"{table_title}\", [\"Item\", \"Area\", \"{col3}\"], [{rows_lit}])\n\
-         actions = ActionStrip([\"Event Quote Calculator|prompt:Build an event pricing calculator\", \"Tip-Pool Splitter|prompt:Build a shift tip-pool splitter\", \"Guided Setup|prompt:Help me set up Gmail, Microsoft 365 and TSE\", \"Open Inbox|navigate:inbox\"])",
-        f.docs_count,
-        if tax_only { 0 } else { f.inbox_count },
-        if f.mail_connected { "Mailbox connected" } else { "Connect Gmail / M365" },
-        if f.mail_connected { "ok" } else { "warn" },
-        if tax_only { 0 } else { f.contacts_count },
-        if tax_only { 0 } else { f.bookings_count },
-    );
-    (format!("{} — Business Pulse", f.company_name), code)
-}
-
 fn saved_surfaces_path(st: &AppState, company_id: u64) -> PathBuf {
     vault_dir_for_db(&st.db_path).join("openui-surfaces").join(format!("co_{company_id}.json"))
 }
@@ -264,6 +109,34 @@ pub(super) fn read_saved_surfaces(st: &AppState, company_id: u64) -> Vec<SavedOp
     let _guard = SURFACE_IO_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let p = saved_surfaces_path(st, company_id);
     std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub(crate) fn upsert_saved_surface_atomic(
+    vault_dir: &std::path::Path,
+    company_id: u64,
+    entry: SavedOpenUiSurface,
+) -> Result<(), String> {
+    let _guard = SURFACE_IO_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let p = vault_dir.join("openui-surfaces").join(format!("co_{company_id}.json"));
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create openui dir failed: {e}"))?;
+    }
+    let mut items: Vec<SavedOpenUiSurface> = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    items.retain(|s| s.id != entry.id);
+    items.insert(0, entry);
+    items.truncate(24);
+    let data = serde_json::to_string_pretty(&items).map_err(|e| format!("serialize surfaces failed: {e}"))?;
+    let tmp = p.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, &data).map_err(|e| format!("write surfaces tmp failed: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &p).map_err(|e| format!("commit surfaces failed: {e}"))
 }
 
 fn write_saved_surfaces_locked(st: &AppState, company_id: u64, items: &[SavedOpenUiSurface]) -> Result<(), String> {
@@ -353,12 +226,21 @@ pub(super) async fn compose_generative_ui_core(
 
     if !req.prefer_instant && is_unscoped_mgr && active_ai.is_some() {
         let vault_dir = vault_dir_for_db(&st.db_path);
+        let effective_spec = sanitize_openui_prompt_spec(&req.openui_prompt_spec);
+        let spec_str = effective_spec.as_deref().unwrap_or(STATERA_OPENUI_SPEC);
+        let enabled_csv = facts.enabled_modules.join(", ");
+        let tse_clause = if facts.has_mod("hospitality-pos") {
+            format!(", tse_registers={}", facts.tse_count)
+        } else {
+            String::new()
+        };
         let llm_prompt = format!(
-            "Return ONLY valid OpenUI Lang starting with `root = Surface(...)` matching this component library:\n{STATERA_OPENUI_SPEC}\n\
-             Grounded facts for {}: docs={}, inbox={}, contacts={}, bookings={}, mail_connected={}, tse_registers={}.\n\
+            "Return ONLY valid OpenUI Lang starting with `root = Surface(...)` matching this component library:\n{spec_str}\n\
+             Only reference actions/routes available in enabled modules: [{enabled_csv}].\n\
+             Grounded facts for {}: docs={}, inbox={}, contacts={}, bookings={}, mail_connected={}{tse_clause}.\n\
              User request: {prompt}",
             facts.company_name, facts.docs_count, facts.inbox_count, facts.contacts_count,
-            facts.bookings_count, facts.mail_connected, facts.tse_count,
+            facts.bookings_count, facts.mail_connected,
         );
         let outcome = run_byo_ai_draft(&vault_dir, cid, active_ai.as_ref(), Some(&profile_slug), "generative_ui", &llm_prompt, &pulse, &[]).await;
         if let Some(parsed) = extract_openui_program(&outcome.draft) {

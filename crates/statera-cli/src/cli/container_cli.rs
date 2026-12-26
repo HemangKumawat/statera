@@ -60,16 +60,42 @@ pub fn try_run_hook_argv0() -> Option<Result<(), Box<dyn std::error::Error>>> {
     }
 }
 
+/// Resolve `STATERA_WEBHOOK_SECRET` from env or atomically create/reuse `<storage_dir>/.statera.webhook_secret` (`0600`).
+pub fn resolve_or_create_container_webhook_secret(
+    db_path: &Path,
+    env_override: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(raw.to_owned());
+    }
+    let storage_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(storage_dir)?;
+    let secret_path = storage_dir.join(".statera.webhook_secret");
+    if secret_path.exists() {
+        let bytes = statera_pqc::read_file_nofollow_0600(&secret_path, false)?;
+        let existing = std::str::from_utf8(&bytes)?.trim().to_owned();
+        if existing.len() >= 32 {
+            return Ok(existing);
+        }
+    }
+    let generated = statera_pqc::random_token_hex(32)?;
+    statera_pqc::write_0600_atomic(&secret_path, generated.as_bytes())?;
+    Ok(generated)
+}
+
 async fn run_container_boot(db_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // Validate runtime security & TLS configuration BEFORE creating any database files,
-    // so a missing/short STATERA_WEBHOOK_SECRET or mismatched TLS pair never leaves a partial DB
+    // so a mismatched TLS pair or weak explicit secret never leaves a partial DB
     // that locks out Day-1 passkey enrollment on restart.
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(8080);
-    let webhook_secret = std::env::var("STATERA_WEBHOOK_SECRET")
-        .unwrap_or_else(|_| "statera-dev-webhook-secret".to_owned());
+    let env_secret = std::env::var("STATERA_WEBHOOK_SECRET").ok();
+    let webhook_secret = resolve_or_create_container_webhook_secret(db_path, env_secret.as_deref())?;
     let fiscal_raw =
         std::env::var("STATERA_FISCAL_MODE").unwrap_or_else(|_| "de_prod".to_owned());
     let mode = FiscalMode::parse(&fiscal_raw);
@@ -197,7 +223,7 @@ async fn run_container_boot(db_path: &Path) -> Result<(), Box<dyn std::error::Er
             }))?
         );
     }
-    web::run_server(
+    web::run_container_server(
         db_path.to_path_buf(),
         "0.0.0.0",
         port,

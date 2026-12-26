@@ -1,0 +1,44 @@
+# documentation: https://github.com/HemangKumawat/statera#readme
+# slogan: Local-first, modular, AI-native Rust operations platform for organizations
+# category: finance
+# tags: erp,accounting,crm,finance,rust,gobd,datev,self-hosted
+# logo: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.svg
+# port: 8080
+
+services:
+  statera:
+    image: ghcr.io/hemangkumawat/statera:0.16.0
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      - SERVICE_URL_STATERA_8080
+      - TZ=${TZ:-Europe/Berlin}
+      - PORT=8080
+      - STATERA_DB=/storage/statera.db
+      - STATERA_FISCAL_MODE=${STATERA_FISCAL_MODE:-de_prod}
+      - STATERA_PROFILE=${STATERA_PROFILE:-minimal-books}
+      - STATERA_COMPANY=${STATERA_COMPANY:-My Company GmbH}
+      - STATERA_COUNTRY=${STATERA_COUNTRY:-DE}
+      - STATERA_OWNER_EMAIL=${STATERA_OWNER_EMAIL:-owner@statera.local}
+      - STATERA_PUBLIC_URL=${SERVICE_URL_STATERA_8080}
+      - STATERA_ALLOWED_ORIGINS=${SERVICE_URL_STATERA_8080}
+      - STATERA_TRUST_PROXY=1
+      - STATERA_TRUSTED_PROXY_IPS=${STATERA_TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      - STATERA_WEBHOOK_SECRET=${SERVICE_PASSWORD_WEBHOOK}
+    volumes:
+      - statera-storage:/storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/statera", "container", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  statera-storage:

@@ -8,7 +8,7 @@ use statera_core::agent_manifest::{
 };
 use statera_core::cartridge_registry::{
     BUNDLED_REGISTRY_TOML, parse_and_validate_cartridge_manifest, parse_registry_toml,
-    search_registry,
+    search_registry, validate_unsigned_community_manifest,
 };
 use statera_store::db::StateraDb;
 
@@ -62,6 +62,7 @@ pub fn build_live_agent_manifest(db: &StateraDb, company_id: u64, cap: &AgentCap
         "statera://skills/raw-data-intake", "statera://skills/agent-build-guide",
         "statera://commands", "statera://notes",
     ];
+    mcp_resources.extend_from_slice(super::v016_tools::extra_skill_resource_uris());
     if enabled_ids.iter().any(|e| e == "meeting-crm") {
         mcp_resources.insert(4, "statera://skills/meeting-crm");
     }
@@ -105,114 +106,76 @@ pub fn build_live_agent_manifest(db: &StateraDb, company_id: u64, cap: &AgentCap
 
 pub(crate) fn extra_tool_definitions() -> Vec<Value> {
     vec![
-        json!({
-            "name": "statera_doctor",
-            "description": "Run Statera's live ground-truth sensor: ledger verify, active modules, banks, CLIs, ops pulse, and open agent_notes.",
-            "inputSchema": { "type": "object", "properties": { "company_id": { "type": "integer", "default": 1 } } }
-        }),
-        json!({
-            "name": "statera_capabilities",
-            "description": "Return the live company-scoped capability manifest: enabled HTTP routes, CLI commands, /json/2/ models, and installed extension x_* cartridge fields.",
-            "inputSchema": { "type": "object", "properties": { "company_id": { "type": "integer", "default": 1 } } }
-        }),
+        json!({ "name": "statera_doctor", "description": "Run Statera's live ground-truth sensor: ledger verify, active modules, banks, CLIs, ops pulse, and open agent_notes.", "inputSchema": { "type": "object", "properties": { "company_id": { "type": "integer", "default": 1 } } } }),
+        json!({ "name": "statera_capabilities", "description": "Return the live company-scoped capability manifest: enabled HTTP routes, CLI commands, /json/2/ models, and installed extension x_* cartridge fields.", "inputSchema": { "type": "object", "properties": { "company_id": { "type": "integer", "default": 1 } } } }),
         json!({
             "name": "statera_query",
             "description": "Universal /json/2/ search_read or read_group across all active workspace models (res.partner, product.product, account.move, bank.transaction, doc.file, omarchy.workflow, agent.note, ...) AND any installed x_* extension cartridge.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["model"],
-                "properties": {
-                    "company_id": { "type": "integer", "default": 1 },
-                    "model": { "type": "string" },
-                    "method": { "type": "string", "enum": ["search_read", "read_group"], "default": "search_read" },
-                    "domain": { "type": "array", "default": [] },
-                    "fields": { "type": "array", "items": { "type": "string" } },
-                    "groupby": { "type": "array", "items": { "type": "string" } },
-                    "limit": { "type": "integer", "default": 50 },
-                    "offset": { "type": "integer", "default": 0 },
-                    "order": { "type": "string" }
-                }
-            }
+            "inputSchema": { "type": "object", "required": ["model"], "properties": {
+                "company_id": { "type": "integer", "default": 1 }, "model": { "type": "string" },
+                "method": { "type": "string", "enum": ["search_read", "read_group"], "default": "search_read" },
+                "domain": { "type": "array", "default": [] }, "fields": { "type": "array", "items": { "type": "string" } },
+                "groupby": { "type": "array", "items": { "type": "string" } },
+                "limit": { "type": "integer", "default": 50 }, "offset": { "type": "integer", "default": 0 }, "order": { "type": "string" }
+            } }
         }),
         json!({
             "name": "statera_mutate_custom",
             "description": "Create, update, or delete records strictly inside an installed x_* extension cartridge workspace (zero core ledger mutation).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["model", "method"],
-                "properties": {
-                    "company_id": { "type": "integer", "default": 1 },
-                    "model": { "type": "string", "description": "Must start with x_" },
-                    "method": { "type": "string", "enum": ["create", "write", "unlink"] },
-                    "vals": { "type": "object" },
-                    "ids": { "type": "array", "items": { "type": "integer" } }
-                }
-            }
+            "inputSchema": { "type": "object", "required": ["model", "method"], "properties": {
+                "company_id": { "type": "integer", "default": 1 }, "model": { "type": "string", "description": "Must start with x_" },
+                "method": { "type": "string", "enum": ["create", "write", "unlink"] },
+                "vals": { "type": "object" }, "ids": { "type": "array", "items": { "type": "integer" } }
+            } }
         }),
         json!({
             "name": "statera_modules",
             "description": "Manage workspace modules, 1-click vertical profiles, and all 50 signed extension cartridges (search registry, install, upload_toml, remove).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "company_id": { "type": "integer", "default": 1 },
-                    "action": { "type": "string", "enum": ["list", "toggle", "profile", "registry", "install", "upload_toml", "remove"] },
-                    "id": { "type": "string" },
-                    "slug": { "type": "string" },
-                    "query": { "type": "string" },
-                    "enabled": { "type": "boolean" },
-                    "cascade": { "type": "boolean", "default": false },
-                    "manifest_toml": { "type": "string" },
-                    "signature_hex": { "type": "string", "description": "Mandatory pinned release detached signature hex for upload_toml verification" }
-                }
-            }
+            "inputSchema": { "type": "object", "required": ["action"], "properties": {
+                "company_id": { "type": "integer", "default": 1 },
+                "action": { "type": "string", "enum": ["list", "toggle", "profile", "registry", "install", "upload_toml", "remove"] },
+                "id": { "type": "string" }, "slug": { "type": "string" }, "query": { "type": "string" },
+                "enabled": { "type": "boolean" }, "cascade": { "type": "boolean", "default": false },
+                "manifest_toml": { "type": "string" },
+                "signature_hex": { "type": "string", "description": "Pinned release detached signature hex for official uploads" },
+                "allow_unsigned": { "type": "boolean", "default": false, "description": "Explicit owner opt-in for pure-declarative unsigned x_* community packs or OpenUI mini-apps" }
+            } }
         }),
         json!({
             "name": "statera_workflows",
-            "description": "List, toggle, or dry-run Omarchy declarative *.toml automation workflows safely.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "company_id": { "type": "integer", "default": 1 },
-                    "action": { "type": "string", "enum": ["list", "toggle", "dry_run"] },
-                    "slug": { "type": "string" },
-                    "enabled": { "type": "boolean" }
-                }
-            }
+            "description": "List, create/install, toggle, or dry-run declarative *.toml automation workflows safely.",
+            "inputSchema": { "type": "object", "required": ["action"], "properties": {
+                "company_id": { "type": "integer", "default": 1 },
+                "action": { "type": "string", "enum": ["list", "create", "install", "toggle", "dry_run"] },
+                "slug": { "type": "string" }, "toml_source": { "type": "string" },
+                "source_origin": { "type": "string" }, "enabled": { "type": "boolean" }
+            } }
         }),
         json!({
             "name": "statera_notes",
             "description": "Read, add, or resolve items in the owner/agent operational task & bug queue (agent_notes).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "company_id": { "type": "integer", "default": 1 },
-                    "action": { "type": "string", "enum": ["list", "add", "resolve"] },
-                    "title": { "type": "string" },
-                    "body_md": { "type": "string" },
-                    "area": { "type": "string", "default": "general" },
-                    "note_id": { "type": "integer" },
-                    "resolved_commit": { "type": "string", "default": "mcp-agent" }
-                }
-            }
+            "inputSchema": { "type": "object", "required": ["action"], "properties": {
+                "company_id": { "type": "integer", "default": 1 },
+                "action": { "type": "string", "enum": ["list", "add", "resolve"] },
+                "title": { "type": "string" }, "body_md": { "type": "string" },
+                "area": { "type": "string", "default": "general" }, "note_id": { "type": "integer" },
+                "resolved_commit": { "type": "string", "default": "mcp-agent" }
+            } }
         }),
     ]
 }
 
 pub(crate) fn mcp_resources_list() -> Value {
-    json!({
-        "resources": [
-            { "uri": "statera://skills/statera", "name": "Statera Operations Skill (SKILL.md)", "mimeType": "text/markdown", "description": "Complete Omarchy-style runtime agent guide for operating Statera safely." },
-            { "uri": "statera://skills/raw-data-intake", "name": "Raw-Data Intake & LLM Sorting Playbook", "mimeType": "text/markdown", "description": "Exact protocol for sorting messy folders, emails, invoices, menus & leases into Statera." },
-            { "uri": "statera://manifest", "name": "Live Company Capability Manifest", "mimeType": "application/json", "description": "Enabled HTTP routes, CLI commands, /json/2/ models, and installed extension x_* schemas." },
-            { "uri": "statera://doctor", "name": "Live Statera Doctor Sensor", "mimeType": "application/json", "description": "Ledger verify, active modules, banks, ops pulse, and open agent_notes." },
-            { "uri": "statera://commands", "name": "Self-Describing CLI Command Table", "mimeType": "application/json", "description": "All Statera CLI commands with args, examples, and safety classes." },
-            { "uri": "statera://notes", "name": "Statera Operator & Architecture Notes (01..06)", "mimeType": "application/json", "description": "Embedded Omarchy-style engineering notes including Problem-Solution Ontology & Reactive Assurance." },
-        ]
-    })
+    let mut resources = vec![
+        json!({ "uri": "statera://skills/statera", "name": "Statera Operations Skill (SKILL.md)", "mimeType": "text/markdown", "description": "Complete runtime agent guide for operating Statera safely." }),
+        json!({ "uri": "statera://skills/raw-data-intake", "name": "Raw-Data Intake & LLM Sorting Playbook", "mimeType": "text/markdown", "description": "Exact protocol for sorting messy folders, emails, invoices, menus & leases into Statera." }),
+        json!({ "uri": "statera://manifest", "name": "Live Company Capability Manifest", "mimeType": "application/json", "description": "Enabled HTTP routes, CLI commands, /json/2/ models, and installed extension x_* schemas." }),
+        json!({ "uri": "statera://doctor", "name": "Live Statera Doctor Sensor", "mimeType": "application/json", "description": "Ledger verify, active modules, banks, ops pulse, and open agent_notes." }),
+        json!({ "uri": "statera://commands", "name": "Self-Describing CLI Command Table", "mimeType": "application/json", "description": "All Statera CLI commands with args, examples, and safety classes." }),
+        json!({ "uri": "statera://notes", "name": "Statera Operator & Architecture Notes (01..06)", "mimeType": "application/json", "description": "Embedded engineering notes including Problem-Solution Ontology & Reactive Assurance." }),
+    ];
+    resources.extend(super::v016_tools::extra_skill_resources_list());
+    json!({ "resources": resources })
 }
 
 pub(crate) fn mcp_resources_read(db: &StateraDb, cap: &AgentCapability, uri: &str) -> Value {
@@ -245,7 +208,10 @@ pub(crate) fn mcp_resources_read(db: &StateraDb, cap: &AgentCapability, uri: &st
             }
             ("application/json", serde_json::to_string_pretty(&statera_core::agent_manifest::EMBEDDED_REFERENCE_NOTES.iter().map(|(f, t, b)| json!({ "file": f, "title": t, "markdown": b })).collect::<Vec<_>>()).unwrap_or_default())
         }
-        _ => return json!({ "isError": true, "error": format!("unknown resource URI: {uri}") }),
+        other => match super::v016_tools::read_extra_skill_resource(other) {
+            Some(md) => ("text/markdown", md.to_owned()),
+            None => return json!({ "isError": true, "error": format!("unknown resource URI: {uri}") }),
+        },
     };
     json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })
 }
@@ -410,22 +376,23 @@ fn handle_modules_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value) 
         }
         "upload_toml" => {
             let raw = args.get("manifest_toml").and_then(Value::as_str).unwrap_or("");
-            if raw.len() > 65_536 {
-                return err_text("manifest_toml exceeds 64 KiB limit");
-            }
+            if raw.len() > 65_536 { return err_text("manifest_toml exceeds 64 KiB limit"); }
             let sig = args.get("signature_hex").and_then(Value::as_str).unwrap_or("").trim();
-            // Autonomous MCP cartridge uploads ALWAYS require a valid pinned detached signature.
-            if sig.is_empty() {
-                return err_text("Signed cryptographic signature_hex is mandatory for MCP cartridge uploads");
+            let allow_unsigned = args.get("allow_unsigned").and_then(Value::as_bool)
+                .or_else(|| args.get("allow_community_unsigned").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let parsed = match parse_and_validate_cartridge_manifest(raw) { Ok(p) => p, Err(msg) => return err_text(msg) };
+            if !sig.is_empty() {
+                if !statera_pqc::verify_pinned_release(raw.as_bytes(), sig).unwrap_or(false) {
+                    return err_text("Cartridge detached signature verification failed");
+                }
+            } else if allow_unsigned {
+                if let Err(msg) = validate_unsigned_community_manifest(raw, &parsed) { return err_text(msg); }
+            } else {
+                return err_text("Signed cryptographic signature_hex is required (or pass allow_unsigned: true for a pure-declarative x_* community pack)");
             }
-            if !statera_pqc::verify_pinned_release(raw.as_bytes(), sig).unwrap_or(false) {
-                return err_text("Cartridge detached signature verification failed");
-            }
-            match parse_and_validate_cartridge_manifest(raw) {
-                Ok(p) => db.install_cartridge(cid, &p.slug, Some(&p.name), Some(&p.provides_model), Some(raw))
-                    .map_or_else(|e| err_text(e.to_string()), |c| ok_text(&json!({ "cartridge": c, "fields": p.fields }))),
-                Err(msg) => err_text(msg),
-            }
+            db.install_cartridge(cid, &parsed.slug, Some(&parsed.name), Some(&parsed.provides_model), Some(raw))
+                .map_or_else(|e| err_text(e.to_string()), |c| ok_text(&json!({ "cartridge": c, "fields": parsed.fields, "unsigned_community": sig.is_empty() })))
         }
         "remove" => {
             let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
@@ -451,6 +418,13 @@ fn handle_workflows_tool(db: &mut StateraDb, cap: &AgentCapability, args: &Value
     let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
     match action {
         "list" => db.list_omarchy_workflows(cid).map_or_else(|e| err_text(e.to_string()), |w| ok_text(&w)),
+        "create" | "install" => {
+            if !cap.allow_live_commit { return err_text("Authorization guard: deny_commit_disabled"); }
+            let raw = args.get("toml_source").or_else(|| args.get("manifest_toml")).and_then(Value::as_str).unwrap_or("");
+            if raw.trim().is_empty() || raw.len() > 65_536 { return err_text("toml_source (1..65536 bytes) is required"); }
+            let origin = args.get("source_origin").and_then(Value::as_str).unwrap_or("mcp");
+            db.upsert_omarchy_workflow_toml(cid, raw, origin).map_or_else(|e| err_text(e.to_string()), |w| ok_text(&w))
+        }
         "dry_run" => {
             if !cap.allow_live_commit { return err_text("Authorization guard: deny_commit_disabled (dry_run persists workflow run audit rows)"); }
             db.run_omarchy_workflow(cid, slug, &json!({ "source": "mcp_dry_run" }), true, 0)

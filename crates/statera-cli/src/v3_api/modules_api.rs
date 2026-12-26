@@ -269,21 +269,11 @@ pub async fn api_v3_install_cartridge_url(
             }
         };
     if !sig_ok {
-        if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd {
-            return json_err(StatusCode::FORBIDDEN, "Unsigned community packs are blocked in production (valid pinned release signature required)");
-        }
         if !b.allow_community_unsigned {
-            return json_err(StatusCode::FORBIDDEN, "Remote extension pack manifests require a valid pinned release signature");
+            return json_err(StatusCode::FORBIDDEN, "Remote extension pack manifests require a valid pinned release signature (or explicit Owner allow_community_unsigned opt-in for pure-declarative x_* packs)");
         }
-        let clean_slug = parsed.slug.trim().to_ascii_lowercase();
-        let reg_all = parse_registry_toml(BUNDLED_REGISTRY_TOML);
-        let shadows_slug = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
-            || statera_core::cartridge_registry::find_registry_entry(&reg_all, &clean_slug).is_some();
-        let shadows_model = std::iter::once(parsed.provides_model.as_str())
-            .chain(parsed.custom_objects.iter().map(String::as_str))
-            .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
-        if shadows_slug || shadows_model {
-            return json_err(StatusCode::FORBIDDEN, format!("Unsigned community pack cannot shadow official cartridge slug or model ('{clean_slug}')"));
+        if let Err(msg) = statera_core::cartridge_registry::validate_unsigned_community_manifest(&raw, &parsed) {
+            return json_err(StatusCode::FORBIDDEN, msg);
         }
     }
     let cid = session.active_company_id;

@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CalendarCheck2, CheckCircle2, Clock, Code2, Copy, Plus, Star, UserCheck, Users, XCircle } from 'lucide-react';
+import { AlertTriangle, CalendarCheck2, CheckCircle2, Clock, Code2, Copy, Plus, Upload, UserCheck, Users, XCircle } from 'lucide-react';
 import type { BootstrapPayload } from '../../types';
 import { getJson, humanizeEnum, postJson } from '../../api';
+import { PosShiftsReviewsSection, type DiningReview, type ServiceShift } from './PosShiftsReviewsSection';
 
-interface ServiceShift {
-  id: number; venue_name: string; name: string; start_time: string; end_time: string;
-  slot_interval_mins: number; turn_duration_mins: number; max_covers_per_slot: number;
-  min_party_size: number; max_party_size: number; no_show_fee_minor: number;
-}
 interface HostReservation {
   id: number; table_id: number; combined_table_ids: number[]; venue_name: string; table_label: string;
   guest_name: string; guest_email: string; guest_phone: string; party_size: number; res_date: string;
@@ -19,20 +15,34 @@ interface WaitlistItem {
   id: number; venue_name: string; res_date: string; desired_time: string;
   guest_name: string; guest_phone: string; party_size: number; notes: string; status: string;
 }
-interface DiningReview {
-  id: number; venue_name: string; guest_name: string; rating: number;
-  comment: string; owner_reply: string; created_at: string;
-}
 interface Props {
   data: BootstrapPayload; selectedVenue: string; canEditShifts: boolean;
   onOpenTable?: (tableId: number) => void; onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
+function todayBerlinYmd(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
+}
 
 export function PosReservationsTab({ data, selectedVenue, canEditShifts, onOpenTable, onRefresh, onNotify }: Props) {
-  const [date, setDate] = useState(TODAY);
+  const todayRef = useRef(todayBerlinYmd());
+  const [date, setDate] = useState(() => todayRef.current);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const [importingCsv, setImportingCsv] = useState(false);
+  useEffect(() => {
+    const syncMidnight = () => {
+      const nowYmd = todayBerlinYmd();
+      if (nowYmd !== todayRef.current) {
+        const prevToday = todayRef.current;
+        todayRef.current = nowYmd;
+        setDate((cur) => (cur === prevToday ? nowYmd : cur));
+      }
+    };
+    const timer = window.setInterval(syncMidnight, 60_000);
+    document.addEventListener('visibilitychange', syncMidnight);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', syncMidnight); };
+  }, []);
   const [shifts, setShifts] = useState<ServiceShift[]>([]);
   const [reservations, setReservations] = useState<HostReservation[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistItem[]>([]);
@@ -182,6 +192,22 @@ export function PosReservationsTab({ data, selectedVenue, canEditShifts, onOpenT
     }
   };
 
+  const handleImportCsv = async (file?: File) => {
+    if (!file) return;
+    setImportingCsv(true);
+    try {
+      const csv_text = await file.text();
+      const res = await postJson<{ imported?: number; skipped?: number }>('/api/v3/reservations/import-csv', {
+        venue_name: selectedVenue === 'ALL' ? venueOptions[0] : selectedVenue,
+        csv_text,
+        csv: csv_text,
+      });
+      onNotify(`Imported ${res.imported ?? 0} reservation(s) from CSV${res.skipped ? ` (${res.skipped} skipped)` : ''}`);
+      await Promise.all([loadOverview(), onRefresh()]);
+    } catch (err) { onNotify(err instanceof Error ? err.message : String(err), true); }
+    finally { setImportingCsv(false); if (csvInputRef.current) csvInputRef.current.value = ''; }
+  };
+
   const activeCovers = reservations
     .filter((r) => !['cancelled', 'no_show'].includes(r.status))
     .reduce((s, r) => s + r.party_size, 0);
@@ -205,7 +231,11 @@ export function PosReservationsTab({ data, selectedVenue, canEditShifts, onOpenT
           <span className="badge badge-warn">{waitlist.length} Waitlist</span>
           <span className="badge badge-ok">★ {avgStars} ({reviews.length} Verified)</span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input ref={csvInputRef} type="file" accept=".csv,text/csv" aria-label="Import reservations CSV" hidden onChange={(e) => void handleImportCsv(e.target.files?.[0])} />
+          <button type="button" className="btn btn-sm" disabled={importingCsv} onClick={() => csvInputRef.current?.click()} data-testid="reservations-import-csv-btn">
+            <Upload size={13} /> {importingCsv ? 'Importing…' : 'Import CSV'}
+          </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => setShowNewBook((v) => !v)}>
             <Plus size={13} /> Phone / Walk-In Booking
           </button>
@@ -415,80 +445,27 @@ export function PosReservationsTab({ data, selectedVenue, canEditShifts, onOpenT
         </div>
       )}
 
-      {/* Service Pacing Shifts & Verified Reviews */}
-      <div className="kpi-grid">
-        <div className="card card-pad col-6">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <h3 className="card-title">Service Shifts &amp; Kitchen Pacing ({shifts.length})</h3>
-            {canEditShifts && (
-              <button type="button" className="btn btn-sm" onClick={() => setShowShiftForm((v) => !v)}>
-                <Plus size={12} /> {showShiftForm ? 'Close' : 'Edit / Add Shift'}
-              </button>
-            )}
-          </div>
-          {showShiftForm && canEditShifts && (
-            <form onSubmit={(e) => void handleSaveShift(e)} className="form-grid-3" style={{ marginBottom: 10, padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'center' }}>
-              <input className="input" value={shName} onChange={(e) => setShName(e.target.value)} aria-label="Shift" placeholder="Shift" required />
-              <input className="input num" type="time" aria-label="Shift start time" value={shStart} onChange={(e) => setShStart(e.target.value)} required />
-              <input className="input num" type="time" aria-label="Shift end time" value={shEnd} onChange={(e) => setShEnd(e.target.value)} required />
-              <input className="input num" type="number" min={1} aria-label="Max covers per slot" value={shCap} onChange={(e) => setShCap(e.target.value)} title="Max covers/slot" />
-              <input className="input num" type="number" min={0} aria-label="No-show fee EUR" value={shFeeEur} onChange={(e) => setShFeeEur(e.target.value)} title="No-show €" />
-              <button type="submit" className="btn btn-sm btn-primary">Save</button>
-            </form>
-          )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {shifts.map((s) => (
-              <div key={s.id} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                  <strong style={{ fontSize: 13 }}>{s.venue_name} · {s.name}</strong>
-                  <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    {s.start_time}–{s.end_time}, every {s.slot_interval_mins}m, {s.turn_duration_mins}m turn, party {s.min_party_size}–{s.max_party_size}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <span className="badge badge-info">Max {s.max_covers_per_slot} covers/slot</span>
-                  {s.no_show_fee_minor > 0 && (
-                    <span className="badge badge-warn">No-Show €{(s.no_show_fee_minor / 100).toFixed(0)}</span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="card card-pad col-6">
-          <h3 className="card-title" style={{ marginBottom: 10 }}>Verified Post-Dining Guest Reviews ({reviews.length})</h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {reviews.slice(0, 5).map((rv) => (
-              <div key={rv.id} style={{ padding: 10, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 13 }}>{rv.guest_name} · {rv.venue_name}</strong>
-                  <span className="badge badge-ok"><Star size={11} /> {rv.rating}/5</span>
-                </div>
-                <div style={{ fontSize: 12.5, marginTop: 4 }}>{rv.comment}</div>
-                {rv.owner_reply ? (
-                  <div style={{ fontSize: 11.5, color: 'var(--brand)', marginTop: 6 }}>
-                    <strong>Owner reply:</strong> {rv.owner_reply}
-                  </div>
-                ) : canEditShifts ? (
-                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                    <input
-                      className="input"
-                      aria-label={`Owner reply to ${rv.guest_name}`}
-                      placeholder="Write owner reply…"
-                      value={replyDrafts[rv.id] ?? ''}
-                      onChange={(e) => setReplyDrafts((d) => ({ ...d, [rv.id]: e.target.value }))}
-                    />
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void sendReviewReply(rv.id)}>
-                      Reply
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      <PosShiftsReviewsSection
+        shifts={shifts}
+        reviews={reviews}
+        canEditShifts={canEditShifts}
+        showShiftForm={showShiftForm}
+        onToggleShiftForm={() => setShowShiftForm((v) => !v)}
+        shName={shName}
+        onShName={setShName}
+        shStart={shStart}
+        onShStart={setShStart}
+        shEnd={shEnd}
+        onShEnd={setShEnd}
+        shCap={shCap}
+        onShCap={setShCap}
+        shFeeEur={shFeeEur}
+        onShFeeEur={setShFeeEur}
+        onSaveShift={(e) => void handleSaveShift(e)}
+        replyDrafts={replyDrafts}
+        onReplyDraft={(id, text) => setReplyDrafts((d) => ({ ...d, [id]: text }))}
+        onSendReply={(id) => void sendReviewReply(id)}
+      />
     </div>
   );
 }

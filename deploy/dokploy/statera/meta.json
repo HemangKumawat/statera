@@ -1,0 +1,23 @@
+{
+  "id": "statera",
+  "name": "Statera",
+  "version": "0.16.0",
+  "description": "Local-first, modular, AI-native Rust operations platform unifying double-entry accounting (GoBD/DATEV/ELSTER/XRechnung), CRM, calm inbox, document vault, POS, reservations, Passkey-only authentication, and encrypted backups in one zero-CVE distroless container.",
+  "logo": "logo.svg",
+  "links": {
+    "github": "https://github.com/HemangKumawat/statera",
+    "website": "https://github.com/HemangKumawat/statera",
+    "docs": "https://github.com/HemangKumawat/statera#readme"
+  },
+  "tags": [
+    "erp",
+    "accounting",
+    "crm",
+    "finance",
+    "open-source",
+    "rust"
+  ],
+  "seoTitle": "Statera Docker Compose Setup",
+  "seoDescription": "Deploy Statera on Dokploy in minutes — single-binary Rust ERP, accounting, CRM, document vault, and Passkey-secured operations platform.",
+  "newConfig": true
+}

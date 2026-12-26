@@ -1,20 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowRightLeft, Banknote, CalendarCheck2, CreditCard, Flame, Minus, Plus, Users,
+  ArrowRightLeft, CalendarCheck2, Flame, Minus, Plus, Users,
 } from 'lucide-react';
 import type { PosCheckItem, PosTable } from '../../types';
 import { fmtEur, postJson } from '../../api';
+import { PosCheckoutPanel, type TseReceiptInfo } from './PosCheckoutPanel';
 
-export interface TseReceiptInfo {
-  id?: number;
-  receipt_id?: number;
-  amount_minor: number;
-  method: string;
-  tse_serial: string;
-  tse_tx_number: number;
-  tse_sig_value: string;
-  certified_bsi?: boolean;
-}
+export type { TseReceiptInfo };
 
 interface Props {
   activeTable: PosTable | undefined;
@@ -44,21 +36,17 @@ export function PosCheckPane({
   onRefresh,
   onNotify,
 }: Props) {
-  const [splitWays, setSplitWays] = useState(1);
-  const [tipPct, setTipPct] = useState(0);
-  const [voucherCode, setVoucherCode] = useState('');
   const [kdsCourse, setKdsCourse] = useState('Hauptgang');
   const [kdsNote, setKdsNote] = useState('');
   const [transferToId, setTransferToId] = useState<number>(0);
   const [voidIdx, setVoidIdx] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('101');
-  const [paying, setPaying] = useState(false);
 
   const changeQty = (idx: number, delta: number) => {
     if (!activeTable) return;
     const target = activeTable.items[idx];
     if (delta > 0 && target && soldOutMenuIds?.has(target.menu_item_id)) {
-      onNotify(`${target.name} is 86'd (Sold Out) — kitchen must restore it first`, true);
+      onNotify(`${target.name} is 86'd (Sold Out): kitchen must restore it first`, true);
       return;
     }
     const next = activeTable.items
@@ -162,63 +150,6 @@ export function PosCheckPane({
       await onRefresh();
     } catch (err) {
       onNotify(String(err), true);
-    }
-  };
-
-  const isPartialSplit =
-    activeTable !== undefined &&
-    selectedItemIdx.length > 0 &&
-    selectedItemIdx.length < activeTable.items.length;
-
-  const subtotal = useMemo(() => {
-    if (!activeTable) return 0;
-    if (isPartialSplit) {
-      return activeTable.items
-        .filter((_, idx) => selectedItemIdx.includes(idx))
-        .reduce((s, i) => s + i.unit_minor * i.qty, 0);
-    }
-    return activeTable.check_total_minor;
-  }, [activeTable, isPartialSplit, selectedItemIdx]);
-
-  const tipMinor = Math.round((subtotal * tipPct) / 100);
-  const grandTotal = subtotal + tipMinor;
-
-  const checkout = async (method: 'card' | 'cash') => {
-    if (!activeTable || paying) return;
-    setPaying(true);
-    try {
-      const endpoint = isPartialSplit
-        ? `/api/v2/pos/tables/${activeTable.id}/checkout-items`
-        : `/api/v2/pos/tables/${activeTable.id}/checkout`;
-      const payload = isPartialSplit
-        ? {
-            selected_indices: selectedItemIdx,
-            method,
-            tip_minor: tipMinor,
-            voucher_code: voucherCode.trim() || null,
-          }
-        : {
-            method,
-            tip_minor: tipMinor,
-            voucher_code: voucherCode.trim() || null,
-          };
-      const res = await postJson<{ receipt: TseReceiptInfo }>(endpoint, payload);
-      onReceipt(res.receipt);
-      setVoucherCode('');
-      setTipPct(0);
-      setSplitWays(1);
-      onClearSplit();
-      const certLabel = res.receipt.certified_bsi ? 'BSI TSE certified' : 'sandbox receipt';
-      onNotify(
-        isPartialSplit
-          ? `Settled selected person/items on ${activeTable.label} · remaining items stayed open`
-          : `Table ${activeTable.label} paid (${method.toUpperCase()}) & marked EMPTY · ${certLabel}`
-      );
-      await onRefresh();
-    } catch (err) {
-      onNotify(String(err), true);
-    } finally {
-      setPaying(false);
     }
   };
 
@@ -426,66 +357,15 @@ export function PosCheckPane({
           </div>
         )}
 
-        {canCheckout ? (
-          <>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Tip</span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  {[0, 5, 10, 15].map((p) => (
-                    <button key={p} type="button" aria-pressed={tipPct === p} className={`btn btn-sm ${tipPct === p ? 'btn-primary' : ''}`} onClick={() => setTipPct(p)}>{p}%</button>
-                  ))}
-                </div>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Equal split</span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  {[1, 2, 3, 4].map((w) => (
-                    <button key={w} type="button" aria-pressed={splitWays === w} className={`btn btn-sm ${splitWays === w ? 'btn-primary' : ''}`} onClick={() => setSplitWays(w)}>÷{w}</button>
-                  ))}
-                </div>
-              </div>
-              <input className="input mono" aria-label="Gift Voucher Code" placeholder={`Gift Voucher Code (e.g. GIFT-${new Date().getFullYear()}-100)`} value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} />
-            </div>
-
-            <div style={{ padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                <span>{isPartialSplit ? `Selected (${selectedItemIdx.length} items)` : 'Subtotal'} + Tip ({tipPct}%)</span>
-                <span className="num">{fmtEur(subtotal)} + {fmtEur(tipMinor)}</span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 800, marginTop: 4 }}>
-                <span>{isPartialSplit ? 'Partial Pay' : 'Total'}</span>
-                <span className="num">{fmtEur(grandTotal)}</span>
-              </div>
-              {splitWays > 1 && (
-                <div style={{ fontSize: 12, color: 'var(--brand)', fontWeight: 600, marginTop: 2 }}>
-                  Per guest (÷{splitWays}): {fmtEur(Math.ceil(grandTotal / splitWays))}
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <button type="button" className="btn btn-primary btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('card')}>
-                <CreditCard size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Card' : 'Pay Card'}
-              </button>
-              <button type="button" className="btn btn-ok btn-lg" disabled={paying || !activeTable || subtotal === 0} onClick={() => void checkout('cash')}>
-                <Banknote size={16} /> {paying ? 'Settling…' : isPartialSplit ? 'Split Cash' : 'Pay Cash'}
-              </button>
-            </div>
-            {!isPartialSplit && subtotal > 0 && (
-              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
-                Full payment automatically marks {activeTable?.label} empty &amp; open on /book.
-              </div>
-            )}
-          </>
-        ) : (
-          <div style={{ padding: 12, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px dashed var(--border-strong)', fontSize: 12, color: 'var(--ink-muted)', textAlign: 'center' }}>
-            <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: 4 }}>
-              Table Total: {fmtEur(subtotal)}
-            </strong>
-            Checkout, cash drawer &amp; voids are restricted to Waiter POS and Manager roles.
-          </div>
-        )}
+        <PosCheckoutPanel
+          activeTable={activeTable}
+          selectedItemIdx={selectedItemIdx}
+          canCheckout={canCheckout}
+          onClearSplit={onClearSplit}
+          onReceipt={onReceipt}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+        />
       </div>
     </div>
   );

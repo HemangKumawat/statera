@@ -7,7 +7,7 @@ mod admin;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -114,8 +114,9 @@ async fn api_gutschein_embed_js() -> impl IntoResponse {
   var s = document.currentScript;
   var base = s && s.src ? new URL(s.src).origin : window.location.origin;
   var height = (s && s.getAttribute('data-height')) || '820';
+  var company = (s && s.getAttribute('data-company')) || '';
   var iframe = document.createElement('iframe');
-  iframe.src = base + '/gutschein?embed=1';
+  iframe.src = base + '/gutschein?embed=1' + (company ? '&company=' + encodeURIComponent(company) : '');
   iframe.style.width = '100%';
   iframe.style.minHeight = height + 'px';
   iframe.style.border = '0';
@@ -135,14 +136,21 @@ async fn api_gutschein_embed_js() -> impl IntoResponse {
     )
 }
 
-async fn api_public_gutschein_catalog(State(st): State<AppState>) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+async fn api_public_gutschein_catalog(
+    State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
+) -> impl IntoResponse {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["hospitality-pos", "banquet-events"]) {
         return r;
     }
     match st.pool.write(|db| {
-        db.ensure_default_voucher_products(1)?;
-        let products = db.list_voucher_products(1, true)?;
-        let comp = db.company_name(1).unwrap_or_else(|_| "Statera".to_owned());
+        db.ensure_default_voucher_products(cid)?;
+        let products = db.list_voucher_products(cid, true)?;
+        let comp = db.company_name(cid).unwrap_or_else(|_| "Statera".to_owned());
         Ok((comp, products))
     }) {
         Ok((company_name, products)) => (
@@ -162,6 +170,8 @@ async fn api_public_gutschein_catalog(State(st): State<AppState>) -> impl IntoRe
 
 #[derive(Debug, Deserialize)]
 struct PublicGutscheinCheckoutBody {
+    #[serde(default, alias = "company")]
+    company_id: Option<u64>,
     #[serde(default)]
     product_id: Option<u64>,
     #[serde(default)]
@@ -181,10 +191,15 @@ struct PublicGutscheinCheckoutBody {
 
 async fn api_public_gutschein_checkout(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     headers: HeaderMap,
     Json(b): Json<PublicGutscheinCheckoutBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company.or(b.company_id)) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["hospitality-pos", "banquet-events"]) {
         return r;
     }
     let origin = match origin_from_headers(&st, &headers) {
@@ -192,8 +207,8 @@ async fn api_public_gutschein_checkout(
         Err(r) => return r,
     };
     let order = match st.pool.write(|db| {
-        db.ensure_default_voucher_products(1)?;
-        let prods = db.list_voucher_products(1, true)?;
+        db.ensure_default_voucher_products(cid)?;
+        let prods = db.list_voucher_products(cid, true)?;
         let chosen = if let Some(pid) = b.product_id {
             let found = prods.iter().find(|p| p.id == pid).ok_or_else(|| {
                 statera_store::db::StoreError::NotFound(format!("voucher product #{pid}"))
@@ -218,7 +233,7 @@ async fn api_public_gutschein_checkout(
             )
         };
         db.create_voucher_order(
-            1,
+            cid,
             &NewVoucherOrderInput {
                 product_id: chosen.map(|p| p.id),
                 product_title: &title,
@@ -243,7 +258,7 @@ async fn api_public_gutschein_checkout(
     let webhook_url = format!("{origin}/webhooks/mollie");
     let creds = match st
         .pool
-        .read(|db| select_psp_credentials(db, 1, b.preferred_provider.as_deref()))
+        .read(|db| select_psp_credentials(db, cid, b.preferred_provider.as_deref()))
     {
         Ok(c) => c,
         Err(e) => return store_err_response(&e),
@@ -252,7 +267,7 @@ async fn api_public_gutschein_checkout(
         creds.as_ref().map(|(p, k)| (p.as_str(), k.as_str())),
         st.fiscal_mode,
         &OutboundCheckoutRequest {
-            company_id: 1,
+            company_id: cid,
             reference: &order.order_ref,
             metadata_kind: "voucher_order",
             title: &order.product_title,
@@ -295,13 +310,20 @@ async fn api_public_gutschein_checkout(
 #[derive(Debug, Deserialize)]
 struct SandboxCompleteBody {
     order_ref: String,
+    #[serde(default, alias = "company")]
+    company_id: Option<u64>,
 }
 
 async fn api_public_gutschein_sandbox_complete(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     Json(b): Json<SandboxCompleteBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company.or(b.company_id)) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["hospitality-pos", "banquet-events"]) {
         return r;
     }
     if st.fiscal_mode != FiscalMode::DevSandbox {
@@ -312,7 +334,7 @@ async fn api_public_gutschein_sandbox_complete(
     }
     match st
         .pool
-        .write(|db| db.fulfill_voucher_order_paid(1, &b.order_ref, true))
+        .write(|db| db.fulfill_voucher_order_paid(cid, &b.order_ref, true))
     {
         Ok((order, dec)) => {
             if dec == CheckoutFulfillDecision::FulfillAndIssue {
@@ -328,7 +350,7 @@ async fn api_public_gutschein_sandbox_complete(
                     "ok": true,
                     "decision": dec,
                     "order": order,
-                    "pdf_url": format!("/api/v3/public/gutschein/{}/voucher.pdf", order.voucher_code),
+                    "pdf_url": format!("/api/v3/public/gutschein/{}/voucher.pdf?company={cid}", order.voucher_code),
                 })),
             )
                 .into_response()
@@ -339,12 +361,17 @@ async fn api_public_gutschein_sandbox_complete(
 
 async fn api_public_gutschein_check(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["hospitality-pos", "banquet-events"]) {
         return r;
     }
-    match st.pool.read(|db| db.lookup_public_voucher_balance(1, &code)) {
+    match st.pool.read(|db| db.lookup_public_voucher_balance(cid, &code)) {
         Ok(Some(v)) => (StatusCode::OK, Json(json!({ "ok": true, "voucher": v }))).into_response(),
         Ok(None) => json_err(StatusCode::NOT_FOUND, "Voucher code not found"),
         Err(e) => store_err_response(&e),
@@ -353,10 +380,15 @@ async fn api_public_gutschein_check(
 
 async fn api_public_gutschein_pdf(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["hospitality-pos", "banquet-events"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["hospitality-pos", "banquet-events"]) {
         return r;
     }
     let origin = match origin_from_headers(&st, &headers) {
@@ -365,7 +397,7 @@ async fn api_public_gutschein_pdf(
     };
     match st
         .pool
-        .read(|db| db.render_voucher_pdf_by_code(1, &code, &origin))
+        .read(|db| db.render_voucher_pdf_by_code(cid, &code, &origin))
     {
         Ok(Some(pdf)) => {
             let safe_code: String = code

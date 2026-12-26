@@ -54,6 +54,7 @@ jobs:
           git checkout -B "$BRANCH"
           git add rules/regulatory-radar-latest.json
           git commit -m "compliance(rules): weekly Germany/EU regulatory radar snapshot ($(date -u +%Y-%m-%d))"
+          gh auth setup-git
           git fetch origin "$BRANCH" || true
           git push --force-with-lease origin "$BRANCH"
           if ! gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -qE '^[0-9]+$'; then

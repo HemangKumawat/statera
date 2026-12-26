@@ -18,11 +18,11 @@ Check `open_agent_notes` in `statera doctor` first — that is the live queue of
 
 ## 2. Three-Layer Modularity (Where New Code Belongs)
 - **Core Ledger (`core-ledger`, Always On):** Auth, role-based access control, SKR03/04/42 double-entry GL, GoBD Vault, tamper-evident signed audit chain. **NEVER** relax a core invariant without updating its formal proof in `proof/`.
-- **Toggleable Workspace Modules (31 First-Party Modules):** `inbox-crm`, `support-desk`, `meeting-crm`, `growth-automation`, `hospitality-pos`, `reservations-host`, `delivery-aggregators`, `omarchy-workflows`, `voice-blackbox`, `reputation-reach`, `social-autopilot`, `venue-edge-ops`, `science-lab-ops`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`, `ngo-funds-grants`, `ngo-courses-zpp`, `ngo-outreach-chapters`, `ngo-social-syndicator`, `ngo-ads-studio`, `ngo-watch-knowledge`, `statera-forge`, `workspace-studio`, `decision-inbox`, `prompt-commons`, `upgrade-consolidation`, `gutschein-shop`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile`.
+- **Toggleable Workspace Modules (30 First-Party Modules + 1 Always-On `core-ledger`):** `inbox-crm`, `support-desk`, `meeting-crm`, `growth-automation`, `hospitality-pos`, `reservations-host`, `delivery-aggregators`, `omarchy-workflows`, `voice-blackbox`, `reputation-reach`, `social-autopilot`, `venue-edge-ops`, `science-lab-ops`, `banquet-events`, `inventory-mrp`, `projects-field`, `team-hr-de`, `compliance-estate`, `agency-multitenant`, `ngo-funds-grants`, `ngo-courses-zpp`, `ngo-outreach-chapters`, `ngo-social-syndicator`, `ngo-ads-studio`, `ngo-watch-knowledge`, `statera-forge`, `workspace-studio`, `decision-inbox`, `prompt-commons`, `upgrade-consolidation`. Shipped in the single binary, toggled per company via `statera module enable|disable|profile` (online gift vouchers live inside `hospitality-pos` / `banquet-events`).
 - **Installable / Removable Extension Packs:**
-  - Vertical extensions: `cartridges/<slug>/manifest.toml` (`x_*` namespaced models, fuel-metered WASM)
+  - Vertical extensions: `cartridges/<slug>/manifest.toml` (pure-declarative `x_*` namespaced record schemas, views, and shareable OpenUI mini-apps — zero executable code in core)
   - German bank drivers: `cartridges/banks/<slug>/bank.toml` (HTTPS-only, IBAN/BLZ auto-detect, GitHub auto-download + release signature verification)
-  - Service & BYO-AI connectors: `cartridges/services/<slug>/service.toml` (`claude`/`gemini`/`codex` CLI logins, local `Ollama`, BYO API keys in `0600` external vault)
+  - Service & BYO-AI connectors: `cartridges/services/<slug>/service.toml` (sandboxed `claude` zero-tool CLI login, local/LAN `Ollama`, BYO HTTPS API keys in `0600` external vault)
 
 ## 3. Hard Floor (Never Optimize Away)
 - **File size:** Every `.rs`, `.ts`, `.tsx`, `.css` file stays `<= 500 LOC`. Split cleanly by domain.

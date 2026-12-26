@@ -453,12 +453,13 @@
 }
 
 body[data-sync-locked='true'] .modal-card form button[type='submit'],
-.workspace[data-sync-locked='true'] form button[type='submit'],
+.workspace[data-sync-locked='true'] button[type='submit'],
 .workspace[data-sync-locked='true'] .btn-primary,
+.workspace[data-sync-locked='true'] .btn-ok,
 .workspace[data-sync-locked='true'] .btn-danger,
-.workspace[data-sync-locked='true'] select,
-.workspace[data-sync-locked='true'] input:not([type='search']),
-.workspace[data-sync-locked='true'] textarea {
+.workspace[data-sync-locked='true'] [data-mutating='true'],
+.workspace[data-sync-locked='true'] form input:not([type='search']),
+.workspace[data-sync-locked='true'] form textarea {
   opacity: 0.55;
   pointer-events: none;
 }

@@ -1,6 +1,6 @@
 id = "community-courses-zpp-de"
 name = "ZPP § 20 SGB V Prevention Courses & Follow-Ups"
-version = "0.12.0"
+version = "0.16.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Community & Nonprofit"

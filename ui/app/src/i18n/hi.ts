@@ -38,7 +38,7 @@ export const HI_MESSAGES: Record<MessageKey, string> = {
   'navGroup.hospitalityGrowth': 'आतिथ्य और विकास',
   'navGroup.peopleGrowth': 'टीम और विकास',
   'sidebar.diagnostics': 'निदान',
-  'sidebar.readyToWire': 'सेटअप के लिए तैयार',
+  'sidebar.readyToWire': 'अन्य उपकरण',
   'sidebar.allVenues': 'सभी स्थल ({count})',
   'sidebar.allLocations': 'सभी स्थान ({count})',
   'sidebar.workspace': 'कार्यक्षेत्र',

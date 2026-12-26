@@ -120,7 +120,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
     setBusyId(`plug:${entry.slug}`);
     try {
       if ((activeSourceUrl !== null || liveLoaded) && entry.manifest_url.startsWith('https://')) {
-        const allowCommunity = activeSourceUrl !== null && allowUnsigned;
+        const allowCommunity = allowUnsigned && !entry.verified_official;
         await postJson('/api/v3/modules/cartridges/install-url', {
           url: entry.manifest_url,
           apply_profile: false,
@@ -163,7 +163,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
     setBusyId(`tpl:${slug}`);
     try {
       await postJson(`/api/v3/modules/profile/${encodeURIComponent(slug)}`);
-      onNotify(`Applied "${name}" — workspace updated`);
+      onNotify(`Applied "${name}": workspace updated`);
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -252,7 +252,7 @@ export function AppStoreView({ data, activeRole, onNavigate, onRefresh, onNotify
       </div>
 
       {/* GitHub & Custom Plugin Hosting Server Bar (kept mounted across tab switches) */}
-      <div data-statera-chrome="true"><AgentPluginBuilderBanner isOwner={isOwner} onNavigate={onNavigate} onNotify={onNotify} /></div>
+      <div data-statera-chrome="true"><AgentPluginBuilderBanner isOwner={isOwner} canUpgrades={!overview?.allowed_routes || overview.allowed_routes.includes('upgrades')} onNavigate={onNavigate} onNotify={onNotify} /></div>
       <div data-statera-chrome="true" style={{ display: tab === 'templates' ? 'none' : undefined }}>
         <AppStoreRemoteBar
           isOwner={isOwner}

@@ -1,0 +1,40 @@
+services:
+  statera:
+    image: ghcr.io/hemangkumawat/statera:0.16.0
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      - TZ=${TZ:-Europe/Berlin}
+      - PORT=8080
+      - STATERA_DB=/storage/statera.db
+      - STATERA_FISCAL_MODE=de_prod
+      - STATERA_PROFILE=${STATERA_PROFILE:-minimal-books}
+      - STATERA_COMPANY=${STATERA_COMPANY:-My Company GmbH}
+      - STATERA_COUNTRY=${STATERA_COUNTRY:-DE}
+      - STATERA_OWNER_EMAIL=${STATERA_OWNER_EMAIL:-owner@statera.local}
+      - STATERA_WEBHOOK_SECRET=${STATERA_WEBHOOK_SECRET:-}
+      - STATERA_PUBLIC_URL=${APP_DOMAIN:+https://${APP_DOMAIN}}
+      - STATERA_ALLOWED_ORIGINS=${APP_DOMAIN:+https://${APP_DOMAIN}}
+      - STATERA_TRUST_PROXY=${APP_DOMAIN:+1}
+      - STATERA_TRUSTED_PROXY_IPS=172.16.0.0/12,10.0.0.0/8,127.0.0.1
+      - STATERA_HOST_PORT=${APP_PORT:-8432}
+    volumes:
+      - ${APP_DATA_DIR}/data:/storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/statera", "container", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    x-runtipi:
+      is_main: true
+      internal_port: 8080
+
+x-runtipi:
+  schema_version: 2

@@ -5,6 +5,7 @@
 mod passkey_invites;
 mod passkey_login;
 mod stepup;
+mod totp_vault;
 
 pub use passkey_login::{
     AuthPolicyRow, PasskeyCredentialRow, PasskeyInviteRow, StaffAccountSummary,
@@ -208,13 +209,20 @@ impl StateraDb {
 
     pub fn set_user_totp_secret(&mut self, email: &str, secret_hex: &str) -> Result<(), StoreError> {
         let email_norm = email.trim().to_ascii_lowercase();
-        let n = self.conn_ref().execute(
-            "UPDATE app_users SET totp_secret_hex = ?1, totp_pending_secret_hex = '' WHERE LOWER(email) = ?2",
-            params![secret_hex.trim(), email_norm],
-        )?;
-        if n == 0 {
+        let exists: Option<i64> = self
+            .conn_ref()
+            .query_row("SELECT 1 FROM app_users WHERE LOWER(email) = ?1", params![email_norm], |r| r.get(0))
+            .optional()?;
+        if exists.is_none() {
             return Err(StoreError::NotFound(format!("user {email_norm}")));
         }
+        let vault_dir = self.default_vault_dir();
+        let stored = totp_vault::seal_totp_for_sqlite(vault_dir.as_deref(), &email_norm, false, secret_hex)?;
+        let _ = totp_vault::clear_totp_vault_slot(vault_dir.as_deref(), &email_norm, true);
+        self.conn_ref().execute(
+            "UPDATE app_users SET totp_secret_hex = ?1, totp_pending_secret_hex = '' WHERE LOWER(email) = ?2",
+            params![stored, email_norm],
+        )?;
         Ok(())
     }
 

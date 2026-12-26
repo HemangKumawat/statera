@@ -37,7 +37,7 @@ export const DE_MESSAGES: Record<MessageKey, string> = {
   'navGroup.hospitalityGrowth': 'Gastronomie & Wachstum',
   'navGroup.peopleGrowth': 'Team & Wachstum',
   'sidebar.diagnostics': 'Diagnose',
-  'sidebar.readyToWire': 'Bereit zum Einrichten',
+  'sidebar.readyToWire': 'Weitere Tools',
   'sidebar.allVenues': 'Alle Betriebe ({count})',
   'sidebar.allLocations': 'Alle Standorte ({count})',
   'sidebar.workspace': 'Arbeitsbereich',

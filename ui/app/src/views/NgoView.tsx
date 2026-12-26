@@ -1,9 +1,9 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Building2, CheckCircle2, Coins, Cpu, FileText, GraduationCap,
+  AlertTriangle, Building2, CheckCircle2, Coins, Cpu, Download, FileText, GraduationCap,
   Lock, Megaphone, RefreshCw, Scale, Search, Send, Share2, ShieldCheck, SlidersHorizontal,
 } from 'lucide-react';
-import { fmtEur, humanizeEnum, parseEurToMinor } from '../api';
+import { downloadWithRole, fmtEur, humanizeEnum, parseEurToMinor } from '../api';
 import * as ngo from '../api_ngo';
 import { NgoQuickCreateBar } from './NgoQuickCreateBar';
 
@@ -246,8 +246,8 @@ export function NgoView({ enabledModules, fiscalMode, onNotify }: { enabledModul
             </div>
           </div>
 
-          <TableCard span="col-7" title={`Recent SKR42 Donations (${d.donations.length}) · Members (${d.members.length})`} cols={['Donor', 'Sphere', 'Amount', 'Receipt']}>
-            {d.donations.slice(0, 8).map((x) => <tr key={x.id}><td><strong>{x.donor_name}</strong></td><td><B c="badge-neutral" v={fmtEnum(x.sphere)} /></td><td className="num">{fmtEur(x.amount_cents)}</td><td><B c={ngo.ngoOutcomeBadge(x.receipt_kind)} v={fmtEnum(x.receipt_kind)} /></td></tr>)}
+          <TableCard span="col-7" title={`Recent SKR42 Donations (${d.donations.length}) · Members (${d.members.length})`} cols={['Donor', 'Sphere', 'Amount', 'Receipt', 'PDF']}>
+            {d.donations.slice(0, 8).map((x) => <tr key={x.id}><td><strong>{x.donor_name}</strong></td><td><B c="badge-neutral" v={fmtEnum(x.sphere)} /></td><td className="num">{fmtEur(x.amount_cents)}</td><td><B c={ngo.ngoOutcomeBadge(x.receipt_kind)} v={fmtEnum(x.receipt_kind)} /></td><td><button type="button" className="btn btn-sm" onClick={() => void downloadWithRole(`/api/v3/ngo/donations/${x.id}/receipt.pdf`, `donation-receipt-${x.receipt_number || x.id}.pdf`).catch((ex) => onNotify(String(ex), true))} title="Download § 10b EStG Donation Receipt PDF"><Download size={12} /> § 10b PDF</button></td></tr>)}
           </TableCard>
 
           <div className="card card-pad col-5" style={COL}>
@@ -307,8 +307,8 @@ export function NgoView({ enabledModules, fiscalMode, onNotify }: { enabledModul
             <button type="submit" className="btn btn-primary btn-sm">Issue § 20 SGB V Packet</button>
           </form>
 
-          <TableCard span="col-7" title={`Issued ZPP Packets (${d.zppPackets.length})`} cols={['Packet', 'Participant', 'Insurer', 'Attendance', 'Paid']}>
-            {d.zppPackets.slice(0, 6).map((z) => <tr key={z.id}><td className="mono">{z.packet_number}</td><td>{z.participant_name}</td><td>{z.insurer_name}</td><td className="num">{z.attended_units}/{z.total_units}</td><td className="num">{fmtEur(z.paid_fee_cents)}</td></tr>)}
+          <TableCard span="col-7" title={`Issued ZPP Packets (${d.zppPackets.length})`} cols={['Packet', 'Participant', 'Insurer', 'Attendance', 'Paid', 'PDF']}>
+            {d.zppPackets.slice(0, 6).map((z) => <tr key={z.id}><td className="mono">{z.packet_number}</td><td>{z.participant_name}</td><td>{z.insurer_name}</td><td className="num">{z.attended_units}/{z.total_units}</td><td className="num">{fmtEur(z.paid_fee_cents)}</td><td><button type="button" className="btn btn-sm" onClick={() => void downloadWithRole(`/api/v3/ngo/enrollments/${z.id}/zpp.pdf`, `zpp-certificate-${z.packet_number || z.id}.pdf`).catch((ex) => onNotify(String(ex), true))} title="Download § 20 SGB V ZPP Certificate PDF"><Download size={12} /> § 20 ZPP PDF</button></td></tr>)}
           </TableCard>
 
           <div className="card card-pad col-5" style={COL}>

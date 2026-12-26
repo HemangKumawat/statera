@@ -208,6 +208,45 @@ pub async fn api_v2_import_camt(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BankCsvImportBody {
+    #[serde(default)]
+    pub bank_account: String,
+    #[serde(alias = "csv")]
+    pub csv_text: String,
+}
+
+/// Auto-detect and idempotently import German Sparkasse/Volksbank/N26/generic bank CSV statements.
+pub async fn api_v2_import_bank_csv(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<BankCsvImportBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "Bank CSV statement import") { return resp; }
+    let entries = match statera_store::german::csv_importers::parse_bank_csv_entries(&b.csv_text) {
+        Ok(e) => e,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+    let cid = session.active_company_id;
+    let period = current_period_id();
+    match st.pool.write(|db| {
+        let acct = if b.bank_account.trim().is_empty() {
+            let iban = db.get_company(cid)?.iban;
+            if iban.trim().is_empty() { "DE-CSV-BANK".to_owned() } else { iban }
+        } else {
+            b.bank_account.trim().to_owned()
+        };
+        db.import_bank_entries(cid, period, &acct, entries)
+    }) {
+        Ok(rep) => {
+            st.emit_for(cid, "accounting", &format!("Imported {} bank CSV entries ({} matched)", rep.imported, rep.matched_invoices));
+            (StatusCode::OK, Json(json!({ "ok": true, "report": rep }))).into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ReconcileBody {
     pub matched_ref: String,
 }

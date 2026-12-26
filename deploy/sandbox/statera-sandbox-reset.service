@@ -1,0 +1,17 @@
+[Unit]
+Description=Reset Statera Public Demo Sandbox from Golden Snapshot
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/statera/sandbox.env
+ExecStart=/opt/statera/deploy/sandbox/reset-sandbox.sh
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes

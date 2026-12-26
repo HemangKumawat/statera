@@ -13,14 +13,92 @@ Environment:
   AQBANKING_PINFILE        Optional path to AqBanking pinfile
   AQBANKING_ALLOW_LIVE_SEPA  Set to '1' to arm live `aqbanking-cli sepatransfer`
 """
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import csv, hashlib, hmac, json, os, re, shutil, subprocess, tempfile
+import xml.etree.ElementTree as ET
 
 SECRET = os.environ.get("STATERA_WEBHOOK_SECRET", "").encode("utf-8")
+MAX_PAIN001_XML_BYTES = 512 * 1024
 BANK_CODE_RE = re.compile(r"^[0-9]{4,12}$")
 IBAN_RE = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
 BIC_RE = re.compile(r"^[A-Z0-9]{8}([A-Z0-9]{3})?$")
 SEPA_TEXT_RE = re.compile(r"^[A-Za-z0-9 /\-?:().,'+]{1,140}$")
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _find_child(elem: ET.Element | None, *path: str) -> ET.Element | None:
+    cur = elem
+    for name in path:
+        if cur is None:
+            return None
+        nxt = None
+        for ch in cur:
+            if _local_tag(ch.tag) == name:
+                nxt = ch
+                break
+        cur = nxt
+    return cur
+
+
+def _find_descendant(elem: ET.Element, target: str) -> ET.Element | None:
+    for node in elem.iter():
+        if _local_tag(node.tag) == target:
+            return node
+    return None
+
+
+def parse_pain001_xml(raw_xml: str) -> dict:
+    """Safely extract single-transfer SEPA fields from ISO 20022 pain.001 XML (XXE-defused)."""
+    if not isinstance(raw_xml, str) or not raw_xml.strip():
+        raise ValueError("pain001_xml must be a non-empty XML string")
+    if len(raw_xml.encode("utf-8")) > MAX_PAIN001_XML_BYTES:
+        raise ValueError("pain001_xml exceeds 512 KiB safety cap")
+    upper = raw_xml.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise ValueError("XML DOCTYPE/ENTITY declarations are forbidden")
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as exc:
+        raise ValueError(f"invalid pain001_xml: {exc}") from exc
+    tx_nodes = [n for n in root.iter() if _local_tag(n.tag) == "CdtTrfTxInf"]
+    if len(tx_nodes) != 1:
+        raise ValueError(f"pain001_xml must contain exactly 1 CdtTrfTxInf transfer (found {len(tx_nodes)})")
+    tx = tx_nodes[0]
+    out: dict = {}
+    dbtr_acct = _find_descendant(root, "DbtrAcct")
+    dbtr_iban_el = _find_child(dbtr_acct, "Id", "IBAN")
+    if dbtr_iban_el is not None and (dbtr_iban_el.text or "").strip():
+        out["from_iban"] = dbtr_iban_el.text.replace(" ", "").strip().upper()
+    cdtr_iban_el = _find_child(tx, "CdtrAcct", "Id", "IBAN")
+    if cdtr_iban_el is not None and (cdtr_iban_el.text or "").strip():
+        out["to_iban"] = cdtr_iban_el.text.replace(" ", "").strip().upper()
+    cdtr_bic_el = _find_child(tx, "CdtrAgt", "FinInstnId", "BICFI") or _find_child(tx, "CdtrAgt", "FinInstnId", "BIC")
+    if cdtr_bic_el is not None and (cdtr_bic_el.text or "").strip():
+        out["to_bic"] = cdtr_bic_el.text.replace(" ", "").strip().upper()
+    cdtr_nm_el = _find_child(tx, "Cdtr", "Nm")
+    if cdtr_nm_el is not None and (cdtr_nm_el.text or "").strip():
+        out["recipient_name"] = cdtr_nm_el.text.strip()
+    ustrd_el = _find_child(tx, "RmtInf", "Ustrd")
+    if ustrd_el is not None and (ustrd_el.text or "").strip():
+        out["purpose"] = ustrd_el.text.strip()
+    instd_amt = _find_child(tx, "Amt", "InstdAmt")
+    if instd_amt is not None and (instd_amt.text or "").strip():
+        ccy = (instd_amt.attrib.get("Ccy") or "EUR").strip().upper()
+        if ccy != "EUR":
+            raise ValueError(f"unsupported pain.001 currency '{ccy}' (only EUR supported)")
+        try:
+            dec = Decimal(instd_amt.text.strip())
+            cents = dec * Decimal(100)
+            if cents != cents.to_integral_value() or cents <= 0:
+                raise ValueError("InstdAmt must be positive with at most 2 decimal places")
+            out["amount_minor"] = int(cents)
+        except InvalidOperation as exc:
+            raise ValueError("invalid InstdAmt decimal in pain001_xml") from exc
+    return out
 
 
 def verify_sig(raw: bytes, sig_hdr: str) -> bool:
@@ -78,22 +156,17 @@ def run_aqbanking_fetch(req: dict) -> dict:
 
 
 def run_aqbanking_sepa_transfer(req: dict) -> tuple[int, dict]:
-    if req.get("pain001_xml") and not (req.get("to_iban") or req.get("creditor_iban") or req.get("amount_minor")):
-        return 501, {
-            "ok": False,
-            "bridge": "aqbanking-cli",
-            "error": "Raw pain.001 XML upload requires Hibiscus/bank portal photoTAN; pass structured to_iban, recipient_name, purpose & amount_minor for aqbanking-cli sepatransfer",
-        }
-    from_iban = str(req.get("from_iban") or req.get("iban") or "").replace(" ", "").strip().upper()
-    to_iban = str(req.get("to_iban") or req.get("creditor_iban") or "").replace(" ", "").strip().upper()
-    to_bic = str(req.get("to_bic") or req.get("creditor_bic") or "").replace(" ", "").strip().upper()
+    xml_fields = parse_pain001_xml(req["pain001_xml"]) if req.get("pain001_xml") else {}
+    from_iban = str(req.get("from_iban") or req.get("iban") or xml_fields.get("from_iban") or "").replace(" ", "").strip().upper()
+    to_iban = str(req.get("to_iban") or req.get("creditor_iban") or xml_fields.get("to_iban") or "").replace(" ", "").strip().upper()
+    to_bic = str(req.get("to_bic") or req.get("creditor_bic") or xml_fields.get("to_bic") or "").replace(" ", "").strip().upper()
     if not IBAN_RE.match(from_iban) or not IBAN_RE.match(to_iban):
         raise ValueError("from_iban and to_iban must match strict IBAN syntax")
     if to_bic and not BIC_RE.match(to_bic):
         raise ValueError("to_bic must be 8 or 11 alphanumeric characters when provided")
-    rname = sanitize_sepa_field(req.get("recipient_name") or req.get("creditor_name"), "recipient_name", 70)
-    purpose = sanitize_sepa_field(req.get("purpose") or req.get("remittance_info"), "purpose", 140)
-    raw_minor = req.get("amount_minor")
+    rname = sanitize_sepa_field(req.get("recipient_name") or req.get("creditor_name") or xml_fields.get("recipient_name"), "recipient_name", 70)
+    purpose = sanitize_sepa_field(req.get("purpose") or req.get("remittance_info") or xml_fields.get("purpose"), "purpose", 140)
+    raw_minor = req.get("amount_minor") if req.get("amount_minor") is not None else xml_fields.get("amount_minor")
     if not isinstance(raw_minor, int) or isinstance(raw_minor, bool) or raw_minor <= 0 or raw_minor > 10_000_000_00:
         raise ValueError("amount_minor must be a positive integer in euro cents (1..1000000000)")
     val_str = f"{raw_minor // 100}.{raw_minor % 100:02d}:EUR"

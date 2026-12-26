@@ -28,9 +28,10 @@ pub async fn api_order_embed_js() -> impl IntoResponse {
   var s = document.currentScript;
   var base = s && s.src ? new URL(s.src).origin : window.location.origin;
   var venue = (s && s.getAttribute('data-venue')) || '';
+  var company = (s && s.getAttribute('data-company')) || '';
   var height = (s && s.getAttribute('data-height')) || '780';
   var iframe = document.createElement('iframe');
-  iframe.src = base + '/order?embed=1' + (venue ? '&venue=' + encodeURIComponent(venue) : '');
+  iframe.src = base + '/order?embed=1' + (venue ? '&venue=' + encodeURIComponent(venue) : '') + (company ? '&company=' + encodeURIComponent(company) : '');
   iframe.style.width = '100%';
   iframe.style.minHeight = height + 'px';
   iframe.style.border = '0';
@@ -145,6 +146,8 @@ pub async fn api_delivery_webhook_ingest(
 pub struct PublicMenuQuery {
     #[serde(default)]
     pub venue: String,
+    #[serde(default, alias = "company_id")]
+    pub company: Option<u64>,
 }
 
 /// Public Direct €0-Commission Online Ordering Menu (`GET /api/v3/public/order/menu`).
@@ -152,12 +155,16 @@ pub async fn api_public_order_menu(
     State(st): State<AppState>,
     Query(q): Query<PublicMenuQuery>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["delivery-aggregators", "hospitality-pos"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, q.company) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["delivery-aggregators", "hospitality-pos"]) {
         return r;
     }
     match st.pool.read(|db| {
-        let comp = db.get_company(1).ok();
-        let channels = db.list_delivery_channels(1)?;
+        let comp = db.get_company(cid).ok();
+        let channels = db.list_delivery_channels(cid)?;
         let req_venue = q.venue.trim();
         let direct = if !req_venue.is_empty() && !req_venue.eq_ignore_ascii_case("ALL") {
             channels.iter().find(|c| c.platform == "direct" && c.venue_name.eq_ignore_ascii_case(req_venue))
@@ -170,7 +177,7 @@ pub async fn api_public_order_menu(
         let paused = direct
             .as_ref()
             .is_some_and(|c| !c.enabled || now_u < c.paused_until_unix);
-        let mut items = db.list_menu_items(1)?;
+        let mut items = db.list_menu_items(cid)?;
         let venues: Vec<String> = items
             .iter()
             .map(|m| m.venue_name.clone())
@@ -204,15 +211,20 @@ pub async fn api_public_order_menu(
 /// Public Direct €0-Commission Order Placement (`POST /api/v3/public/order/place`).
 pub async fn api_public_order_place(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     Json(req): Json<DirectOrderReq>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["delivery-aggregators", "hospitality-pos"]) {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["delivery-aggregators", "hospitality-pos"]) {
         return r;
     }
     let fiscal = st.fiscal_mode;
     match st
         .pool
-        .write(|db| db.place_direct_delivery_order(1, &req, fiscal))
+        .write(|db| db.place_direct_delivery_order(cid, &req, fiscal))
     {
         Ok(order) => {
             let checkout_token = order.external_order_id.clone();

@@ -160,10 +160,11 @@ impl StateraDb {
         };
         let now = now_rfc3339();
         let paid_at = if input.paid_at.trim().is_empty() { now.clone() } else { input.paid_at.trim().to_owned() };
-        let paid_bday = crate::slice9::rfc3339_to_berlin_date(&paid_at);
-        let parsed_period = paid_bday.get(..7).and_then(|s| s.replace('-', "").parse::<u64>().ok()).filter(|&p| (199_001..=210_012).contains(&p));
         let (by, bm, _) = crate::slice9::berlin_today_ymd();
-        let yyyymm: u64 = parsed_period.unwrap_or_else(|| u64::try_from(by.max(2026)).unwrap_or(2026) * 100 + u64::from(bm));
+        let paid_bday = crate::slice9::rfc3339_to_berlin_date(&paid_at);
+        let yyyymm: u64 = paid_bday.get(..7).and_then(|s| s.replace('-', "").parse::<u64>().ok())
+            .filter(|&p| (199_001..=210_012).contains(&p))
+            .unwrap_or_else(|| u64::try_from(by.max(2026)).unwrap_or(2026) * 100 + u64::from(bm));
         let (id, receipt_number) = self.run_atomic_tx("ngo_record_donation", |db| {
             let comp = db.get_company(cid)?;
             db.conn_mut().execute(
@@ -220,11 +221,7 @@ impl StateraDb {
             db.post_journal_move(&format!("ngo-donation:{cid}:{id}"), &draft)?;
             Ok((id, receipt_number))
         })?;
-        let _ = self.fire_omarchy_workflows_for_event(
-            cid,
-            "ngo.donation.recorded",
-            &serde_json::json!({ "donation_id": id, "donor": donor_name, "amount_cents": input.amount_cents, "sphere": sphere.as_str(), "receipt_number": receipt_number }),
-        );
+        let _ = self.fire_omarchy_workflows_for_event(cid, "ngo.donation.recorded", &serde_json::json!({ "donation_id": id, "donor": donor_name, "amount_cents": input.amount_cents, "sphere": sphere.as_str(), "receipt_number": receipt_number }));
         Ok(NgoDonationRow {
             id, company_id: cid, donor_name: donor_name.to_owned(), donor_email: input.donor_email.trim().to_owned(),
             sphere: sphere.as_str().to_owned(), amount_cents: input.amount_cents,
@@ -246,9 +243,7 @@ impl StateraDb {
     pub fn ngo_create_grant(&mut self, cid: CompanyId, input: &CreateGrantInput) -> Result<NgoGrantRow, StoreError> {
         let title = req_non_empty(&input.title, "grant title is required")?;
         let funder = req_non_empty(&input.funder, "grant funder is required")?;
-        if input.budget_cents == 0 {
-            return Err(StoreError::Integrity("grant budget_cents must be > 0".to_owned()));
-        }
+        if input.budget_cents == 0 { return Err(StoreError::Integrity("grant budget_cents must be > 0".to_owned())); }
         let sphere = NgoSphere::parse_loose(&input.sphere)
             .ok_or_else(|| StoreError::Integrity(format!("unknown SKR42 sphere '{}'", input.sphere)))?;
         let now = now_rfc3339();
@@ -277,33 +272,34 @@ impl StateraDb {
         })
     }
 
-    /// Spend from a grant enforcing `§ 55 AO` `SKR42` 4-sphere isolation and budget conservation.
+    /// Spend from a grant enforcing `§ 55 AO` `SKR42` 4-sphere isolation, budget conservation, and balanced GL posting.
     pub fn ngo_spend_grant(&mut self, cid: CompanyId, grant_id: u64, input: &SpendGrantInput) -> Result<NgoGrantSpendRow, StoreError> {
         let spend_sphere = NgoSphere::parse_loose(&input.spend_sphere)
             .ok_or_else(|| StoreError::Integrity(format!("unknown spend_sphere '{}'", input.spend_sphere)))?;
-        let (company_i64, grant_i64) = (to_i64(cid)?, to_i64(grant_id)?);
-        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let meta: Option<(String, bool, u64, u64)> = tx.query_row(
-            "SELECT sphere, restricted, budget_cents, spent_cents FROM ngo_grants WHERE id = ?1 AND company_id = ?2",
-            params![grant_i64, company_i64], |r| Ok((r.get(0)?, col_bool(r, 1)?, col_u64(r, 2)?, col_u64(r, 3)?)),
-        ).optional()?;
-        let Some((grant_sphere_raw, restricted, budget_cents, spent_cents)) = meta else {
-            return Err(StoreError::NotFound(format!("NGO grant #{grant_id}")));
-        };
-        let grant_sphere = NgoSphere::parse_loose(&grant_sphere_raw)
-            .ok_or_else(|| StoreError::Integrity(format!("corrupt grant sphere '{grant_sphere_raw}'")))?;
-        match check_sphere_spend(restricted, grant_sphere, spend_sphere, budget_cents, spent_cents, input.amount_cents) {
-            FundSpendOutcome::Allow => {}
-            FundSpendOutcome::DenyZeroAmount => return Err(StoreError::Integrity("grant spend amount_cents must be > 0".to_owned())),
-            FundSpendOutcome::DenyWrongSphere => return Err(StoreError::Integrity(format!("§ 55 AO restricted-fund block: grant is restricted to '{}', cannot spend in '{}'", grant_sphere.as_str(), spend_sphere.as_str()))),
-            FundSpendOutcome::DenyBudgetExceeded => return Err(StoreError::Integrity(format!("§ 55 AO budget block: spend {} exceeds remaining {}", input.amount_cents, budget_cents.saturating_sub(spent_cents)))),
-        }
-        let now = now_rfc3339();
-        tx.execute("UPDATE ngo_grants SET spent_cents = ?1 WHERE id = ?2 AND company_id = ?3", params![to_i64(spent_cents.saturating_add(input.amount_cents))?, grant_i64, company_i64])?;
-        tx.execute("INSERT INTO ngo_grant_spends (company_id, grant_id, spend_sphere, amount_cents, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![company_i64, grant_i64, spend_sphere.as_str(), to_i64(input.amount_cents)?, input.description.trim(), now])?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        tx.commit()?;
-        Ok(NgoGrantSpendRow { id, grant_id, spend_sphere: spend_sphere.as_str().to_owned(), amount_cents: input.amount_cents, description: input.description.trim().to_owned(), created_at: now })
+        let (company_i64, grant_i64, now, desc) = (to_i64(cid)?, to_i64(grant_id)?, now_rfc3339(), input.description.trim().to_owned());
+        let id = self.run_atomic_tx("ngo_spend_grant", |db| {
+            let meta: Option<(String, bool, u64, u64)> = db.conn_ref().query_row(
+                "SELECT sphere, restricted, budget_cents, spent_cents FROM ngo_grants WHERE id = ?1 AND company_id = ?2",
+                params![grant_i64, company_i64], |r| Ok((r.get(0)?, col_bool(r, 1)?, col_u64(r, 2)?, col_u64(r, 3)?)),
+            ).optional()?;
+            let Some((grant_sphere_raw, restricted, budget_cents, spent_cents)) = meta else {
+                return Err(StoreError::NotFound(format!("NGO grant #{grant_id}")));
+            };
+            let grant_sphere = NgoSphere::parse_loose(&grant_sphere_raw)
+                .ok_or_else(|| StoreError::Integrity(format!("corrupt grant sphere '{grant_sphere_raw}'")))?;
+            match check_sphere_spend(restricted, grant_sphere, spend_sphere, budget_cents, spent_cents, input.amount_cents) {
+                FundSpendOutcome::Allow => {}
+                FundSpendOutcome::DenyZeroAmount => return Err(StoreError::Integrity("grant spend amount_cents must be > 0".to_owned())),
+                FundSpendOutcome::DenyWrongSphere => return Err(StoreError::Integrity(format!("§ 55 AO restricted-fund block: grant is restricted to '{}', cannot spend in '{}'", grant_sphere.as_str(), spend_sphere.as_str()))),
+                FundSpendOutcome::DenyBudgetExceeded => return Err(StoreError::Integrity(format!("§ 55 AO budget block: spend {} exceeds remaining {}", input.amount_cents, budget_cents.saturating_sub(spent_cents)))),
+            }
+            db.conn_mut().execute("UPDATE ngo_grants SET spent_cents = ?1 WHERE id = ?2 AND company_id = ?3", params![to_i64(spent_cents.saturating_add(input.amount_cents))?, grant_i64, company_i64])?;
+            db.conn_mut().execute("INSERT INTO ngo_grant_spends (company_id, grant_id, spend_sphere, amount_cents, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![company_i64, grant_i64, spend_sphere.as_str(), to_i64(input.amount_cents)?, desc, now])?;
+            let sid = to_u64(db.conn_ref().last_insert_rowid())?;
+            db.post_ngo_grant_spend_gl(cid, sid, grant_id, spend_sphere, input.amount_cents, &desc)?;
+            Ok(sid)
+        })?;
+        Ok(NgoGrantSpendRow { id, grant_id, spend_sphere: spend_sphere.as_str().to_owned(), amount_cents: input.amount_cents, description: desc, created_at: now })
     }
 
     pub fn ngo_upsert_member(&mut self, cid: CompanyId, input: &UpsertMemberInput) -> Result<NgoMemberRow, StoreError> {
@@ -333,34 +329,36 @@ impl StateraDb {
         list_rows(self.conn_ref(), "SELECT id, company_id, full_name, normalized_name, email, tier, annual_dues_cents, included_course_credits, used_course_credits, sepa_mandate_ref, active, created_at FROM ngo_members WHERE company_id = ?1 ORDER BY id DESC", cid, map_member)
     }
 
-    /// Record a volunteer stipend enforcing `§ 3 Nr. 26a` (`€840`) and `§ 3 Nr. 26` (`€3,000`) annual caps.
+    /// Record a volunteer stipend enforcing `§ 3 Nr. 26a` (`€840`) and `§ 3 Nr. 26` (`€3,000`) annual caps + balanced GL move.
     pub fn ngo_record_stipend(&mut self, cid: CompanyId, input: &RecordStipendInput) -> Result<NgoStipendRow, StoreError> {
-        let vol = req_non_empty(&input.volunteer_name, "stipend volunteer_name must not be empty")?;
+        let vol = req_non_empty(&input.volunteer_name, "stipend volunteer_name must not be empty")?.to_owned();
         let kind = StipendKind::parse_loose(&input.kind)
             .ok_or_else(|| StoreError::Integrity(format!("unknown stipend kind '{}'", input.kind)))?;
-        let (norm_vol, company_i64) = (normalize_german_name(vol), to_i64(cid)?);
-        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ytd_raw: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(amount_cents), 0) FROM ngo_stipends WHERE company_id = ?1 AND normalized_volunteer = ?2 AND kind = ?3 AND tax_year = ?4",
-            params![company_i64, norm_vol, kind.as_str(), i64::from(input.tax_year)], |r| r.get(0),
-        )?;
-        let ytd_cents = u64::try_from(ytd_raw).unwrap_or(0);
-        match check_stipend_cap(kind, ytd_cents, input.amount_cents) {
-            StipendOutcome::Allow => {}
-            StipendOutcome::DenyZeroAmount => return Err(StoreError::Integrity("stipend amount_cents must be > 0".to_owned())),
-            StipendOutcome::DenyCapExceeded => return Err(StoreError::Integrity(format!("§ 3 Nr. 26/26a cap exceeded for {}: YTD {} + {} > {}", kind.as_str(), ytd_cents, input.amount_cents, kind.annual_cap_cents()))),
-        }
-        let (ytd_after, now) = (ytd_cents.saturating_add(input.amount_cents), now_rfc3339());
-        tx.execute(
-            "INSERT INTO ngo_stipends (company_id, volunteer_name, normalized_volunteer, kind, tax_year, amount_cents, ytd_after_cents, annual_cap_cents, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![company_i64, vol, norm_vol, kind.as_str(), i64::from(input.tax_year), to_i64(input.amount_cents)?, to_i64(ytd_after)?, to_i64(kind.annual_cap_cents())?, input.note.trim(), now],
-        )?;
-        let id = to_u64(tx.last_insert_rowid())?;
-        tx.commit()?;
+        let (norm_vol, company_i64, now, note) = (normalize_german_name(&vol), to_i64(cid)?, now_rfc3339(), input.note.trim().to_owned());
+        let (id, ytd_after) = self.run_atomic_tx("ngo_record_stipend", |db| {
+            let ytd_raw: i64 = db.conn_ref().query_row(
+                "SELECT COALESCE(SUM(amount_cents), 0) FROM ngo_stipends WHERE company_id = ?1 AND normalized_volunteer = ?2 AND kind = ?3 AND tax_year = ?4",
+                params![company_i64, norm_vol, kind.as_str(), i64::from(input.tax_year)], |r| r.get(0),
+            )?;
+            let ytd_cents = u64::try_from(ytd_raw).unwrap_or(0);
+            match check_stipend_cap(kind, ytd_cents, input.amount_cents) {
+                StipendOutcome::Allow => {}
+                StipendOutcome::DenyZeroAmount => return Err(StoreError::Integrity("stipend amount_cents must be > 0".to_owned())),
+                StipendOutcome::DenyCapExceeded => return Err(StoreError::Integrity(format!("§ 3 Nr. 26/26a cap exceeded for {}: YTD {} + {} > {}", kind.as_str(), ytd_cents, input.amount_cents, kind.annual_cap_cents()))),
+            }
+            let ytd_after = ytd_cents.saturating_add(input.amount_cents);
+            db.conn_mut().execute(
+                "INSERT INTO ngo_stipends (company_id, volunteer_name, normalized_volunteer, kind, tax_year, amount_cents, ytd_after_cents, annual_cap_cents, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![company_i64, vol, norm_vol, kind.as_str(), i64::from(input.tax_year), to_i64(input.amount_cents)?, to_i64(ytd_after)?, to_i64(kind.annual_cap_cents())?, note, now],
+            )?;
+            let sid = to_u64(db.conn_ref().last_insert_rowid())?;
+            db.post_ngo_stipend_gl(cid, sid, &vol, kind, input.tax_year, input.amount_cents)?;
+            Ok((sid, ytd_after))
+        })?;
         Ok(NgoStipendRow {
-            id, company_id: cid, volunteer_name: vol.to_owned(), kind: kind.as_str().to_owned(),
+            id, company_id: cid, volunteer_name: vol, kind: kind.as_str().to_owned(),
             tax_year: input.tax_year, amount_cents: input.amount_cents, ytd_after_cents: ytd_after,
-            annual_cap_cents: kind.annual_cap_cents(), note: input.note.trim().to_owned(), created_at: now,
+            annual_cap_cents: kind.annual_cap_cents(), note, created_at: now,
         })
     }
 
@@ -439,11 +437,7 @@ impl StateraDb {
         let packet_number = format!("ZPP-{:04}-{id:06}", crate::slice9::berlin_today_ymd().0);
         tx.execute("UPDATE ngo_zpp_packets SET packet_number = ?1 WHERE id = ?2", params![packet_number, row_id])?;
         tx.commit()?;
-        let _ = self.fire_omarchy_workflows_for_event(
-            cid,
-            "ngo.zpp.packet_issued",
-            &serde_json::json!({ "packet_id": id, "course_id": input.course_id, "course_title": course_title, "zpp_course_id": zpp_course_id, "participant": input.participant_name.trim(), "participant_name": input.participant_name.trim(), "attended_units": input.attended_units, "total_units": input.total_units, "attendance_ok": "true", "packet_number": packet_number }),
-        );
+        let _ = self.fire_omarchy_workflows_for_event(cid, "ngo.zpp.packet_issued", &serde_json::json!({ "packet_id": id, "course_id": input.course_id, "course_title": course_title, "zpp_course_id": zpp_course_id, "participant": input.participant_name.trim(), "participant_name": input.participant_name.trim(), "attended_units": input.attended_units, "total_units": input.total_units, "attendance_ok": "true", "packet_number": packet_number }));
         Ok(NgoZppPacketRow {
             id, company_id: cid, course_id: input.course_id, zpp_course_id,
             participant_name: input.participant_name.trim().to_owned(), insurer_name: input.insurer_name.trim().to_owned(),
@@ -469,9 +463,7 @@ impl StateraDb {
         let company_i64 = to_i64(cid)?;
         if input.course_id > 0 {
             let exists: Option<i64> = self.conn_ref().query_row("SELECT id FROM ngo_courses WHERE id = ?1 AND company_id = ?2", params![to_i64(input.course_id)?, company_i64], |r| r.get(0)).optional()?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(format!("NGO course #{}", input.course_id)));
-            }
+            if exists.is_none() { return Err(StoreError::NotFound(format!("NGO course #{}", input.course_id))); }
         }
         let now = now_rfc3339();
         self.conn_mut().execute(

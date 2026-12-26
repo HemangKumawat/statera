@@ -7,13 +7,14 @@
 //! - Namespace-safe `quick-xml` `camt.053`/`054` (`BOOK` vs `PDNG`), multi-tx `pain.001` & `pain.008`
 //! - `PAdES` eIDAS SES/AES signed PDF (`ML-DSA-65` seal + optional RFC 3161 TSA)
 
+pub mod csv_importers;
 pub mod datev_duo;
 pub mod datev_gobd_elster;
 mod einvoice_cii;
 pub mod einvoice_parse; pub mod mahnung_einvoice;
 pub mod pades;
 pub mod pdf_a3_assets;
-pub mod pdf_gutschein; pub mod pdf_mahnung;
+pub mod pdf_gutschein; pub mod pdf_mahnung; pub mod pdf_ngo;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
 pub mod sepa_vop;
@@ -36,8 +37,8 @@ use statera_core::{CompanyId, MinorUnits, PeriodId};
 use crate::db::{StateraDb, StoreError, to_i64};
 
 pub use datev_gobd_elster::{
-    ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, build_gobd_z3_zip, build_gobd_z3_zip_scoped,
-    lint_datev_extf_csv, render_datev_extf_csv, render_datev_extf_csv_for_skr,
+    ElsterKasseSpec, ElsterOssRow, ElsterZmRow, GDPDU_01_08_2002_DTD, UstvaReturn, build_gobd_z3_zip,
+    build_gobd_z3_zip_scoped, lint_datev_extf_csv, render_datev_extf_csv, render_datev_extf_csv_for_skr,
     render_datev_extf_csv_with_meta, render_datev_extf_csv_with_meta_year,
     render_elster_kasse_146a_xml, render_elster_kasse_146a_xml_checked, render_elster_oss_xml,
     render_elster_ustva_xml, render_elster_ustva_xml_checked, render_elster_ustva_xml_checked_opt,
@@ -159,6 +160,7 @@ pub fn clean_room_de_skr04_accounts() -> Vec<SkrAccount> {
         acc(3837, Some(3800), "Output VAT 19% (§ 13b UStG)", "Umsatzsteuer § 13b UStG 19%", "liability_current"),
         acc(1407, Some(1400), "Input VAT 19% (§ 13b UStG)", "Abziehbare Vorsteuer § 13b UStG 19%", "asset_current"),
         acc(4100, Some(4000), "Tax-Exempt Revenue 0%", "Steuerfreie Umsaetze", "income"),
+        acc(4120, Some(4000), "Export Revenue 0% (§ 4 Nr. 1a UStG)", "Steuerfreie Ausfuhrlieferungen", "income"),
         acc(4125, Some(4000), "EU Intra-Community B2B 0%", "Steuerfreie innergemeinschaftliche Lieferungen", "income"),
         acc(4300, Some(4000), "Revenue 7% VAT", "Erloese 7% USt", "income"),
         acc(4400, Some(4000), "Revenue 19% VAT", "Erloese 19% USt", "income"),
@@ -282,6 +284,23 @@ pub fn build_de_invoice_move(
     build_de_invoice_move_for_preset(move_id, company_id, period_id, spec, false)
 }
 
+/// True when the invoice represents a third-country non-EU export (`§ 4 Nr. 1a UStG`, KZ 43).
+#[must_use]
+pub fn is_third_country_export_ref(buyer_vat_id: &str, buyer_reference: &str) -> bool {
+    let ref_up = buyer_reference.trim().to_ascii_uppercase();
+    if ref_up.contains("EXPORT") || ref_up.contains("AUSFUHR") {
+        return true;
+    }
+    let clean: String = buyer_vat_id.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.')).collect::<String>().to_ascii_uppercase();
+    if clean.len() < 5 || !clean.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(prefix) = clean.get(..2) else { return false };
+    prefix.bytes().all(|b| b.is_ascii_alphabetic())
+        && prefix != "DE"
+        && !statera_core::hospitality::is_eu_non_de_vat_id(&clean)
+}
+
 /// Chart-aware EN 16931 sales invoice move builder supporting both SKR03 and SKR04/SKR42.
 pub fn build_de_invoice_move_for_preset(
     move_id: u64,
@@ -290,10 +309,23 @@ pub fn build_de_invoice_move_for_preset(
     spec: &DeInvoiceSpec,
     is_skr04: bool,
 ) -> (JournalMove, DocumentTaxSummary) {
-    let (ar_code, r19, u19, r7, u7, r0) = if is_skr04 {
-        (1200, 4400, 3806, 4300, 3801, 4100)
+    build_de_invoice_move_classified(move_id, company_id, period_id, spec, is_skr04, false)
+}
+
+/// Chart-aware EN 16931 sales invoice move builder routing Intra-EU B2B (`8125`/`4125`, KZ 41)
+/// and third-country exports (`8120`/`4120`, KZ 43) cleanly while keeping `§ 19 UStG` on `8100`/`4100`.
+pub fn build_de_invoice_move_classified(
+    move_id: u64,
+    company_id: CompanyId,
+    period_id: PeriodId,
+    spec: &DeInvoiceSpec,
+    is_skr04: bool,
+    is_kleinunternehmer: bool,
+) -> (JournalMove, DocumentTaxSummary) {
+    let (ar_code, r19, u19, r7, u7, r0, r_eu, r_exp) = if is_skr04 {
+        (1200, 4400, 3806, 4300, 3801, 4100, 4125, 4120)
     } else {
-        (1400, 8400, 1776, 8300, 1771, 8100)
+        (1400, 8400, 1776, 8300, 1771, 8100, 8125, 8120)
     };
     let summary = summarize_de_invoice(&spec.lines);
     let mut lines = Vec::new();
@@ -319,7 +351,16 @@ pub fn build_de_invoice_move_for_preset(
         lines.push(JournalLine { company_id, account_id: u7, debit: 0, credit: summary.vat_7, label: "USt 7%".to_owned() });
     }
     if summary.net_0 > 0 {
-        lines.push(JournalLine { company_id, account_id: r0, debit: 0, credit: summary.net_0, label: "Revenue 0%".to_owned() });
+        let (zero_acct, zero_lbl) = if is_kleinunternehmer {
+            (r0, "Revenue 0% (§ 19 UStG)")
+        } else if statera_core::hospitality::is_eu_non_de_vat_id(&spec.buyer_vat_id) {
+            (r_eu, "EU Intra-Community B2B 0% (§ 4 Nr. 1b)")
+        } else if is_third_country_export_ref(&spec.buyer_vat_id, &spec.buyer_reference) {
+            (r_exp, "Export Revenue 0% (§ 4 Nr. 1a UStG)")
+        } else {
+            (r0, "Revenue 0%")
+        };
+        lines.push(JournalLine { company_id, account_id: zero_acct, debit: 0, credit: summary.net_0, label: zero_lbl.to_owned() });
     }
     let mv = JournalMove {
         id: move_id,
@@ -342,17 +383,6 @@ pub(crate) fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-/// German monthly VAT return (`UStVA` / ELSTER Kennzahlen) mirroring `proof/ApprovalAndUstva.lean`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UstvaReturn {
-    pub period_id: u64, pub kz81_net19_minor: i128, pub kz86_net7_minor: i128,
-    pub output_vat_minor: i128, pub kz66_input_vat_minor: i128,
-    pub kz46_rc_base_minor: i128, pub kz47_rc_vat_minor: i128,
-    #[serde(default)] pub kz84_rc_noneu_base_minor: i128,
-    #[serde(default)] pub kz85_rc_noneu_vat_minor: i128,
-    pub kz67_rc_input_vat_minor: i128, pub zahllast_minor: i128,
 }
 
 impl StateraDb {
@@ -442,58 +472,5 @@ impl StateraDb {
             params![cid, next_code, parent_code, partner_name.trim(), kind],
         )?;
         Ok(u64::try_from(next_code).unwrap_or(10_000))
-    }
-
-    /// Configure `umsatzsteuerliche Organschaft` (`L3`): assign an Organgesellschaft to its Organträger.
-    pub fn set_tax_group_parent(
-        &mut self,
-        subsidiary_id: CompanyId,
-        organtraeger_id: Option<CompanyId>,
-    ) -> Result<(), StoreError> {
-        let parent_i = organtraeger_id.map(to_i64).transpose()?;
-        self.conn_ref().execute(
-            "UPDATE companies SET tax_group_parent_id = ?1 WHERE id = ?2",
-            params![parent_i, to_i64(subsidiary_id)?],
-        )?;
-        Ok(())
-    }
-
-    /// Compute standalone OR consolidated `Organschaft` (`§ 2 Abs. 2 Nr. 2 UStG`, `L3`) `UStVA` return.
-    pub fn compute_organschaft_ustva(
-        &self,
-        company_id: CompanyId,
-        period_id: u64,
-        include_organschaft: bool,
-    ) -> Result<(Vec<CompanyId>, UstvaReturn), StoreError> {
-        let mut ids = vec![company_id];
-        if include_organschaft {
-            let mut stmt = self.conn_ref().prepare(
-                "SELECT id FROM companies WHERE tax_group_parent_id = ?1 ORDER BY id ASC",
-            )?;
-            let children: Vec<i64> = stmt
-                .query_map(params![to_i64(company_id)?], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for ch in children {
-                if let Ok(u) = u64::try_from(ch)
-                    && !ids.contains(&u)
-                {
-                    ids.push(u);
-                }
-            }
-        }
-        let mut agg = UstvaReturn {
-            period_id, kz81_net19_minor: 0, kz86_net7_minor: 0, output_vat_minor: 0, kz66_input_vat_minor: 0,
-            kz46_rc_base_minor: 0, kz47_rc_vat_minor: 0, kz84_rc_noneu_base_minor: 0, kz85_rc_noneu_vat_minor: 0,
-            kz67_rc_input_vat_minor: 0, zahllast_minor: 0,
-        };
-        for cid in &ids {
-            let r = self.compute_ustva(*cid, period_id)?;
-            agg.kz81_net19_minor += r.kz81_net19_minor; agg.kz86_net7_minor += r.kz86_net7_minor;
-            agg.output_vat_minor += r.output_vat_minor; agg.kz66_input_vat_minor += r.kz66_input_vat_minor;
-            agg.kz46_rc_base_minor += r.kz46_rc_base_minor; agg.kz47_rc_vat_minor += r.kz47_rc_vat_minor;
-            agg.kz84_rc_noneu_base_minor += r.kz84_rc_noneu_base_minor; agg.kz85_rc_noneu_vat_minor += r.kz85_rc_noneu_vat_minor;
-            agg.kz67_rc_input_vat_minor += r.kz67_rc_input_vat_minor; agg.zahllast_minor += r.zahllast_minor;
-        }
-        Ok((ids, agg))
     }
 }

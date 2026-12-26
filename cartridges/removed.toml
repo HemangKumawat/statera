@@ -1,0 +1,16 @@
+# Statera Extension Registry — Archived & Superseded Packs
+#
+# Records extension packs gracefully retired or superseded by a newer slug.
+# Existing installations keep their historical GoBD/custom records intact,
+# while new installs are guided to the replacement pack when `replaced_by` is set.
+#
+# Schema (`schema_version = 1`):
+# [[removed]]
+# slug = "example-old-pack"
+# removed_at = "2026-12-26"
+# reason = "Superseded by community-maintained successor"
+# replaced_by = "example-new-pack"   # optional
+# archive_ref = "https://github.com/example-org/example-old-pack"  # optional
+
+schema_version = 1
+removed = []

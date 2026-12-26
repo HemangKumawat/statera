@@ -42,6 +42,12 @@ impl StateraDb {
             self.run_atomic_tx("pos_split_checkout", |db| {
             let table = db.list_pos_tables(company_id)?.into_iter().find(|t| t.id == table_id)
                 .ok_or_else(|| StoreError::NotFound(format!("pos table {table_id}")))?;
+            if table.paid_minor > 0 {
+                return Err(StoreError::Integrity(format!(
+                    "Table check already has {} minor units settled via equal-split; settle the remaining balance via equal-split checkout",
+                    table.paid_minor
+                )));
+            }
             if unique_indices.iter().any(|&i| i >= table.items.len()) {
                 return Err(StoreError::Conflict("split selection out of range — reload check before settling".to_owned()));
             }

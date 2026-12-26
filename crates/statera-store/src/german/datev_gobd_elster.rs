@@ -13,7 +13,20 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use crate::db::{StateraDb, StoreError};
-use crate::german::{UstvaReturn, xml_escape};
+use crate::german::xml_escape;
+
+/// German monthly VAT return (`UStVA` / ELSTER Kennzahlen).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UstvaReturn {
+    pub period_id: u64, pub kz81_net19_minor: i128, pub kz86_net7_minor: i128,
+    #[serde(default)] pub kz41_eu_b2b_minor: i128,
+    #[serde(default)] pub kz43_export_minor: i128,
+    pub output_vat_minor: i128, pub kz66_input_vat_minor: i128,
+    pub kz46_rc_base_minor: i128, pub kz47_rc_vat_minor: i128,
+    #[serde(default)] pub kz84_rc_noneu_base_minor: i128,
+    #[serde(default)] pub kz85_rc_noneu_vat_minor: i128,
+    pub kz67_rc_input_vat_minor: i128, pub zahllast_minor: i128,
+}
 
 /// Official German `GDPdU` / `GoBD Z3` DTD (`gdpdu-01-08-2002.dtd`) matching the BMF schema.
 pub const GDPDU_01_08_2002_DTD: &str = r"<!ELEMENT DataSet (Version, DataSupplier?, Command?, Media+)>
@@ -337,6 +350,12 @@ fn render_elster_ustva_xml_with_id(
     let (kz81_eur, kz86_eur) = (ustva.kz81_net19_minor / 100, ustva.kz86_net7_minor / 100);
     let (kz66, kz83) = (format_signed_eur(ustva.kz66_input_vat_minor), format_signed_eur(ustva.zahllast_minor));
     let mut rc_xml = String::new();
+    if ustva.kz41_eu_b2b_minor != 0 {
+        let _ = write!(rc_xml, "\n              <Kz41>{}</Kz41>", ustva.kz41_eu_b2b_minor / 100);
+    }
+    if ustva.kz43_export_minor != 0 {
+        let _ = write!(rc_xml, "\n              <Kz43>{}</Kz43>", ustva.kz43_export_minor / 100);
+    }
     if ustva.kz47_rc_vat_minor != 0 || ustva.kz46_rc_base_minor != 0 {
         let _ = write!(rc_xml, "\n              <Kz46>{}</Kz46>\n              <Kz47>{}</Kz47>",
             ustva.kz46_rc_base_minor / 100, format_signed_eur(ustva.kz47_rc_vat_minor));

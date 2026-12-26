@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Statera Strict No-Allowlist UI, API, CLI, MCP, Catalog, Docs, Packaging & CSS Honesty CI Gate (`v0.12.0`).
+ * Statera Strict No-Allowlist UI, API, CLI, MCP, Catalog, Docs, Packaging & CSS Honesty CI Gate (`v0.16.0`).
  *
- * Fail-closed gate verifying across ALL UI files, ALL Rust CLI/API/MCP/Core/Rune user-facing surfaces,
+ * Fail-closed gate verifying across ALL UI files, ALL Rust CLI/API/MCP/Core user-facing surfaces,
  * ALL cartridges/banks/services/workflows, ALL skills/notes, ALL public docs, ALL deploy manifests, and CSS.
  */
 import fs from 'node:fs';
@@ -52,16 +52,13 @@ const INTERNAL_TOOL_SCRIPTS = walk('scripts', ['.py']);
 const PACKAGE_MANIFEST_FILES = [
   'Cargo.toml',
   'ui/app/package.json',
-  'ui/rune/Cargo.toml',
   ...walk('crates', ['Cargo.toml']),
 ];
 const PROOF_LEAN_FILES = walk('proof', ['.lean']);
 const TEST_RUST_FILES = [
   ...walk('crates', ['.rs']).filter((rel) => rel.includes('/tests/') || rel.endsWith('/tests.rs') || rel.endsWith('/build.rs')),
-  ...walk('ui/rune/tests', ['.rs']),
 ];
 const USER_FACING_RUST_FILES = [
-  ...walk('ui/rune/src', ['.rs']),
   ...walk('crates/statera-core/src', ['.rs']),
   ...walk('crates/statera-store/src', ['.rs']),
   ...walk('crates/statera-cli/src', ['.rs']),
@@ -155,7 +152,7 @@ for (const rel of [...new Set(USER_FACING_RUST_FILES)]) {
     }
   });
   const isCliHelpFile = rel === 'crates/statera-cli/src/cli/args.rs' || /#\[(?:command|arg|clap)\b/.test(text);
-  const isUserSurfaceRust = rel.startsWith('crates/statera-cli/src/') || rel.startsWith('ui/rune/src/');
+  const isUserSurfaceRust = rel.startsWith('crates/statera-cli/src/');
   for (const { line, value, isSerde, isHelp, isErrorAttr, isComment } of extractRustStringsAndHelp(text, isCliHelpFile)) {
     if (!value.trim()) continue;
     if (!isComment && RUST_SQL_STATEMENT_RE.test(value)) {

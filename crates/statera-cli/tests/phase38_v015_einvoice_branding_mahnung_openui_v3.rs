@@ -155,6 +155,12 @@ async fn phase38_v015_einvoice_autodraft_mahnung_branding_pwa_and_openui_v3() {
     ).await;
     assert_eq!(m_deny, StatusCode::FORBIDDEN, "waiter must not issue Mahnungen");
 
+    let (first_stage_status, first_stage_body, _) = send_req(
+        &app, Method::POST, &format!("/api/v3/accounting/orders/{order_id}/mahnung"),
+        &owner_hdr, Some(json!({ "stage": 1 })),
+    ).await;
+    assert_eq!(first_stage_status, StatusCode::OK, "Mahnung stage 1 failed: {first_stage_body}");
+
     let (m_st, m_body, _) = send_req(
         &app, Method::POST, &format!("/api/v3/accounting/orders/{order_id}/mahnung"),
         &owner_hdr, Some(json!({ "stage": 2, "fee_minor": 500, "overdue_days": 30, "interest_bps": 900 })),
@@ -171,7 +177,7 @@ async fn phase38_v015_einvoice_autodraft_mahnung_branding_pwa_and_openui_v3() {
         &app, Method::GET, &format!("/api/v3/accounting/orders/{order_id}/mahnungen"), &owner_hdr, None,
     ).await;
     assert_eq!(list_status, StatusCode::OK);
-    assert_eq!(parse_j(&list_payload)["mahnungen"].as_array().map_or(0, Vec::len), 1);
+    assert_eq!(parse_j(&list_payload)["mahnungen"].as_array().map_or(0, Vec::len), 2);
 
     // 3. Organization Branding Validation (XSS SVG incl. namespace bypass + https:// rejected; clean SVG accepted -> public branding + dynamic PWA manifest)
     let xss_svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg><script>alert(1)</script></svg>");

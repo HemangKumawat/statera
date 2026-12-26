@@ -205,7 +205,7 @@ async fn run_cli_subscription(svc: &ServiceConnectorStatusRow, prompt: &str) -> 
         .await
         .map_err(|_| "AI concurrency semaphore closed".to_owned())?;
 
-    // Strictly permit only CLIs with verified zero-tool, single-turn, no-session flags.
+    // Run supported BYO CLIs in non-interactive, single-turn text mode inside an isolated 0700 empty scratch dir.
     let args: Vec<&str> = match bin {
         "claude" => vec![
             "-p",
@@ -222,7 +222,7 @@ async fn run_cli_subscription(svc: &ServiceConnectorStatusRow, prompt: &str) -> 
         ],
         "gemini" | "codex" => {
             return Err(format!(
-                "CLI '{bin}' lacks a verified zero-tool sandbox mode for server-side execution; use the stateless API connector or Claude zero-tool mode"
+                "CLI '{bin}' is blocked because it lacks zero-tool/no-filesystem isolation; configure its HTTPS API key or local Ollama instead"
             ));
         }
         _ => return Err(format!("Unsupported CLI binary '{bin}'")),
@@ -330,7 +330,7 @@ async fn run_local_ollama(svc: &ServiceConnectorStatusRow, prompt: &str) -> Resu
             svc.manifest.default_model.clone()
         }
     });
-    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::LoopbackOnly, INTERACTIVE_AI_TIMEOUT).await?;
+    let (client, parsed) = pqc_client_for_url(&url, EgressPolicy::ConnectorOrLocal, INTERACTIVE_AI_TIMEOUT).await?;
     let resp = client
         .post(parsed)
         .json(&json!({ "model": model, "prompt": prompt, "stream": false }))
@@ -385,7 +385,7 @@ async fn run_byo_api(
                 .header("anthropic-version", "2023-06-01")
                 .json(&json!({
                     "model": model,
-                    "max_tokens": 400,
+                    "max_tokens": 4096,
                     "system": system_prompt,
                     "messages": [{ "role": "user", "content": user_block }],
                 }))
