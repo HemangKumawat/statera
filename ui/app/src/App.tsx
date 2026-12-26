@@ -8,9 +8,13 @@ import {
 import { type LocaleCode, localeDir, t } from './i18n';
 import { CommandPalette } from './components/CommandPalette';
 import { InkOverlay } from './components/InkOverlay';
+import { KeyboardShortcutsModal, useWorkspaceShortcuts } from './components/KeyboardShortcutsModal';
 import { LoginGate } from './components/LoginGate';
+import { SetupWizardModal } from './components/SetupWizardModal';
 import { SyncLockBanner } from './components/SyncLockBanner';
 import { TopBarControls } from './components/TopBarControls';
+import { applyBrandTheme, usePublicBranding } from './utils/brandTheme';
+import { requestOpenStudioSurface } from './openui/useOpenUiStudio';
 import { useViewportProfile } from './layout/useViewportProfile';
 import { markSyncAlive, useSyncGuard, verifyConnectionOrLock } from './sync/syncGuard';
 
@@ -24,6 +28,11 @@ import { RouteStage, ViewSkeleton } from './views/RouteStage';
 import { clearAllStoredInboxDrafts, clearHydratedEmailCache, setUiStorageScope } from './views/inbox/inboxDrafts';
 import { useAccessibleTablists } from './hooks/useAccessibleTablists';
 
+function PublicShell({ children }: { children: React.ReactNode }) {
+  usePublicBranding();
+  return <Suspense fallback={<ViewSkeleton />}>{children}</Suspense>;
+}
+
 export function App() {
   const p = window.location.pathname;
   const isGermanLegalOnly = p === '/widerruf' || p === '/widerruf/';
@@ -34,14 +43,14 @@ export function App() {
   }, [initLoc]);
   useAccessibleTablists();
   const tail = (pre: string) => p.slice(pre.length).replace(/\/+$/, '');
-  if (p.startsWith('/sign/')) return <Suspense fallback={<ViewSkeleton />}><PublicSignView token={tail('/sign/')} /></Suspense>;
-  if (p === '/forms' || p.startsWith('/forms/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnquiryView slug={p === '/forms' ? '' : tail('/forms/')} /></Suspense>;
-  if (p === '/book' || p === '/book/') return <Suspense fallback={<ViewSkeleton />}><PublicBookView /></Suspense>;
-  if (p === '/order' || p === '/order/') return <Suspense fallback={<ViewSkeleton />}><PublicOrderView /></Suspense>;
-  if (p === '/gutschein' || p === '/gutschein/') return <Suspense fallback={<ViewSkeleton />}><PublicGutscheinView /></Suspense>;
-  if (p === '/widerruf' || p === '/widerruf/') return <Suspense fallback={<ViewSkeleton />}><PublicWithdrawalView /></Suspense>;
-  if (p.startsWith('/enroll/')) return <Suspense fallback={<ViewSkeleton />}><PublicEnrollView token={tail('/enroll/')} /></Suspense>;
-  if (p.startsWith('/booking/')) return <Suspense fallback={<ViewSkeleton />}><PublicBookingManageView token={tail('/booking/')} /></Suspense>;
+  if (p.startsWith('/sign/')) return <PublicShell><PublicSignView token={tail('/sign/')} /></PublicShell>;
+  if (p === '/forms' || p.startsWith('/forms/')) return <PublicShell><PublicEnquiryView slug={p === '/forms' ? '' : tail('/forms/')} /></PublicShell>;
+  if (p === '/book' || p === '/book/') return <PublicShell><PublicBookView /></PublicShell>;
+  if (p === '/order' || p === '/order/') return <PublicShell><PublicOrderView /></PublicShell>;
+  if (p === '/gutschein' || p === '/gutschein/') return <PublicShell><PublicGutscheinView /></PublicShell>;
+  if (p === '/widerruf' || p === '/widerruf/') return <PublicShell><PublicWithdrawalView /></PublicShell>;
+  if (p.startsWith('/enroll/')) return <PublicShell><PublicEnrollView token={tail('/enroll/')} /></PublicShell>;
+  if (p.startsWith('/booking/')) return <PublicShell><PublicBookingManageView token={tail('/booking/')} /></PublicShell>;
   return <WorkspaceApp />;
 }
 
@@ -61,6 +70,8 @@ function WorkspaceApp() {
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [error, setError] = useState<string>('');
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const [sseConnected, setSseConnected] = useState(true);
@@ -84,8 +95,18 @@ function WorkspaceApp() {
   }, [locale]);
 
   useEffect(() => {
-    try { localStorage.setItem('statera_mode', uxMode); } catch { /* restricted storage */ }
-  }, [uxMode]);
+    applyBrandTheme(data?.company.brand_color);
+  }, [data?.company.brand_color]);
+
+  useEffect(() => {
+    if (!session || !data) return;
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get('studio') === '1') {
+      qs.delete('studio');
+      window.history.replaceState({}, '', `${window.location.pathname}${qs.toString() ? `?${qs.toString()}` : ''}`);
+      requestOpenStudioSurface(null, 'How is business today?');
+    }
+  }, [session, data]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -122,7 +143,7 @@ function WorkspaceApp() {
   const resetEntityWorkspaceState = useCallback(() => {
     setFocusRecord(null); setBanquetDraft(null); setTabHint(null); setSelectedVenue('ALL');
     setVolunteerPreview(false); setInkOpen(false); setIssueRecorderOpen(false);
-    setCmdOpen(false); setSyncOpen(false); setReorganiseMode(false); setMobileOpen(false);
+    setCmdOpen(false); setSyncOpen(false); setSetupOpen(false); setShortcutsOpen(false); setReorganiseMode(false); setMobileOpen(false);
     clearHydratedEmailCache();
   }, []);
 
@@ -137,8 +158,8 @@ function WorkspaceApp() {
   }, []);
 
   const resetSessionWorkspaceState = useCallback(() => {
-    cancelInFlightRefresh(); setUiStorageScope(null, null);
-    setSession(null); setData(null); setError(''); setToast(null);
+    cancelInFlightRefresh(); setUiStorageScope(null, null); applyBrandTheme('');
+    setSession(null); setData(null); setError(''); setToast(null); setSetupOpen(false); setShortcutsOpen(false);
     document.title = 'Statera — Business OS';
     resetEntityWorkspaceState(); clearAllStoredInboxDrafts();
   }, [cancelInFlightRefresh, resetEntityWorkspaceState]);
@@ -303,9 +324,15 @@ function WorkspaceApp() {
     return () => { document.removeEventListener('visibilitychange', onVis); unsubscribeSse(); bc?.close(); };
   }, [signedIn, activeCompanyId, refresh]);
 
+  useEffect(() => {
+    try { localStorage.setItem('statera_mode', uxMode); } catch { /* restricted storage */ }
+  }, [uxMode]);
+
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next); setMobileOpen(false); window.scrollTo({ top: 0, behavior: 'instant' });
   }, []);
+  const toggleShortcuts = useCallback(() => setShortcutsOpen((v) => !v), []);
+  useWorkspaceShortcuts({ enabled: signedIn, helpOpen: shortcutsOpen, allowedRoutes, onNavigate: navigate, onToggleHelp: toggleShortcuts });
   const jumpQuick = useCallback((next: AppRoute, tab?: string) => {
     setTabHint(tab ? { route: next, tab } : null); navigate(next);
   }, [navigate]);
@@ -379,6 +406,7 @@ function WorkspaceApp() {
         navGroups={navGroups} route={route} onNavigate={navigate} onCompany={(id) => void handleCompanySwitch(id)}
         onSignOut={() => void handleSignOut()} allowedRoutes={allowedRoutes} simplifiedVolunteer={simplifiedVolunteer}
         uxMode={uxMode} onUxModeChange={setUxMode} surfaceSyncTick={surfaceSyncTick} error={error} onRetry={() => void refresh()}
+        onOpenSetup={() => setSetupOpen(true)} onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <div className="main-col">
@@ -416,62 +444,41 @@ function WorkspaceApp() {
             error ? null : <ViewSkeleton />
           ) : (
             <RouteStage
-              data={data}
-              session={session}
-              viewport={viewport}
-              surfaceSyncTick={surfaceSyncTick}
-              syncLocked={syncLocked}
-              reorganiseMode={reorganiseMode}
-              uxMode={uxMode}
-              selectedVenue={selectedVenue}
-              fiscalMode={fiscalMode}
-              effectiveRoute={effectiveRoute}
-              focusRecord={focusRecord}
-              onClearFocus={clearFocus}
-              banquetDraft={banquetDraft}
+              data={data} session={session} viewport={viewport} surfaceSyncTick={surfaceSyncTick}
+              syncLocked={syncLocked} reorganiseMode={reorganiseMode} uxMode={uxMode}
+              selectedVenue={selectedVenue} fiscalMode={fiscalMode} effectiveRoute={effectiveRoute}
+              focusRecord={focusRecord} onClearFocus={clearFocus} banquetDraft={banquetDraft}
               onScheduleHall={(draft) => { setBanquetDraft(draft); navigate('banquet'); }}
-              onClearPrefill={() => setBanquetDraft(null)}
-              tabHint={tabHint}
-              simplifiedVolunteer={simplifiedVolunteer}
-              volunteerPreview={volunteerPreview}
+              onClearPrefill={() => setBanquetDraft(null)} tabHint={tabHint}
+              simplifiedVolunteer={simplifiedVolunteer} volunteerPreview={volunteerPreview}
               onToggleVolunteerPreview={() => setVolunteerPreview((v) => !v)}
-              onRefresh={refresh}
-              onNotify={notify}
-              onNavigate={navigate}
-              onJump={jumpQuick}
+              onRefresh={refresh} onNotify={notify} onNavigate={navigate} onJump={jumpQuick}
             />
           )}
         </main>
       </div>
 
       {data && (
-        <CommandPalette
-          open={cmdOpen}
-          onClose={() => setCmdOpen(false)}
-          data={data}
-          locale={locale}
-          allowedRoutes={allowedRoutes}
-          onNavigate={navigate}
-          onSelectRecord={handleSelectRecord}
-          reorganiseMode={reorganiseMode}
-          onToggleReorganise={() => setReorganiseMode((v) => !v)}
-          onOpenIssueRecorder={hasVoiceBlackbox ? () => setIssueRecorderOpen((v) => !v) : undefined}
-        />
+        <>
+          <CommandPalette
+            open={cmdOpen} onClose={() => setCmdOpen(false)} data={data} locale={locale}
+            allowedRoutes={allowedRoutes} onNavigate={navigate} onSelectRecord={handleSelectRecord}
+            reorganiseMode={reorganiseMode} onToggleReorganise={() => setReorganiseMode((v) => !v)}
+            onOpenIssueRecorder={hasVoiceBlackbox ? () => setIssueRecorderOpen((v) => !v) : undefined}
+          />
+          <SetupWizardModal open={setupOpen} data={data} onClose={() => setSetupOpen(false)} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />
+        </>
       )}
+      <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       {hasInkModule && (
         <InkOverlay
           scopeKey={`workspace:c${session.active_company_id}:${route}:${selectedVenue}`}
-          open={inkOpen}
-          locale={locale}
-          onClose={() => setInkOpen(false)}
+          open={inkOpen} locale={locale} onClose={() => setInkOpen(false)}
           onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
         />
       )}
-      {hasVoiceBlackbox &&
-        issueRecorderOpen &&
-        session.role !== 'betriebspruefer' &&
-        session.role !== 'tax_advisor' &&
-        Boolean(data && data.company.id === session.active_company_id) && (
+      {hasVoiceBlackbox && issueRecorderOpen && session.role !== 'betriebspruefer' && session.role !== 'tax_advisor'
+        && Boolean(data && data.company.id === session.active_company_id) && (
           <Suspense fallback={null}>
             <FloatingMicBlackbox key={session.active_company_id} enabled canTriage={(session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0} route={route} locale={locale} viewport={viewport} onNotify={notify} />
           </Suspense>

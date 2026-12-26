@@ -358,34 +358,31 @@ pub fn ingest_parsed_emails_tx(
         } else {
             m.from_name.trim()
         };
+        let allow_einvoice_scan = source_tag != "imap_spam" && !m.spam_headers_flagged
+            && db.is_approved_einvoice_sender(company_id, sender_email).unwrap_or(false);
+        let parsed_atts: Vec<_> = m.attachments.iter().map(|att| {
+            allow_einvoice_scan.then(|| statera_store::german::einvoice_parse::parse_inbound_einvoice_bytes(&att.bytes).ok()).flatten()
+        }).collect();
         let (msg_ret, msg_atts) = db.run_atomic_tx("ingest_email_msg", |db| {
             let (contact, _) = db.find_or_create_public_crm_contact(company_id, sender_name, sender_email, "", source_tag)?;
             let body = if m.subject.is_empty() { m.body.clone() } else { format!("[{}] {}", m.subject, m.body) };
             let r_cnt = db.retire_answered_for_contact(company_id, contact.id)?;
             let meta = InboundEmailMeta {
-                subject: m.subject.clone(),
-                body_html: m.body_html.clone(),
-                cc_addresses: m.cc_addresses.clone(),
+                subject: m.subject.clone(), body_html: m.body_html.clone(), cc_addresses: m.cc_addresses.clone(),
                 in_reply_to: m.in_reply_to.clone(),
                 imap_folder: if m.imap_folder.is_empty() { "INBOX".to_owned() } else { m.imap_folder.clone() },
-                spam_headers_flagged: m.spam_headers_flagged,
-                own_mailbox_email: String::new(),
+                spam_headers_flagged: m.spam_headers_flagged, own_mailbox_email: String::new(),
             };
             let row = db.ingest_inbox_email_rich_with_vault(company_id, contact.id, SixChannel::Email, "email_inbound", &body, &ext_ref, &meta, vault_root)?;
-            for img in &m.inline_images {
-                db.save_inbox_inline_media(company_id, row.id, &img.content_id, &img.content_type, &img.bytes)?;
-            }
+            for img in &m.inline_images { db.save_inbox_inline_media(company_id, row.id, &img.content_id, &img.content_type, &img.bytes)?; }
             let mut att_cnt = 0_u64;
-            for att in &m.attachments {
-                let doc_req = DocIngestRequest {
-                    original_filename: att.filename.clone(),
-                    raw_bytes: att.bytes.clone(),
-                    text_override: None,
-                    hint: None,
-                    classifier_source: format!("email_attachment:{source_tag}"),
-                };
+            for (att, parsed_opt) in m.attachments.iter().zip(parsed_atts.iter()) {
+                let doc_req = DocIngestRequest { original_filename: att.filename.clone(), raw_bytes: att.bytes.clone(), text_override: None, hint: None, classifier_source: format!("email_attachment:{source_tag}") };
                 let ingested = db.ingest_and_autosort_document(company_id, vault_root, &doc_req)?;
                 db.link_inbox_message_doc(company_id, row.id, ingested.document.id)?;
+                if let Some(p) = parsed_opt && let Err(err) = db.try_autocreate_einvoice_vendor_bill_parsed(company_id, Some(ingested.document.id), p, "") {
+                    eprintln!("[mail_sync] einvoice auto-draft failed for doc #{}: {err}", ingested.document.id);
+                }
                 att_cnt += 1;
             }
             Ok((r_cnt, att_cnt))

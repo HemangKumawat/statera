@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS ota_policy (
     health_watchdog_sec INTEGER NOT NULL DEFAULT 60,
     release_feed_url TEXT NOT NULL DEFAULT '',
     pinned_pubkey_hex TEXT NOT NULL DEFAULT '',
-    current_version TEXT NOT NULL DEFAULT '0.14.0',
-    current_seq INTEGER NOT NULL DEFAULT 140005000,
+    current_version TEXT NOT NULL DEFAULT '0.15.0',
+    current_seq INTEGER NOT NULL DEFAULT 150005000,
     active_slot TEXT NOT NULL DEFAULT 'slot_a',
     updated_at TEXT NOT NULL
 );
@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS ota_fleet_nodes (
     node_name TEXT NOT NULL,
     place_kind TEXT NOT NULL DEFAULT 'restaurant',
     rollout_ring INTEGER NOT NULL DEFAULT 2,
-    current_version TEXT NOT NULL DEFAULT '0.14.0',
-    current_seq INTEGER NOT NULL DEFAULT 140005000,
+    current_version TEXT NOT NULL DEFAULT '0.15.0',
+    current_seq INTEGER NOT NULL DEFAULT 150005000,
     active_slot TEXT NOT NULL DEFAULT 'slot_a',
     health_status TEXT NOT NULL DEFAULT 'healthy',
     canary_soak_hours INTEGER NOT NULL DEFAULT 0,

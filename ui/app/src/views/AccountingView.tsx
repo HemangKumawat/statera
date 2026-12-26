@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, BookOpen, Building2, Download, FileSpreadsheet, Landmark, Plus, QrCode, Trash2, TrendingUp } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { downloadWithRole, fmtEur, parseEurToMinor, postJson } from '../api';
-import { useEscapeKey } from '../hooks/useEscapeKey';
+import { Modal } from '../components/Modal';
 import { BankReconcileTab } from './accounting/BankReconcileTab';
 import { BankDriversTab } from './accounting/BankDriversTab';
 import { InvoicesBillsTab } from './accounting/InvoicesBillsTab';
@@ -28,7 +28,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [showNewBill, setShowNewBill] = useState(false);
   const [showCamtModal, setShowCamtModal] = useState(false);
-  useEscapeKey(showNewOrder || showNewBill || showCamtModal, () => { setShowNewOrder(false); setShowNewBill(false); setShowCamtModal(false); });
+  const [sepaPrefill, setSepaPrefill] = useState<{ creditor: string; iban: string; amountEur: string } | null>(null);
   const canMutate = Boolean(data.capabilities?.mutate_ledger);
 
   const isHospitality = Boolean(
@@ -234,6 +234,8 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
             onRefresh={onRefresh}
             onNotify={onNotify}
             onOpenCamt={() => setShowCamtModal(true)}
+            sepaPrefill={sepaPrefill}
+            onClearSepaPrefill={() => setSepaPrefill(null)}
           />
         )}
         {tab === 'drivers' && canMutate && (
@@ -249,6 +251,11 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
             onRefresh={onRefresh}
             onNotify={onNotify}
             onOpenNewBill={() => setShowNewBill(true)}
+            onPrepareSepa={(prefill) => {
+              setSepaPrefill(prefill);
+              setTab('reconcile');
+              onNotify(`Pre-filled SEPA transfer for ${prefill.creditor}`);
+            }}
           />
         )}
         {(tab === 'assets' || tab === 'reports' || tab === 'ledger') && (
@@ -256,15 +263,8 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
         )}
       </div>
 
-      {showNewOrder && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Multi-Line Quote and Invoice Builder">
-          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewOrder(false)} tabIndex={-1} />
-          <div className="modal-card" style={{ maxWidth: 860 }}>
-            <div className="card-head">
-              <h3 className="card-title">Multi-Line Quote / Invoice Builder (19%, 7% &amp; 0% Mixed VAT)</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setShowNewOrder(false)}>Close</button>
-            </div>
-            <form onSubmit={handleCreateMultiLineOrder} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Modal open={showNewOrder} onClose={() => setShowNewOrder(false)} ariaLabel="Multi-Line Quote and Invoice Builder" title="Multi-Line Quote / Invoice Builder (19%, 7% & 0% Mixed VAT)" maxWidth={860}>
+        <form onSubmit={handleCreateMultiLineOrder} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="form-grid-3">
                 <div>
                   <label className="field-label">Reference</label>
@@ -395,19 +395,10 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 <button type="submit" className="btn btn-primary">Create Multi-Line Order</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {showNewBill && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="New Vendor Bill">
-          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowNewBill(false)} tabIndex={-1} />
-          <div className="modal-card">
-            <div className="card-head">
-              <h3 className="card-title">New Vendor Bill (Eingangsrechnung)</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setShowNewBill(false)}>Close</button>
-            </div>
-            <form onSubmit={handleCreateVendorBill} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Modal open={showNewBill} onClose={() => setShowNewBill(false)} ariaLabel="New Vendor Bill" title="New Vendor Bill (Eingangsrechnung)" maxWidth={600}>
+        <form onSubmit={handleCreateVendorBill} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="form-grid-2">
                 <div>
                   <label className="field-label">Bill Reference</label>
@@ -445,19 +436,10 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 <button type="submit" className="btn btn-primary">Save Vendor Bill</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {showCamtModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Import ISO 20022 CAMT.053 Bank Statement">
-          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowCamtModal(false)} tabIndex={-1} />
-          <div className="modal-card">
-            <div className="card-head">
-              <h3 className="card-title">Import ISO 20022 CAMT.053 Bank Statement</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setShowCamtModal(false)}>Close</button>
-            </div>
-            <form onSubmit={handleImportCamt} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Modal open={showCamtModal} onClose={() => setShowCamtModal(false)} ariaLabel="Import ISO 20022 CAMT.053 Bank Statement" title="Import ISO 20022 CAMT.053 Bank Statement" maxWidth={620}>
+        <form onSubmit={handleImportCamt} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label htmlFor="camt-xml-file" className="field-label">Upload CAMT.053 XML file from your bank</label>
                 <input
@@ -484,9 +466,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 <button type="submit" className="btn btn-primary">Import &amp; Auto-Match</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

@@ -363,6 +363,7 @@ pub async fn api_v3_backup_verify_roundtrip(
 
 #[derive(Debug, Deserialize)]
 pub struct OnboardingApplyBody {
+    #[serde(alias = "name")]
     pub company_name: String,
     #[serde(default)]
     pub legal_form: String,

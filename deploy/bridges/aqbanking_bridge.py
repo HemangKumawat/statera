@@ -11,13 +11,16 @@ Environment:
   AQBANKING_BRIDGE_HOST    Bind address (default: 127.0.0.1)
   AQBANKING_BRIDGE_PORT    Bind port (default: 18490)
   AQBANKING_PINFILE        Optional path to AqBanking pinfile
+  AQBANKING_ALLOW_LIVE_SEPA  Set to '1' to arm live `aqbanking-cli sepatransfer`
 """
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import csv, hashlib, hmac, io, json, os, re, subprocess, tempfile
+import csv, hashlib, hmac, json, os, re, shutil, subprocess, tempfile
 
 SECRET = os.environ.get("STATERA_WEBHOOK_SECRET", "").encode("utf-8")
 BANK_CODE_RE = re.compile(r"^[0-9]{4,12}$")
 IBAN_RE = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
+BIC_RE = re.compile(r"^[A-Z0-9]{8}([A-Z0-9]{3})?$")
+SEPA_TEXT_RE = re.compile(r"^[A-Za-z0-9 /\-?:().,'+]{1,140}$")
 
 
 def verify_sig(raw: bytes, sig_hdr: str) -> bool:
@@ -26,6 +29,15 @@ def verify_sig(raw: bytes, sig_hdr: str) -> bool:
     clean = sig_hdr.strip().removeprefix("sha256=")
     expected = hmac.new(SECRET, raw, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, clean)
+
+
+def sanitize_sepa_field(raw: object, label: str, max_len: int) -> str:
+    txt = " ".join(str(raw or "").strip().split())
+    if not txt or len(txt) > max_len or txt.startswith("-"):
+        raise ValueError(f"{label} must be 1..{max_len} safe SEPA characters and cannot start with '-'")
+    if not SEPA_TEXT_RE.match(txt):
+        raise ValueError(f"{label} contains unsupported SEPA characters (use EPC Latin charset)")
+    return txt
 
 
 def run_aqbanking_fetch(req: dict) -> dict:
@@ -65,6 +77,79 @@ def run_aqbanking_fetch(req: dict) -> dict:
         return {"ok": True, "bridge": "aqbanking-cli", "transactions": {"booked": booked}}
 
 
+def run_aqbanking_sepa_transfer(req: dict) -> tuple[int, dict]:
+    if req.get("pain001_xml") and not (req.get("to_iban") or req.get("creditor_iban") or req.get("amount_minor")):
+        return 501, {
+            "ok": False,
+            "bridge": "aqbanking-cli",
+            "error": "Raw pain.001 XML upload requires Hibiscus/bank portal photoTAN; pass structured to_iban, recipient_name, purpose & amount_minor for aqbanking-cli sepatransfer",
+        }
+    from_iban = str(req.get("from_iban") or req.get("iban") or "").replace(" ", "").strip().upper()
+    to_iban = str(req.get("to_iban") or req.get("creditor_iban") or "").replace(" ", "").strip().upper()
+    to_bic = str(req.get("to_bic") or req.get("creditor_bic") or "").replace(" ", "").strip().upper()
+    if not IBAN_RE.match(from_iban) or not IBAN_RE.match(to_iban):
+        raise ValueError("from_iban and to_iban must match strict IBAN syntax")
+    if to_bic and not BIC_RE.match(to_bic):
+        raise ValueError("to_bic must be 8 or 11 alphanumeric characters when provided")
+    rname = sanitize_sepa_field(req.get("recipient_name") or req.get("creditor_name"), "recipient_name", 70)
+    purpose = sanitize_sepa_field(req.get("purpose") or req.get("remittance_info"), "purpose", 140)
+    raw_minor = req.get("amount_minor")
+    if not isinstance(raw_minor, int) or isinstance(raw_minor, bool) or raw_minor <= 0 or raw_minor > 10_000_000_00:
+        raise ValueError("amount_minor must be a positive integer in euro cents (1..1000000000)")
+    val_str = f"{raw_minor // 100}.{raw_minor % 100:02d}:EUR"
+    dry_run = req.get("dry_run") is not False
+    armed = os.environ.get("AQBANKING_ALLOW_LIVE_SEPA", "0").strip() == "1"
+    aqb_bin = shutil.which("aqbanking-cli") or "aqbanking-cli"
+    cmd = [
+        aqb_bin, "sepatransfer",
+        f"--iban={from_iban}",
+        f"--riban={to_iban}",
+        f"--rname={rname}",
+        f"--value={val_str}",
+        f"--purpose={purpose}",
+    ]
+    if to_bic:
+        cmd.append(f"--rbic={to_bic}")
+    pinfile = os.environ.get("AQBANKING_PINFILE", "").strip()
+    if pinfile:
+        cmd.append(f"--pinfile={pinfile}")
+    if dry_run:
+        return 200, {
+            "ok": True,
+            "bridge": "aqbanking-cli",
+            "mode": "dry_run",
+            "live_sepa_armed": armed,
+            "aqbanking_installed": shutil.which("aqbanking-cli") is not None,
+            "value": val_str,
+            "from_iban": from_iban,
+            "to_iban": to_iban,
+            "recipient_name": rname,
+            "purpose": purpose,
+            "command_preview": [c for c in cmd if not c.startswith("--pinfile=")],
+        }
+    if not armed:
+        return 403, {
+            "ok": False,
+            "bridge": "aqbanking-cli",
+            "error": "Live SEPA transfer blocked: set AQBANKING_ALLOW_LIVE_SEPA=1 on the local bridge host to arm real photoTAN/pushTAN execution",
+        }
+    with tempfile.TemporaryDirectory(prefix="statera-sepa-") as td:
+        ctx = os.path.join(td, "sepa.ctx")
+        exec_cmd = cmd + [f"--ctxfile={ctx}"]
+        res = subprocess.run(exec_cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode != 0:
+            raise RuntimeError(f"aqbanking-cli sepatransfer failed: {res.stderr.strip() or res.stdout.strip()}")
+        return 200, {
+            "ok": True,
+            "bridge": "aqbanking-cli",
+            "mode": "live_submitted",
+            "value": val_str,
+            "to_iban": to_iban,
+            "recipient_name": rname,
+            "stdout": res.stdout.strip()[:1000],
+        }
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
@@ -86,17 +171,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
             action = body.get("action", "fetch_transactions")
             if action == "fetch_transactions":
                 res = run_aqbanking_fetch(body)
                 status = 200
             elif action == "sepa_transfer":
-                res = {
-                    "ok": False,
-                    "bridge": "aqbanking-cli",
-                    "error": "Direct SEPA execution via AqBanking bridge is not implemented; upload the signed pain.001 XML in Hibiscus/AqBanking or your bank portal for photoTAN/pushTAN approval",
-                }
-                status = 501
+                status, res = run_aqbanking_sepa_transfer(body)
             else:
                 raise ValueError(f"unsupported action: {action}")
             out = json.dumps(res).encode("utf-8")

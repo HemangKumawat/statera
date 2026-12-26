@@ -71,7 +71,7 @@ pub(super) fn deflate_bytes(raw: &[u8]) -> Vec<u8> {
     enc.finish().unwrap_or_else(|_| raw.to_vec())
 }
 
-fn render_qr_pdf_ops(payload: &str, x_pt: f64, y_pt: f64, size_pt: f64) -> String {
+pub(super) fn render_qr_pdf_ops(payload: &str, x_pt: f64, y_pt: f64, size_pt: f64) -> String {
     let Some(mat) = encode_qr_matrix(payload) else {
         return String::new();
     };

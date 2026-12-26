@@ -191,18 +191,31 @@ pub async fn api_v2_upload_doc(
         hint,
         classifier_source: "builtin-v2-upload".to_owned(),
     };
+    let pre_parsed_einvoice = statera_store::german::einvoice_parse::parse_inbound_einvoice_bytes(&req.raw_bytes).ok();
     match st.pool.write(|db| {
         let res = db.ingest_and_autosort_document(cid, Some(&vault_root), &req)?;
+        let einvoice_auto = match pre_parsed_einvoice.as_ref() {
+            Some(p) => db.try_autocreate_einvoice_vendor_bill_parsed(cid, Some(res.document.id), p, &res.document.venue)?,
+            None => None,
+        };
         let _ = db.fire_event_workflows(cid, "document_ingested", None);
-        Ok(res)
+        Ok((res, einvoice_auto))
     }) {
-        Ok(res) => {
+        Ok((res, einvoice_auto)) => {
             st.emit_for(
                 cid,
                 "docs",
                 &format!("Auto-sorted document {}", res.document.canonical_filename),
             );
-            (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
+            if let Some(ref auto) = einvoice_auto {
+                st.emit_for(cid, "accounting", &format!("Auto-drafted E-Rechnung bill {} ({})", auto.bill.reference, auto.bill.supplier_name));
+            }
+            (StatusCode::OK, Json(json!({
+                "ok": true,
+                "result": res,
+                "einvoice_bill": einvoice_auto.as_ref().map(|a| &a.bill),
+                "einvoice_created": einvoice_auto.as_ref().is_some_and(|a| a.created_new),
+            }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }

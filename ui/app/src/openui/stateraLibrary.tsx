@@ -3,6 +3,7 @@ import { createLibrary, defineComponent, useTriggerAction } from '@openuidev/rea
 import { z } from 'zod/v4';
 import { ArrowRight, Calculator, CheckSquare, Sparkles, Square } from 'lucide-react';
 import { FilterableTable, MiniKanban, ProgressRing, SplitCalculator } from './stateraExtraComponents';
+import { LiveMetricStrip } from './LiveOpenUiWidgets';
 import { OpenUiFormExecutorContext } from './useOpenUiStudio';
 
 const HeroBanner = defineComponent({
@@ -320,6 +321,6 @@ export const stateraOpenUiLibrary = createLibrary({
   components: [
     Surface, SectionGrid, HeroBanner, MetricTile, BarChart, DataTable,
     EventCalculator, Checklist, QuickActionForm, ActionStrip, Callout,
-    ProgressRing, FilterableTable, SplitCalculator, MiniKanban,
+    ProgressRing, FilterableTable, SplitCalculator, MiniKanban, LiveMetricStrip,
   ],
 });

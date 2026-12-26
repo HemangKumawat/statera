@@ -95,6 +95,9 @@ export interface CompanyInfo {
   mandantennummer?: string;
   steuernummer?: string;
   voucher_liability_account?: number;
+  brand_color?: string;
+  brand_logo_url?: string;
+  setup_completed_at?: string;
   totp_enrolled?: boolean;
 }
 
@@ -286,6 +289,8 @@ export interface VendorBill {
   state: string;
   doc_vault_id?: number | null;
   move_id?: number | null;
+  supplier_iban?: string;
+  einvoice_format?: string;
   created_at: string;
 }
 

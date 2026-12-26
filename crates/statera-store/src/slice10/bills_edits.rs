@@ -74,6 +74,8 @@ impl StateraDb {
             state: "draft".to_owned(),
             doc_vault_id: spec.doc_vault_id,
             move_id: None,
+            supplier_iban: String::new(),
+            einvoice_format: String::new(),
             created_at: now,
         })
     }
@@ -95,6 +97,11 @@ impl StateraDb {
             if bill.state == "cancelled" {
                 return Err(StoreError::Conflict(format!("vendor bill #{bill_id} is cancelled and cannot be posted")));
             }
+            let (split_v19, split_v7): (u64, u64) = db.conn_ref().query_row(
+                "SELECT COALESCE(vat19_minor, 0), COALESCE(vat7_minor, 0) FROM vendor_bills WHERE company_id = ?1 AND id = ?2",
+                params![to_i64(company_id)?, to_i64(bill_id)?],
+                |r| Ok((to_u64(r.get::<_, i64>(0)?).unwrap_or(0), to_u64(r.get::<_, i64>(1)?).unwrap_or(0))),
+            ).unwrap_or((0, 0));
             let vat = bill.gross_minor.saturating_sub(bill.net_minor);
             let ca = db.chart_accounts(company_id)?;
             let is_ku = db.get_company_legal_profile(company_id)?.kleinunternehmer_active;
@@ -104,10 +111,20 @@ impl StateraDb {
                     JournalLine { company_id, account_id: ca.cogs, debit: bill.gross_minor, credit: 0, label: format!("Wareneingang § 19 UStG brutto {} ({})", bill.supplier_name, bill.reference) },
                     JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
                 ]
+            } else if split_v19.saturating_add(split_v7) > 0 && split_v19.saturating_add(split_v7) <= bill.gross_minor {
+                let exact_net = bill.gross_minor.saturating_sub(split_v19).saturating_sub(split_v7);
+                let mut ls = vec![
+                    JournalLine { company_id, account_id: ca.cogs, debit: exact_net, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
+                    JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
+                ];
+                if split_v19 > 0 { ls.push(JournalLine { company_id, account_id: ca.input_vat19, debit: split_v19, credit: 0, label: format!("Vorsteuer 19% {}", bill.reference) }); }
+                if split_v7 > 0 { ls.push(JournalLine { company_id, account_id: ca.input_vat7, debit: split_v7, credit: 0, label: format!("Vorsteuer 7% {}", bill.reference) }); }
+                ls
             } else {
                 let input_vat_acct = if bill.vat_rate_bps == 700 { ca.input_vat7 } else { ca.input_vat19 };
+                let exact_net = bill.gross_minor.saturating_sub(vat);
                 let mut ls = vec![
-                    JournalLine { company_id, account_id: ca.cogs, debit: bill.net_minor, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
+                    JournalLine { company_id, account_id: ca.cogs, debit: exact_net, credit: 0, label: format!("Wareneingang {} ({})", bill.supplier_name, bill.reference) },
                     JournalLine { company_id, account_id: ca.ap, debit: 0, credit: bill.gross_minor, label: format!("Verbindlichkeit {}", bill.supplier_name) },
                 ];
                 if vat > 0 {
@@ -140,7 +157,8 @@ impl StateraDb {
     pub fn list_vendor_bills(&self, company_id: CompanyId) -> Result<Vec<VendorBillRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
             "SELECT id, reference, supplier_name, venue_name, bill_date, due_date, net_minor,
-                    vat_rate_bps, gross_minor, state, doc_vault_id, move_id, created_at
+                    vat_rate_bps, gross_minor, state, doc_vault_id, move_id,
+                    COALESCE(supplier_iban, ''), COALESCE(einvoice_format, ''), created_at
              FROM vendor_bills WHERE company_id = ?1 ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
@@ -158,11 +176,13 @@ impl StateraDb {
                 r.get::<_, Option<i64>>(10)?,
                 r.get::<_, Option<i64>>(11)?,
                 r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
             ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, reference, supplier_name, venue_name, bill_date, due_date, net, vat, gross, state, doc_id, move_id, created_at) = item?;
+            let (id, reference, supplier_name, venue_name, bill_date, due_date, net, vat, gross, state, doc_id, move_id, supplier_iban, einvoice_format, created_at) = item?;
             out.push(VendorBillRow {
                 id: to_u64(id)?,
                 company_id,
@@ -177,6 +197,8 @@ impl StateraDb {
                 state,
                 doc_vault_id: doc_id.map(to_u64).transpose()?,
                 move_id: move_id.map(to_u64).transpose()?,
+                supplier_iban,
+                einvoice_format,
                 created_at,
             });
         }

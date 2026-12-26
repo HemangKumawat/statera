@@ -14,8 +14,8 @@ interface InviteDetail {
 const ROLE_SUMMARIES: Record<string, string> = {
   owner: 'Full Executive Control (Ledger, Legal Entities, Passkeys, SEPA, POS & CRM)',
   manager: 'Venue Manager (Operations, Reservations, Shifts, POS, CRM & Staff QR Invites)',
-  waiter_pos: 'Waiter POS (Tables, Seat-Tagged Orders, KDS, Split-Bill Checkout & Vouchers — No Accounting/CRM)',
-  order_taker: 'Order Taker (Mobile Table Ordering, Per-Seat Dishes & Send-to-Kitchen — No Checkout/Void/Accounting)',
+  waiter_pos: 'Waiter POS (Tables, Seat-Tagged Orders, KDS, Split-Bill Checkout & Vouchers; no Accounting/CRM)',
+  order_taker: 'Order Taker (Mobile Table Ordering, Per-Seat Dishes & Send-to-Kitchen; no Checkout/Void/Accounting)',
   kitchen_kds: 'Kitchen / Bar KDS (Kitchen Pass Tickets & Auto-86 Sold-Out Dish Lock Only)',
   host_desk: 'Host Desk (Table Reservations, Waitlist, Floor Seating & Guestbook Only)',
   tax_advisor: 'Steuerberater (Read-Only GoBD Ledger, Trial Balance & DATEV Exports)',

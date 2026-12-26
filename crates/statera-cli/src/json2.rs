@@ -46,7 +46,7 @@ pub(crate) fn is_restricted_model(model: &str) -> bool {
 
 /// Redact PII fields for `Role::AiAgent` (Cedar `ExportPii = Deny`) across REST, `/json/2/`, bootstrap & MCP.
 pub(crate) fn redact_ai_order(o: &mut statera_store::slice34::OrderRow) { "[redacted]".clone_into(&mut o.buyer_name); o.buyer_vat.clear(); }
-pub(crate) fn redact_ai_vendor_bill(b: &mut statera_store::slice10::VendorBillRow) { "[redacted]".clone_into(&mut b.supplier_name); }
+pub(crate) fn redact_ai_vendor_bill(b: &mut statera_store::slice10::VendorBillRow) { "[redacted]".clone_into(&mut b.supplier_name); b.supplier_iban.clear(); }
 pub(crate) fn redact_ai_journal_move(m: &mut statera_core::ledger::JournalMove) {
     m.reference = format!("MOVE-{}", m.id);
     for l in &mut m.lines { "[redacted]".clone_into(&mut l.label); }
@@ -74,7 +74,7 @@ pub(crate) fn redact_ai_json_rows(model: &str, rows: &mut [Value]) {
         let Some(obj) = r.as_object_mut() else { continue };
         match model {
             "sale.order" => { obj.insert("buyer_name".to_owned(), json!("[redacted]")); obj.insert("buyer_vat".to_owned(), json!("")); }
-            "vendor.bill" => { obj.insert("supplier_name".to_owned(), json!("[redacted]")); }
+            "vendor.bill" => { obj.insert("supplier_name".to_owned(), json!("[redacted]")); obj.insert("supplier_iban".to_owned(), json!("")); }
             "account.move" => {
                 let id = obj.get("id").and_then(Value::as_u64).unwrap_or(0);
                 obj.insert("reference".to_owned(), json!(format!("MOVE-{id}")));

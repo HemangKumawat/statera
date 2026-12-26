@@ -295,7 +295,7 @@ export function PosCheckPane({
         {activeTable && activeTable.items.length === 0 && (
           <div style={{ textAlign: 'center', color: 'var(--ink-muted)', padding: '14px 0', fontSize: 13 }}>
             {activeTable.guest_count > 0
-              ? `Seated (${activeTable.guest_count} guests). Pick a person (P1–P${activeTable.guest_count}) on the left and tap dishes.`
+              ? `Seated (${activeTable.guest_count} guests). Pick a person (P1 to P${activeTable.guest_count}) on the left and tap dishes.`
               : 'Set guests above or tap a dish on the left to seat this table.'}
           </div>
         )}

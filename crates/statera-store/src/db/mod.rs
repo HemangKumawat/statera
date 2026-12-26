@@ -1,11 +1,13 @@
 //! Single-writer `SQLite` WAL persistence with external `0600` `ML-DSA-65` signing keys,
 //! HGB § 290/§ 311 multi-entity governance, and self-verifying `GoBD` audit chain.
 
+pub(crate) mod branding;
 pub(crate) mod companies;
 pub(crate) mod ledger;
 mod stock;
 mod verify;
 
+pub use branding::{CompanyBrandingRow, PublicBrandingView};
 pub use ledger::ChartAccounts;
 
 use std::path::{Path, PathBuf};

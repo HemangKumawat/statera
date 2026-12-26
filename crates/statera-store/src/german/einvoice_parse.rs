@@ -230,15 +230,15 @@ pub(super) fn path_is(path: &[String], want: &[&str]) -> bool {
 
 /// Extract embedded `factur-x.xml` / `zugferd-invoice.xml` / `xrechnung.xml` from a hybrid `ZUGFeRD` PDF.
 pub fn extract_embedded_einvoice_xml_from_pdf(pdf_bytes: &[u8]) -> Option<String> {
+    const MAX_PDF_STREAMS: usize = 64;
+    const MAX_TOTAL_DECOMPRESSED: usize = 16 * 1024 * 1024;
     if !pdf_bytes.starts_with(b"%PDF-") {
         return None;
     }
-    // Scan PDF stream..endstream blocks and look for UBL / CrossIndustryInvoice XML (raw or zlib FlateDecode).
-    let mut pos = 0_usize;
-    while pos < pdf_bytes.len() {
-        let Some(rel_start) = find_subslice(&pdf_bytes[pos..], b"stream") else {
-            break;
-        };
+    // Scan PDF stream..endstream blocks with strict stream-count & cumulative decompression caps.
+    let (mut pos, mut streams_scanned, mut total_decompressed) = (0_usize, 0_usize, 0_usize);
+    while pos < pdf_bytes.len() && streams_scanned < MAX_PDF_STREAMS && total_decompressed < MAX_TOTAL_DECOMPRESSED {
+        let Some(rel_start) = find_subslice(&pdf_bytes[pos..], b"stream") else { break; };
         let kw_pos = pos + rel_start;
         let preceded_by_ident = kw_pos > 0 && pdf_bytes[kw_pos - 1].is_ascii_alphanumeric();
         let after_kw = kw_pos + 6;
@@ -249,32 +249,29 @@ pub fn extract_embedded_einvoice_xml_from_pdf(pdf_bytes: &[u8]) -> Option<String
             continue;
         }
         let mut s_start = after_kw;
-        if pdf_bytes.get(s_start) == Some(&b'\r') {
-            s_start += 1;
-        }
-        if pdf_bytes.get(s_start) == Some(&b'\n') {
-            s_start += 1;
-        }
-        let Some(rel_end) = find_subslice(&pdf_bytes[s_start..], b"endstream") else {
-            break;
-        };
+        if pdf_bytes.get(s_start) == Some(&b'\r') { s_start += 1; }
+        if pdf_bytes.get(s_start) == Some(&b'\n') { s_start += 1; }
+        let Some(rel_end) = find_subslice(&pdf_bytes[s_start..], b"endstream") else { break; };
+        streams_scanned += 1;
         let raw_end = s_start + rel_end;
         let mut cands = Vec::with_capacity(3);
-        if raw_end > s_start && matches!(pdf_bytes[raw_end - 1], b'\r' | b'\n') {
-            cands.push(raw_end - 1);
-        }
-        if raw_end >= s_start + 2 && &pdf_bytes[raw_end - 2..raw_end] == b"\r\n" {
-            cands.push(raw_end - 2);
-        }
+        if raw_end > s_start && matches!(pdf_bytes[raw_end - 1], b'\r' | b'\n') { cands.push(raw_end - 1); }
+        if raw_end >= s_start + 2 && &pdf_bytes[raw_end - 2..raw_end] == b"\r\n" { cands.push(raw_end - 2); }
         cands.push(raw_end);
-        let limit = u64::try_from(MAX_XML_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
         for s_end in cands {
             let slice = &pdf_bytes[s_start..s_end];
             if let Some(xml) = detect_einvoice_xml(slice) { return Some(xml); }
+            let rem = MAX_TOTAL_DECOMPRESSED.saturating_sub(total_decompressed);
+            if rem == 0 { break; }
+            let cap = MAX_XML_BYTES.min(rem);
+            let limit = u64::try_from(cap.saturating_add(1)).unwrap_or(u64::MAX);
             let mut dec = ZlibDecoder::new(slice).take(limit);
             let mut out = Vec::new();
-            if dec.read_to_end(&mut out).is_ok() && out.len() <= MAX_XML_BYTES && let Some(xml) = detect_einvoice_xml(&out) {
-                return Some(xml);
+            let ok = dec.read_to_end(&mut out).is_ok();
+            total_decompressed = total_decompressed.saturating_add(out.len());
+            if ok && out.len() <= cap {
+                if let Some(xml) = detect_einvoice_xml(&out) { return Some(xml); }
+                break;
             }
         }
         pos = s_start + rel_end + 9;

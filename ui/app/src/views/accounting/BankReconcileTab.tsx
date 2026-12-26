@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Landmark, Send } from 'lucide-react';
 import type { BankTransaction, BootstrapPayload } from '../../types';
 import { fmtEur, fmtShortDate, humanizeEnum, parseEurToMinor, postJson } from '../../api';
@@ -9,9 +9,11 @@ interface Props {
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   onOpenCamt: () => void;
+  sepaPrefill?: { creditor: string; iban: string; amountEur: string } | null;
+  onClearSepaPrefill?: () => void;
 }
 
-export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Props) {
+export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt, sepaPrefill, onClearSepaPrefill }: Props) {
   const canMutate = Boolean(data.capabilities?.mutate_ledger);
   const presetLower = (data.company?.preset ?? '').toLowerCase();
   const isSkr04Like = ['skr04', 'gmbh_skr04', 'skr42', 'ngo_skr42', 'de_skr04', 'de_skr42', 'de_uni_drittmittel'].includes(presetLower);
@@ -30,6 +32,18 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
   const [sepaBoundMsgId, setSepaBoundMsgId] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [cosignBusy, setCosignBusy] = useState(false);
+
+  useEffect(() => {
+    if (!sepaPrefill) return;
+    setSepaCreditor(sepaPrefill.creditor);
+    setSepaIban(sepaPrefill.iban);
+    setSepaEur(sepaPrefill.amountEur);
+    setSepaTown('');
+    setSepaVopStatus('unchecked');
+    setSepaStepupToken('');
+    setSepaBoundMsgId('');
+    onClearSepaPrefill?.();
+  }, [sepaPrefill, onClearSepaPrefill]);
 
   const mintPasskeyStepup = async () => {
     const amt = parseEurToMinor(sepaEur);
