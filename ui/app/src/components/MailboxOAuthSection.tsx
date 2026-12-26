@@ -110,7 +110,7 @@ export function MailboxOAuthSection({
               {info?.redirect_uri || '/api/v3/transports/email/oauth/callback'}
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: isGoogle ? '1fr 1fr' : '1.4fr 0.8fr', gap: 8 }}>
+          <div className="form-grid-2">
             <div>
               <label className="field-label" htmlFor={`oauth-cid-${provider}`}>Client ID</label>
               <input id={`oauth-cid-${provider}`} className="input mono" placeholder={isGoogle ? '123456.apps.googleusercontent.com' : 'Application (client) ID UUID'} value={clientId} onChange={(e) => setClientId(e.target.value)} />

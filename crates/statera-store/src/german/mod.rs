@@ -7,6 +7,7 @@
 //! - Namespace-safe `quick-xml` `camt.053`/`054` (`BOOK` vs `PDNG`), multi-tx `pain.001` & `pain.008`
 //! - `PAdES` eIDAS SES/AES signed PDF (`ML-DSA-65` seal + optional RFC 3161 TSA)
 
+pub mod datev_duo;
 pub mod datev_gobd_elster;
 mod einvoice_cii;
 pub mod einvoice_parse;

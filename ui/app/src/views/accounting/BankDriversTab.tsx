@@ -261,44 +261,50 @@ export function BankDriversTab({ data, onRefresh, onNotify }: Props) {
               </div>
             </div>
 
-            <div>
-              <label className="field-label">
-                {railKind === 'aqbanking_bridge'
-                  ? 'Local AqBanking / Hibiscus Bridge URL (optional, loopback only)'
-                  : railKind === 'file_import'
-                    ? 'Endpoint (not required for CAMT.053 / MT940 file import)'
-                    : 'Endpoint Override (optional)'}
-              </label>
-              <input
-                className="input mono"
-                value={endpointOverride}
-                onChange={(e) => setEndpointOverride(e.target.value)}
-                aria-label="Banking endpoint override"
-                placeholder={
-                  railKind === 'aqbanking_bridge'
-                    ? 'http://127.0.0.1:8090/aqbanking (or leave blank)'
-                    : railKind === 'file_import'
-                      ? 'Not used for file import'
-                      : railKind === 'ebics_3'
-                        ? selectedDriver?.manifest.ebics_url || 'https://.../ebicsweb/ebicsweb'
-                        : selectedDriver?.manifest.fints_url || 'https://.../fints30'
-                }
-              />
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
-                <input type="checkbox" checked={preferGithub} onChange={(e) => setPreferGithub(e.target.checked)} />
-                Auto-download mini-module from GitHub
-              </label>
-              <input
-                className="input mono"
-                style={{ flex: 1, minWidth: 160, fontSize: 11.5 }}
-                value={githubRepo}
-                onChange={(e) => setGithubRepo(e.target.value)}
-                aria-label="GitHub bank driver repository" placeholder="owner/repo"
-              />
-            </div>
+            <details style={{ padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
+              <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)' }}>
+                Advanced: Custom bank endpoint &amp; GitHub driver source
+              </summary>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                <div>
+                  <label className="field-label">
+                    {railKind === 'aqbanking_bridge'
+                      ? 'Local AqBanking / Hibiscus Bridge URL (optional, loopback only)'
+                      : railKind === 'file_import'
+                        ? 'Endpoint (not required for CAMT.053 / MT940 file import)'
+                        : 'Endpoint Override (optional)'}
+                  </label>
+                  <input
+                    className="input mono"
+                    value={endpointOverride}
+                    onChange={(e) => setEndpointOverride(e.target.value)}
+                    aria-label="Banking endpoint override"
+                    placeholder={
+                      railKind === 'aqbanking_bridge'
+                        ? 'http://127.0.0.1:8090/aqbanking (or leave blank)'
+                        : railKind === 'file_import'
+                          ? 'Not used for file import'
+                          : railKind === 'ebics_3'
+                            ? selectedDriver?.manifest.ebics_url || 'https://.../ebicsweb/ebicsweb'
+                            : selectedDriver?.manifest.fints_url || 'https://.../fints30'
+                    }
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                    <input type="checkbox" checked={preferGithub} onChange={(e) => setPreferGithub(e.target.checked)} />
+                    Auto-download mini-module from GitHub
+                  </label>
+                  <input
+                    className="input mono"
+                    style={{ flex: 1, minWidth: 160, fontSize: 11.5 }}
+                    value={githubRepo}
+                    onChange={(e) => setGithubRepo(e.target.value)}
+                    aria-label="GitHub bank driver repository" placeholder="owner/repo"
+                  />
+                </div>
+              </div>
+            </details>
 
             <button type="submit" className="btn btn-primary" disabled={busy !== null}>
               <CloudDownload size={15} /> Install Driver &amp; Configure Bank Account

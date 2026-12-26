@@ -351,14 +351,19 @@ export function OmarchyWorkflowsPanel({ onRefresh, onNotify }: Props) {
             <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
               Safe Actions: <span className="mono">{data.safe_actions.join(' · ')}</span>
             </div>
-            <textarea
-              className="input mono"
-              aria-label="Workflow TOML source"
-              rows={15}
-              value={toml}
-              onChange={(e) => setToml(e.target.value)}
-              style={{ fontSize: 11.5, lineHeight: 1.45, fontFamily: 'monospace' }}
-            />
+            <details>
+              <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: 6 }}>
+                Advanced: Edit workflow rule definition
+              </summary>
+              <textarea
+                className="input mono"
+                aria-label="Workflow TOML source"
+                rows={12}
+                value={toml}
+                onChange={(e) => setToml(e.target.value)}
+                style={{ fontSize: 11.5, lineHeight: 1.45, fontFamily: 'monospace', marginTop: 6 }}
+              />
+            </details>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="btn btn-primary" disabled={saving}>
                 <Plus size={14} /> {saving ? 'Validating & Saving…' : 'Validate & Install Workflow Overlay'}

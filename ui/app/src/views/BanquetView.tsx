@@ -6,11 +6,12 @@ import {
   Download,
   ExternalLink,
   FileDown,
+  FileSpreadsheet,
   List,
   Plus,
 } from 'lucide-react';
 import type { BanquetBooking, BootstrapPayload } from '../types';
-import { fmtDateTime, fmtShortDate, postJson } from '../api';
+import { downloadWithRole, fmtDateTime, fmtShortDate, postJson } from '../api';
 import { BookingDetailDrawer, NewBookingModal } from './banquet/BanquetModals';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { humanizeEnum } from '../humanize';
@@ -175,9 +176,12 @@ export function BanquetView({
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <a className="btn btn-sm" href="/api/v2/banquet/calendar.ics">
+          <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v3/export/banquet.xlsx', 'statera-banquet-bookings.xlsx').catch((err) => onNotify(String(err), true))}>
+            <FileSpreadsheet size={13} /> Excel (.xlsx)
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v2/banquet/calendar.ics', 'statera-banquet.ics').catch((err) => onNotify(String(err), true))}>
             <Download size={13} /> .ics Feed
-          </a>
+          </button>
           <a className="btn btn-sm" href="/book" target="_blank" rel="noreferrer">
             <ExternalLink size={13} /> Public /book
           </a>

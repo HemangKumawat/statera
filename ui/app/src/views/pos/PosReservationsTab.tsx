@@ -427,7 +427,7 @@ export function PosReservationsTab({ data, selectedVenue, canEditShifts, onOpenT
             )}
           </div>
           {showShiftForm && canEditShifts && (
-            <form onSubmit={(e) => void handleSaveShift(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 82px 82px 68px 68px auto', gap: 6, marginBottom: 10, padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+            <form onSubmit={(e) => void handleSaveShift(e)} className="form-grid-3" style={{ marginBottom: 10, padding: 8, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'center' }}>
               <input className="input" value={shName} onChange={(e) => setShName(e.target.value)} aria-label="Shift" placeholder="Shift" required />
               <input className="input num" type="time" aria-label="Shift start time" value={shStart} onChange={(e) => setShStart(e.target.value)} required />
               <input className="input num" type="time" aria-label="Shift end time" value={shEnd} onChange={(e) => setShEnd(e.target.value)} required />

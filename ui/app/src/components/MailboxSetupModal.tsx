@@ -307,7 +307,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
           )}
 
           {(preset !== 'm365' && (preset !== 'gmail' || showGmailAppPw)) && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="form-grid-2">
               <div>
                 <label className="field-label" htmlFor="mb-email">Email address</label>
                 <input
@@ -350,7 +350,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
 
           {(showAdvanced || preset === 'custom') && (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr 1.3fr 0.7fr', gap: 8 }}>
+              <div className="form-grid-4">
                 <div>
                   <label className="field-label" htmlFor="mb-ih">IMAP Server</label>
                   <input id="mb-ih" className="input" value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
@@ -390,7 +390,7 @@ export function MailboxSetupModal({ open, onClose, onRefresh, onNotify }: Props)
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label" htmlFor="mb-user">Login username (optional if same)</label>
                   <input id="mb-user" className="input" placeholder={emailAddress || 'Same as email'} value={username} onChange={(e) => setUsername(e.target.value)} />

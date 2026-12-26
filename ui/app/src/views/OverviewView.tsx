@@ -9,6 +9,8 @@ import { ReachOverviewTile } from '../components/ReachOverviewTile';
 import { WorkspaceGateStrip } from '../components/WorkspaceGateStrip';
 import { OVERVIEW_DEFAULT_LAYOUTS } from '../layout/overviewLayouts';
 import type { ViewportProfile } from '../layout/useViewportProfile';
+import { PinnedOpenUiTile } from '../openui/PinnedOpenUiTile';
+import { useSavedOpenUiSurfaces } from '../openui/useOpenUiStudio';
 
 interface Props {
   data: BootstrapPayload;
@@ -21,6 +23,7 @@ interface Props {
   selectedVenue: string;
   onNavigate: (route: AppRoute) => void;
   onJump?: (route: AppRoute, tab?: string) => void;
+  onRefresh?: () => Promise<void>;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
@@ -29,10 +32,13 @@ const GENERAL_STAGES = ['Inquiry', 'Qualified', 'Proposal', 'Won'];
 
 export function OverviewView({
   data, session, viewport, surfaceSyncTick, syncLocked = false, reorganiseMode = false,
-  uxMode, selectedVenue, onNavigate, onJump, onNotify,
+  uxMode, selectedVenue, onNavigate, onJump, onRefresh, onNotify,
 }: Props) {
   const [aiBrief, setAiBrief] = useState<{ provider: string; draft: string } | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
+  const canSavedOpenUi = (session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0;
+  const { surfaces: savedOpenUi, togglePin: toggleOpenUiPin } = useSavedOpenUiSurfaces(canSavedOpenUi, session.active_company_id, surfaceSyncTick);
+  const pinnedOpenUi = useMemo(() => savedOpenUi.filter((s) => s.pin_overview), [savedOpenUi]);
 
   const bookings =
     selectedVenue === 'ALL'
@@ -94,6 +100,30 @@ export function OverviewView({
 
   const tiles = useMemo<BentoTileSpec[]>(
     () => [
+      ...pinnedOpenUi.map(
+        (surface): BentoTileSpec => ({
+          id: `openui-${surface.id}`,
+          title: surface.title,
+          badge: 'Live Mini-App',
+          render: () => (
+            <PinnedOpenUiTile
+              surface={surface}
+              defaultVenue={selectedVenue}
+              onUnpin={async (id) => {
+                try {
+                  await toggleOpenUiPin(id, { pin_overview: false });
+                  onNotify?.('Unpinned mini-app from Dashboard');
+                } catch (err) {
+                  onNotify?.(err instanceof Error ? err.message : String(err), true);
+                }
+              }}
+              onNavigate={onNavigate}
+              onRefresh={onRefresh ?? (async () => {})}
+              onNotify={onNotify ?? (() => {})}
+            />
+          ),
+        })
+      ),
       ...(reputationReachEnabled
         ? [
             {
@@ -381,7 +411,7 @@ export function OverviewView({
           ]
         : []),
     ],
-    [banquetEnabled, bookings, briefBusy, canAiBrief, data, edgeOpsEnabled, growthEnabled, inboxEnabled, maxStageVal, onJump, onNavigate, openDeals.length, pipelineEnabled, posEnabled, postedRevenue, reputationReachEnabled, roasRatio, selectedVenue, stageStats, totalSpend, venueStats]
+    [banquetEnabled, bookings, briefBusy, canAiBrief, data, edgeOpsEnabled, growthEnabled, inboxEnabled, maxStageVal, onJump, onNavigate, onNotify, onRefresh, openDeals.length, pinnedOpenUi, pipelineEnabled, posEnabled, postedRevenue, reputationReachEnabled, roasRatio, selectedVenue, stageStats, toggleOpenUiPin, totalSpend, venueStats]
   );
 
   return (

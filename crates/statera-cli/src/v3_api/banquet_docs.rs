@@ -191,6 +191,7 @@ pub async fn api_v3_banquet_quote_pdf(
         return resp;
     }
     let guests = bk.guests.max(1);
+    let mut line_quantities: Vec<u64> = order_lines.iter().map(|ol| ol.qty.max(1)).collect();
     let mut lines: Vec<InvoiceLine> = order_lines
         .into_iter()
         .map(|ol| InvoiceLine {
@@ -203,7 +204,9 @@ pub async fn api_v3_banquet_quote_pdf(
     if lines.is_empty()
         && let Some((_name, dmode, ljson)) = tpl
     {
-        lines = crate::v3_api::banquet_quote_helper::parse_template_invoice_lines(&ljson, guests);
+        let pairs = crate::v3_api::banquet_quote_helper::parse_template_invoice_lines_with_qty(&ljson, guests);
+        lines = pairs.iter().map(|(l, _)| l.clone()).collect();
+        line_quantities = pairs.into_iter().map(|(_, q)| q).collect();
         if !dmode.trim().is_empty() {
             tpl_mode = Some(dmode);
         }
@@ -216,6 +219,7 @@ pub async fn api_v3_banquet_quote_pdf(
             InvoiceLine { description: format!("Speisen & Menü ({guests} Gäste, {})", bk.title), net_minor: food_net, rate_bps: 700 },
             InvoiceLine { description: format!("Saalmiete {} ({}) & Getränkepauschale", bk.room_name, bk.occ_from), net_minor: hall_net, rate_bps: 1900 },
         ];
+        line_quantities = vec![guests, 1];
     }
     let (seller_name, seller_vat) = comp.as_ref().map_or_else(
         || ("Statera Company".to_owned(), String::new()),
@@ -237,6 +241,7 @@ pub async fn api_v3_banquet_quote_pdf(
         Err(e) => return store_err_response(&e),
     };
     let mut ext = DeInvoiceExtended::from_base(eff_spec);
+    ext.line_quantities = line_quantities;
     if is_ku {
         ext.zero_vat_category = statera_store::german::ZeroVatCategory::KleinunternehmerE;
     }

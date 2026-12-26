@@ -444,6 +444,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
         ("beraternummer", "TEXT NOT NULL DEFAULT ''"),
         ("mandantennummer", "TEXT NOT NULL DEFAULT ''"),
         ("steuernummer", "TEXT NOT NULL DEFAULT ''"),
+        ("voucher_liability_account", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         add_column_if_missing(conn, "companies", col, decl)?;
     }

@@ -215,6 +215,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
         {(data.pos_voids?.length ?? 0) > 0 && (
           <div style={{ borderTop: '1px solid var(--border)', padding: 14 }}>
             <h4 style={{ margin: '0 0 8px', fontSize: 13 }}>GoBD / KassenSichV Immutable Storno Void Log ({data.pos_voids?.length})</h4>
+            <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr><th>Table</th><th>Item</th><th>Code &amp; Reason</th><th>Amount</th><th>Actor</th></tr>
@@ -231,6 +232,7 @@ export function PosKdsVouchersTab({ mode, data, onRefresh, onNotify }: Props) {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </div>

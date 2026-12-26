@@ -117,7 +117,11 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, marginBottom: 10 }}>
+      <details style={{ marginBottom: 10 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: 8 }}>
+          Advanced: CLI &amp; MCP setup commands for external assistants
+        </summary>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, marginTop: 8 }}>
         <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
           <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>1. Link Built-in Assistant Guides</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -138,6 +142,7 @@ export function AgentNativeDiscoveryCard({ onNotify }: Props) {
           </div>
         </div>
       </div>
+      </details>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void copyHandoffPacket()}>

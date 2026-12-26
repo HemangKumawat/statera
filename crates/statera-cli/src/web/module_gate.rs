@@ -140,6 +140,7 @@ pub fn required_module_for_http_path(path: &str) -> Option<&'static str> {
         || path == "/api/v2/snapshots/hospitality"
         || path == "/api/v3/venues/spaces"
         || path == "/api/v3/workspace/banquet_bookings"
+        || path == "/api/v3/export/banquet.xlsx"
     {
         return Some("banquet-events");
     }
@@ -182,6 +183,8 @@ pub fn required_module_for_http_path(path: &str) -> Option<&'static str> {
         || path.starts_with("/api/v3/inbox/")
         || path == "/api/v2/contacts"
         || path.starts_with("/api/v2/contacts/")
+        || path == "/api/v3/export/contacts.xlsx"
+        || path == "/api/v3/import/contacts.xlsx"
         || path == "/api/v2/opportunities"
         || path.starts_with("/api/v2/opportunities/")
         || path == "/api/v3/workspace/contacts"
@@ -205,6 +208,7 @@ pub fn required_module_for_http_path(path: &str) -> Option<&'static str> {
     if path.starts_with("/api/v2/inventory/")
         || path == "/json/1/stock.quant"
         || path == "/api/v3/workspace/stock_levels"
+        || path == "/api/v3/export/inventory.xlsx"
     {
         return Some("inventory-mrp");
     }

@@ -366,7 +366,7 @@ export function FloatingMicBlackbox({ enabled, canTriage = false, route, locale,
 
   return (
     <>
-      <div className="statera-no-record" style={{ position: 'fixed', insetInlineStart: fabInlineStart, top: pos.y, zIndex: 82, display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div className="statera-no-record" style={{ position: 'fixed', insetInlineStart: fabInlineStart, top: pos.y, zIndex: 50, display: 'flex', alignItems: 'center', gap: 6 }}>
         <button
           type="button"
           className="btn btn-sm"

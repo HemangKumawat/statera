@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/statera-os/statera"
@@ -78,6 +78,11 @@ url = "2.5"
 libc = "0.2"
 lettre = { version = "0.11.26", default-features = false, features = ["builder"] }
 tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer"] }
+rust_xlsxwriter = { version = "0.107.0", default-features = false }
+calamine = { version = "0.41.0", default-features = false }
 
 [profile.release]
 overflow-checks = true
+opt-level = "s"
+strip = "symbols"
+lto = "thin"

@@ -47,11 +47,30 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
         out
     }
 
+    fn wrap_line(raw: &str, max_chars: usize) -> Vec<String> {
+        if raw.trim().is_empty() || raw.chars().count() <= max_chars || raw.trim().starts_with("---") || raw.trim().starts_with("===") {
+            return vec![raw.to_owned()];
+        }
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        for w in raw.split_whitespace() {
+            if !cur.is_empty() && cur.chars().count() + 1 + w.chars().count() > max_chars {
+                out.push(cur);
+                cur = String::new();
+            }
+            if !cur.is_empty() { cur.push(' '); }
+            cur.push_str(w);
+        }
+        if !cur.is_empty() { out.push(cur); }
+        out
+    }
+
     const LINES_PER_PAGE: usize = 42;
-    let chunks: Vec<&[String]> = if lines.is_empty() {
+    let wrapped: Vec<String> = lines.iter().flat_map(|l| wrap_line(l, 92)).collect();
+    let chunks: Vec<&[String]> = if wrapped.is_empty() {
         vec![&[]]
     } else {
-        lines.chunks(LINES_PER_PAGE).collect()
+        wrapped.chunks(LINES_PER_PAGE).collect()
     };
     let page_count = chunks.len();
     // Object IDs: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, then per page i: page_id = 5 + 2*i, content_id = 6 + 2*i
@@ -130,7 +149,7 @@ pub fn render_simple_pdf(title: &str, lines: &[String]) -> Vec<u8> {
     }
 
     let mut pdf = Vec::new();
-    pdf.extend_from_slice(b"%PDF-1.4\n");
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
     let mut offsets = Vec::with_capacity(objs.len() + 1);
     offsets.push(0_usize);
     for o in &objs {

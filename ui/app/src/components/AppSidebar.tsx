@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, LogOut, ShieldCheck, X } from 'lucide-react';
-import type { AppRoute, AuthSession, BootstrapPayload } from '../types';
+import { ChevronDown, ChevronRight, LogOut, ShieldCheck, Sparkles, X } from 'lucide-react';
+import type { AppRoute, AuthSession, BootstrapPayload, UxMode } from '../types';
 import type { LocaleCode, MessageKey } from '../i18n';
 import { SUPPORTED_LOCALES, t } from '../i18n';
 import type { NavItemSpec } from '../routes';
+import { requestOpenStudioSurface, useSavedOpenUiSurfaces } from '../openui/useOpenUiStudio';
 
 interface Props {
   mobileOpen: boolean;
@@ -22,6 +23,9 @@ interface Props {
   onSignOut: () => void;
   allowedRoutes?: string[];
   simplifiedVolunteer?: boolean;
+  uxMode?: UxMode;
+  onUxModeChange?: (mode: UxMode) => void;
+  surfaceSyncTick?: number;
   error?: string;
   onRetry?: () => void;
 }
@@ -75,9 +79,12 @@ function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, 
 
 export function AppSidebar({
   mobileOpen, onCloseMobile, data, session, fiscalMode, locale, onLocaleChange, selectedVenue, onVenue,
-  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false, error, onRetry,
+  navGroups, route, onNavigate, onCompany, onSignOut, allowedRoutes, simplifiedVolunteer = false, uxMode, onUxModeChange, surfaceSyncTick = 0, error, onRetry,
 }: Props) {
   const [readyWireOpen, setReadyWireOpen] = useState(false);
+  const canSavedOpenUi = (session.role === 'owner' || session.role === 'manager') && (session.allowed_venues?.length ?? 0) === 0;
+  const { surfaces: savedSurfaces } = useSavedOpenUiSurfaces(canSavedOpenUi, session.active_company_id, surfaceSyncTick);
+  const pinnedSidebarApps = useMemo(() => savedSurfaces.filter((s) => s.pin_sidebar), [savedSurfaces]);
   const venueNames = useMemo(() => {
     if (!data) return [];
     return Array.from(new Set(data.venues.map((v) => v.venue_name)));
@@ -118,6 +125,10 @@ export function AppSidebar({
     || session.role === 'technician');
 
   return (
+    <>
+    {mobileOpen && (
+      <button type="button" className="sidebar-scrim" aria-label={t(locale, 'sidebar.closeMenu')} onClick={onCloseMobile} tabIndex={-1} />
+    )}
     <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
       <div className="sidebar-brand">
         <div className="brand-mark">
@@ -204,10 +215,39 @@ export function AppSidebar({
                 ))}
               </div>
             )}
+            {pinnedSidebarApps.length > 0 && (
+              <div className="nav-group" data-testid="sidebar-pinned-openui">
+                <div className="nav-group-label">Pinned Mini-Apps</div>
+                {pinnedSidebarApps.map((app) => (
+                  <button
+                    key={app.id}
+                    type="button"
+                    className="nav-item"
+                    onClick={() => {
+                      onCloseMobile();
+                      requestOpenStudioSurface(app);
+                    }}
+                  >
+                    <Sparkles size={15} style={{ color: 'var(--brand)' }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{app.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         )}
       </nav>
       <div className="sidebar-footer">
+        {!simplifiedVolunteer && uxMode && onUxModeChange && (
+          <div className="seg-toggle sidebar-lang-toggle" role="group" aria-label={t(locale, 'topbar.modeToggleTitle')} style={{ width: '100%', justifyContent: 'space-between', marginBottom: 6 }}>
+            <button type="button" aria-pressed={uxMode === 'simple'} className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => onUxModeChange('simple')}>
+              {t(locale, 'topbar.owner')}
+            </button>
+            <button type="button" aria-pressed={uxMode === 'pro'} className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => onUxModeChange('pro')}>
+              {t(locale, 'topbar.pro')}
+            </button>
+          </div>
+        )}
         {onLocaleChange && (
           <div className="seg-toggle sidebar-lang-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')} style={{ width: '100%', justifyContent: 'space-between', marginBottom: 6 }}>
             {SUPPORTED_LOCALES.map((loc) => (
@@ -246,5 +286,6 @@ export function AppSidebar({
         )}
       </div>
     </aside>
+    </>
   );
 }

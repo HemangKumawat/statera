@@ -174,12 +174,24 @@ export function PublicSignView({ token }: Props) {
               borderRadius: 'var(--radius-sm)',
               border: '1px solid var(--border)',
               background: 'var(--bg)',
-              whiteSpace: 'pre-wrap',
               lineHeight: 1.65,
               fontSize: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
             }}
           >
-            {tmpl.body_markdown}
+            {tmpl.body_markdown.split('\n').map((line, i) => {
+              const trimmed = line.trim();
+              if (!trimmed) return <div key={i} style={{ height: 4 }} />;
+              if (trimmed.startsWith('### ')) return <h3 key={i} style={{ margin: '6px 0 2px', fontSize: 15, fontWeight: 700 }}>{trimmed.slice(4)}</h3>;
+              if (trimmed.startsWith('## ')) return <h2 key={i} style={{ margin: '8px 0 2px', fontSize: 16.5, fontWeight: 700 }}>{trimmed.slice(3)}</h2>;
+              if (trimmed.startsWith('# ')) return <h2 key={i} style={{ margin: '4px 0 4px', fontSize: 18, fontWeight: 800 }}>{trimmed.slice(2)}</h2>;
+              if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+                return <div key={i} style={{ paddingInlineStart: 14 }}>• {trimmed.slice(2)}</div>;
+              }
+              return <p key={i} style={{ margin: 0 }}>{trimmed}</p>;
+            })}
           </div>
 
           {req.status === 'signed' ? (
@@ -210,7 +222,7 @@ export function PublicSignView({ token }: Props) {
             </div>
           ) : (
             <form onSubmit={handleSign} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label htmlFor="sign-full-name" className="field-label">Full legal name</label>
                   <input id="sign-full-name" className="input" required value={signerName} onChange={(e) => setSignerName(e.target.value)} />

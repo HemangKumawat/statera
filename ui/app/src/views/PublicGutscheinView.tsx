@@ -326,7 +326,7 @@ export function PublicGutscheinView() {
                     <input className="input" required placeholder="Ihr Name (Schenkende/r) *" aria-label="Ihr Name" value={buyerName} onChange={(e) => setBuyerName(e.target.value)} />
                     <input className="input" type="email" required placeholder="Ihre E-Mail für Rechnung & PDF *" aria-label="Ihre E-Mail" value={buyerEmail} onChange={(e) => setBuyerEmail(e.target.value)} />
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 190px', gap: 10 }}>
+                  <div className="form-grid-2">
                     <input className="input" placeholder="Persönliche Grußnachricht (erscheint auf dem PDF)" aria-label="Grußnachricht" value={greeting} onChange={(e) => setGreeting(e.target.value)} />
                     <input className="input" type="date" aria-label="Wunsch-Versanddatum" title="Optionales Versanddatum" value={sendAtDate} onChange={(e) => setSendAtDate(e.target.value)} />
                   </div>

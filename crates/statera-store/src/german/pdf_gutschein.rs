@@ -40,7 +40,14 @@ fn pdf_esc(s: &str) -> String {
             'Ö' => out.push_str("\\326"),
             'Ü' => out.push_str("\\334"),
             'ß' => out.push_str("\\337"),
-            '€' => out.push_str("EUR "),
+            '€' => out.push_str("\\200"),
+            '§' => out.push_str("\\247"),
+            '–' => out.push_str("\\226"),
+            '—' => out.push_str("\\227"),
+            '·' => out.push_str("\\267"),
+            '„' => out.push_str("\\204"),
+            '“' => out.push_str("\\223"),
+            '’' => out.push_str("\\222"),
             '\\' => out.push_str("\\\\"),
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
@@ -119,7 +126,7 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
     );
 
     // Voucher title & EUR value
-    let amount_str = format!("EUR {}", format_eur(spec.amount_minor));
+    let amount_str = format!("{} €", format_eur(spec.amount_minor));
     let _ = writeln!(
         s,
         "BT 0.08 0.11 0.13 rg /F2 20 Tf 62 632 Td ({}) Tj /F2 28 Tf 0 -42 Td ({}) Tj ET",
@@ -127,7 +134,7 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
         pdf_esc(&amount_str)
     );
     if spec.remaining_minor != spec.amount_minor {
-        let rem_str = format!("Aktuelles Restguthaben: EUR {}", format_eur(spec.remaining_minor));
+        let rem_str = format!("Aktuelles Restguthaben: {} €", format_eur(spec.remaining_minor));
         let _ = writeln!(
             s,
             "BT 0.06 0.46 0.43 rg /F2 11 Tf 62 566 Td ({}) Tj ET",
@@ -138,7 +145,8 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
     // Recipient, sender & greeting block
     let _ = writeln!(
         s,
-        "BT 0.35 0.39 0.44 rg /F1 10 Tf 62 532 Td (FUER / FOR) Tj 0.08 0.11 0.13 rg /F2 15 Tf 0 -19 Td ({}) Tj ET",
+        "BT 0.35 0.39 0.44 rg /F1 10 Tf 62 532 Td ({}) Tj 0.08 0.11 0.13 rg /F2 15 Tf 0 -19 Td ({}) Tj ET",
+        pdf_esc("FÜR / FOR"),
         pdf_esc(spec.recipient_name)
     );
     if !spec.buyer_name.trim().is_empty() {
@@ -168,20 +176,20 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
     s.push_str("1 1 1 rg 62 224 316 122 re f\n");
     s.push_str("0.82 0.80 0.76 RG 0.8 w 62 224 316 122 re S\n");
     let ust_note = if spec.is_single_purpose {
-        "Einzweckgutschein Par. 3 Abs. 14 UStG - USt bereits bei Ausstellung"
+        "Einzweckgutschein (§ 3 Abs. 14 UStG) · USt bei Ausstellung"
     } else {
-        "Mehrzweckgutschein Par. 3 Abs. 15 UStG - Teileinloesung moeglich"
+        "Mehrzweckgutschein (§ 3 Abs. 15 UStG) · Teileinlösung möglich"
     };
     let _ = writeln!(
         s,
         "BT 0.35 0.39 0.44 rg /F1 9.5 Tf 76 322 Td (GUTSCHEIN-CODE) Tj \
          0.08 0.11 0.13 rg /F2 18 Tf 0 -24 Td ({}) Tj \
          0.35 0.39 0.44 rg /F1 10 Tf 0 -26 Td (Ausgestellt am: {}) Tj \
-         0 -16 Td (Gueltig bis: {} (3 Jahre gem. Par. 195/199 BGB)) Tj \
+         0 -16 Td ({}) Tj \
          0 -16 Td ({}) Tj ET",
         pdf_esc(spec.code),
         pdf_esc(spec.issued_date),
-        pdf_esc(spec.expires_on),
+        pdf_esc(&format!("Gültig bis: {} (3 Jahre gem. §§ 195/199 BGB)", spec.expires_on)),
         pdf_esc(ust_note),
     );
 
@@ -190,13 +198,15 @@ pub fn render_branded_gutschein_pdf(spec: &BrandedGutscheinPdfSpec<'_>) -> Vec<u
     s.push_str(&qr_vector_ops(spec.verify_url, 417.0, 238.0, 98.0));
     let _ = writeln!(
         s,
-        "BT 0.35 0.39 0.44 rg /F1 8 Tf 418 228 Td (QR fuer POS / Guthaben) Tj ET"
+        "BT 0.35 0.39 0.44 rg /F1 8 Tf 418 228 Td ({}) Tj ET",
+        pdf_esc("QR für POS / Guthaben")
     );
 
     // Footer compliance note
     let _ = writeln!(
         s,
-        "BT 0.42 0.46 0.50 rg /F1 8.5 Tf 62 198 Td (Widerruf gemaess Par. 356a BGB online unter /widerruf - Statera Verified Document) Tj ET"
+        "BT 0.42 0.46 0.50 rg /F1 8.5 Tf 62 198 Td ({}) Tj ET",
+        pdf_esc("Widerruf gemäß § 356a BGB online unter /widerruf · Statera Verified Document")
     );
 
     build_single_page_pdf(&s, &format!("Gutschein {}", spec.code))

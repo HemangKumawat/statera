@@ -91,11 +91,13 @@ function WorkspaceApp() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setCmdOpen((o) => !o);
+        setCmdOpen((o) => { if (!o) window.dispatchEvent(new CustomEvent('statera:close-studio')); return !o; });
       }
     };
+    const onCloseCmd = () => setCmdOpen(false);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('statera:close-cmd', onCloseCmd);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('statera:close-cmd', onCloseCmd); };
   }, []);
 
   const notify = useCallback((msg: string, isError = false) => {
@@ -225,7 +227,8 @@ function WorkspaceApp() {
     signedIn,
     handleSyncRecovered
   );
-  const syncLocked = syncSnap.state === 'offline';
+  const syncLocked = syncSnap.state !== 'online';
+  useEffect(() => { if (syncLocked && syncSnap.strictLock) setInkOpen(false); }, [syncLocked, syncSnap.strictLock]);
   const isFloorRole =
     session?.role === 'waiter_pos' ||
     session?.role === 'order_taker' ||
@@ -350,11 +353,7 @@ function WorkspaceApp() {
   );
 
   if (!authChecked) {
-    return (
-      <div className="auth-gate">
-        <div className="skeleton" style={{ width: 420, height: 280 }} />
-      </div>
-    );
+    return <div className="auth-gate"><div className="skeleton" style={{ width: 'min(420px, 100%)', height: 280 }} /></div>;
   }
 
   if (!session) {
@@ -375,24 +374,11 @@ function WorkspaceApp() {
   return (
     <div className="app-shell">
       <AppSidebar
-        mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
-        data={data}
-        session={session}
-        fiscalMode={fiscalMode}
-        locale={locale}
-        onLocaleChange={setLocale}
-        selectedVenue={selectedVenue}
-        onVenue={setSelectedVenue}
-        navGroups={navGroups}
-        route={route}
-        onNavigate={navigate}
-        onCompany={(id) => void handleCompanySwitch(id)}
-        onSignOut={() => void handleSignOut()}
-        allowedRoutes={allowedRoutes}
-        simplifiedVolunteer={simplifiedVolunteer}
-        error={error}
-        onRetry={() => void refresh()}
+        mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} data={data} session={session}
+        fiscalMode={fiscalMode} locale={locale} onLocaleChange={setLocale} selectedVenue={selectedVenue} onVenue={setSelectedVenue}
+        navGroups={navGroups} route={route} onNavigate={navigate} onCompany={(id) => void handleCompanySwitch(id)}
+        onSignOut={() => void handleSignOut()} allowedRoutes={allowedRoutes} simplifiedVolunteer={simplifiedVolunteer}
+        uxMode={uxMode} onUxModeChange={setUxMode} surfaceSyncTick={surfaceSyncTick} error={error} onRetry={() => void refresh()}
       />
 
       <div className="main-col">
@@ -408,7 +394,7 @@ function WorkspaceApp() {
           <TopBarControls
             key={`${session.user_email}:${session.active_company_id}`}
             data={data} locale={locale} onLocaleChange={setLocale} uxMode={uxMode} onUxModeChange={setUxMode}
-            simplifiedVolunteer={simplifiedVolunteer}
+            selectedVenue={selectedVenue} simplifiedVolunteer={simplifiedVolunteer}
             theme={theme} onToggleTheme={() => setTheme((prev) => (prev === 'chalk' ? 'obsidian' : 'chalk'))}
             inkOpen={hasInkModule && inkOpen} showInk={hasInkModule} onToggleInk={() => setInkOpen((prev) => !prev)} onOpenCommand={() => setCmdOpen(true)}
             syncConnected={sseConnected && !syncLocked} syncOpen={syncOpen} onSyncOpen={() => setSyncOpen(true)}

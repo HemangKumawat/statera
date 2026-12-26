@@ -84,7 +84,7 @@ export function RouteStage(p: Props) {
                 ) : isNgoHome ? (
                   <NgoHomeView data={p.data} session={p.session} onNavigate={p.onNavigate} />
                 ) : (
-                  <OverviewView data={p.data} session={p.session} viewport={p.viewport} surfaceSyncTick={p.surfaceSyncTick} syncLocked={p.syncLocked} reorganiseMode={p.reorganiseMode} uxMode={p.uxMode} selectedVenue={p.selectedVenue} onNavigate={p.onNavigate} onJump={p.onJump} onNotify={p.onNotify} />
+                  <OverviewView data={p.data} session={p.session} viewport={p.viewport} surfaceSyncTick={p.surfaceSyncTick} syncLocked={p.syncLocked} reorganiseMode={p.reorganiseMode} uxMode={p.uxMode} selectedVenue={p.selectedVenue} onNavigate={p.onNavigate} onJump={p.onJump} onRefresh={p.onRefresh} onNotify={p.onNotify} />
                 )
               )}
           {p.effectiveRoute === 'inbox' && <InboxView data={p.data} onRefresh={p.onRefresh} onNotify={p.onNotify} onNavigate={p.onNavigate} />}

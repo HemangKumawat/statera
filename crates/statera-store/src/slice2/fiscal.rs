@@ -46,10 +46,11 @@ impl StateraDb {
             Err(e) => return Err(e),
         };
         let is_skr04 = Self::is_skr04_preset(&preset_lc);
+        let ca = self.chart_accounts(company_id)?;
         let (r19, r7, u19, u7, v19, v7, rc_out, rc_in, skonto19_acc, skonto7_acc, vch_liab, adv_liab, def19, def7, ar_acc) = if is_skr04 {
-            (4400, 4300, 3806, 3801, 1406, 1401, 3837, 1407, 4736, 4731, 3272, 3250, 3816, 3811, 1200)
+            (4400, 4300, 3806, 3801, 1406, 1401, 3837, 1407, 4736, 4731, ca.voucher_liability, 3250, 3816, 3811, 1200)
         } else {
-            (8400, 8300, 1776, 1771, 1576, 1571, 1787, 1577, 8736, 8731, 1718, 1710, 1766, 1761, 1400)
+            (8400, 8300, 1776, 1771, 1576, 1571, 1787, 1577, 8736, 8731, ca.voucher_liability, 1710, 1766, 1761, 1400)
         };
         let mut kz81_net19_minor = net_acct(r19, true)? - net_acct(skonto19_acc, false)?;
         if Self::is_skr42_preset(&preset_lc) {
@@ -98,12 +99,19 @@ impl StateraDb {
             }
             Ok(ar_settled - vat_rel)
         };
-        kz81_net19_minor += sp_adj(vch_liab, "VOUCHER-%", Some(u19))?
+        let vch_adj = |vat_acc: u64| -> Result<i128, StoreError> {
+            if is_skr04 {
+                sp_adj(vch_liab, "VOUCHER-%", Some(vat_acc))
+            } else {
+                Ok(sp_adj(1718, "VOUCHER-%", Some(vat_acc))? + sp_adj(1796, "VOUCHER-%", Some(vat_acc))?)
+            }
+        };
+        kz81_net19_minor += vch_adj(u19)?
             - sp_adj(r19, "REDEEM-SP-%", None)?
             + sp_adj(adv_liab, "DP-%", Some(u19))?
             - sp_adj(r19, "IST-INV-%", Some(def19))?
             + ist_pay_net(u19, def19)?;
-        kz86_net7_minor += sp_adj(vch_liab, "VOUCHER-%", Some(u7))?
+        kz86_net7_minor += vch_adj(u7)?
             - sp_adj(r7, "REDEEM-SP-%", None)?
             + sp_adj(adv_liab, "DP-%", Some(u7))?
             - sp_adj(r7, "IST-INV-%", Some(def7))?

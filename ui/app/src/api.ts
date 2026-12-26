@@ -96,6 +96,7 @@ export async function loginWithPassword(
   if (!res.ok || data.ok === false) {
     throw new Error(String(data.error ?? `Login failed (${res.status})`));
   }
+  markSyncAlive();
   broadcastChange();
   return {
     session: data.session as AuthSession,
@@ -113,6 +114,33 @@ export async function switchActiveCompany(companyId: number): Promise<AuthSessio
     company_id: companyId,
   });
   return data.session;
+}
+
+/** Sync-guarded binary upload helper with 401 handling, non-JSON error safety & cross-tab broadcast. */
+export async function uploadBinaryWithGuard<T = Record<string, unknown>>(
+  path: string,
+  body: ArrayBuffer | Blob,
+  contentType?: string,
+): Promise<T> {
+  assertSyncWritable();
+  let res: Response;
+  try {
+    const headers: Record<string, string> = {};
+    if (contentType) headers['Content-Type'] = contentType;
+    res = await fetch(path, { method: 'POST', credentials: 'same-origin', headers, body });
+  } catch {
+    void verifyConnectionOrLock();
+    throw new SyncOfflineError();
+  }
+  if (res.status === 401) handle401();
+  if (res.status >= 502) void verifyConnectionOrLock();
+  else if (res.status < 500) markSyncAlive();
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(String(data.error ?? `Upload failed (${res.status})`));
+  }
+  broadcastChange();
+  return data as T;
 }
 
 export async function fetchBootstrap(opts?: { signal?: AbortSignal }): Promise<BootstrapPayload> {
@@ -458,17 +486,13 @@ export function parseEurToMinor(raw: string): number {
 
 export function fmtShortDate(iso: string): string {
   if (!iso) return '—';
-  const clean = iso.slice(0, 10);
-  const parts = clean.split('-');
-  if (parts.length !== 3) return iso;
-  return `${parts[2]}.${parts[1]}.${parts[0]}`;
+  const parts = iso.slice(0, 10).split('-');
+  return parts.length === 3 ? `${parts[2]}.${parts[1]}.${parts[0]}` : iso;
 }
-
 export function fmtDateTime(iso: string): string {
   if (!iso) return '—';
   const datePart = fmtShortDate(iso.slice(0, 10));
-  const timeMatch = iso.match(/T(\d{2}:\d{2})/);
-  return timeMatch ? `${datePart} · ${timeMatch[1]}` : datePart;
+  const m = iso.match(/T(\d{2}:\d{2})/);
+  return m ? `${datePart} · ${m[1]}` : datePart;
 }
-
 export { humanizeEnum } from './humanize';

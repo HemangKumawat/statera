@@ -234,10 +234,11 @@ impl StateraDb {
         };
         let total_rev = rev_19.saturating_add(rev_7).saturating_add(rev_0);
 
+        let vch_eff = self.chart_accounts(company_id).map_or(if is_skr04 { 3272_u64 } else { 1718_u64 }, |ca| ca.voucher_liability);
         let (rc_out_code, rc_noneu_out_code, rc_noneu_exp_code, rc_in_code, vch_liab, adv_liab, def19, def7, ar_acc) = if is_skr04 {
-            (3837_u64, 3835_u64, 5925_u64, 1407_u64, 3272_u64, 3250_u64, 3816_u64, 3811_u64, 1200_u64)
+            (3837_u64, 3835_u64, 5925_u64, 1407_u64, vch_eff, 3250_u64, 3816_u64, 3811_u64, 1200_u64)
         } else {
-            (1787_u64, 1785_u64, 3125_u64, 1577_u64, 1718_u64, 1710_u64, 1766_u64, 1761_u64, 1400_u64)
+            (1787_u64, 1785_u64, 3125_u64, 1577_u64, vch_eff, 1710_u64, 1766_u64, 1761_u64, 1400_u64)
         };
         let out_vat_19 = -by_code.get(&out_vat_19_code).copied().unwrap_or(0);
         let out_vat_7 = -by_code.get(&out_vat_7_code).copied().unwrap_or(0);
@@ -288,14 +289,21 @@ impl StateraDb {
             if ar_s == 0 { ar_s = sp_adj_yr(ar_acc, "IST-PAY-%", Some(def_acc))?; }
             Ok(ar_s.saturating_sub(vat_r))
         };
+        let vch_adj_yr = |vat_acc: u64| -> Result<i64, StoreError> {
+            if is_skr04 {
+                sp_adj_yr(vch_liab, "VOUCHER-%", Some(vat_acc))
+            } else {
+                Ok(sp_adj_yr(1718, "VOUCHER-%", Some(vat_acc))?.saturating_add(sp_adj_yr(1796, "VOUCHER-%", Some(vat_acc))?))
+            }
+        };
         let ustva_kz81_base = rev_19
-            .saturating_add(sp_adj_yr(vch_liab, "VOUCHER-%", Some(out_vat_19_code))?)
+            .saturating_add(vch_adj_yr(out_vat_19_code)?)
             .saturating_sub(sp_adj_yr(rev_19_code, "REDEEM-SP-%", None)?)
             .saturating_add(sp_adj_yr(adv_liab, "DP-%", Some(out_vat_19_code))?)
             .saturating_sub(sp_adj_yr(rev_19_code, "IST-INV-%", Some(def19))?)
             .saturating_add(ist_pay_net_yr(out_vat_19_code, def19)?);
         let ustva_kz86_base = rev_7
-            .saturating_add(sp_adj_yr(vch_liab, "VOUCHER-%", Some(out_vat_7_code))?)
+            .saturating_add(vch_adj_yr(out_vat_7_code)?)
             .saturating_sub(sp_adj_yr(rev_7_code, "REDEEM-SP-%", None)?)
             .saturating_add(sp_adj_yr(adv_liab, "DP-%", Some(out_vat_7_code))?)
             .saturating_sub(sp_adj_yr(rev_7_code, "IST-INV-%", Some(def7))?)

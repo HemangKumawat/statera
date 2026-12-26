@@ -293,7 +293,7 @@ export function PublicBookView() {
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 130px', gap: 12 }}>
+              <div className="form-grid-3">
                 <div>
                   <label className="field-label">Restaurant / Venue</label>
                   <select className="select" aria-label="Restaurant or venue" value={tableVenue} onChange={(e) => setTableVenue(e.target.value)}>
@@ -409,7 +409,7 @@ export function PublicBookView() {
             </>
           ) : (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label">Venue</label>
                   <select className="select" aria-label="Banquet venue" value={banquetVenue} onChange={(e) => setBanquetVenue(e.target.value)}>
@@ -456,11 +456,11 @@ export function PublicBookView() {
                 <form onSubmit={(e) => void handleBookBanquet(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
                   <div style={{ fontWeight: 700 }}>Hall: {selBanquet.room_name} · {selBanquet.date} ({selBanquet.start}–{selBanquet.end})</div>
                   {error && <div role="alert" className="badge badge-danger">{error}</div>}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div className="form-grid-2">
                     <input className="input" required aria-label="Your Name" placeholder="Your Name" value={name} onChange={(e) => setName(e.target.value)} />
                     <input className="input" required type="email" aria-label="Email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 10 }}>
+                  <div className="form-grid-2">
                     <input className="input" aria-label="Phone / WhatsApp" placeholder="Phone / WhatsApp" value={phone} onChange={(e) => setPhone(e.target.value)} />
                     <input className="input num" type="number" min={2} value={guests} onChange={(e) => setGuests(e.target.value)} aria-label="Guests" placeholder="Guests" />
                   </div>

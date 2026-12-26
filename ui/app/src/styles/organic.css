@@ -40,16 +40,18 @@
   }
 }
 
+/* Keep .organic-stage free of transform/opacity animations so fixed .modal-backdrop
+   and .drawer-backdrop overlays inside views never trap in a local stacking context. */
 .organic-stage {
-  animation: organic-settle var(--dur-move) var(--ease-organic) both;
+  min-width: 0;
 }
 
 .organic-sheet {
-  animation: organic-sheet-in var(--dur-sheet) var(--ease-organic) both;
+  animation: organic-sheet-in var(--dur-sheet) var(--ease-organic);
 }
 
 .organic-popover {
-  animation: organic-popover-in 180ms var(--ease-organic) both;
+  animation: organic-popover-in 180ms var(--ease-organic);
 }
 
 /* ============================================================================
@@ -126,9 +128,9 @@
 .lifeline-sheet {
   position: fixed;
   width: min(376px, calc(100vw - 24px));
-  max-height: calc(100vh - 110px);
+  max-height: calc(100dvh - 110px);
   overflow-y: auto;
-  z-index: 85;
+  z-index: 52;
   background: color-mix(in srgb, var(--surface) 95%, transparent);
   backdrop-filter: blur(18px) saturate(145%);
   -webkit-backdrop-filter: blur(18px) saturate(145%);

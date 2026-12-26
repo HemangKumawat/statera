@@ -131,7 +131,7 @@ export function NewBookingModal({
               </select>
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+          <div className="form-grid-2">
             <div><label className="field-label">Event title</label><input className="input" required aria-label="Event title" placeholder="e.g. Hochzeit Familie Weber" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} /></div>
             <div>
               <label className="field-label">Occasion</label>
@@ -140,7 +140,7 @@ export function NewBookingModal({
               </select>
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 80px 1fr', gap: 10 }}>
+          <div className="form-grid-3">
             <div><label className="field-label">Guest / Client name</label><input className="input" required aria-label="Name" placeholder="Name" value={formContact} onChange={(e) => setFormContact(e.target.value)} /></div>
             <div><label className="field-label">Guests</label><input className="input num" type="number" min={1} aria-label="Guest count" value={formGuests} onChange={(e) => setFormGuests(e.target.value)} /></div>
             <div>
@@ -152,13 +152,13 @@ export function NewBookingModal({
               </select>
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 96px 1fr 96px', gap: 8 }}>
+          <div className="form-grid-4">
             <div><label className="field-label">Setup Date</label><input type="date" aria-label="Setup date" className="input num" value={formDate} onChange={(e) => { setFormDate(e.target.value); if (formEndDate < e.target.value) setFormEndDate(e.target.value); }} required /></div>
             <div><label className="field-label">Setup</label><input type="time" aria-label="Setup start time" className="input num" value={formFrom} onChange={(e) => setFormFrom(e.target.value)} required /></div>
             <div><label className="field-label">Teardown Date</label><input type="date" aria-label="Teardown date" className="input num" value={formEndDate} min={formDate} onChange={(e) => setFormEndDate(e.target.value)} required /></div>
             <div><label className="field-label">Teardown</label><input type="time" aria-label="Teardown end time" className="input num" value={formUntil} onChange={(e) => setFormUntil(e.target.value)} required /></div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+          <div className="form-grid-3">
             <div><label className="field-label">Guests Arrive</label><input type="time" aria-label="Guests arrive time" className="input num" value={formEvtStart} onChange={(e) => setFormEvtStart(e.target.value)} /></div>
             <div><label className="field-label">Guests Depart</label><input type="time" aria-label="Guests depart time" className="input num" value={formEvtEnd} onChange={(e) => setFormEvtEnd(e.target.value)} /></div>
             <div><label className="field-label">Option Expires</label><input type="date" aria-label="Option expiry date" className="input num" value={formOptionExp} disabled={formState !== 'option'} onChange={(e) => setFormOptionExp(e.target.value)} /></div>
@@ -441,23 +441,23 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
 
           {editing ? (
             <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 9, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div className="form-grid-2">
                 <div><label className="field-label">Venue</label><select className="select" aria-label="Edit booking venue" value={edVenue} onChange={(e) => { setEdVenue(e.target.value); setEdRoom(data.venues.find((x) => x.venue_name === e.target.value)?.room_name ?? ''); }}>{Array.from(new Set(data.venues.map((v) => v.venue_name))).map((vn) => <option key={vn} value={vn}>{vn}</option>)}</select></div>
                 <div><label className="field-label">Room</label><select className="select" aria-label="Edit booking room" value={edRoom} onChange={(e) => setEdRoom(e.target.value)}>{roomsForEdVenue.map((r) => <option key={r.id} value={r.room_name}>{r.room_name}</option>)}</select></div>
               </div>
               <div><label className="field-label">Title</label><input aria-label="Booking title" className="input" required value={edTitle} onChange={(e) => setEdTitle(e.target.value)} /></div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 74px 1fr', gap: 8 }}>
+              <div className="form-grid-3">
                 <div><label className="field-label">Contact</label><input aria-label="Booking contact" className="input" value={edContact} onChange={(e) => setEdContact(e.target.value)} /></div>
                 <div><label className="field-label">Guests</label><input aria-label="Edit guest count" className="input num" type="number" value={edGuests} onChange={(e) => setEdGuests(e.target.value)} /></div>
                 <div><label className="field-label">State</label><select className="select" aria-label="Edit booking state" value={edState} onChange={(e) => setEdState(e.target.value)}><option value="anfrage">Anfrage</option><option value="option">Option</option><option value="bestaetigt">Bestätigt</option><option value="storniert">Storniert</option></select></div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 86px 1fr 86px', gap: 6 }}>
+              <div className="form-grid-4">
                 <input type="date" aria-label="Edit setup date" className="input num" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
                 <input type="time" aria-label="Edit setup time" className="input num" value={edFrom} onChange={(e) => setEdFrom(e.target.value)} title="Setup from" />
                 <input type="date" aria-label="Edit teardown date" className="input num" value={edEndDate} min={edDate} onChange={(e) => setEdEndDate(e.target.value)} />
                 <input type="time" aria-label="Edit teardown time" className="input num" value={edUntil} onChange={(e) => setEdUntil(e.target.value)} title="Teardown until" />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <div className="form-grid-3">
                 <div><label className="field-label">Guests From</label><input type="time" aria-label="Edit guests arrive time" className="input num" value={edEvtStart} onChange={(e) => setEdEvtStart(e.target.value)} /></div>
                 <div><label className="field-label">Guests Until</label><input type="time" aria-label="Edit guests depart time" className="input num" value={edEvtEnd} onChange={(e) => setEdEvtEnd(e.target.value)} /></div>
                 <div><label className="field-label">Option Expires</label><input type="date" aria-label="Edit option expiry date" className="input num" value={edOptionExp} disabled={edState !== 'option'} onChange={(e) => setEdOptionExp(e.target.value)} /></div>

@@ -85,6 +85,7 @@ pub struct CompanyRow {
     #[serde(default)] pub beraternummer: String,
     #[serde(default)] pub mandantennummer: String,
     #[serde(default)] pub steuernummer: String,
+    #[serde(default)] pub voucher_liability_account: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

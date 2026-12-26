@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   GitMerge,
   Pencil,
   Plus,
@@ -168,7 +169,18 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
             <GitMerge size={13} /> Merge
           </button>
           <button type="button" className="btn btn-sm" onClick={() => setShowImport(true)}>
-            <Upload size={13} /> Import CSV / JSON
+            <Upload size={13} /> Import Excel / CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() =>
+              void downloadWithRole('/api/v3/export/contacts.xlsx', 'statera-contacts.xlsx').catch((err) =>
+                onNotify(String(err), true)
+              )
+            }
+          >
+            <FileSpreadsheet size={13} /> Excel (.xlsx)
           </button>
           <button type="button"
             className="btn btn-sm"
@@ -354,7 +366,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                   <label htmlFor="ed-contact-name" className="field-label">Name</label>
                   <input id="ed-contact-name" className="input" required value={edName} onChange={(e) => setEdName(e.target.value)} />
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div className="form-grid-2">
                   <div>
                     <label htmlFor="ed-contact-email" className="field-label">Email</label>
                     <input id="ed-contact-email" className="input" value={edEmail} onChange={(e) => setEdEmail(e.target.value)} />
@@ -364,7 +376,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                     <input id="ed-contact-phone" className="input" value={edPhone} onChange={(e) => setEdPhone(e.target.value)} />
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 80px', gap: 8 }}>
+                <div className="form-grid-3">
                   <div>
                     <label htmlFor="ed-contact-venue" className="field-label">{isHospitality ? 'Venue' : 'Location'}</label>
                     <input id="ed-contact-venue" className="input" value={edVenue} onChange={(e) => setEdVenue(e.target.value)} />

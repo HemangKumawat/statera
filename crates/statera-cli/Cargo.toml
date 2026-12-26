@@ -45,6 +45,8 @@ mail-parser.workspace = true
 zip.workspace = true
 lettre.workspace = true
 tantivy.workspace = true
+rust_xlsxwriter.workspace = true
+calamine.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

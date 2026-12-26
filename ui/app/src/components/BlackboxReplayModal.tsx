@@ -326,8 +326,11 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                   </div>
                 )}
 
-                <div>
-                  <div className="seg-toggle" role="tablist" aria-label="Blackbox diagnostic logs" style={{ marginBottom: 6 }}>
+                <details>
+                  <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: 6 }}>
+                    Technical diagnostic logs ({selected.pre_server_logs.length + selected.post_server_logs.length + selected.pre_client_logs.length + selected.post_client_logs.length} events)
+                  </summary>
+                  <div className="seg-toggle" role="tablist" aria-label="Blackbox diagnostic logs" style={{ marginBottom: 6, marginTop: 6, flexWrap: 'wrap' }}>
                     <button type="button" role="tab" aria-selected={logTab === 'pre_server'} tabIndex={logTab === 'pre_server' ? 0 : -1} className={`seg-btn ${logTab === 'pre_server' ? 'active' : ''}`} onClick={() => setLogTab('pre_server')}>
                       Server -1h ({selected.pre_server_logs.length})
                     </button>
@@ -358,7 +361,7 @@ export function BlackboxReplayModal({ open, canTriage = false, onClose, onNotify
                       ? 'No events recorded in this window yet (follow-up activity is collected for up to 60 minutes after submission).'
                       : JSON.stringify(activeLogs.slice(-40), null, 2)}
                   </pre>
-                </div>
+                </details>
               </>
             )}
           </div>

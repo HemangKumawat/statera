@@ -16,9 +16,15 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
   const [postalCode, setPostalCode] = useState(data.company.postal_code ?? ent?.postal_code ?? '');
   const [city, setCity] = useState(data.company.city ?? ent?.city ?? '');
   const [legalFooter, setLegalFooter] = useState(data.company.hrb_ref ?? ent?.hrb_ref ?? '');
+  const [managingDirector, setManagingDirector] = useState(data.company.managing_director ?? ent?.managing_director ?? '');
+  const [registryCourt, setRegistryCourt] = useState(data.company.registry_court ?? ent?.registry_court ?? '');
+  const [phone, setPhone] = useState(data.company.phone ?? ent?.phone ?? '');
+  const [email, setEmail] = useState(data.company.email ?? ent?.email ?? '');
   const [berater, setBerater] = useState(data.company.beraternummer ?? ent?.beraternummer ?? '');
   const [mandant, setMandant] = useState(data.company.mandantennummer ?? ent?.mandantennummer ?? '');
   const [steuernummer, setSteuernummer] = useState(data.company.steuernummer ?? ent?.steuernummer ?? '');
+  const isSkr04 = Boolean(data.company.preset && /skr04|skr42|drittmittel/i.test(data.company.preset));
+  const [voucherGl, setVoucherGl] = useState<string>(String(data.company.voucher_liability_account ?? ent?.voucher_liability_account ?? 0));
   const [saving, setSaving] = useState(false);
   const [totpInfo, setTotpInfo] = useState<{ secret_base32: string; otpauth_uri: string; qr_svg?: string } | null>(null);
   const [confirmCode, setConfirmCode] = useState('');
@@ -36,9 +42,14 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
     setPostalCode(data.company.postal_code ?? curEnt?.postal_code ?? '');
     setCity(data.company.city ?? curEnt?.city ?? '');
     setLegalFooter(data.company.hrb_ref ?? curEnt?.hrb_ref ?? '');
+    setManagingDirector(data.company.managing_director ?? curEnt?.managing_director ?? '');
+    setRegistryCourt(data.company.registry_court ?? curEnt?.registry_court ?? '');
+    setPhone(data.company.phone ?? curEnt?.phone ?? '');
+    setEmail(data.company.email ?? curEnt?.email ?? '');
     setBerater(data.company.beraternummer ?? curEnt?.beraternummer ?? '');
     setMandant(data.company.mandantennummer ?? curEnt?.mandantennummer ?? '');
     setSteuernummer(data.company.steuernummer ?? curEnt?.steuernummer ?? '');
+    setVoucherGl(String(data.company.voucher_liability_account ?? curEnt?.voucher_liability_account ?? 0));
   }, [data.company.id]);
 
   const saveLetterhead = async (e: React.FormEvent) => {
@@ -50,9 +61,14 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
         postal_code: postalCode.trim(),
         city: city.trim(),
         legal_footer: legalFooter.trim(),
+        managing_director: managingDirector.trim(),
+        registry_court: registryCourt.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
         beraternummer: berater.trim(),
         mandantennummer: mandant.trim(),
         steuernummer: steuernummer.trim(),
+        voucher_liability_account: Number.parseInt(voucherGl, 10) || 0,
       });
       onNotify('Saved statutory letterhead & tax advisor IDs');
       await onRefresh();
@@ -117,7 +133,7 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
           Printed on German invoices &amp; quotes and embedded in DATEV EXTF and ELSTER UStVA exports.
         </p>
         <form onSubmit={(e) => void saveLetterhead(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.2fr', gap: 8 }}>
+          <div className="form-grid-3">
             <label style={{ display: 'block' }}>
               <span className="field-label">Street &amp; Number</span>
               <input className="input" placeholder="Musterstraße 12" value={street} onChange={(e) => setStreet(e.target.value)} />
@@ -131,11 +147,31 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
               <input className="input" placeholder="Berlin" value={city} onChange={(e) => setCity(e.target.value)} />
             </label>
           </div>
+          <div className="form-grid-2">
+            <label style={{ display: 'block' }}>
+              <span className="field-label">Managing Director / Board (§ 35a GmbHG)</span>
+              <input className="input" placeholder="e.g. Max Mustermann" value={managingDirector} onChange={(e) => setManagingDirector(e.target.value)} />
+            </label>
+            <label style={{ display: 'block' }}>
+              <span className="field-label">Registry Court (Registergericht)</span>
+              <input className="input" placeholder="e.g. Amtsgericht Charlottenburg" value={registryCourt} onChange={(e) => setRegistryCourt(e.target.value)} />
+            </label>
+          </div>
+          <div className="form-grid-2">
+            <label style={{ display: 'block' }}>
+              <span className="field-label">Business Phone</span>
+              <input className="input" placeholder="+49 30 ..." value={phone} onChange={(e) => setPhone(e.target.value)} />
+            </label>
+            <label style={{ display: 'block' }}>
+              <span className="field-label">Business Email (Letterhead)</span>
+              <input className="input" placeholder="info@example.de" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </label>
+          </div>
           <label style={{ display: 'block' }}>
-            <span className="field-label">Commercial Register &amp; Directors Footer (§ 35a GmbHG / Vereinsregister)</span>
-            <input className="input" placeholder="Amtsgericht Charlottenburg HRB 12345 B · Geschäftsführer: ..." value={legalFooter} onChange={(e) => setLegalFooter(e.target.value)} />
+            <span className="field-label">Commercial Register &amp; Legal Footer (HRB / Vereinsregister)</span>
+            <input className="input" placeholder="HRB 12345 B · USt-IdNr. DE..." value={legalFooter} onChange={(e) => setLegalFooter(e.target.value)} />
           </label>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.4fr', gap: 8 }}>
+          <div className="form-grid-3">
             <label style={{ display: 'block' }}>
               <span className="field-label">DATEV Beraternummer</span>
               <input className="input mono" placeholder="e.g. 29098" value={berater} onChange={(e) => setBerater(e.target.value)} />
@@ -149,6 +185,23 @@ export function LetterheadAndTotpCard({ data, onRefresh, onNotify }: Props) {
               <input className="input mono" placeholder="e.g. 27/123/45678" value={steuernummer} onChange={(e) => setSteuernummer(e.target.value)} />
             </label>
           </div>
+          <label style={{ display: 'block' }}>
+            <span className="field-label">Mehrzweckgutschein Liability GL Account (§ 3 Abs. 15 UStG)</span>
+            <select className="select" aria-label="Mehrzweckgutschein GL account" value={voucherGl} onChange={(e) => setVoucherGl(e.target.value)}>
+              {isSkr04 ? (
+                <>
+                  <option value="0">Auto (SKR04/SKR42 default: 3272)</option>
+                  <option value="3272">3272 — Verbindlichkeiten aus Gutscheinen (SKR04)</option>
+                </>
+              ) : (
+                <>
+                  <option value="0">Auto (SKR03 default: 1718)</option>
+                  <option value="1718">1718 — Erhaltene Anzahlungen / Gutscheine (SKR03)</option>
+                  <option value="1796">1796 — Sonstige Verbindlichkeiten Gutscheine (SKR03)</option>
+                </>
+              )}
+            </select>
+          </label>
           <div>
             <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
               <CheckCircle2 size={13} /> {saving ? 'Saving…' : 'Save Letterhead & Tax IDs'}

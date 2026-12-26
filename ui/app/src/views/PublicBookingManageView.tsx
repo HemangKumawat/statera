@@ -237,7 +237,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
 
               {resv.status === 'booked' && (
                 <>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                  <div className="form-grid-3">
                     <button
                       type="button"
                       className="btn btn-primary"
@@ -260,7 +260,7 @@ export function PublicBookingManageView({ token }: { token: string }) {
                     </button>
                   </div>
                   {showModify && (
-                    <form onSubmit={(e) => void submitModify(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 100px 80px auto', gap: 8, padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'end' }}>
+                    <form onSubmit={(e) => void submitModify(e)} className="form-grid-4" style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)', alignItems: 'end' }}>
                       <div><label htmlFor="mod-resv-date" className="field-label">Date</label><input id="mod-resv-date" type="date" className="input num" value={modDate} onChange={(e) => setModDate(e.target.value)} required /></div>
                       <div>
                         <label htmlFor="mod-resv-time" className="field-label">Time</label>

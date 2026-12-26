@@ -217,7 +217,7 @@ export function PublicEnquiryView({ slug = '' }: Props) {
             ) : (
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {error && <div role="alert" className="badge badge-danger">{error}</div>}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="form-grid-2">
                   <div>
                     <label htmlFor="cf-name" className="field-label">Name</label>
                     <input id="cf-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
@@ -288,7 +288,7 @@ export function PublicEnquiryView({ slug = '' }: Props) {
                 </div>
               )}
               {error && <div role="alert" className="badge badge-danger" style={{ padding: 10 }}>{error}</div>}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label htmlFor="enq-name" className="field-label">Ihr Name</label>
                   <input id="enq-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
@@ -298,7 +298,7 @@ export function PublicEnquiryView({ slug = '' }: Props) {
                   <input id="enq-email" className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label htmlFor="enq-phone" className="field-label">Telefon / WhatsApp</label>
                   <input id="enq-phone" className="input" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
@@ -313,7 +313,7 @@ export function PublicEnquiryView({ slug = '' }: Props) {
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label">Standort</label>
                   <select
@@ -345,7 +345,7 @@ export function PublicEnquiryView({ slug = '' }: Props) {
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label htmlFor="enq-date" className="field-label">Wunschdatum</label>
                   <input id="enq-date" type="date" className="input num" required value={date} onChange={(e) => setDate(e.target.value)} />

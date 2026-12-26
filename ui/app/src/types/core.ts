@@ -94,6 +94,7 @@ export interface CompanyInfo {
   beraternummer?: string;
   mandantennummer?: string;
   steuernummer?: string;
+  voucher_liability_account?: number;
   totp_enrolled?: boolean;
 }
 

@@ -112,7 +112,12 @@ impl StateraDb {
     }
 
     pub fn chart_accounts(&self, company_id: CompanyId) -> Result<ChartAccounts, StoreError> {
-        Ok(if self.company_is_skr04(company_id)? { ChartAccounts::SKR04 } else { ChartAccounts::SKR03 })
+        let is_skr04 = self.company_is_skr04(company_id)?;
+        let mut ca = if is_skr04 { ChartAccounts::SKR04 } else { ChartAccounts::SKR03 };
+        if let Ok(c) = self.get_company(company_id) && ((is_skr04 && c.voucher_liability_account == 3272) || (!is_skr04 && matches!(c.voucher_liability_account, 1718 | 1796))) {
+            ca.voucher_liability = c.voucher_liability_account;
+        }
+        Ok(ca)
     }
 
     pub fn is_period_locked(&self, company_id: CompanyId, period_id: PeriodId) -> Result<bool, StoreError> {
@@ -459,8 +464,7 @@ impl StateraDb {
         let mut out = std::collections::HashMap::new();
         for row in stmt.query_map(params![to_i64(company_id)?], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
             let (id, bd, ca) = row?;
-            let dt = if bd.trim().is_empty() { crate::slice9::rfc3339_to_berlin_date(&ca) } else { bd };
-            if let Ok(u) = to_u64(id) { out.insert(u, dt); }
+            if let Ok(u) = to_u64(id) { out.insert(u, if bd.trim().is_empty() { crate::slice9::rfc3339_to_berlin_date(&ca) } else { bd }); }
         }
         Ok(out)
     }
@@ -470,10 +474,8 @@ impl StateraDb {
         let (month_min, month_max, day_min, day_max) = if let Some(y) = fiscal_year { let y64 = i64::from(y); (y64 * 100 + 1, y64 * 100 + 12, y64 * 10_000 + 101, y64 * 10_000 + 1231) } else { (0, i64::MAX, 0, i64::MAX) };
         let mut stmt = self.conn.prepare(
             "SELECT l.account_id, COALESCE(a.name_en, 'Account ' || l.account_id), SUM(l.debit_minor), SUM(l.credit_minor)
-             FROM journal_lines l JOIN journal_moves m ON m.id = l.move_id
-             LEFT JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
-             WHERE m.company_id = ?1 AND m.state = 'posted' AND (?6 = 1 OR COALESCE(m.source_model, '') != 'hgb_consolidation')
-               AND ((m.period_id BETWEEN ?2 AND ?3) OR (m.period_id BETWEEN ?4 AND ?5))
+             FROM journal_lines l JOIN journal_moves m ON m.id = l.move_id LEFT JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
+             WHERE m.company_id = ?1 AND m.state = 'posted' AND (?6 = 1 OR COALESCE(m.source_model, '') != 'hgb_consolidation') AND ((m.period_id BETWEEN ?2 AND ?3) OR (m.period_id BETWEEN ?4 AND ?5))
              GROUP BY l.account_id ORDER BY l.account_id ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?, month_min, month_max, day_min, day_max, i64::from(include_consol)], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;

@@ -39,6 +39,15 @@ pub(super) fn pdf_escape(s: &str) -> String {
             '—' => "\\227",
             '·' => "\\267",
             '§' => "\\247",
+            '„' => "\\204",
+            '“' => "\\223",
+            '’' => "\\222",
+            'é' => "\\351",
+            'è' => "\\350",
+            '°' => "\\260",
+            '×' => "\\327",
+            '²' => "\\262",
+            '³' => "\\263",
             _ => "",
         };
         if !winansi.is_empty() {
@@ -168,7 +177,7 @@ pub fn render_din5008_zugferd_pdfa3(
         QuoteDisplayMode::LumpSum => {
             let net_total = summary.net_19 + summary.net_7 + summary.net_0;
             row_lines.push(format!(
-                "01. Pauschalangebot gemaess Leistungsbeschreibung        EUR {:>9}",
+                "01. Pauschalangebot gemäß Leistungsbeschreibung          EUR {:>10}",
                 format_eur(net_total)
             ));
         }
@@ -189,6 +198,12 @@ pub fn render_din5008_zugferd_pdfa3(
             pages_rows.push(row_lines[idx..end].to_vec());
             idx = end;
         }
+    }
+    // Ensure final page always has clearance above the totals summary card + SEPA GiroCode QR (y >= 245pt).
+    let last_rows = pages_rows.last().map_or(0, Vec::len);
+    let last_max = if pages_rows.len() == 1 { 20usize } else { 31usize };
+    if last_rows > last_max {
+        pages_rows.push(Vec::new());
     }
     let page_count = pages_rows.len();
 
@@ -269,11 +284,13 @@ pub fn render_din5008_zugferd_pdfa3(
     let mut page_content_ids = Vec::with_capacity(page_count);
     for (pidx, rows) in pages_rows.iter().enumerate() {
         let mut s = String::new();
-        // DIN 5008 fold marks on left edge (105mm & 210mm from top -> y=544pt, y=246pt) in DeviceRGB
-        s.push_str("0 0 0 RG 0 0 0 rg 0.5 w 10 544 m 24 544 l S 10 246 m 24 246 l S\n");
+        // Brand accent strip + DIN 5008 fold & punch marks (105mm, 148.5mm, 210mm -> y=544pt, 421pt, 246pt)
+        s.push_str("0.06 0.46 0.43 rg 0 834 595 8 re f\n");
+        s.push_str("0.68 0.70 0.74 RG 0.5 w 10 544 m 22 544 l 10 421 m 26 421 l 10 246 m 22 246 l S\n");
+        s.push_str("0.08 0.11 0.14 rg\n");
         let _ = writeln!(
             s,
-            "BT /F1 13 Tf 56 792 Td ({}) Tj ET",
+            "BT /F1 14 Tf 56 798 Td ({}) Tj ET",
             pdf_escape(&spec.seller_name)
         );
         let tax_id_display = if !spec.seller_vat_id.trim().is_empty() {
@@ -285,7 +302,7 @@ pub fn render_din5008_zugferd_pdfa3(
         };
         let _ = writeln!(
             s,
-            "BT /F1 8.5 Tf 56 778 Td ({} | {} {} | {}) Tj ET",
+            "0.32 0.36 0.40 rg BT /F1 8.5 Tf 56 783 Td ({} | {} {} | {}) Tj ET",
             pdf_escape(&ext.seller_street),
             pdf_escape(&ext.seller_postal_code),
             pdf_escape(&ext.seller_city),
@@ -299,78 +316,100 @@ pub fn render_din5008_zugferd_pdfa3(
                 .join(" · ");
             let _ = writeln!(
                 s,
-                "BT /F1 8 Tf 56 766 Td ({}) Tj ET",
+                "BT /F1 8 Tf 56 771 Td ({}) Tj ET",
                 pdf_escape(&contact_line),
             );
         }
         let svc_date = if ext.service_date.trim().is_empty() { spec.issue_date.as_str() } else { ext.service_date.trim() };
+        s.push_str("0.96 0.97 0.96 rg 386 752 162 56 re f 0.84 0.86 0.85 RG 0.6 w 386 752 162 56 re S\n");
         let _ = writeln!(
             s,
-            "BT /F1 9 Tf 400 792 Td ({}: {}) Tj 0 -12 Td (Datum: {}) Tj 0 -12 Td (Leistungsdatum: {}) Tj 0 -12 Td (Seite {} / {}) Tj ET",
+            "0.08 0.11 0.14 rg BT /F1 9 Tf 396 794 Td ({}: {}) Tj 0 -12 Td (Datum: {}) Tj 0 -12 Td (Leistungsdatum: {}) Tj 0 -12 Td (Seite {} / {}) Tj ET",
             doc_label, pdf_escape(&spec.invoice_number), pdf_escape(&spec.issue_date), pdf_escape(svc_date), pidx + 1, page_count,
         );
 
-        let mut y = 735_i32;
+        let mut y = 732_i32;
         if pidx == 0 {
+            let sender_mini = format!("{} · {} · {} {}", spec.seller_name, ext.seller_street, ext.seller_postal_code, ext.seller_city);
             let _ = writeln!(
                 s,
-                "BT /F1 10 Tf 56 710 Td ({}) Tj 0 -14 Td ({}) Tj 0 -14 Td ({} {}) Tj ET",
+                "0.42 0.46 0.50 rg BT /F1 6.8 Tf 56 728 Td ({}) Tj ET 0.78 0.80 0.82 RG 0.4 w 56 725 m 290 725 l S",
+                pdf_escape(&sender_mini)
+            );
+            let _ = writeln!(
+                s,
+                "0.08 0.11 0.14 rg BT /F1 10.5 Tf 56 710 Td ({}) Tj 0 -14 Td ({}) Tj 0 -14 Td ({} {}) Tj ET",
                 pdf_escape(&spec.buyer_name), pdf_escape(&ext.buyer_street), pdf_escape(&ext.buyer_postal_code), pdf_escape(&ext.buyer_city),
             );
-            y = 630;
+            y = 632;
         }
-        let _ = writeln!(s, "BT /F2 9 Tf 56 {y} Td (Pos Mng Beschreibung                             MwSt    Netto) Tj ET");
-        y -= 14;
-        for row in rows {
-            let _ = writeln!(s, "BT /F2 8.8 Tf 56 {y} Td ({}) Tj ET", pdf_escape(row));
-            y -= 13;
+        // Shaded table header bar with crisp bottom rule
+        let _ = writeln!(
+            s,
+            "0.93 0.95 0.94 rg 52 {} 496 18 re f 0.06 0.46 0.43 RG 0.8 w 52 {} m 548 {} l S",
+            y - 4, y - 4, y - 4
+        );
+        let _ = writeln!(s, "0.08 0.14 0.13 rg BT /F2 8.8 Tf 56 {y} Td (Pos Mng Beschreibung                             MwSt     Netto) Tj ET");
+        y -= 16;
+        for (ridx, row) in rows.iter().enumerate() {
+            if ridx % 2 == 1 {
+                let _ = writeln!(s, "0.98 0.98 0.97 rg 52 {} 496 13 re f", y - 3);
+            }
+            let _ = writeln!(s, "0.10 0.13 0.16 rg BT /F2 8.6 Tf 56 {y} Td ({}) Tj ET", pdf_escape(row));
+            y -= 14;
         }
 
         if pidx + 1 == page_count {
             let net_total = summary.net_19 + summary.net_7 + summary.net_0;
             let vat_total = summary.vat_19 + summary.vat_7;
-            let mut ty = (y - 14).max(178);
+            let mut ty = (y - 16).max(182);
+            let _ = writeln!(s, "0.84 0.86 0.88 RG 0.6 w 52 {} m 548 {} l S", ty + 12, ty + 12);
             // § 14 Abs. 4 Nr. 8 UStG per-VAT-rate breakdown + exemption notice
             let mut rate_parts = Vec::new();
-            if summary.net_19 > 0 { rate_parts.push(format!("19%: Netto {} + USt {}", format_eur(summary.net_19), format_eur(summary.vat_19))); }
-            if summary.net_7 > 0 { rate_parts.push(format!("7%: Netto {} + USt {}", format_eur(summary.net_7), format_eur(summary.vat_7))); }
-            if summary.net_0 > 0 { rate_parts.push(format!("0%: Netto {}", format_eur(summary.net_0))); }
+            if summary.net_19 > 0 { rate_parts.push(format!("19%: Netto {} € + USt {} €", format_eur(summary.net_19), format_eur(summary.vat_19))); }
+            if summary.net_7 > 0 { rate_parts.push(format!("7%: Netto {} € + USt {} €", format_eur(summary.net_7), format_eur(summary.vat_7))); }
+            if summary.net_0 > 0 { rate_parts.push(format!("0%: Netto {} €", format_eur(summary.net_0))); }
             if !rate_parts.is_empty() {
-                let _ = writeln!(s, "BT /F1 8 Tf 56 {ty} Td (USt-Aufschluesselung: {}) Tj ET", pdf_escape(&rate_parts.join(" | ")));
-                ty -= 12;
+                let _ = writeln!(s, "0.28 0.32 0.36 rg BT /F1 8 Tf 56 {ty} Td ({}) Tj ET", pdf_escape(&format!("USt-Aufschlüsselung: {}", rate_parts.join(" | "))));
+                ty -= 14;
             }
             if let Some(ex_txt) = ext.zero_vat_category.exemption_reason_text() && summary.net_0 > 0 {
-                let _ = writeln!(s, "BT /F1 8 Tf 56 {ty} Td ({}) Tj ET", pdf_escape(ex_txt));
-                ty -= 12;
+                let _ = writeln!(s, "0.28 0.32 0.36 rg BT /F1 8 Tf 56 {ty} Td ({}) Tj ET", pdf_escape(ex_txt));
+                ty -= 14;
             }
             let _ = writeln!(
                 s,
-                "BT /F1 10 Tf 56 {ty} Td (Netto gesamt: EUR {}   |   MwSt gesamt: EUR {}   |   Brutto: EUR {}) Tj ET",
-                format_eur(net_total), format_eur(vat_total), format_eur(summary.gross_total),
+                "0.93 0.96 0.95 rg 52 {} 378 20 re f 0.06 0.46 0.43 RG 0.8 w 52 {} 378 20 re S",
+                ty - 5, ty - 5
+            );
+            let _ = writeln!(
+                s,
+                "0.06 0.24 0.22 rg BT /F1 9.8 Tf 60 {ty} Td ({}) Tj ET",
+                pdf_escape(&format!("Netto: {} €   |   MwSt: {} €   |   Brutto: {} €", format_eur(net_total), format_eur(vat_total), format_eur(summary.gross_total))),
             );
             let prepaid_eff = ext.prepaid_minor.min(summary.gross_total);
             if prepaid_eff > 0 {
-                ty -= 12;
-                let _ = writeln!(s, "BT /F1 8.5 Tf 56 {ty} Td (Abzuegl. erhaltene Anzahlungen: -EUR {}   |   Restbetrag: EUR {}) Tj ET",
-                    format_eur(prepaid_eff), format_eur(summary.gross_total.saturating_sub(prepaid_eff)));
+                ty -= 16;
+                let _ = writeln!(s, "0.10 0.13 0.16 rg BT /F1 8.5 Tf 56 {ty} Td ({}) Tj ET",
+                    pdf_escape(&format!("Abzügl. erhaltene Anzahlungen: -{} €   |   Restbetrag: {} €", format_eur(prepaid_eff), format_eur(summary.gross_total.saturating_sub(prepaid_eff)))));
             }
             let _ = writeln!(
                 s,
-                "BT /F1 8.5 Tf 56 {} Td (IBAN: {} | BIC: {} | {}) Tj ET",
-                ty - 16,
+                "0.28 0.32 0.36 rg BT /F1 8.4 Tf 56 {} Td (IBAN: {} | BIC: {} | {}) Tj ET",
+                ty - 18,
                 pdf_escape(&ext.seller_iban),
                 pdf_escape(&ext.seller_bic),
                 pdf_escape(&ext.payment_terms_note),
             );
             if let Some(ref payload) = epc_payload {
                 s.push_str(&render_qr_pdf_ops(payload, 445.0, 62.0, 92.0));
-                s.push_str("BT /F1 7.5 Tf 445 50 Td (0%-Fee SEPA GiroCode) Tj ET\n");
+                s.push_str("0.28 0.32 0.36 rg BT /F1 7.5 Tf 445 50 Td (0%-Fee SEPA GiroCode) Tj ET\n");
             }
         }
         if !ext.seller_legal_footer.trim().is_empty() {
             let _ = writeln!(
                 s,
-                "BT /F1 7.2 Tf 56 32 Td ({}) Tj ET",
+                "0.84 0.86 0.88 RG 0.4 w 52 44 m 548 44 l S 0.42 0.46 0.50 rg BT /F1 7.2 Tf 56 32 Td ({}) Tj ET",
                 pdf_escape(&ext.seller_legal_footer),
             );
         }
