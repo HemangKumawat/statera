@@ -25,21 +25,38 @@ const MAX_XLSX_ZIP_ENTRIES: usize = 256;
 const MAX_XLSX_IMPORT_ROWS: usize = 5_000;
 const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-fn validate_xlsx_zip_bounds(raw: &[u8]) -> Result<(), String> {
+/// Validate `.xlsx` ZIP archive bounds by streaming actual decompressed bytes (immune to header size spoofing).
+pub fn validate_xlsx_zip_bounds(raw: &[u8]) -> Result<(), String> {
+    use std::io::Read as _;
     let mut arc = zip::ZipArchive::new(Cursor::new(raw)).map_err(|e| format!("Invalid .xlsx archive: {e}"))?;
     if arc.is_empty() || arc.len() > MAX_XLSX_ZIP_ENTRIES {
         return Err(format!("Unsupported .xlsx archive entry count ({})", arc.len()));
     }
     let mut total: u64 = 0;
+    let mut buf = [0_u8; 8192];
     for i in 0..arc.len() {
-        let entry = arc.by_index_raw(i).map_err(|e| format!("Corrupt .xlsx zip entry: {e}"))?;
-        let sz = entry.size();
-        if sz > MAX_XLSX_UNCOMPRESSED_ENTRY {
+        let entry = arc.by_index(i).map_err(|e| format!("Corrupt .xlsx zip entry: {e}"))?;
+        if entry.size() > MAX_XLSX_UNCOMPRESSED_ENTRY {
             return Err("Excel worksheet entry exceeds uncompressed safety limit (16 MiB)".to_owned());
         }
-        total = total.saturating_add(sz);
-        if total > MAX_XLSX_UNCOMPRESSED_TOTAL {
-            return Err("Excel workbook exceeds total uncompressed safety limit (32 MiB)".to_owned());
+        let remaining_total = MAX_XLSX_UNCOMPRESSED_TOTAL.saturating_sub(total);
+        let cap = MAX_XLSX_UNCOMPRESSED_ENTRY.min(remaining_total).saturating_add(1);
+        let mut limited = entry.take(cap);
+        let mut entry_bytes: u64 = 0;
+        loop {
+            let n = limited.read(&mut buf).map_err(|e| format!("Corrupt .xlsx zip stream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let n64 = u64::try_from(n).unwrap_or(u64::MAX);
+            entry_bytes = entry_bytes.saturating_add(n64);
+            if entry_bytes > MAX_XLSX_UNCOMPRESSED_ENTRY {
+                return Err("Excel worksheet entry exceeds uncompressed safety limit (16 MiB)".to_owned());
+            }
+            total = total.saturating_add(n64);
+            if total > MAX_XLSX_UNCOMPRESSED_TOTAL {
+                return Err("Excel workbook exceeds total uncompressed safety limit (32 MiB)".to_owned());
+            }
         }
     }
     Ok(())

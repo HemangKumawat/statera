@@ -410,47 +410,55 @@ impl StateraDb {
     fn build_sanitized_probe_payload(&self, company_id: u64, scope: DiagnosticScope, allowed_venues: &[String]) -> Result<Value, StoreError> {
         let cid = to_i64(company_id)?;
         let v_ok = |vn: &str| allowed_venues.is_empty() || (!vn.trim().is_empty() && allowed_venues.iter().any(|a| a.eq_ignore_ascii_case(vn.trim())));
+        let quick_check: String = self.conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0)).unwrap_or_else(|_| "error".to_owned());
+        let (chain_ok, chain_len) = self.verify_tip_fast().unwrap_or((false, 0));
         match scope {
             DiagnosticScope::DiagNetworkWifi => {
                 let mut st = self.conn.prepare("SELECT venue_name, status FROM edge_wifi_nodes WHERE company_id = ?1")?;
                 let rows: Vec<(String, String)> = st.query_map(params![cid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
                 let (mut nodes, mut online) = (0_i64, 0_i64);
                 for (vn, status) in rows { if v_ok(&vn) { nodes += 1; if status == "online" { online += 1; } } }
-                Ok(json!({ "wifi_nodes_total": nodes, "wifi_nodes_online": online, "credentials_redacted": true }))
+                Ok(json!({ "wifi_nodes_total": nodes, "wifi_nodes_online": online, "sqlite_quick_check": quick_check, "credentials_redacted": true }))
             }
             DiagnosticScope::DiagCctvHealth => {
                 let mut st = self.conn.prepare("SELECT id, venue_name FROM edge_cameras WHERE company_id = ?1")?;
                 let cams: Vec<i64> = st.query_map(params![cid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|(_, vn)| v_ok(vn)).map(|(id, _)| id).collect();
                 let mut rst = self.conn.prepare("SELECT camera_id FROM edge_camera_alert_rules WHERE company_id = ?1 AND enabled = 1")?;
                 let rules = rst.query_map(params![cid], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|id| cams.contains(id)).count();
-                Ok(json!({ "cameras_registered": cams.len(), "active_alert_rules": rules, "raw_video_frames": "FORBIDDEN_DSGVO_DSK_OH_5_3" }))
+                Ok(json!({ "cameras_registered": cams.len(), "active_alert_rules": rules, "sqlite_quick_check": quick_check, "raw_video_frames": "FORBIDDEN_DSGVO_DSK_OH_5_3" }))
             }
             DiagnosticScope::DiagPosTsePrinters => {
                 let mut st = self.conn.prepare("SELECT venue_name FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open' AND system_key IN ('tse_fiscal','pos_printer','ec_terminal')")?;
                 let open_out = st.query_map(params![cid], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|vn| v_ok(vn)).count();
-                Ok(json!({ "open_pos_hardware_outages": open_out, "sqlite_wal_local_queue": "operational", "revenue_and_guest_pii": "REDACTED" }))
+                let mut rst = self.conn.prepare("SELECT venue_name, active FROM fiscal_registers WHERE company_id = ?1")?;
+                let active_tse = rst.query_map(params![cid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|(vn, act)| *act != 0 && (vn.trim().is_empty() || v_ok(vn))).count();
+                let tse_tx_total: i64 = self.conn.query_row("SELECT COUNT(*) FROM tse_transactions WHERE company_id = ?1", params![cid], |r| r.get(0)).unwrap_or(0);
+                Ok(json!({ "open_pos_hardware_outages": open_out, "active_tse_registers": active_tse, "tse_transactions_recorded": tse_tx_total, "sqlite_quick_check": quick_check, "audit_chain_tip_ok": chain_ok, "audit_chain_entries": chain_len, "revenue_and_guest_pii": "REDACTED" }))
             }
             DiagnosticScope::DiagLabInstruments => {
                 if !allowed_venues.is_empty() { return Err(StoreError::Forbidden("Venue-scoped staff cannot access company-wide lab diagnostic probe".to_owned())); }
                 let runs: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1", params![cid], |r| r.get(0))?;
                 let quar: i64 = self.conn.query_row("SELECT COUNT(*) FROM sci_dataset_runs WHERE company_id = ?1 AND ingest_state = 'quarantined'", params![cid], |r| r.get(0))?;
-                Ok(json!({ "dataset_runs_tracked": runs, "quarantined_ingest_files": quar, "eln_and_raw_files": "REDACTED" }))
+                Ok(json!({ "dataset_runs_tracked": runs, "quarantined_ingest_files": quar, "sqlite_quick_check": quick_check, "audit_chain_tip_ok": chain_ok, "eln_and_raw_files": "REDACTED" }))
             }
             DiagnosticScope::DiagExternalBridges => {
                 let mut st = self.conn.prepare("SELECT venue_name FROM external_outage_incidents WHERE company_id = ?1 AND status = 'open'")?;
                 let open_ext = st.query_map(params![cid], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|vn| v_ok(vn)).count();
-                Ok(json!({ "open_external_outages": open_ext, "local_first_fallback_ready": true, "api_keys_redacted": true }))
+                let pending_outbox: i64 = self.conn.query_row("SELECT COUNT(*) FROM outbox_jobs WHERE company_id = ?1 AND status IN ('pending','retrying')", params![cid], |r| r.get(0)).unwrap_or(0);
+                let dead_outbox: i64 = self.conn.query_row("SELECT COUNT(*) FROM outbox_jobs WHERE company_id = ?1 AND status = 'dead_letter'", params![cid], |r| r.get(0)).unwrap_or(0);
+                let deliv_failed: i64 = self.conn.query_row("SELECT COUNT(*) FROM delivery_sync_outbox WHERE company_id = ?1 AND status IN ('retrying','dead_letter')", params![cid], |r| r.get(0)).unwrap_or(0);
+                Ok(json!({ "open_external_outages": open_ext, "pending_outbox_jobs": pending_outbox, "dead_letter_outbox_jobs": dead_outbox, "delivery_outbox_failed": deliv_failed, "sqlite_quick_check": quick_check, "audit_chain_tip_ok": chain_ok, "api_keys_redacted": true }))
             }
             DiagnosticScope::DiagBlackboxLogs => {
                 if !allowed_venues.is_empty() { return Err(StoreError::Forbidden("Venue-scoped staff cannot access company-wide blackbox diagnostic probe".to_owned())); }
                 let inc: i64 = self.conn.query_row("SELECT COUNT(*) FROM blackbox_reports WHERE company_id = ?1", params![cid], |r| r.get(0))?;
-                Ok(json!({ "redacted_ram_blackbox_bundles": inc, "pii_stripped": true }))
+                Ok(json!({ "redacted_ram_blackbox_bundles": inc, "sqlite_quick_check": quick_check, "audit_chain_tip_ok": chain_ok, "pii_stripped": true }))
             }
             DiagnosticScope::DiagRemoteDesk | DiagnosticScope::DiagIpKvmPower => {
                 let mut st = self.conn.prepare("SELECT venue_name, supports_out_of_band_kvm, enabled FROM remote_desk_hosts WHERE company_id = ?1")?;
                 let rows: Vec<(String, i32, i32)> = st.query_map(params![cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
                 let matching = rows.iter().filter(|(vn, oob, en)| v_ok(vn) && *en != 0 && (scope == DiagnosticScope::DiagRemoteDesk || *oob != 0)).count();
-                Ok(json!({ "eligible_hosts": matching, "credentials_redacted": true, "video_frames_exposed": false }))
+                Ok(json!({ "eligible_hosts": matching, "sqlite_quick_check": quick_check, "credentials_redacted": true, "video_frames_exposed": false }))
             }
         }
     }

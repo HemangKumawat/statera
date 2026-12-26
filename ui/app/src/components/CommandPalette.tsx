@@ -92,26 +92,34 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
     return () => { window.clearTimeout(timer); ac.abort(); };
   }, [open, q]);
 
-  const banquetAllowed = !(allowedRoutes ?? data.modules?.allowed_routes) || Boolean((allowedRoutes ?? data.modules?.allowed_routes)?.includes('banquet'));
+  const effectiveAllowed = allowedRoutes ?? data.modules?.allowed_routes;
+  const canRoute = (r: AppRoute) => !effectiveAllowed || effectiveAllowed.includes(r);
+  const banquetAllowed = canRoute('banquet');
+
+  const visibleFtHits = useMemo(
+    () => ftHits.filter((h) => !effectiveAllowed || effectiveAllowed.includes(mapSearchTab(h.tab))),
+    [ftHits, effectiveAllowed]
+  );
 
   const matches = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const allowed = allowedRoutes ?? data.modules?.allowed_routes;
+    const allowed = effectiveAllowed;
+    const allow = (r: AppRoute) => !allowed || allowed.includes(r);
     const labels = data.modules?.route_labels ?? {};
     const apps = APP_ITEMS
-      .filter((a) => !allowed || allowed.includes(a.route))
+      .filter((a) => allow(a.route))
       .map((a) => ({
         ...a,
-        label: locale !== 'en' ? t(locale, `nav.${a.route}`) : (labels[a.route] ?? a.label),
+        label: labels[a.route] ?? (locale !== 'en' ? t(locale, `nav.${a.route}`) : a.label),
         hint: locale !== 'en' ? t(locale, `sub.${a.route}`) : a.hint,
       }))
       .filter((a) => !s || a.label.toLowerCase().includes(s) || a.hint.toLowerCase().includes(s));
-    const deals = s
+    const deals = s && allow('pipeline')
       ? data.opportunities
           .filter((o) => o.title.toLowerCase().includes(s) || o.stage_name.toLowerCase().includes(s))
           .slice(0, 5)
       : [];
-    const contacts = s
+    const contacts = s && allow('contacts')
       ? data.contacts
           .filter(
             (c) =>
@@ -121,7 +129,7 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
           )
           .slice(0, 5)
       : [];
-    const docs = s
+    const docs = s && allow('documents')
       ? data.documents
           .filter(
             (d) =>
@@ -131,13 +139,13 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
           )
           .slice(0, 5)
       : [];
-    const bookings = s && banquetAllowed
+    const bookings = s && allow('banquet')
       ? data.banquet_bookings
           .filter((b) => b.title.toLowerCase().includes(s) || b.room_name.toLowerCase().includes(s))
           .slice(0, 4)
       : [];
     return { apps, deals, contacts, docs, bookings };
-  }, [q, data, locale, allowedRoutes, banquetAllowed]);
+  }, [q, data, locale, effectiveAllowed]);
 
   if (!open) return null;
 
@@ -182,10 +190,10 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
         </div>
 
         <div style={{ padding: 10, maxHeight: 460, overflowY: 'auto' }}>
-          {ftHits.length > 0 && (
+          {visibleFtHits.length > 0 && (
             <div style={{ marginBottom: 10 }} data-testid="tantivy-search-hits">
               <div className="nav-group-label">Workspace Search</div>
-              {ftHits.map((h) => (
+              {visibleFtHits.map((h) => (
                 <button
                   key={`${h.kind}-${h.id}`}
                   type="button"
@@ -206,7 +214,7 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>{h.title}</div>
                     <div style={{ fontSize: 11, color: 'var(--ink-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {h.kind.toUpperCase()} · {h.subtitle}{h.snippet ? ` — ${h.snippet}` : ''}
+                      {h.kind.toUpperCase()} · {h.subtitle}{h.snippet ? ` · ${h.snippet}` : ''}
                     </div>
                   </div>
                 </button>

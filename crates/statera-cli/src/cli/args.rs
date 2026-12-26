@@ -313,9 +313,9 @@ pub enum ModuleAction {
     /// Install an extension pack (built-in slug or custom extension)
     Install { slug: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] name: Option<String>, #[arg(long)] model: Option<String> },
     /// Fetch, validate, verify signature & install an extension `manifest.toml` from a GitHub URL over HTTPS
-    InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
+    InstallUrl { url: String, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool, #[arg(long, default_value_t = false)] allow_community_unsigned: bool },
     /// Upload & install a local extension `.toml` manifest (validates custom models & optional sibling `signature.hex`)
-    Upload { path: PathBuf, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool },
+    Upload { path: PathBuf, #[arg(long, default_value_t = 1)] company: u64, #[arg(long)] apply_profile: bool, #[arg(long, default_value_t = false)] allow_community_unsigned: bool },
     /// Cleanly remove an installed extension pack (preserves `GoBD` history)
     Remove { slug: String, #[arg(long, default_value_t = 1)] company: u64 },
 }

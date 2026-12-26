@@ -1,0 +1,62 @@
+{
+  "name": "Statera",
+  "id": "statera",
+  "version": "0.16.0",
+  "tipi_version": 1,
+  "available": true,
+  "exposable": true,
+  "dynamic_config": true,
+  "port": 8432,
+  "categories": [
+    "finance",
+    "utilities"
+  ],
+  "short_desc": "Local-first modular Rust ERP, accounting, CRM, and document vault.",
+  "description": "Statera is a local-first, single-binary Rust operations platform unifying double-entry accounting (GoBD, DATEV, ELSTER, XRechnung/ZUGFeRD, BSI TSE), DSGVO-aware CRM, calm inbox, document vault, Passkey-only authentication, and encrypted disaster-recovery backups.",
+  "author": "Statera Contributors",
+  "source": "https://github.com/HemangKumawat/statera",
+  "website": "https://github.com/HemangKumawat/statera",
+  "supported_architectures": [
+    "amd64",
+    "arm64"
+  ],
+  "min_tipi_version": "4.7.0",
+  "form_fields": [
+    {
+      "type": "text",
+      "label": "Organization Name",
+      "env_variable": "STATERA_COMPANY",
+      "default": "My Company GmbH",
+      "required": false
+    },
+    {
+      "type": "text",
+      "label": "Country Code (ISO-3166)",
+      "env_variable": "STATERA_COUNTRY",
+      "default": "DE",
+      "required": false
+    },
+    {
+      "type": "text",
+      "label": "Initial Module Profile",
+      "env_variable": "STATERA_PROFILE",
+      "default": "minimal-books",
+      "required": false
+    },
+    {
+      "type": "email",
+      "label": "Owner Passkey Email",
+      "env_variable": "STATERA_OWNER_EMAIL",
+      "default": "owner@statera.local",
+      "required": false
+    },
+    {
+      "type": "random",
+      "label": "Webhook Signing Secret",
+      "env_variable": "STATERA_WEBHOOK_SECRET",
+      "min": 32,
+      "encoding": "hex",
+      "required": false
+    }
+  ]
+}

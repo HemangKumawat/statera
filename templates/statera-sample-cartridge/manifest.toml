@@ -1,0 +1,28 @@
+schema_version = 1
+id = "community-sample-log"
+name = "Community Sample Equipment Log"
+version = "0.1.0"
+min_statera_version = "0.16.0"
+license = "MIT OR Apache-2.0"
+ring = 2
+source_suite = "Community"
+profile = "community-custom"
+provides_model = "x_sample.equipment_log"
+custom_objects = ["x_sample.equipment_log"]
+required_module = "core-ledger"
+chart_of_accounts = ["SKR03", "SKR04", "SKR42"]
+fields = [
+  "asset_code",
+  "title",
+  "location",
+  "checked_on",
+  "next_check_on",
+  "status",
+  "notes",
+]
+capabilities = [
+  "read_model_scoped",
+  "write_custom_field",
+  "ui_panel_render",
+]
+summary = "Starter community extension pack tracking equipment checks in a strictly isolated custom object."

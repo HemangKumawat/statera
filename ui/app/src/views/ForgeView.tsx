@@ -101,6 +101,7 @@ interface Props {
 }
 
 const ROADMAP_STAGES = ['triage', 'planned', 'in_progress', 'canary', 'shipped'] as const;
+const DEFAULT_APP_VERSION = '0.16.0';
 
 const MATRIX_KIND_LABEL: Record<string, string> = {
   all: 'All Layers',
@@ -121,10 +122,10 @@ export function ForgeView({ onNotify }: Props) {
   const [kind, setKind] = useState('feature');
   const [moduleId, setModuleId] = useState('core-ledger');
   const [priority, setPriority] = useState('p1');
-  const [targetVersion, setTargetVersion] = useState('0.12.0');
+  const [targetVersion, setTargetVersion] = useState(DEFAULT_APP_VERSION);
   const [notes, setNotes] = useState('');
 
-  const [relVersion, setRelVersion] = useState('0.12.0');
+  const [relVersion, setRelVersion] = useState(DEFAULT_APP_VERSION);
   const [relSeq, setRelSeq] = useState(1);
   const [relSigned, setRelSigned] = useState(false);
   const [relLean, setRelLean] = useState(false);
@@ -144,6 +145,10 @@ export function ForgeView({ onNotify }: Props) {
       const res = await getJson<{ forge: ForgeOverview }>('/api/v3/forge/overview', { signal: effSignal });
       if (effSignal?.aborted || reqId !== reqIdRef.current) return;
       setOv(res.forge);
+      if (res.forge.core_version) {
+        setTargetVersion((prev) => (prev === DEFAULT_APP_VERSION ? res.forge.core_version : prev));
+        setRelVersion((prev) => (prev === DEFAULT_APP_VERSION ? res.forge.core_version : prev));
+      }
       setRelSeq((prev) => Math.max(prev, (res.forge.highest_promoted_seq || 0) + 1));
     } catch (e) {
       if (effSignal?.aborted || reqId !== reqIdRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
@@ -298,7 +303,7 @@ export function ForgeView({ onNotify }: Props) {
                   <option value="p2">P2 Normal</option>
                   <option value="p3">P3 Low</option>
                 </select>
-                <input className="input mono" aria-label="Target version" placeholder="0.12.0" value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} />
+                <input className="input mono" aria-label="Target version" placeholder={ov.core_version || DEFAULT_APP_VERSION} value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} />
               </div>
               <input className="input mono" aria-label="Module ID" placeholder="Module ID (e.g. custom-module)" value={moduleId} onChange={(e) => setModuleId(e.target.value)} />
               <textarea className="input" rows={2} aria-label="Notes" placeholder="Acceptance criteria or regulatory source..." value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -373,7 +378,7 @@ export function ForgeView({ onNotify }: Props) {
           <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <h3 style={{ margin: 0, fontSize: 15 }}>Stage Signed Release (Verified Promotion Gate)</h3>
             <form onSubmit={stageRelease} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, alignItems: 'center' }}>
-              <input className="input mono" aria-label="Release version" placeholder="0.12.0" value={relVersion} onChange={(e) => setRelVersion(e.target.value)} required />
+              <input className="input mono" aria-label="Release version" placeholder={ov.core_version || DEFAULT_APP_VERSION} value={relVersion} onChange={(e) => setRelVersion(e.target.value)} required />
               <input className="input mono" type="number" min={1} aria-label="Release sequence" value={relSeq} onChange={(e) => setRelSeq(Number(e.target.value))} required />
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
                 <input type="checkbox" checked={relSigned} onChange={(e) => setRelSigned(e.target.checked)} /> Cryptographically Signed

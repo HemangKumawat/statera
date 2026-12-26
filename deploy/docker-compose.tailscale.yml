@@ -1,0 +1,61 @@
+# Optional Tailscale Serve HTTPS Sidecar for Statera
+# Gives Statera automatic trusted HTTPS certificates on your private tailnet so
+# Passkey WebAuthn and the installable PWA work natively across LAN, mobile, and remote devices
+# with zero open inbound firewall ports.
+#
+# Usage:
+#   TS_AUTHKEY=tskey-auth-... TS_HOSTNAME=statera TS_CERT_DOMAIN=statera.your-tailnet.ts.net \
+#     docker compose -f docker-compose.yml -f deploy/docker-compose.tailscale.yml up -d
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: "${TS_HOSTNAME:-statera}"
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY:?set TS_AUTHKEY from https://login.tailscale.com/admin/settings/keys}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_EXTRA_ARGS: "${TS_EXTRA_ARGS:---advertise-tags=tag:container}"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+    configs:
+      - source: tailscale_serve_config
+        target: /config/serve.json
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  statera:
+    # Route exclusively through the Tailscale Serve HTTPS terminator when this overlay is enabled
+    environment:
+      STATERA_PUBLIC_URL: "https://${TS_CERT_DOMAIN:?set TS_CERT_DOMAIN e.g. statera.your-tailnet.ts.net}"
+      STATERA_TRUST_PROXY: "1"
+      STATERA_TRUSTED_PROXY_IPS: "${STATERA_TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}"
+      STATERA_ALLOWED_ORIGINS: "https://${TS_CERT_DOMAIN}"
+    depends_on:
+      - tailscale
+
+configs:
+  tailscale_serve_config:
+    content: |
+      {
+        "TCP": {
+          "443": {
+            "HTTPS": true
+          }
+        },
+        "Web": {
+          "$${TS_CERT_DOMAIN}:443": {
+            "Handlers": {
+              "/": {
+                "Proxy": "http://statera:8080"
+              }
+            }
+          }
+        }
+      }
+
+volumes:
+  tailscale_state:

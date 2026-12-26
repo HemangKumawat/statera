@@ -9,8 +9,7 @@ use statera_core::idempotency::{InvoiceLine, summarize_de_invoice};
 
 use crate::german::{DeInvoiceSpec, format_eur, xml_escape};
 
-/// EN 16931 VAT category for `0%` lines (`Z` zero-rated, `E` Kleinunternehmer § 19 `UStG`,
-/// `AE` Reverse Charge § 13b `UStG`, `K` Intra-EU B2B delivery).
+/// EN 16931 VAT category for `0%` lines (`Z`, `E` § 19, `AE` § 13b, `K` EU B2B, `G` Export § 4 Nr. 1a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ZeroVatCategory {
@@ -19,28 +18,22 @@ pub enum ZeroVatCategory {
     KleinunternehmerE,
     ReverseChargeAe,
     IntraEuK,
+    ExportG,
 }
-
 impl ZeroVatCategory {
     #[must_use]
     pub const fn code(self) -> &'static str {
-        match self {
-            Self::ZeroRatedZ => "Z",
-            Self::KleinunternehmerE => "E",
-            Self::ReverseChargeAe => "AE",
-            Self::IntraEuK => "K",
-        }
+        match self { Self::ZeroRatedZ => "Z", Self::KleinunternehmerE => "E", Self::ReverseChargeAe => "AE", Self::IntraEuK => "K", Self::ExportG => "G" }
     }
-
     #[must_use]
     pub const fn exemption_reason_code(self) -> Option<&'static str> {
         match self {
             Self::ZeroRatedZ | Self::KleinunternehmerE => None,
             Self::ReverseChargeAe => Some("VATEX-EU-AE"),
             Self::IntraEuK => Some("VATEX-EU-IC"),
+            Self::ExportG => Some("VATEX-EU-G"),
         }
     }
-
     #[must_use]
     pub const fn exemption_reason_text(self) -> Option<&'static str> {
         match self {
@@ -48,6 +41,7 @@ impl ZeroVatCategory {
             Self::KleinunternehmerE => Some("Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG"),
             Self::ReverseChargeAe => Some("Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)"),
             Self::IntraEuK => Some("Steuerfreie innergemeinschaftliche Lieferung (§ 4 Nr. 1b UStG)"),
+            Self::ExportG => Some("Steuerfreie Ausfuhrlieferung (§ 4 Nr. 1a UStG)"),
         }
     }
 }

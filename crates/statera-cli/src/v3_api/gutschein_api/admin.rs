@@ -2,7 +2,7 @@
 //! Hospitality no-show guarantee capture, and reservation lifecycle sweep.
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -83,12 +83,10 @@ pub(super) async fn api_public_reservation_ics(
 #[derive(Debug, Deserialize)]
 pub(super) struct PrepaidOrderCheckoutBody {
     order_id: u64,
-    #[serde(default)]
-    checkout_token: String,
-    #[serde(default)]
-    customer_email: String,
-    #[serde(default)]
-    preferred_provider: Option<String>,
+    #[serde(default, alias = "company")] company_id: Option<u64>,
+    #[serde(default)] checkout_token: String,
+    #[serde(default)] customer_email: String,
+    #[serde(default)] preferred_provider: Option<String>,
 }
 
 fn ct_eq_str(a: &str, b: &str) -> bool {
@@ -105,29 +103,21 @@ fn ct_eq_str(a: &str, b: &str) -> bool {
 
 pub(super) async fn api_public_prepaid_order_checkout(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     headers: HeaderMap,
     Json(b): Json<PrepaidOrderCheckoutBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, 1, &["delivery-aggregators", "hospitality-pos"]) {
-        return r;
-    }
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company.or(b.company_id)) { Ok(c) => c, Err(r) => return r };
+    if let Err(r) = crate::web::auth::enforce_any_module_enabled(&st, cid, &["delivery-aggregators", "hospitality-pos"]) { return r; }
     let tok = b.checkout_token.trim();
-    if tok.len() < 16 {
-        return json_err(StatusCode::FORBIDDEN, "valid checkout_token is required for public order checkout");
-    }
-    let origin = match origin_from_headers(&st, &headers) {
+    if tok.len() < 16 { return json_err(StatusCode::FORBIDDEN, "valid checkout_token is required for public order checkout"); }
+    let origin = match origin_from_headers(&st, &headers) { Ok(o) => o, Err(r) => return r };
+    let ord = match st.pool.read(|db| db.get_delivery_order(cid, b.order_id)) {
         Ok(o) => o,
-        Err(r) => return r,
-    };
-    let ord = match st.pool.read(|db| db.get_delivery_order(1, b.order_id)) {
-        Ok(o) => o,
-        Err(statera_store::db::StoreError::NotFound(_)) => {
-            return json_err(StatusCode::FORBIDDEN, "order checkout_token mismatch or order not eligible for online payment");
-        }
+        Err(statera_store::db::StoreError::NotFound(_)) => return json_err(StatusCode::FORBIDDEN, "order checkout_token mismatch or order not eligible for online payment"),
         Err(e) => return store_err_response(&e),
     };
-    if ord.platform != "direct"
-        || ord.payment_status != "direct_online"
+    if ord.platform != "direct" || ord.payment_status != "direct_online"
         || matches!(ord.status.as_str(), "cancelled" | "completed" | "delivered")
         || !ct_eq_str(&ord.external_order_id, tok)
     {
@@ -136,10 +126,7 @@ pub(super) async fn api_public_prepaid_order_checkout(
     let success_url = format!("{origin}/order?paid={}", ord.display_code);
     let cancel_url = format!("{origin}/order?cancelled={}", ord.display_code);
     let webhook_url = format!("{origin}/webhooks/mollie");
-    let creds = match st
-        .pool
-        .read(|db| select_psp_credentials(db, 1, b.preferred_provider.as_deref()))
-    {
+    let creds = match st.pool.read(|db| select_psp_credentials(db, cid, b.preferred_provider.as_deref())) {
         Ok(c) => c,
         Err(e) => return store_err_response(&e),
     };
@@ -147,7 +134,7 @@ pub(super) async fn api_public_prepaid_order_checkout(
         creds.as_ref().map(|(p, k)| (p.as_str(), k.as_str())),
         st.fiscal_mode,
         &OutboundCheckoutRequest {
-            company_id: 1,
+            company_id: cid,
             reference: &ord.display_code,
             metadata_kind: "direct_order",
             title: &format!("Direct Order {}", ord.display_code),

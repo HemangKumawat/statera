@@ -8,10 +8,30 @@ use std::net::SocketAddr;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use serde::Deserialize;
 use statera_store::slice9::FiscalMode;
 
 use crate::web::AppState;
-use crate::web::auth::json_err;
+use crate::web::auth::{json_err, store_err_response};
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PublicCompanyQuery {
+    #[serde(default, alias = "company_id")]
+    pub company: Option<u64>,
+}
+
+/// Resolve optional public storefront `?company=<id>` (defaults to `1`) and verify the entity exists.
+pub fn resolve_public_company_id(st: &AppState, raw: Option<u64>) -> Result<u64, Response> {
+    let cid = raw.unwrap_or(1);
+    if cid == 0 {
+        return Err(json_err(StatusCode::BAD_REQUEST, "company id must be >= 1"));
+    }
+    match st.pool.read(|db| db.get_company(cid)) {
+        Ok(_) => Ok(cid),
+        Err(statera_store::db::StoreError::NotFound(_)) => Err(json_err(StatusCode::NOT_FOUND, format!("company #{cid} not found"))),
+        Err(e) => Err(store_err_response(&e)),
+    }
+}
 
 pub(crate) fn rightmost_header_token(h: &HeaderMap, name: &str) -> String {
     h.get_all(name)
@@ -101,9 +121,74 @@ fn normalize_host_header(raw: &str, scheme: &str) -> String {
     }
 }
 
+/// Pure-Rust IPv4/IPv6 single-IP or CIDR matcher (`172.16.0.0/12`, `10.0.0.0/8`, `fc00::/7`, `127.0.0.1`).
+/// Returns `Err` on any malformed token so callers fail closed.
+pub fn ip_matches_cidr_spec(ip: std::net::IpAddr, token: &str) -> Result<bool, &'static str> {
+    let ip = ip.to_canonical();
+    let t = token.trim();
+    if let Some((addr_s, prefix_s)) = t.split_once('/') {
+        let net = addr_s.parse::<std::net::IpAddr>().map_err(|_| "invalid CIDR network IP")?.to_canonical();
+        let prefix: u8 = prefix_s.parse().map_err(|_| "invalid CIDR prefix length")?;
+        match (ip, net) {
+            (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
+                if prefix > 32 {
+                    return Err("IPv4 CIDR prefix must be <= 32");
+                }
+                let mask = if prefix == 0 { 0_u32 } else { u32::MAX << (32 - prefix) };
+                Ok((u32::from(a) & mask) == (u32::from(b) & mask))
+            }
+            (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => {
+                if prefix > 128 {
+                    return Err("IPv6 CIDR prefix must be <= 128");
+                }
+                let mask = if prefix == 0 { 0_u128 } else { u128::MAX << (128 - prefix) };
+                Ok((u128::from(a) & mask) == (u128::from(b) & mask))
+            }
+            _ => Ok(false),
+        }
+    } else {
+        let parsed = t.parse::<std::net::IpAddr>().map_err(|_| "invalid trusted proxy IP")?.to_canonical();
+        Ok(ip == parsed)
+    }
+}
+
+/// True when the TCP peer IP is loopback OR an RFC1918 / IPv6 ULA container-bridge peer
+/// (e.g. Docker/Podman NAT forwarding `-p 127.0.0.1:8432:8080` arriving from `172.17.0.1` or `10.88.0.1`).
+#[must_use]
+pub fn is_loopback_or_private_bridge_ip(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || ((v6.segments()[0] & 0xfe00) == 0xfc00),
+    }
+}
+
+/// SEC-06 bind guard: in `de_prod`, refuse non-loopback plain HTTP bind unless native TLS,
+/// a trusted reverse proxy (`STATERA_TRUST_PROXY=1`), or an explicit container bridge is configured.
+pub fn validate_plain_http_bind_policy(
+    host: &str,
+    fiscal_mode: FiscalMode,
+    tls_enabled: bool,
+    trust_proxy: bool,
+    container_bridge_allowed: bool,
+) -> Result<(), String> {
+    if fiscal_mode != FiscalMode::DeProd || tls_enabled || trust_proxy || container_bridge_allowed {
+        return Ok(());
+    }
+    let clean = host.trim().trim_matches(['[', ']']);
+    let is_loopback = clean.eq_ignore_ascii_case("localhost")
+        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback());
+    if is_loopback {
+        Ok(())
+    } else {
+        Err(format!(
+            "Refusing non-loopback plain HTTP bind on '{host}' in de_prod without TLS (--tls-cert/--tls-key), STATERA_TRUST_PROXY=1, or STATERA_CONTAINER_HTTP_BRIDGE=1"
+        ))
+    }
+}
+
 /// Unified HTTPS detection for `; Secure` session cookies across password, passkey, and SSO routes.
 /// Return `true` ONLY when `STATERA_TRUST_PROXY=1` AND the TCP peer IP is explicitly trusted
-/// (loopback by default, or in comma-separated `STATERA_TRUSTED_PROXY_IPS`). Fails closed on `None`.
+/// (loopback by default, or in comma-separated `STATERA_TRUSTED_PROXY_IPS` supporting IPs & CIDRs). Fails closed on `None`.
 pub(crate) fn peer_is_trusted_proxy(peer_addr: Option<SocketAddr>) -> bool {
     if std::env::var("STATERA_TRUST_PROXY").as_deref() != Ok("1") {
         return false;
@@ -113,13 +198,17 @@ pub(crate) fn peer_is_trusted_proxy(peer_addr: Option<SocketAddr>) -> bool {
     if let Ok(raw) = std::env::var("STATERA_TRUSTED_PROXY_IPS")
         && !raw.trim().is_empty()
     {
-        let mut list = Vec::new();
+        let mut matched = false;
+        let mut any_entry = false;
         for tok in raw.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
-            // Fail closed if ANY configured entry is malformed (prevents silent CIDR/typo bypass).
-            let Ok(parsed) = tok.parse::<std::net::IpAddr>() else { return false; };
-            list.push(parsed.to_canonical());
+            any_entry = true;
+            // Fail closed if ANY configured entry is malformed (prevents silent typo bypass).
+            let Ok(hit) = ip_matches_cidr_spec(ip, tok) else { return false; };
+            if hit {
+                matched = true;
+            }
         }
-        return !list.is_empty() && list.contains(&ip);
+        return any_entry && matched;
     }
     ip.is_loopback()
 }
@@ -232,6 +321,7 @@ pub(crate) fn validated_webauthn_origin_rp(
         (!f.is_empty()).then(|| strip_host_port(&f))
     } else { None };
     let raw_host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(strip_host_port).filter(|h| !h.is_empty());
+    let host_is_localhost_or_absent = raw_host.as_deref().is_none_or(|h| h.eq_ignore_ascii_case("localhost"));
     let pub_rp = pub_url.as_ref().and_then(|u| u.host_str().map(|s| s.trim_matches(['[', ']']).to_ascii_lowercase()));
     let rp_id = pub_rp.or(fwd_host).or(raw_host);
 
@@ -271,10 +361,15 @@ pub(crate) fn validated_webauthn_origin_rp(
             }
             let local_http_allowed = parsed.scheme() == "http"
                 && o_host.as_deref() == Some("localhost")
+                && host_is_localhost_or_absent
                 && !st.tls_enabled
                 && !proxy_trusted
-                && pub_url.as_ref().is_none_or(|u| u.scheme() == "http" && u.host_str() == Some("localhost"))
-                && peer_addr.is_some_and(|a| a.ip().to_canonical().is_loopback());
+                && pub_url.as_ref().is_none_or(|u| {
+                    u.scheme() == "http"
+                        && u.host_str() == Some("localhost")
+                        && u.origin().ascii_serialization().eq_ignore_ascii_case(&parsed.origin().ascii_serialization())
+                })
+                && peer_addr.is_some_and(|a| is_loopback_or_private_bridge_ip(a.ip()));
             if pub_url.is_none() && allowed.is_empty() && !local_http_allowed {
                 return Err(json_err(
                     StatusCode::FORBIDDEN,

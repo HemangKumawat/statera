@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly Reset Timer for Statera Public Demo Sandbox
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+Unit=statera-sandbox-reset.service
+
+[Install]
+WantedBy=timers.target

@@ -37,6 +37,10 @@ const ALWAYS_PRIMARY_ROUTES = new Set<AppRoute>([
   'inbox',
   'documents',
   'contacts',
+  'pipeline',
+  'pos',
+  'team',
+  'inventory',
   'banquet',
   'accounting',
   'apps',
@@ -47,16 +51,6 @@ function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, 
   if (!data || item.route === activeRoute || ALWAYS_PRIMARY_ROUTES.has(item.route)) return false;
   if (item.badge !== undefined && item.badge > 0) return false;
   switch (item.route) {
-    case 'pos':
-      return (
-        data.pos_tables.length === 0 &&
-        data.kitchen_tickets.length === 0 &&
-        data.pos_sessions.length === 0 &&
-        data.menu_items.length === 0 &&
-        data.gift_vouchers.length === 0
-      );
-    case 'team':
-      return data.shifts.length === 0 && data.employees.length === 0;
     case 'projects':
       return data.project_tasks.length === 0;
     case 'marketing':
@@ -68,10 +62,6 @@ function isRouteEmptyOptional(item: NavItemSpec, data: BootstrapPayload | null, 
         data.capi_outbox.length === 0 &&
         !data.inbox_messages.some((m) => m.channel.toLowerCase() === 'gmb')
       );
-    case 'inventory':
-      return data.stock_levels.length === 0 && data.purchase_orders.length === 0;
-    case 'pipeline':
-      return data.opportunities.length === 0;
     case 'sign':
       return data.sign_requests.length === 0 && data.sign_templates.length === 0;
     default:

@@ -463,6 +463,7 @@ pub(super) fn ensure_canonical_columns(conn: &Connection) -> Result<(), StoreErr
     add_column_if_missing(conn, "journal_moves", "move_kind", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(conn, "audit_chain", "company_id", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "sales_orders", "kleinunternehmer_exempt", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "pos_table_checks", "paid_minor", "INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_crm_inbox_company_extref
          ON crm_inbox_messages(company_id, external_ref) WHERE external_ref != '';

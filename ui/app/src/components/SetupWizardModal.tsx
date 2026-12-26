@@ -149,6 +149,18 @@ export function SetupWizardModal({ open, data, onClose, onNavigate, onRefresh, o
     }
   };
 
+  const activeProfile = data.modules?.active_profile ?? '';
+  const allowedRoutes = data.modules?.allowed_routes;
+  const canTeam = !allowedRoutes || allowedRoutes.includes('team');
+  const canApps = !allowedRoutes || allowedRoutes.includes('apps');
+  const roleExamples = activeProfile === 'university-lab-de' || activeProfile.includes('lab') || activeProfile.includes('science')
+    ? 'Lab PI, Lab Technician, Researcher, or Admin'
+    : activeProfile.startsWith('ngo-') || activeProfile === 'community-chapter-de'
+      ? 'Coordinator, Volunteer, Treasurer, or Tax Advisor'
+      : activeProfile.startsWith('hospitality-') || Boolean(allowedRoutes?.includes('pos'))
+        ? 'Waiter, Kitchen KDS, Manager, or Tax Advisor'
+        : 'Manager, Team Member, or Tax Advisor';
+
   const steps: Array<{ n: 1 | 2 | 3 | 4; label: string }> = [
     { n: 1, label: '1. Brand' },
     { n: 2, label: '2. Mailbox' },
@@ -317,15 +329,19 @@ export function SetupWizardModal({ open, data, onClose, onNavigate, onRefresh, o
                   <ShieldCheck size={16} style={{ color: 'var(--ok)' }} /> Passkey-First Team &amp; Multi-Device Sync Ready
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.5 }}>
-                  Invite staff by QR code with role-scoped permissions (Waiter, Kitchen KDS, Manager, or Tax Advisor), and install Statera as a standalone desktop/mobile app from the Live Sync bar.
+                  Invite staff by QR code with role-scoped permissions ({roleExamples}), and install Statera as a standalone desktop/mobile app from the Live Sync bar.
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn btn-sm" onClick={() => { onClose(); onNavigate('team'); }}>
-                    <Users size={13} /> Open Team &amp; Passkey QR Invites
-                  </button>
-                  <button type="button" className="btn btn-sm" onClick={() => { onClose(); onNavigate('apps'); }}>
-                    Browse Modular App Store
-                  </button>
+                  {canTeam && (
+                    <button type="button" className="btn btn-sm" onClick={() => { onClose(); onNavigate('team'); }}>
+                      <Users size={13} /> Open Team &amp; Passkey QR Invites
+                    </button>
+                  )}
+                  {canApps && (
+                    <button type="button" className="btn btn-sm" onClick={() => { onClose(); onNavigate('apps'); }}>
+                      Browse Modular App Store
+                    </button>
+                  )}
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>

@@ -1,0 +1,61 @@
+class Statera < Formula
+  desc "Local-first, modular, AI-native Rust operations platform for organizations"
+  homepage "https://github.com/HemangKumawat/statera"
+  version "{{VERSION}}"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_linux do
+    on_intel do
+      url "https://github.com/HemangKumawat/statera/releases/download/v{{VERSION}}/statera-v{{VERSION}}-linux-amd64.tar.gz"
+      sha256 "{{SHA256_LINUX_AMD64}}"
+    end
+
+    on_arm do
+      url "https://github.com/HemangKumawat/statera/releases/download/v{{VERSION}}/statera-v{{VERSION}}-linux-arm64.tar.gz"
+      sha256 "{{SHA256_LINUX_ARM64}}"
+    end
+  end
+
+  def install
+    bin.install "statera"
+    doc.install "LICENSE", "LICENSE-MIT", "LICENSE-APACHE" if File.exist?("LICENSE")
+    (libexec/"statera-serve").write <<~SH
+      #!/bin/sh
+      set -eu
+      DATA_DIR="#{var}/statera"
+      SECRET_FILE="${DATA_DIR}/.webhook_secret"
+      mkdir -p "${DATA_DIR}"
+      chmod 0700 "${DATA_DIR}"
+      if [ ! -s "${SECRET_FILE}" ]; then
+        (umask 0077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \\n' > "${SECRET_FILE}")
+      fi
+      chmod 0600 "${SECRET_FILE}"
+      STATERA_WEBHOOK_SECRET="$(cat "${SECRET_FILE}")"
+      export STATERA_WEBHOOK_SECRET
+      exec "#{opt_bin}/statera" --db "${DATA_DIR}/statera.db" serve --host 127.0.0.1 --port 8432 --fiscal-mode de_prod
+    SH
+    chmod 0755, libexec/"statera-serve"
+  end
+
+  service do
+    run [libexec/"statera-serve"]
+    keep_alive true
+    working_dir var/"statera"
+    log_path var/"log/statera.log"
+    error_log_path var/"log/statera.log"
+  end
+
+  def caveats
+    <<~EOS
+      Initialize your Statera workspace before starting the service:
+        mkdir -p "#{var}/statera"
+        statera --db "#{var}/statera/statera.db" init --name "My Company GmbH" --country DE
+        statera --db "#{var}/statera/statera.db" auth invite --email owner@statera.local --name Owner --role owner
+      Open http://localhost:8432 (not 127.0.0.1) so Passkey WebAuthn works natively.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/statera --version")
+  end
+end

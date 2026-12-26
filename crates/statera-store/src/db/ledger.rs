@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use statera_core::idempotency::ApplyOutcome;
 use statera_core::ledger::{JournalLine, JournalMove, MoveState, build_reversal_draft, post_move};
 use statera_core::{CompanyId, PeriodId};
-use crate::german::{Camt053Entry, DeInvoiceSpec, build_de_invoice_move_for_preset};
+use crate::german::{Camt053Entry, DeInvoiceSpec, build_de_invoice_move_classified, is_third_country_export_ref};
 use super::{PostResult, StateraDb, StoreError, TrialBalanceRow, to_i64, to_u64};
 
 /// Preset-aware German chart of accounts (`SKR03` vs `SKR04`/`SKR42`/`Drittmittel`).
@@ -303,10 +303,12 @@ impl StateraDb {
             return Err(StoreError::Integrity("Intra-EU B2B invoice requires seller EU USt-IdNr. (BT-31) under § 14a UStG".to_owned()));
         }
         let is_skr04 = self.company_is_skr04(company_id)?;
-        let (draft, _) = build_de_invoice_move_for_preset(0, company_id, period_id, &eff_spec, is_skr04);
+        let is_export = !is_ku && !is_intra_eu_b2b && is_third_country_export_ref(&eff_spec.buyer_vat_id, &eff_spec.buyer_reference);
+        let (draft, _) = build_de_invoice_move_classified(0, company_id, period_id, &eff_spec, is_skr04, is_ku);
         let mut ext = crate::german::DeInvoiceExtended::from_base(eff_spec);
         if is_ku { ext.zero_vat_category = crate::german::ZeroVatCategory::KleinunternehmerE; }
         else if is_intra_eu_b2b && ext.base.lines.iter().all(|l| l.rate_bps == 0) { ext.zero_vat_category = crate::german::ZeroVatCategory::IntraEuK; }
+        else if is_export && ext.base.lines.iter().all(|l| l.rate_bps == 0) { ext.zero_vat_category = crate::german::ZeroVatCategory::ExportG; }
         if !seller_stnr.is_empty() { seller_stnr.clone_into(&mut ext.seller_tax_number); }
         if !comp.hrb_ref.trim().is_empty() { comp.hrb_ref.trim().clone_into(&mut ext.seller_legal_id); } else if ext.base.seller_vat_id.trim().is_empty() { ext.seller_id = format!("STATERA-CO-{}", comp.id); }
         if !comp.street.trim().is_empty() { comp.street.trim().clone_into(&mut ext.seller_street); }
@@ -372,43 +374,16 @@ impl StateraDb {
 
     /// Import CAMT.053 bank entries idempotently using `bank_tx_id` as the external command key
     /// and the company's German chart of accounts (`SKR03` vs `SKR04`/`SKR42`).
-    pub fn import_camt053_entries(
-        &mut self,
-        company_id: CompanyId,
-        period_id: PeriodId,
-        entries: &[Camt053Entry],
-    ) -> Result<(u64, u64), StoreError> {
-        let preset_lc = match self.get_company(company_id) {
-            Ok(c) => c.preset.to_ascii_lowercase(),
-            Err(StoreError::NotFound(_)) => "de_skr03".to_owned(),
-            Err(e) => return Err(e),
-        };
-        let is_skr04 = Self::is_skr04_preset(&preset_lc);
-        let (bank_code, receivable_code, payable_code) = if is_skr04 {
-            (1800, 1200, 3300)
-        } else {
-            (1200, 1400, 1600)
-        };
-        let mut committed = 0_u64;
-        let mut duplicates = 0_u64;
+    pub fn import_camt053_entries(&mut self, company_id: CompanyId, period_id: PeriodId, entries: &[Camt053Entry]) -> Result<(u64, u64), StoreError> {
+        let is_skr04 = self.company_is_skr04(company_id)?;
+        let (bank_code, receivable_code, payable_code) = if is_skr04 { (1800, 1200, 3300) } else { (1200, 1400, 1600) };
+        let (mut committed, mut duplicates) = (0_u64, 0_u64);
         for e in entries {
             let key = format!("camt053:{company_id}:{}", e.bank_tx_id);
             let lines = if e.is_credit {
                 vec![
-                    JournalLine {
-                        company_id,
-                        account_id: bank_code,
-                        debit: e.amount_minor,
-                        credit: 0,
-                        label: format!("Bank CRDT {}", e.remittance_info),
-                    },
-                    JournalLine {
-                        company_id,
-                        account_id: receivable_code,
-                        debit: 0,
-                        credit: e.amount_minor,
-                        label: format!("Clear AR {}", e.remittance_info),
-                    },
+                    JournalLine { company_id, account_id: bank_code, debit: e.amount_minor, credit: 0, label: format!("Bank CRDT {}", e.remittance_info) },
+                    JournalLine { company_id, account_id: receivable_code, debit: 0, credit: e.amount_minor, label: format!("Clear AR {}", e.remittance_info) },
                 ]
             } else {
                 vec![
@@ -487,6 +462,14 @@ impl StateraDb {
         let mut controlled: Vec<CompanyId> = self.controlled_company_ids()?.into_iter().filter(|id| allowed_companies.contains(id)).collect();
         controlled.sort_unstable();
         if controlled.is_empty() { return Ok(Vec::new()); }
+        let mut first_chart: Option<(CompanyId, bool)> = None;
+        for &cid in &controlled {
+            let is_04 = self.company_is_skr04(cid)?;
+            if let Some((prev, prev_04)) = first_chart && prev_04 != is_04 {
+                return Err(StoreError::Conflict(format!("Cannot consolidate mixed SKR03 and SKR04/SKR42 entities (#{prev} vs #{cid}): account 1200 collides between Bank and Accounts Receivable")));
+            }
+            first_chart = Some((cid, is_04));
+        }
         let mut by_code: std::collections::BTreeMap<u64, TrialBalanceRow> = std::collections::BTreeMap::new();
         for cid in controlled {
             for row in self.trial_balance_for_year_mode(cid, None, true)? {

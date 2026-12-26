@@ -1,0 +1,2 @@
+# Preserve exact Windows-1252 + CRLF bytes required by DATEV EXTF CSV imports.
+docs/compliance-de/*.csv binary

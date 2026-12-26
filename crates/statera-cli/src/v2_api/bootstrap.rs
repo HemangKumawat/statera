@@ -121,6 +121,7 @@ pub async fn api_v2_bootstrap(
         let bank_transactions = db.list_bank_transactions(cid)?;
         let sepa_batches = db.list_sepa_batches(cid)?;
         let trial_balance = db.trial_balance(cid)?;
+        let core_posted_revenue_minor = if sess_clone.allowed_venues.is_empty() { db.core_posted_revenue_minor(cid)? } else { 0 };
         let journal_moves = db.list_journal_moves_detailed(cid)?;
         let documents = db.list_doc_vault(cid)?;
         let sign_templates = if has_inbox { db.list_sign_templates(cid)? } else { Vec::new() };
@@ -219,12 +220,14 @@ pub async fn api_v2_bootstrap(
             "totp_enrolled": totp_enrolled,
         }));
         body.insert("kpis".to_owned(), json!({
+            "core_posted_revenue_minor": core_posted_revenue_minor,
             "pipeline_open_minor": pipeline_open_minor, "unmatched_bank_count": unmatched_bank_count,
             "pending_sign_count": pending_sign_count, "active_bookings_count": active_bookings_count,
             "documents_count": documents.len(), "inbox_count": inbox_messages.len(),
             "open_kds_count": open_kds_count, "open_tasks_count": open_tasks_count,
             "vendor_bills_count": vendor_bills.len(), "stock_skus_count": stock_levels.len(),
         }));
+        body.insert("core_posted_revenue_minor".to_owned(), json!(core_posted_revenue_minor));
         body.insert("verification".to_owned(), json!(verification));
         body.insert("venues".to_owned(), json!(venues));
         body.insert("menu_items".to_owned(), json!(menu_items));
@@ -351,18 +354,13 @@ pub async fn api_v2_bootstrap(
                 routes.retain(|v| !matches!(v.as_str(), Some("apps" | "science")));
             }
             if let Some(kpis) = body.get_mut("kpis").and_then(serde_json::Value::as_object_mut) {
-                for f in ["pipeline_open_minor", "unmatched_bank_count", "pending_sign_count", "documents_count", "inbox_count", "vendor_bills_count", "stock_skus_count"] {
-                    kpis.insert(f.to_owned(), json!(0));
-                }
+                for f in ["core_posted_revenue_minor", "pipeline_open_minor", "unmatched_bank_count", "pending_sign_count", "documents_count", "inbox_count", "vendor_bills_count", "stock_skus_count"] { kpis.insert(f.to_owned(), json!(0)); }
             }
+            body.insert("core_posted_revenue_minor".to_owned(), json!(0));
         }
         Ok(serde_json::Value::Object(body))
     });
-
-    match payload {
-        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
-        Err(e) => store_err_response(&e),
-    }
+    match payload { Ok(val) => (StatusCode::OK, Json(val)).into_response(), Err(e) => store_err_response(&e) }
 }
 
 /// Strictly zero-leakage workspace bootstrap for hospitality floor roles
@@ -438,12 +436,13 @@ fn floor_staff_bootstrap(
         body.insert(
             "kpis".to_owned(),
             json!({
-                "pipeline_open_minor": 0, "unmatched_bank_count": 0, "pending_sign_count": 0,
+                "core_posted_revenue_minor": 0, "pipeline_open_minor": 0, "unmatched_bank_count": 0, "pending_sign_count": 0,
                 "active_bookings_count": active_bookings_count, "documents_count": 0, "inbox_count": 0,
                 "open_kds_count": open_kds_count, "open_tasks_count": 0,
                 "vendor_bills_count": 0, "stock_skus_count": 0,
             }),
         );
+        body.insert("core_posted_revenue_minor".to_owned(), json!(0));
         body.insert("verification".to_owned(), json!(null));
         body.insert("roas".to_owned(), json!(null));
         body.insert("venues".to_owned(), json!(if role.is_pos_floor_role() { venues } else { Vec::new() }));

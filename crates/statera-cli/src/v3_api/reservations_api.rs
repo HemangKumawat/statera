@@ -17,8 +17,8 @@ use statera_store::reservations_store::DiningBookRequest;
 
 use crate::v3_api::reservations_host_api::{
     api_reservations_external_sync, api_reservations_host_book, api_reservations_host_overview,
-    api_reservations_promote_waitlist, api_reservations_reply_review, api_reservations_update_stage,
-    api_reservations_upsert_shift,
+    api_reservations_import_csv, api_reservations_promote_waitlist, api_reservations_reply_review,
+    api_reservations_update_stage, api_reservations_upsert_shift,
 };
 use crate::web::AppState;
 use crate::web::auth::{json_err, store_err_response};
@@ -29,9 +29,10 @@ pub async fn api_reserve_embed_js() -> impl IntoResponse {
   var s = document.currentScript;
   var base = s && s.src ? new URL(s.src).origin : window.location.origin;
   var venue = (s && s.getAttribute('data-venue')) || '';
+  var company = (s && s.getAttribute('data-company')) || '';
   var height = (s && s.getAttribute('data-height')) || '720';
   var iframe = document.createElement('iframe');
-  iframe.src = base + '/book?embed=1' + (venue ? '&venue=' + encodeURIComponent(venue) : '');
+  iframe.src = base + '/book?embed=1' + (venue ? '&venue=' + encodeURIComponent(venue) : '') + (company ? '&company=' + encodeURIComponent(company) : '');
   iframe.style.width = '100%';
   iframe.style.minHeight = height + 'px';
   iframe.style.border = '0';
@@ -49,7 +50,7 @@ pub async fn api_reserve_embed_js() -> impl IntoResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct ReservationAvailQuery {
-    #[serde(default)] pub company_id: Option<u64>,
+    #[serde(default, alias = "company")] pub company_id: Option<u64>,
     #[serde(default)] pub venue: String,
     #[serde(default)] pub date: String,
     #[serde(default = "default_two")] pub party_size: u64,
@@ -71,11 +72,13 @@ pub async fn api_public_reservations_availability(
     State(st): State<AppState>,
     Query(q): Query<ReservationAvailQuery>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "reservations-host") {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, q.company_id) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "reservations-host") {
         return r;
     }
-    let _ = q.company_id;
-    let cid = 1_u64;
     let (today, _) = statera_store::slice9::berlin_today_and_hhmm();
     let date = if q.date.trim().is_empty() { today } else { q.date.trim().to_owned() };
     let party = q.party_size.clamp(1, 30);
@@ -157,9 +160,14 @@ pub struct PublicReservationBookBody {
 
 pub async fn api_public_reservations_book(
     State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
     Json(b): Json<PublicReservationBookBody>,
 ) -> impl IntoResponse {
-    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, 1, "reservations-host") {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company.or(b.company_id)) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "reservations-host") {
         return r;
     }
     if b.guest_name.trim().is_empty() || b.guest_name.chars().count() > 120 {
@@ -168,8 +176,6 @@ pub async fn api_public_reservations_book(
     if NaiveDate::parse_from_str(b.res_date.trim(), "%Y-%m-%d").is_err() {
         return json_err(StatusCode::BAD_REQUEST, "res_date must be YYYY-MM-DD");
     }
-    let _ = b.company_id;
-    let cid = 1_u64;
     let res = st.pool.write(|db| {
         let booking = db.book_dining_reservation(
             cid,
@@ -235,9 +241,12 @@ pub struct PublicWaitlistBody {
     pub party_size: u64, #[serde(default)] pub notes: String,
 }
 
-pub async fn api_public_waitlist_join(State(st): State<AppState>, Json(b): Json<PublicWaitlistBody>) -> impl IntoResponse {
-    let _ = b.company_id;
-    let cid = 1_u64;
+pub async fn api_public_waitlist_join(
+    State(st): State<AppState>,
+    Query(cq): Query<crate::web::origin_security::PublicCompanyQuery>,
+    Json(b): Json<PublicWaitlistBody>,
+) -> impl IntoResponse {
+    let cid = match crate::web::origin_security::resolve_public_company_id(&st, cq.company.or(b.company_id)) { Ok(c) => c, Err(r) => return r };
     if let Err(r) = crate::web::auth::enforce_module_enabled(&st, cid, "reservations-host") { return r; }
     match st.pool.write(|db| {
         db.add_waitlist_entry(cid, &b.venue_name, &b.res_date, &b.desired_time, &b.guest_name, &b.guest_email, &b.guest_phone, b.party_size, &b.notes)
@@ -473,4 +482,5 @@ pub fn attach_reservations_protected_routes(router: Router<AppState>) -> Router<
         .route("/api/v3/reservations/waitlist/{id}/promote", post(api_reservations_promote_waitlist))
         .route("/api/v3/reservations/reviews/{id}/reply", post(api_reservations_reply_review))
         .route("/api/v3/reservations/external-sync", post(api_reservations_external_sync))
+        .route("/api/v3/reservations/import-csv", post(api_reservations_import_csv))
 }

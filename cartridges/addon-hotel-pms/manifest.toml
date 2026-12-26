@@ -1,6 +1,6 @@
 id = "addon-hotel-pms"
 name = "Hotel PMS, Room Folios & Housekeeping"
-version = "0.12.0"
+version = "0.16.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 source_suite = "Hospitality & Venues"

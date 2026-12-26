@@ -1,0 +1,20 @@
+# Statera Extension Registry — Security Kill-Switch (Revoked Packs)
+#
+# Checked automatically by `statera doctor`, `statera cartridges registry`, and
+# update workflows. Any pack or artifact digest listed here is refused on install
+# and flagged immediately on existing installations.
+#
+# Emergency revocation procedure: see `GOVERNANCE.md` and `SECURITY.md`.
+#
+# Schema (`schema_version = 1`):
+# [[revoked]]
+# slug = "compromised-pack"
+# revoked_versions = ["*"]           # SemVer list or ["*"] for all versions
+# revoked_sha256 = []                # optional explicit artifact SHA-256 hex digests
+# revoked_at = "2026-12-26T00:00:00Z"
+# severity = "critical"              # low | medium | high | critical
+# advisory_url = "https://github.com/HemangKumawat/statera/security/advisories/GHSA-xxxx-xxxx-xxxx"
+# reason = "Plain-English explanation of the verified security or integrity issue."
+
+schema_version = 1
+revoked = []

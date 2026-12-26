@@ -290,7 +290,8 @@ pub async fn api_v3_tax_prepare_filing(
                 let comp = db.get_company(cid)?;
                 let mut agg = statera_store::german::UstvaReturn {
                     period_id: u64::from(filing_year) * 100 + u64::from(elster_zeitraum),
-                    kz81_net19_minor: 0, kz86_net7_minor: 0, output_vat_minor: 0, kz66_input_vat_minor: 0,
+                    kz81_net19_minor: 0, kz86_net7_minor: 0, kz41_eu_b2b_minor: 0, kz43_export_minor: 0,
+                    output_vat_minor: 0, kz66_input_vat_minor: 0,
                     kz46_rc_base_minor: 0, kz47_rc_vat_minor: 0, kz84_rc_noneu_base_minor: 0, kz85_rc_noneu_vat_minor: 0,
                     kz67_rc_input_vat_minor: 0, zahllast_minor: 0,
                 };
@@ -303,6 +304,7 @@ pub async fn api_v3_tax_prepare_filing(
                         ));
                     }
                     agg.kz81_net19_minor += u.kz81_net19_minor; agg.kz86_net7_minor += u.kz86_net7_minor;
+                    agg.kz41_eu_b2b_minor += u.kz41_eu_b2b_minor; agg.kz43_export_minor += u.kz43_export_minor;
                     agg.output_vat_minor += u.output_vat_minor; agg.kz66_input_vat_minor += u.kz66_input_vat_minor;
                     agg.kz46_rc_base_minor += u.kz46_rc_base_minor; agg.kz47_rc_vat_minor += u.kz47_rc_vat_minor;
                     agg.kz84_rc_noneu_base_minor += u.kz84_rc_noneu_base_minor; agg.kz85_rc_noneu_vat_minor += u.kz85_rc_noneu_vat_minor;

@@ -279,15 +279,22 @@ impl StateraDb {
                 plat.as_str()
             )));
         }
-        let existing_secret: Option<String> = self
+        let existing_row: Option<(i64, String)> = self
             .conn_ref()
             .query_row(
-                "SELECT webhook_secret FROM delivery_channels
+                "SELECT id, webhook_secret FROM delivery_channels
                  WHERE company_id = ?1 AND platform = ?2 AND venue_name = ?3",
                 params![to_i64(company_id)?, plat.as_str(), venue],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let existing_secret = match existing_row {
+            Some((ex_id, ex_stored)) => {
+                let resolved = self.resolve_delivery_channel_secret(company_id, u64::try_from(ex_id.max(0)).unwrap_or(0), &ex_stored)?;
+                (!resolved.trim().is_empty()).then_some(resolved)
+            }
+            None => None,
+        };
         let secret = if !req.webhook_secret.trim().is_empty() {
             req.webhook_secret.trim().to_owned()
         } else if let Some(ex) = existing_secret {
@@ -295,47 +302,87 @@ impl StateraDb {
         } else {
             format!("whsec_{}", random_token_hex(16)?)
         };
+        let vault_dir = self.default_vault_dir();
+        let stored_secret = if vault_dir.is_some() { "[VAULT]" } else { secret.as_str() };
         let now = Utc::now().to_rfc3339();
-        self.conn_ref().execute(
-            "INSERT INTO delivery_channels
-             (company_id, platform, display_name, venue_name, external_store_id, webhook_secret,
-              api_base_url, enabled, auto_accept, default_prep_mins, commission_bps,
-              commission_tax_regime, menu_markup_bps, clearing_account_code, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
-             ON CONFLICT(company_id, platform, venue_name) DO UPDATE SET
-              display_name = excluded.display_name,
-              external_store_id = excluded.external_store_id,
-              webhook_secret = excluded.webhook_secret,
-              api_base_url = excluded.api_base_url,
-              enabled = excluded.enabled,
-              auto_accept = excluded.auto_accept,
-              default_prep_mins = excluded.default_prep_mins,
-              commission_bps = excluded.commission_bps,
-              commission_tax_regime = excluded.commission_tax_regime,
-              menu_markup_bps = excluded.menu_markup_bps,
-              updated_at = excluded.updated_at",
-            params![
-                to_i64(company_id)?,
-                plat.as_str(),
-                disp,
-                venue,
-                store_id,
-                secret,
-                api_base,
-                i64::from(req.enabled),
-                i64::from(req.auto_accept),
-                to_i64(req.default_prep_mins.clamp(5, 180))?,
-                to_i64(comm_bps)?,
-                regime.as_str(),
-                to_i64(markup_bps)?,
-                plat.default_clearing_account(),
-                now
-            ],
-        )?;
+        self.conn_ref().execute_batch("SAVEPOINT upsert_delivery_channel")?;
+        let write_res: Result<(), StoreError> = (|| {
+            self.conn_ref().execute(
+                "INSERT INTO delivery_channels
+                 (company_id, platform, display_name, venue_name, external_store_id, webhook_secret,
+                  api_base_url, enabled, auto_accept, default_prep_mins, commission_bps,
+                  commission_tax_regime, menu_markup_bps, clearing_account_code, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                 ON CONFLICT(company_id, platform, venue_name) DO UPDATE SET
+                  display_name = excluded.display_name,
+                  external_store_id = excluded.external_store_id,
+                  webhook_secret = excluded.webhook_secret,
+                  api_base_url = excluded.api_base_url,
+                  enabled = excluded.enabled,
+                  auto_accept = excluded.auto_accept,
+                  default_prep_mins = excluded.default_prep_mins,
+                  commission_bps = excluded.commission_bps,
+                  commission_tax_regime = excluded.commission_tax_regime,
+                  menu_markup_bps = excluded.menu_markup_bps,
+                  updated_at = excluded.updated_at",
+                params![
+                    to_i64(company_id)?,
+                    plat.as_str(),
+                    disp,
+                    venue,
+                    store_id,
+                    stored_secret,
+                    api_base,
+                    i64::from(req.enabled),
+                    i64::from(req.auto_accept),
+                    to_i64(req.default_prep_mins.clamp(5, 180))?,
+                    to_i64(comm_bps)?,
+                    regime.as_str(),
+                    to_i64(markup_bps)?,
+                    plat.default_clearing_account(),
+                    now
+                ],
+            )?;
+            if let Some(ref vdir) = vault_dir {
+                let row_id: i64 = self.conn_ref().query_row(
+                    "SELECT id FROM delivery_channels WHERE company_id = ?1 AND platform = ?2 AND venue_name = ?3",
+                    params![to_i64(company_id)?, plat.as_str(), venue],
+                    |r| r.get(0),
+                )?;
+                let ch_id = u64::try_from(row_id.max(0)).unwrap_or(0);
+                crate::vault_pq::save_connector_secret_pq(vdir, company_id, &format!("delivery_channel:{ch_id}"), &secret)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = self.conn_ref().execute_batch("ROLLBACK TO SAVEPOINT upsert_delivery_channel; RELEASE SAVEPOINT upsert_delivery_channel");
+            return Err(e);
+        }
+        self.conn_ref().execute_batch("RELEASE SAVEPOINT upsert_delivery_channel")?;
         self.list_delivery_channels(company_id)?
             .into_iter()
             .find(|c| c.platform == plat.as_str() && c.venue_name == venue)
             .ok_or_else(|| StoreError::NotFound("delivery channel".to_owned()))
+    }
+
+    pub(crate) fn resolve_delivery_channel_secret(
+        &self,
+        company_id: CompanyId,
+        channel_id: u64,
+        stored: &str,
+    ) -> Result<String, StoreError> {
+        if stored.trim() == "[VAULT]" {
+            if let Some(vdir) = self.default_vault_dir() {
+                return Ok(crate::vault_pq::try_read_connector_secret_pq(
+                    &vdir,
+                    company_id,
+                    &format!("delivery_channel:{channel_id}"),
+                )?
+                .unwrap_or_default());
+            }
+            return Ok(String::new());
+        }
+        Ok(stored.to_owned())
     }
 
     pub fn list_delivery_channels(
@@ -360,7 +407,8 @@ impl StateraDb {
         company_id: CompanyId,
         channel_id: u64,
     ) -> Result<DeliveryChannelSecret, StoreError> {
-        self.conn_ref()
+        let mut ch = self
+            .conn_ref()
             .query_row(
                 "SELECT id, company_id, platform, display_name, venue_name, external_store_id,
                         webhook_secret, api_base_url, enabled, auto_accept, default_prep_mins,
@@ -371,7 +419,10 @@ impl StateraDb {
                 channel_from_row,
             )
             .optional()?
-            .ok_or_else(|| StoreError::NotFound(format!("delivery channel {channel_id}")))
+            .ok_or_else(|| StoreError::NotFound(format!("delivery channel {channel_id}")))?;
+        ch.webhook_secret = self.resolve_delivery_channel_secret(ch.row.company_id, ch.row.id, &ch.webhook_secret)?;
+        ch.row.webhook_secret_masked = mask_secret(&ch.webhook_secret);
+        Ok(ch)
     }
 
     pub(crate) fn get_channel_secret_by_store(
@@ -379,7 +430,8 @@ impl StateraDb {
         platform: DeliveryPlatform,
         external_store_id: &str,
     ) -> Result<DeliveryChannelSecret, StoreError> {
-        self.conn_ref()
+        let mut ch = self
+            .conn_ref()
             .query_row(
                 "SELECT id, company_id, platform, display_name, venue_name, external_store_id,
                         webhook_secret, api_base_url, enabled, auto_accept, default_prep_mins,
@@ -392,7 +444,10 @@ impl StateraDb {
             .optional()?
             .ok_or_else(|| {
                 StoreError::NotFound(format!("delivery channel {}/{external_store_id}", platform.as_str()))
-            })
+            })?;
+        ch.webhook_secret = self.resolve_delivery_channel_secret(ch.row.company_id, ch.row.id, &ch.webhook_secret)?;
+        ch.row.webhook_secret_masked = mask_secret(&ch.webhook_secret);
+        Ok(ch)
     }
 
     /// Expose raw webhook secret ONLY for sandbox testing helper (`dev_sandbox`).
@@ -401,14 +456,17 @@ impl StateraDb {
         company_id: CompanyId,
         platform: DeliveryPlatform,
     ) -> Result<(String, String), StoreError> {
-        self.conn_ref()
+        let (id_i, ext_id, stored): (i64, String, String) = self
+            .conn_ref()
             .query_row(
-                "SELECT external_store_id, webhook_secret FROM delivery_channels
+                "SELECT id, external_store_id, webhook_secret FROM delivery_channels
                  WHERE company_id = ?1 AND platform = ?2 AND enabled = 1 ORDER BY id ASC LIMIT 1",
                 params![to_i64(company_id)?, platform.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .ok_or_else(|| StoreError::NotFound(format!("enabled {} channel", platform.as_str())))
+            .ok_or_else(|| StoreError::NotFound(format!("enabled {} channel", platform.as_str())))?;
+        let real = self.resolve_delivery_channel_secret(company_id, u64::try_from(id_i.max(0)).unwrap_or(0), &stored)?;
+        Ok((ext_id, real))
     }
 }

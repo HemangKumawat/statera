@@ -125,6 +125,7 @@ pub async fn api_v3_transfer_table(
 
 #[derive(Debug, Deserialize)]
 pub struct SplitCheckoutBody {
+    #[serde(default)]
     pub selected_indices: Vec<usize>,
     #[serde(default = "default_card")]
     pub method: String,
@@ -134,6 +135,10 @@ pub struct SplitCheckoutBody {
     pub voucher_code: Option<String>,
     #[serde(default)]
     pub certified_tse: Option<TseStamp>,
+    #[serde(default)]
+    pub partial_amount_minor: Option<u64>,
+    #[serde(default)]
+    pub split_label: Option<String>,
 }
 
 fn default_card() -> String {
@@ -164,6 +169,11 @@ pub async fn api_v3_checkout_table_items(
     } else {
         PaymentMethod::Card
     };
+    if let Some(partial_amt) = b.partial_amount_minor {
+        return super::pos_partial_api::run_partial_table_checkout(
+            &st, &session, id, table_opt.as_ref(), partial_amt, b.split_label.as_deref(), method, b.tip_minor, b.certified_tse,
+        ).await;
+    }
     let unique_idx: std::collections::BTreeSet<usize> = b.selected_indices.iter().copied().collect();
     let expected_sel_hash = table_opt.as_ref().and_then(|tbl| {
         let sel: Vec<_> = unique_idx.iter().filter_map(|&idx| tbl.items.get(idx).cloned()).collect();

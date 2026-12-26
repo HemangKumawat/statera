@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="chalk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Statera — Lokale, modulare Buchhaltungs- &amp; Betriebssoftware in Rust (0 €/Nutzer)</title>
+  <meta name="description" content="Eine einzige ~40 MB Rust-Binärdatei für doppelte Buchführung (SKR03/04/42/Drittmittel), DATEV EXTF v700, XRechnung, Kasse, Verein &amp; Forschungslabor. MIT OR Apache-2.0.">
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Zum Hauptinhalt springen</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./index.html">
+        <img src="../icon.svg" alt="" width="30" height="30">
+        <span>Statera</span>
+        <span class="version-pill">v0.16.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Hauptnavigation">
+        <a href="#schnellstart">Schnellstart</a>
+        <a href="#profile">Branchenprofile</a>
+        <a href="#architektur">Architektur</a>
+        <a href="#pruefpaket">Steuerberater-Paket</a>
+        <a href="https://github.com/HemangKumawat/statera" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="controls">
+        <div class="seg-group" role="group" aria-label="Farbschema">
+          <button type="button" class="seg-btn" data-theme-btn="chalk" aria-pressed="true">Chalk</button>
+          <button type="button" class="seg-btn" data-theme-btn="obsidian" aria-pressed="false">Obsidian</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="Sprache">
+          <a class="seg-link" href="../index.html" hreflang="en">EN</a>
+          <a class="seg-link" href="./index.html" aria-current="page">DE</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="hero-title">
+      <span class="eyebrow">MIT OR Apache-2.0 · 0 €/Nutzer · 100 % Self-Hosted</span>
+      <h1 id="hero-title">Doppelte Buchführung &amp; Betriebsabläufe in einer statischen Rust-Binärdatei.</h1>
+      <p class="hero-lead">
+        Entwickelt für Gastronomie, gemeinnützige Vereine (<code>e.V.</code> / <code>SKR42</code>),
+        Hochschul-Labore (<code>Drittmittel</code>) und den deutschen Mittelstand:
+        38-Spalten <code>DATEV EXTF v700</code>, <code>XRechnung 3.0.2</code>, GoBD-Belegarchiv,
+        Kasse mit Cloud-TSE, ruhiges Postfach und 82-Tool-MCP-Steuerung — ohne Abo pro Arbeitsplatz und ohne Cloud-Zwang.
+      </p>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#schnellstart">In 60 Sekunden starten</a>
+        <a class="btn btn-secondary" href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/README.md" rel="noopener">Steuerberater-Prüfpaket</a>
+        <a class="btn btn-secondary" href="https://github.com/HemangKumawat/statera/releases" rel="noopener">GitHub Releases</a>
+      </div>
+
+      <div class="hero-stats" aria-label="Überprüfbare Kennzahlen">
+        <div class="stat-card">
+          <div class="stat-value num">~40 MB</div>
+          <div class="stat-label">Statische Rust-Binärdatei (ohne <code>unsafe</code>)</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value num">527</div>
+          <div class="stat-label">Maschinell geprüfte Theoreme (55 Module)</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value num">0 CVEs</div>
+          <div class="stat-label">Rootless <code>FROM scratch</code> Multi-Arch-Container</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value num">0 €</div>
+          <div class="stat-label">Lizenzkosten pro Arbeitsplatz (kein Hersteller-AVV)</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="schnellstart" aria-labelledby="qs-heading">
+      <div class="wrap" data-tab-group>
+        <div class="section-head">
+          <h2 id="qs-heading">Schnellstart in 60 Sekunden</h2>
+          <p>Lokal auf dem eigenen Rechner ausprobieren oder direkt als gehärteten Container auf Ihrem Linux-Server betreiben.</p>
+        </div>
+
+        <div class="tablist" role="tablist" aria-label="Installationsarten">
+          <button type="button" class="tab-btn" role="tab" id="tab-curl-de" aria-controls="panel-curl-de" aria-selected="true" tabindex="0">curl | sh</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-docker-de" aria-controls="panel-docker-de" aria-selected="false" tabindex="-1">Docker Compose</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-demo-de" aria-controls="panel-demo-de" aria-selected="false" tabindex="-1">3-Sek.-Demo</button>
+        </div>
+
+        <div id="panel-curl-de" role="tabpanel" aria-labelledby="tab-curl-de">
+          <div class="code-card">
+            <div class="code-bar">
+              <span>Statische Linux-Binärdatei installieren</span>
+              <button type="button" class="copy-btn" data-copy-target="code-curl-de" data-copied-label="Kopiert">Kopieren</button>
+            </div>
+            <pre><code id="code-curl-de">curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sh
+statera --db ./mandant.db init --name "Muster GmbH" --country DE --preset de_skr03
+statera --db ./mandant.db serve --host 127.0.0.1 --port 8432</code></pre>
+          </div>
+        </div>
+
+        <div id="panel-docker-de" role="tabpanel" aria-labelledby="tab-docker-de" hidden>
+          <div class="code-card">
+            <div class="code-bar">
+              <span>Gehärteter FROM-scratch-Container (linux/amd64 + linux/arm64)</span>
+              <button type="button" class="copy-btn" data-copy-target="code-docker-de" data-copied-label="Kopiert">Kopieren</button>
+            </div>
+            <pre><code id="code-docker-de">git clone https://github.com/HemangKumawat/statera.git &amp;&amp; cd statera
+cp .env.example .env
+# STATERA_WEBHOOK_SECRET und STATERA_PUBLIC_URL in .env eintragen
+docker compose up -d
+# Offizielles Image: ghcr.io/hemangkumawat/statera:0.16.0</code></pre>
+          </div>
+        </div>
+
+        <div id="panel-demo-de" role="tabpanel" aria-labelledby="tab-demo-de" hidden>
+          <div class="code-card">
+            <div class="code-bar">
+              <span>Lokale Spielwiese mit Beispieldaten (sichert sich beim ersten Owner-Passkey)</span>
+              <button type="button" class="copy-btn" data-copy-target="code-demo-de" data-copied-label="Kopiert">Kopieren</button>
+            </div>
+            <pre><code id="code-demo-de">statera demo --port 8080
+# Im Browser öffnen: http://localhost:8080</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="profile" aria-labelledby="profiles-heading">
+      <div class="wrap" data-tab-group>
+        <div class="section-head">
+          <h2 id="profiles-heading">Eine Binärdatei. Nur die Module, die Sie wirklich nutzen.</h2>
+          <p>Deaktivierte Module sind serverseitig über Oberfläche, API und MCP gesperrt. Wählen Sie ein Profil für die exakte Modul-Übersicht.</p>
+        </div>
+
+        <div class="tablist" role="tablist" aria-label="Organisationsprofile">
+          <button type="button" class="tab-btn" role="tab" id="tab-hosp-de" aria-controls="panel-hosp-de" aria-selected="true" tabindex="0">Gastronomie</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-ngo-de" aria-controls="panel-ngo-de" aria-selected="false" tabindex="-1">Verein (e.V.)</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-uni-de" aria-controls="panel-uni-de" aria-selected="false" tabindex="-1">Hochschullabor</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-agency-de" aria-controls="panel-agency-de" aria-selected="false" tabindex="-1">Agentur &amp; KMU</button>
+        </div>
+
+        <div id="panel-hosp-de" class="profile-card" role="tabpanel" aria-labelledby="tab-hosp-de">
+          <div class="profile-meta">
+            <h3>Gastronomie &amp; Veranstaltungen (<code>hospitality-de</code>)</h3>
+            <span class="chart-badge">Kontenrahmen: SKR03 · 7 %/19 % Gastro-USt</span>
+          </div>
+          <p>Tisch-Kasse mit Fiskaly Cloud TSE v2, Küchen-KDS, provisionsfreie Tischreservierungen, Banketträume, Rezeptur-/FIFO-Lager und Dienstplanung nach ArbZG — bereit für DATEV DUO.</p>
+          <ul class="chip-list" aria-label="Aktive Gastronomie-Module">
+            <li class="chip chip-core">core-ledger (immer aktiv)</li>
+            <li class="chip">inbox-crm</li>
+            <li class="chip">decision-inbox</li>
+            <li class="chip">hospitality-pos</li>
+            <li class="chip">reservations-host</li>
+            <li class="chip">delivery-aggregators</li>
+            <li class="chip">banquet-events</li>
+            <li class="chip">inventory-mrp</li>
+            <li class="chip">team-hr-de</li>
+            <li class="chip">omarchy-workflows</li>
+          </ul>
+          <div class="profile-cmd">
+            <code id="cmd-hosp-de">statera --db ./mandant.db module profile hospitality-de</code>
+            <button type="button" class="btn btn-secondary" data-copy-target="cmd-hosp-de" data-copied-label="Kopiert">Kopieren</button>
+          </div>
+        </div>
+
+        <div id="panel-ngo-de" class="profile-card" role="tabpanel" aria-labelledby="tab-ngo-de" hidden>
+          <div class="profile-meta">
+            <h3>Gemeinnütziger Verein &amp; NGO (<code>ngo-verein-de</code>)</h3>
+            <span class="chart-badge">Kontenrahmen: SKR42 · 4 Sphären</span>
+          </div>
+          <p>SKR42-Buchführung (Ideell, Zweckbetrieb, Vermögensverwaltung, wGB), § 10b EStG-Spendenquittungen, Ehrenamts-/Übungsleiterpauschale, ZPP-Präventionskurse (§ 20 SGB V) — ohne Kassen-Ballast.</p>
+          <ul class="chip-list" aria-label="Aktive Vereins-Module">
+            <li class="chip chip-core">core-ledger (immer aktiv)</li>
+            <li class="chip">inbox-crm</li>
+            <li class="chip">projects-field</li>
+            <li class="chip">team-hr-de</li>
+            <li class="chip">ngo-funds-grants</li>
+            <li class="chip">ngo-courses-zpp</li>
+            <li class="chip">ngo-outreach-chapters</li>
+            <li class="chip">ngo-social-syndicator</li>
+            <li class="chip">ngo-ads-studio</li>
+            <li class="chip">ngo-watch-knowledge</li>
+            <li class="chip">omarchy-workflows</li>
+          </ul>
+          <div class="profile-cmd">
+            <code id="cmd-ngo-de">statera --db ./mandant.db module profile ngo-verein-de</code>
+            <button type="button" class="btn btn-secondary" data-copy-target="cmd-ngo-de" data-copied-label="Kopiert">Kopieren</button>
+          </div>
+        </div>
+
+        <div id="panel-uni-de" class="profile-card" role="tabpanel" aria-labelledby="tab-uni-de" hidden>
+          <div class="profile-meta">
+            <h3>Lehrstuhl &amp; Forschungslabor (<code>university-lab-de</code>)</h3>
+            <span class="chart-badge">Kontenrahmen: Drittmittel · DFG / FAIR</span>
+          </div>
+          <p>DFG/BMBF/EU-Drittmittelkostenstellen, revisionssicheres ELN- &amp; Gefahrstoffregister (<code>GefStoffV</code> / <code>TRGS 510</code>), unterweisungsgeprüfte Gerätebuchung und HiWi-<code>WissZeitVG</code>-Fristenwarner.</p>
+          <ul class="chip-list" aria-label="Aktive Hochschullabor-Module">
+            <li class="chip chip-core">core-ledger (immer aktiv)</li>
+            <li class="chip">inbox-crm</li>
+            <li class="chip">decision-inbox</li>
+            <li class="chip">science-lab-ops</li>
+            <li class="chip">inventory-mrp</li>
+            <li class="chip">projects-field</li>
+            <li class="chip">team-hr-de</li>
+            <li class="chip">omarchy-workflows</li>
+          </ul>
+          <div class="profile-cmd">
+            <code id="cmd-uni-de">statera --db ./mandant.db module profile university-lab-de</code>
+            <button type="button" class="btn btn-secondary" data-copy-target="cmd-uni-de" data-copied-label="Kopiert">Kopieren</button>
+          </div>
+        </div>
+
+        <div id="panel-agency-de" class="profile-card" role="tabpanel" aria-labelledby="tab-agency-de" hidden>
+          <div class="profile-meta">
+            <h3>Agentur &amp; Dienstleistungs-KMU (<code>agency-crm</code>)</h3>
+            <span class="chart-badge">Kontenrahmen: SKR03 · Mandantenfähiges CRM</span>
+          </div>
+          <p>Ruhiges Postfach mit Gmail/Microsoft-365-OAuth2, Deal-Pipelines, E-Signatur mit Prüfprotokoll, DSGVO-Double-Opt-In-Kampagnen, 3-stufiges DIN-5008-Mahnwesen und DATEV-Export.</p>
+          <ul class="chip-list" aria-label="Aktive Agentur-Module">
+            <li class="chip chip-core">core-ledger (immer aktiv)</li>
+            <li class="chip">inbox-crm</li>
+            <li class="chip">support-desk</li>
+            <li class="chip">growth-automation</li>
+            <li class="chip">reputation-reach</li>
+            <li class="chip">social-autopilot</li>
+            <li class="chip">projects-field</li>
+            <li class="chip">compliance-estate</li>
+            <li class="chip">agency-multitenant</li>
+            <li class="chip">omarchy-workflows</li>
+          </ul>
+          <div class="profile-cmd">
+            <code id="cmd-agency-de">statera --db ./mandant.db module profile agency-crm</code>
+            <button type="button" class="btn btn-secondary" data-copy-target="cmd-agency-de" data-copied-label="Kopiert">Kopieren</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architektur" aria-labelledby="arch-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="arch-heading">Ehrliche Architektur &amp; Überprüfbare Nachweise</h2>
+          <p>Wir trennen transparent zwischen sofort produktiven Kernmodulen, optionalen lokalen Brücken und geplanten Hardware-Anbindungen.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <span class="tier-tag tier-ready">Produktiv im Kern</span>
+            <h3>Buchhaltung, Kasse &amp; Belege</h3>
+            <p>SKR03/04/42/Drittmittel, 38-Spalten DATEV EXTF v700 DUO, GoBD Z3, XRechnung 3.0.2 / ZUGFeRD 2.3, 3-stufige DIN-5008-Mahnung + GiroCode-QR, Fiskaly Cloud TSE v2, POS/KDS/Reservierungen, Postfach OAuth2, Excel <code>.xlsx</code>, OpenUI Studio, 82-Tool-MCP.</p>
+          </article>
+          <article class="card">
+            <span class="tier-tag tier-bridge">Optionale lokale Sidecars</span>
+            <h3>Bank- &amp; Behörden-Brücken</h3>
+            <p>Lokale FinTS/SEPA-Bankanbindung über <code>deploy/bridges/aqbanking_bridge.py</code>, ELSTER-ERiC-Direktversand über <code>deploy/bridges/eric_sidecar.py</code> (Mein-ELSTER-XML geht auch ohne Sidecar), externe Social-Brücke und Tailscale-Remote-Desk.</p>
+          </article>
+          <article class="card">
+            <span class="tier-tag tier-planned">Hardware-Brücken geplant</span>
+            <h3>Register- &amp; Nachweismodule</h3>
+            <p>Standortregister für DSGVO-Kamera-/WLAN-Compliance, Hardware-IP-KVM-Schaltprotokoll sowie Labor-Dateinamenskonvention &amp; ELN/TRGS-510-Gefahrstoffregister.</p>
+          </article>
+        </div>
+
+        <p class="legal-note">
+          <strong>Rechtlicher Hinweis (§ 5 UWG):</strong> Statera ist <strong>technisch ausgelegt zur Unterstützung einer GoBD-konformen Buchführung</strong> (Unveränderbarkeit, lückenlose Protokollierung, Z1/Z3-Export, BStBK/AWV-Muster-Verfahrensdokumentation). Die ordnungsgemäße Buchführung ergibt sich aus dem Zusammenspiel aus Software und dokumentierter betrieblicher Praxis.
+        </p>
+      </div>
+    </section>
+
+    <section class="section" id="pruefpaket" aria-labelledby="docs-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="docs-heading">Steuerberater-Prüfpaket, Self-Hosting &amp; Umstieg</h2>
+          <p>Direkt weiterleitbar an Ihre Steuerkanzlei, Ihren Vereinsvorstand oder den Hochschul-Datenschutzbeauftragten.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <h3>Steuerberater-, Vereins- &amp; Hochschulpaket</h3>
+            <ul class="link-list">
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/README.md" rel="noopener">Prüfpaket-Übersicht (DE)</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/MUSTER-VERFAHRENSDOKUMENTATION.md" rel="noopener">Muster-Verfahrensdokumentation (BStBK/AWV)</a></li>
+              <li><a href="../docs/compliance-de/EXTF_Buchungsstapel_SKR03_Muster.csv" download>DATEV EXTF SKR03 Testdatei (Windows-1252)</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/KASSENSICHV-ELSTER-DSFINVK-CHECKLISTE.md" rel="noopener">KassenSichV, ELSTER &amp; DSFinV-K Checkliste</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/DSGVO-AVV-TOMS-VVV-VORLAGE.md" rel="noopener">DSGVO AVV, VvV &amp; TOMs Vorlage</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/compliance-de/HOCHSCHULE-DSB-KURZPROFIL.md" rel="noopener">Hochschul-DSB &amp; Personalrat Kurzprofil</a></li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <h3>Betrieb &amp; Erweiterungen</h3>
+            <ul class="link-list">
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/SELF-HOSTING.md" rel="noopener">Self-Hosting-Anleitung (Caddy, Nginx, Tailscale)</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/cartridges/REGISTRY-SCHEMA.md" rel="noopener">Erweiterungs-Registry &amp; Sicherheitsmodell</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/tree/main/templates/statera-sample-cartridge" rel="noopener">Vorlage für eigene Erweiterungspakete</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/ARCHITECTURE-MAP.md" rel="noopener">Architektur- &amp; Prüfungsübersicht</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/SECURITY.md" rel="noopener">Sicherheitsrichtlinie</a></li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <h3>Umstieg in 10 Minuten</h3>
+            <ul class="link-list">
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/migration/from-legacy-erp.md" rel="noopener">Von einem Legacy-Python-ERP</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/migration/from-booking-portals.md" rel="noopener">Von SaaS-Tischreservierungsportalen</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/migration/from-cloud-accounting-csv.md" rel="noopener">Aus Cloud-Buchhaltungs-CSV / DATEV</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/docs/migration/from-marketing-crm.md" rel="noopener">Von SaaS-Marketing-CRMs</a></li>
+              <li><a href="https://github.com/HemangKumawat/statera/blob/main/README_de_DE.md" rel="noopener">Deutsche Projekt-README</a></li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Statera · Dual lizenziert unter <strong>MIT OR Apache-2.0</strong> · Keine Telemetrie, kein Arbeitsplatz-Abo.</span>
+      <div class="footer-links">
+        <a href="https://github.com/HemangKumawat/statera" rel="noopener">Quellcode</a>
+        <a href="https://github.com/HemangKumawat/statera/releases" rel="noopener">Releases</a>
+        <a href="https://github.com/HemangKumawat/statera/blob/main/CONTRIBUTING.md" rel="noopener">Mitwirken</a>
+        <a href="https://github.com/HemangKumawat/statera/blob/main/GOVERNANCE.md" rel="noopener">Governance</a>
+        <a href="../index.html" hreflang="en">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js" defer></script>
+</body>
+</html>

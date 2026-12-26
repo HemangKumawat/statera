@@ -6,14 +6,45 @@
 
 use std::time::Duration;
 
+use reqwest::Method;
+
 use crate::egress::{EgressPolicy, pqc_client_for_url};
+use crate::v2_api::vault_dir_for_db;
 use crate::web::AppState;
+
+/// Select the real partner REST HTTP method required by each delivery platform & sync action.
+#[must_use]
+pub fn delivery_outbox_http_method(platform: &str, action: &str) -> Method {
+    match (platform.trim().to_ascii_lowercase().as_str(), action.trim()) {
+        ("wolt" | "deliveroo" | "glovo" | "boltfood" | "doordash" | "foodora" | "dish", "sync_item_86" | "pause_store" | "resume_store") => Method::PATCH,
+        ("ubereats" | "deliveroo" | "glovo" | "boltfood" | "doordash" | "foodora" | "dish", "push_full_menu")
+        | ("lieferando", "push_full_menu" | "sync_item_86" | "pause_store" | "resume_store") => Method::PUT,
+        _ => Method::POST,
+    }
+}
+
+fn read_channel_bearer_token(vault_dir: &std::path::Path, company_id: u64, channel_id: u64, platform: &str) -> Option<String> {
+    let keys = [
+        format!("delivery_channel_api_key:{channel_id}"),
+        format!("delivery_api:{}", platform.trim().to_ascii_lowercase()),
+    ];
+    for key in keys {
+        if let Ok(Some(sec)) = statera_store::vault_pq::try_read_connector_secret_pq(vault_dir, company_id, &key) {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() && trimmed != "[VAULT]" {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
 
 pub async fn dispatch_pending_delivery_outbox(state: &AppState) {
     let jobs = match state.pool.read(|db| db.list_pending_delivery_outbox(20)) {
         Ok(j) if !j.is_empty() => j,
         _ => return,
     };
+    let vault_dir = vault_dir_for_db(&state.db_path);
     let policy = if state.fiscal_mode == statera_store::slice9::FiscalMode::DevSandbox {
         EgressPolicy::ConnectorOrLocal
     } else {
@@ -39,13 +70,15 @@ pub async fn dispatch_pending_delivery_outbox(state: &AppState) {
             mark_status(job.company_id, job.id, job.channel_id, &job.action, "dead_letter", "delivery partner URL blocked by SSRF egress policy");
             continue;
         };
-        let resp = client
-            .post(parsed)
+        let method = delivery_outbox_http_method(&job.platform, &job.action);
+        let mut req = client
+            .request(method, parsed)
             .header("content-type", "application/json")
-            .header("x-statera-delivery-action", &job.action)
-            .body(job.payload_json.clone())
-            .send()
-            .await;
+            .header("x-statera-delivery-action", &job.action);
+        if let Some(tok) = read_channel_bearer_token(&vault_dir, job.company_id, job.channel_id, &job.platform) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.body(job.payload_json.clone()).send().await;
         match resp {
             Ok(r) if r.status().is_success() => {
                 mark_status(job.company_id, job.id, job.channel_id, &job.action, "sent", "");

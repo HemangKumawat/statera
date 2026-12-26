@@ -1,0 +1,83 @@
+name: Validate Statera Extension Pack
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: validate-pack-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: Validate Manifest, Versions & Confinement
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Check Zero Symlinks, Valid TOML & Confinement Rules
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, re, sys, tomllib
+
+          root = pathlib.Path(".")
+          for p in root.rglob("*"):
+              if ".git" in p.parts:
+                  continue
+              if p.is_symlink():
+                  sys.exit(f"ERROR: symlink forbidden in extension pack: {p}")
+
+          manifest_bytes = pathlib.Path("manifest.toml").read_bytes()
+          m = tomllib.loads(manifest_bytes.decode("utf-8"))
+          v = tomllib.loads(pathlib.Path("versions.toml").read_text("utf-8"))
+
+          slug = m.get("id", "")
+          if not re.fullmatch(r"[a-z0-9-]{1,64}", slug):
+              sys.exit(f"ERROR: invalid id '{slug}'")
+          if slug.startswith(("statera-", "statera.", "core-", "core.")):
+              sys.exit(f"ERROR: reserved slug prefix '{slug}'")
+          if m.get("ring") != 2:
+              sys.exit(f"ERROR: ring must be 2, got {m.get('ring')!r}")
+
+          model_re = re.compile(r"^x_[A-Za-z0-9_.]+$")
+          models = [m.get("provides_model", ""), *m.get("custom_objects", [])]
+          for model in models:
+              if not model_re.fullmatch(model):
+                  sys.exit(f"ERROR: non-x_* model forbidden: {model!r}")
+
+          allowed_caps = {
+              "read_model_scoped",
+              "write_custom_field",
+              "emit_signed_webhook",
+              "read_company_profile",
+              "ui_panel_render",
+          }
+          for cap in m.get("capabilities", []):
+              if cap not in allowed_caps:
+                  sys.exit(f"ERROR: disallowed capability '{cap}'")
+
+          fields = m.get("fields", [])
+          if len(fields) > 24:
+              sys.exit("ERROR: fields cannot exceed 24 items")
+          for f in fields:
+              if not re.fullmatch(r"[a-z0-9_]{1,48}", f):
+                  sys.exit(f"ERROR: invalid field name '{f}'")
+
+          if v.get("slug") != slug:
+              sys.exit(f"ERROR: versions.toml slug '{v.get('slug')}' != manifest id '{slug}'")
+
+          digest = hashlib.sha256(manifest_bytes).hexdigest()
+          print(f"OK: {slug} v{m.get('version')} validated (manifest sha256={digest})")
+          PY

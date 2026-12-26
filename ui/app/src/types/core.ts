@@ -261,6 +261,8 @@ export interface SalesOrder {
   delivered: boolean;
   invoiced: boolean;
   invoice_move_id?: number | null;
+  issued_at?: string;
+  created_at?: string;
 }
 
 export interface OrderLine {

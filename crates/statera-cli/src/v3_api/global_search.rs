@@ -156,6 +156,9 @@ pub async fn api_v3_global_search(
 
         if (unscoped_exec || tax_only) && has_mod("core-ledger") {
             for d in db.list_doc_vault(cid)?.into_iter().take(400) {
+                if tax_only && statera_core::docvault::is_non_fiscal_restricted_doc_category(d.category.as_str()) {
+                    continue;
+                }
                 recs.push(SearchRecord {
                     kind: "document",
                     id: d.id.to_string(),
@@ -188,7 +191,7 @@ pub async fn api_v3_global_search(
                 });
             }
         }
-        if !tax_only && has_mod("banquet-events") {
+        if matches!(role, Role::Owner | Role::Manager | Role::HostDesk | Role::KitchenKds) && has_mod("banquet-events") {
             for b in db.list_banquet_bookings(cid)?.into_iter().take(300) {
                 if !venue_matches(&allowed_venues, &b.venue_name) { continue; }
                 recs.push(SearchRecord {
@@ -201,7 +204,7 @@ pub async fn api_v3_global_search(
                 });
             }
         }
-        if !tax_only && has_mod("support-desk") {
+        if matches!(role, Role::Owner | Role::Manager | Role::Technician) && has_mod("support-desk") {
             for k in db.list_support_kb_docs(cid)?.into_iter().take(200) {
                 recs.push(SearchRecord {
                     kind: "kb",

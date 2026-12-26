@@ -409,10 +409,7 @@ pub fn build_router(state: AppState) -> Router {
                                 crate::v2_api::attach_v2_protected_routes(
                                     Router::new()
                 .route("/api/v3/auth/switch-company", post(api_auth_switch_company))
-                .route(
-                    "/api/v3/auth/webauthn/challenge",
-                    post(api_auth_webauthn_challenge),
-                )
+                .route("/api/v3/auth/webauthn/challenge", post(api_auth_webauthn_challenge))
                 .route("/api/v3/auth/webauthn/verify", post(api_auth_webauthn_verify))
                 .route("/api/v3/auth/totp/stepup", post(api_auth_totp_stepup))
                 .route("/api/v1/verify", get(api_verify))
@@ -424,18 +421,9 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/api/v1/roas", get(crate::s7_web::api_cash_roas))
                 .route("/api/v1/docs", get(crate::s8_web::api_docs_list))
                 .route("/api/v1/docs/ingest", post(crate::s8_web::api_docs_ingest))
-                .route(
-                    "/api/v1/orders/{id}/girocode.svg",
-                    get(crate::s8_web::order_girocode_svg),
-                )
-                .route(
-                    "/api/v2/orders/{id}/girocode.svg",
-                    get(crate::s8_web::order_girocode_svg),
-                )
-                .route(
-                    "/api/v1/export/datev.csv",
-                    get(crate::s8_web::api_export_datev_csv),
-                )
+                .route("/api/v1/orders/{id}/girocode.svg", get(crate::s8_web::order_girocode_svg))
+                .route("/api/v2/orders/{id}/girocode.svg", get(crate::s8_web::order_girocode_svg))
+                .route("/api/v1/export/datev.csv", get(crate::s8_web::api_export_datev_csv))
                 .route("/json/1/account.move", get(erp_json1_moves))
                 .route("/json/1/account.trial_balance", get(erp_json1_trial_balance))
                 .route("/json/1/stock.quant", get(erp_json1_stock_quant))
@@ -459,40 +447,33 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Start Statera HTTP or native `TLS 1.3` `X25519MLKEM768` server.
-pub async fn run_server(
-    db_path: PathBuf,
-    host: &str,
-    port: u16,
-    webhook_secret: String,
-    fiscal_mode: FiscalMode,
-    tls_cert: Option<&Path>,
-    tls_key: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if tls_cert.is_some() != tls_key.is_some() {
-        return Err("both --tls-cert and --tls-key must be provided together".into());
-    }
-    if let (Some(cert), Some(key)) = (tls_cert, tls_key) {
-        let _ = statera_pqc::build_tls13_pqc_server_config(cert, key)?;
-    }
+/// Start Statera HTTP or native `TLS 1.3` server.
+pub async fn run_server(db_path: PathBuf, host: &str, port: u16, webhook_secret: String, fiscal_mode: FiscalMode, tls_cert: Option<&Path>, tls_key: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    run_server_inner(db_path, host, port, webhook_secret, fiscal_mode, tls_cert, tls_key, false).await
+}
+
+/// Start Statera inside container runtime (`container boot`) where `0.0.0.0` binds the container bridge.
+pub async fn run_container_server(db_path: PathBuf, host: &str, port: u16, webhook_secret: String, fiscal_mode: FiscalMode, tls_cert: Option<&Path>, tls_key: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    run_server_inner(db_path, host, port, webhook_secret, fiscal_mode, tls_cert, tls_key, true).await
+}
+
+#[expect(clippy::too_many_arguments, reason = "explicit server bind and TLS arguments")]
+async fn run_server_inner(db_path: PathBuf, host: &str, port: u16, webhook_secret: String, fiscal_mode: FiscalMode, tls_cert: Option<&Path>, tls_key: Option<&Path>, is_container_boot: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if tls_cert.is_some() != tls_key.is_some() { return Err("both --tls-cert and --tls-key must be provided together".into()); }
     let tls_enabled = tls_cert.is_some() && tls_key.is_some();
+    let trust_proxy = std::env::var("STATERA_TRUST_PROXY").as_deref() == Ok("1");
+    let container_bridge = is_container_boot
+        || std::env::var("STATERA_CONTAINER_HTTP_BRIDGE").as_deref() == Ok("1");
+    origin_security::validate_plain_http_bind_policy(host, fiscal_mode, tls_enabled, trust_proxy, container_bridge)?;
+    if let (Some(cert), Some(key)) = (tls_cert, tls_key) { let _ = statera_pqc::build_tls13_pqc_server_config(cert, key)?; }
     let state = AppState::open(db_path, webhook_secret, fiscal_mode, tls_enabled)?;
     crate::transports::dispatcher::spawn_background_workers(state.clone());
     let app = build_router(state).into_make_service_with_connect_info::<tls::PeerAddr>();
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
-
     match (tls_cert, tls_key) {
-        (Some(cert), Some(key)) => {
-            let listener = tls::Tls13PqcListener::bind(addr, cert, key).await?;
-            axum::serve(listener, app).await?;
-        }
-        (None, None) => {
-            let listener = tokio::net::TcpListener::bind(addr).await?;
-            axum::serve(listener, app).await?;
-        }
-        _ => {
-            return Err("both --tls-cert and --tls-key must be provided together".into());
-        }
+        (Some(cert), Some(key)) => axum::serve(tls::Tls13PqcListener::bind(addr, cert, key).await?, app).await?,
+        (None, None) => axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?,
+        _ => return Err("both --tls-cert and --tls-key must be provided together".into()),
     }
     Ok(())
 }

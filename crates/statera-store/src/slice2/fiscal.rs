@@ -139,14 +139,69 @@ impl StateraDb {
         let rc_base = |v: i128| if v >= 0 { (v * 100 + 9) / 19 } else { (v * 100 - 9) / 19 };
         let kz46_rc_base_minor = rc_base(kz47_rc_vat_minor);
         let kz84_rc_noneu_base_minor = rc_base(kz85_rc_noneu_vat_minor);
+        let kz41_eu_b2b_minor = net_acct(if is_skr04 { 4125 } else { 8125 }, true)?;
+        let kz43_export_minor = if Self::is_skr42_preset(&preset_lc) || preset_lc.contains("drittmittel") {
+            0
+        } else {
+            net_acct(if is_skr04 { 4120 } else { 8120 }, true)?
+        };
         let output_vat_minor = out19 + out7 + kz47_rc_vat_minor + kz85_rc_noneu_vat_minor;
         let kz66_input_vat_minor = in19 + in7;
         let zahllast_minor = output_vat_minor - kz66_input_vat_minor - kz67_rc_input_vat_minor;
         Ok(UstvaReturn {
-            period_id, kz81_net19_minor, kz86_net7_minor, output_vat_minor, kz66_input_vat_minor,
-            kz46_rc_base_minor, kz47_rc_vat_minor, kz84_rc_noneu_base_minor, kz85_rc_noneu_vat_minor,
-            kz67_rc_input_vat_minor, zahllast_minor,
+            period_id, kz81_net19_minor, kz86_net7_minor, kz41_eu_b2b_minor, kz43_export_minor,
+            output_vat_minor, kz66_input_vat_minor, kz46_rc_base_minor, kz47_rc_vat_minor,
+            kz84_rc_noneu_base_minor, kz85_rc_noneu_vat_minor, kz67_rc_input_vat_minor, zahllast_minor,
         })
+    }
+
+    /// Configure `umsatzsteuerliche Organschaft` (`L3`): assign an Organgesellschaft to its Organträger.
+    pub fn set_tax_group_parent(&mut self, subsidiary_id: CompanyId, organtraeger_id: Option<CompanyId>) -> Result<(), StoreError> {
+        let parent_i = organtraeger_id.map(to_i64).transpose()?;
+        self.conn_ref().execute("UPDATE companies SET tax_group_parent_id = ?1 WHERE id = ?2", params![parent_i, to_i64(subsidiary_id)?])?;
+        Ok(())
+    }
+
+    /// Compute standalone OR consolidated `Organschaft` (`§ 2 Abs. 2 Nr. 2 UStG`, `L3`) `UStVA` return.
+    pub fn compute_organschaft_ustva(&self, company_id: CompanyId, period_id: u64, include_organschaft: bool) -> Result<(Vec<CompanyId>, UstvaReturn), StoreError> {
+        let mut ids = vec![company_id];
+        if include_organschaft {
+            let mut stmt = self.conn_ref().prepare("SELECT id FROM companies WHERE tax_group_parent_id = ?1 ORDER BY id ASC")?;
+            for ch in stmt.query_map(params![to_i64(company_id)?], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()? {
+                if let Ok(u) = u64::try_from(ch) && !ids.contains(&u) { ids.push(u); }
+            }
+        }
+        let mut agg = UstvaReturn {
+            period_id, kz81_net19_minor: 0, kz86_net7_minor: 0, kz41_eu_b2b_minor: 0, kz43_export_minor: 0,
+            output_vat_minor: 0, kz66_input_vat_minor: 0, kz46_rc_base_minor: 0, kz47_rc_vat_minor: 0,
+            kz84_rc_noneu_base_minor: 0, kz85_rc_noneu_vat_minor: 0, kz67_rc_input_vat_minor: 0, zahllast_minor: 0,
+        };
+        for cid in &ids {
+            let r = self.compute_ustva(*cid, period_id)?;
+            agg.kz81_net19_minor += r.kz81_net19_minor; agg.kz86_net7_minor += r.kz86_net7_minor;
+            agg.kz41_eu_b2b_minor += r.kz41_eu_b2b_minor; agg.kz43_export_minor += r.kz43_export_minor;
+            agg.output_vat_minor += r.output_vat_minor; agg.kz66_input_vat_minor += r.kz66_input_vat_minor;
+            agg.kz46_rc_base_minor += r.kz46_rc_base_minor; agg.kz47_rc_vat_minor += r.kz47_rc_vat_minor;
+            agg.kz84_rc_noneu_base_minor += r.kz84_rc_noneu_base_minor; agg.kz85_rc_noneu_vat_minor += r.kz85_rc_noneu_vat_minor;
+            agg.kz67_rc_input_vat_minor += r.kz67_rc_input_vat_minor; agg.zahllast_minor += r.zahllast_minor;
+        }
+        Ok((ids, agg))
+    }
+
+    /// Unconditional core-ledger posted revenue across all `income` accounts (independent of `growth-automation`).
+    pub fn core_posted_revenue_minor(&self, company_id: CompanyId) -> Result<u64, StoreError> {
+        let (deb, cred): (i64, i64) = self.conn_ref().query_row(
+            "SELECT COALESCE(SUM(l.debit_minor), 0), COALESCE(SUM(l.credit_minor), 0)
+             FROM journal_lines l
+             JOIN journal_moves m ON m.id = l.move_id
+             JOIN accounts a ON a.company_id = l.company_id AND a.code = l.account_id
+             WHERE m.company_id = ?1 AND m.state = 'posted'
+               AND COALESCE(m.source_model, '') != 'hgb_consolidation'
+               AND a.kind = 'income'",
+            params![to_i64(company_id)?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(u64::try_from((i128::from(cred) - i128::from(deb)).max(0)).unwrap_or(0))
     }
 
     /// Export a self-contained German `GoBD` / `GDPdU` Z3 audit bundle to `out_dir`

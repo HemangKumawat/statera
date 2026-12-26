@@ -56,7 +56,8 @@ Before parsing individual files, build a complete inventory of every raw source 
 | Guest / vendor contact list (CSV, vCard, spreadsheet) | `contact` | `name`, `email`, `phone` (normalize to E.164 `+49...`), `source_utm` | Never overwrite verified DND flags |
 | Banquet / wedding / corporate inquiry (email, PDF, form) | `opportunity` (and `banquet_booking` if dates/room confirmed) | `contact_name`, `contact_email`, `pipeline_name`, `stage_name`, `title`, `monetary_value_minor`; for booking: `venue_name`, `room_name`, `occ_from`, `occ_until` (`YYYY-MM-DDTHH:MM`), `guests`, `state` (`anfrage`\|`option`\|`bestaetigt`) | Overlap guard checks cross-entity conflicts |
 | Historical email / WhatsApp thread export | `email` (or `statera_email_ingest_batch`) | `from_name`, `from_email`, `subject`, `body`, `external_ref` | PDF attachments auto-archive to Vault |
-| Bank statements (`CAMT.053` XML, `MT940`, bank CSV) | `POST /api/v2/bank/import-camt053` or AqBanking rail | Import via Banking API so every line hashes (`tx_hash_sha3`) and reconciles against bills | Never manually duplicate bank rows |
+| Bank statements (`CAMT.053` XML, `MT940`, bank CSV) | `POST /api/v2/bank/import-camt`, `POST /api/v2/bank/import-csv` or AqBanking rail | Import via Banking API (or MCP `statera_bank_import_csv` / `statera_bank_import_camt`) so every line hashes (`tx_hash_sha3`) and reconciles against bills | Never manually duplicate bank rows |
+| Dining / booking portal CSV export | `POST /api/v3/reservations/import-csv` (or MCP `statera_reservations_import_csv`) | `csv_text` (guest name, date, time, party size, email/phone, notes), optional `venue_name` | Deduplicates per venue/date/time/guest |
 
 ### Step 3 — Assign Honest Confidence Scores (`confidence_bps`: `0..=10000`)
 - **`9200–10000` (High confidence):** Entity (`company_id`), counterparty, date, and amount (in integer minor units, e.g. `€142.50 → 14250`) are explicitly printed in the source text with zero ambiguity.
@@ -71,7 +72,7 @@ Before parsing individual files, build a complete inventory of every raw source 
    - For leases, contracts, vendor bills, and ambiguous files: **stage without auto-commit** so the owner sees them in **Documents → Intake Queue** and approves or reassigns entities in one click.
 3. **Multi-company CLI shortcut for clean folders:**
    ```bash
-   statera --db <path> docs ingest --company <id> --file ./invoice.pdf --vault-dir ./vault
+   statera --db <path> doc ingest --company <id> --file ./invoice.pdf --vault-dir ./vault
    statera --db <path> intake scan --company <id> --dir ./raw-invoices --stage
    statera --db <path> intake commit --company <id> --min-confidence 9500
    ```

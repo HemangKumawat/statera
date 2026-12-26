@@ -223,53 +223,6 @@ impl StateraDb {
         Ok((raw_stepup, new_sign_count))
     }
 
-    /// Stage a pending TOTP secret without overwriting any active secret until verified via `confirm_pending_totp_secret`.
-    pub fn stage_pending_totp_secret(&mut self, email: &str, secret_hex: &str) -> Result<(), StoreError> {
-        let email_norm = email.trim().to_ascii_lowercase();
-        let n = self.conn_ref().execute(
-            "UPDATE app_users SET totp_pending_secret_hex = ?1 WHERE email = ?2 AND active = 1",
-            params![secret_hex.trim(), email_norm],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound(format!("user {email_norm}")));
-        }
-        Ok(())
-    }
-
-    /// Confirm a staged pending TOTP secret with a live 6-digit RFC 6238 code, promote it atomically,
-    /// record `totp_last_step`, and seal `auth.totp_enrolled` into the `ML-DSA-65` audit chain.
-    pub fn confirm_pending_totp_secret(&mut self, email: &str, totp_code: &str) -> Result<(), StoreError> {
-        let email_norm = email.trim().to_ascii_lowercase();
-        let signer = self.audit_signer()?;
-        let now = Utc::now();
-        let unix_secs = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
-        let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let pending_hex: Option<String> = tx
-            .query_row(
-                "SELECT totp_pending_secret_hex FROM app_users WHERE email = ?1 AND active = 1",
-                params![email_norm],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(ph) = pending_hex.filter(|s| !s.trim().is_empty()) else {
-            return Err(StoreError::Forbidden("no pending TOTP enrollment to confirm".to_owned()));
-        };
-        let secret_bytes = hex::decode(ph.trim()).map_err(statera_pqc::PqcError::from)?;
-        let Some(matched_step) = verify_totp_sha1_step(&secret_bytes, totp_code, unix_secs, 1, None) else {
-            return Err(StoreError::Forbidden("invalid 6-digit authenticator code".to_owned()));
-        };
-        tx.execute(
-            "UPDATE app_users
-             SET totp_secret_hex = ?1, totp_pending_secret_hex = '', totp_last_step = ?2
-             WHERE email = ?3 AND active = 1",
-            params![ph.trim(), to_i64(matched_step)?, email_norm],
-        )?;
-        let audit_msg = format!("auth.totp_enrolled|user={email_norm}|step={matched_step}");
-        signer.append_tx(&tx, "auth.totp_enrolled", audit_msg.as_bytes())?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Verify TOTP code against DB-persisted anti-replay `totp_last_step`, seal `auth.totp_stepup`,
     /// and mint a single-use server `stepup_token` atomically.
     pub fn verify_totp_and_mint_stepup(
@@ -281,6 +234,7 @@ impl StateraDb {
     ) -> Result<String, StoreError> {
         let email_norm = user_email.trim().to_ascii_lowercase();
         let signer = self.audit_signer()?;
+        let vault_dir = self.default_vault_dir();
         let now = Utc::now();
         let unix_secs = u64::try_from(now.timestamp().max(0)).unwrap_or(0);
         let tx = self.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -298,7 +252,10 @@ impl StateraDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((sh, last_step_i)) = row.filter(|(s, _)| !s.trim().is_empty()) else {
+        let Some((sh_col, last_step_i)) = row.filter(|(s, _)| !s.trim().is_empty()) else {
+            return Err(StoreError::Forbidden("TOTP not enrolled".to_owned()));
+        };
+        let Some(sh) = super::totp_vault::resolve_totp_from_sqlite(vault_dir.as_deref(), &email_norm, false, &sh_col)? else {
             return Err(StoreError::Forbidden("TOTP not enrolled".to_owned()));
         };
         let secret_bytes = hex::decode(sh.trim()).map_err(statera_pqc::PqcError::from)?;

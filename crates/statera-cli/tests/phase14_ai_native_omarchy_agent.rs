@@ -79,9 +79,10 @@ async fn phase14_ai_native_omarchy_mcp_manifest_and_skills_link() {
     ).await;
     assert_eq!(res_list_status, StatusCode::OK);
     let resources = serde_json::from_str::<Value>(&res_list_body).expect("res")["result"]["resources"].as_array().cloned().expect("arr");
-    assert_eq!(resources.len(), 7);
+    assert_eq!(resources.len(), 12);
     assert!(resources.iter().any(|r| r["uri"] == "statera://notes"));
     assert!(resources.iter().any(|r| r["uri"] == "statera://skills/raw-data-intake"));
+    assert!(resources.iter().any(|r| r["uri"] == "statera://skills/accounting-tax"));
     assert!(!resources.iter().any(|r| r["uri"] == "statera://skills/meeting-crm"), "disabled meeting-crm skill must be hidden from resources/list");
     assert!(resources.iter().any(|r| r["uri"] == "statera://skills/agent-build-guide"));
 

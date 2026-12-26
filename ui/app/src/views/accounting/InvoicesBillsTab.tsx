@@ -331,7 +331,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
               <div style={{ textAlign: 'end' }}>
                 <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>{previewOrder.reference}</div>
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  Rechnungsdatum: {new Date().toLocaleDateString('de-DE')}
+                  Rechnungsdatum: {fmtShortDate(previewOrder.issued_at || previewOrder.created_at || new Date().toISOString())}
                 </div>
               </div>
             </div>

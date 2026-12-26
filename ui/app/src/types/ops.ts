@@ -76,6 +76,8 @@ export interface PosTable {
   check_note: string;
   items: PosCheckItem[];
   check_total_minor: number;
+  paid_minor?: number;
+  remaining_minor?: number;
   active_reservation?: PosTableReservation | null;
 }
 
@@ -433,6 +435,7 @@ export interface BootstrapPayload {
   trigger_links: TriggerLink[];
   capi_outbox: CapiOutboxRow[];
   roas: RoasSummary | null;
+  core_posted_revenue_minor?: number;
   employees: StaffEmployee[];
   shifts: StaffShift[];
   approvals: ApprovalProposal[];

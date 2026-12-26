@@ -6,7 +6,7 @@
 //! - Merges `ngo_ops_api::ngo_ops_routes()` (`ngo-social-syndicator`, `ngo-ads-studio`, `ngo-watch-knowledge`).
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -41,43 +41,19 @@ const NGO_MODULES: [&str; 6] = [
 pub fn ngo_routes() -> Router<AppState> {
     Router::new()
         .route("/api/v3/ngo/overview", get(api_ngo_overview))
-        .route(
-            "/api/v3/ngo/donations",
-            get(api_ngo_list_donations).post(api_ngo_record_donation),
-        )
-        .route(
-            "/api/v3/ngo/grants",
-            get(api_ngo_list_grants).post(api_ngo_create_grant),
-        )
+        .route("/api/v3/ngo/donations", get(api_ngo_list_donations).post(api_ngo_record_donation))
+        .route("/api/v3/ngo/donations/{id}/receipt.pdf", get(api_ngo_donation_receipt_pdf))
+        .route("/api/v3/ngo/grants", get(api_ngo_list_grants).post(api_ngo_create_grant))
         .route("/api/v3/ngo/grants/{id}/spend", post(api_ngo_spend_grant))
-        .route(
-            "/api/v3/ngo/members",
-            get(api_ngo_list_members).post(api_ngo_upsert_member),
-        )
-        .route(
-            "/api/v3/ngo/stipends",
-            get(api_ngo_list_stipends).post(api_ngo_record_stipend),
-        )
-        .route(
-            "/api/v3/ngo/courses",
-            get(api_ngo_list_courses).post(api_ngo_create_course),
-        )
-        .route(
-            "/api/v3/ngo/zpp-packets",
-            get(api_ngo_list_zpp_packets).post(api_ngo_issue_zpp_packet),
-        )
-        .route(
-            "/api/v3/ngo/partner-checkins",
-            get(api_ngo_list_partner_checkins).post(api_ngo_record_partner_checkin),
-        )
-        .route(
-            "/api/v3/ngo/chapters",
-            get(api_ngo_list_chapters).post(api_ngo_upsert_chapter),
-        )
-        .route(
-            "/api/v3/ngo/outreach",
-            get(api_ngo_list_outreach).post(api_ngo_create_outreach),
-        )
+        .route("/api/v3/ngo/members", get(api_ngo_list_members).post(api_ngo_upsert_member))
+        .route("/api/v3/ngo/stipends", get(api_ngo_list_stipends).post(api_ngo_record_stipend))
+        .route("/api/v3/ngo/courses", get(api_ngo_list_courses).post(api_ngo_create_course))
+        .route("/api/v3/ngo/zpp-packets", get(api_ngo_list_zpp_packets).post(api_ngo_issue_zpp_packet))
+        .route("/api/v3/ngo/enrollments/{id}/zpp.pdf", get(api_ngo_zpp_certificate_pdf))
+        .route("/api/v3/ngo/zpp-packets/{id}/zpp.pdf", get(api_ngo_zpp_certificate_pdf))
+        .route("/api/v3/ngo/partner-checkins", get(api_ngo_list_partner_checkins).post(api_ngo_record_partner_checkin))
+        .route("/api/v3/ngo/chapters", get(api_ngo_list_chapters).post(api_ngo_upsert_chapter))
+        .route("/api/v3/ngo/outreach", get(api_ngo_list_outreach).post(api_ngo_create_outreach))
         .route("/api/v3/ngo/contacts/dedupe", get(api_ngo_contact_dedupe))
         .route("/api/v3/ngo/seed-demo", post(api_ngo_seed_demo))
         .merge(super::ngo_ops_api::ngo_ops_routes())
@@ -231,6 +207,76 @@ async fn api_ngo_record_donation(
     Json(inp): Json<RecordDonationInput>,
 ) -> impl IntoResponse {
     run_ngo_item(&st, &session, MOD_FUNDS, "Recorded NGO donation", |db, cid| db.ngo_record_donation(cid, &inp))
+}
+
+async fn api_ngo_donation_receipt_pdf(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    let cid = match guard_ngo_read(&st, &session, MOD_FUNDS) { Ok(c) => c, Err(r) => return r };
+    match st.pool.read(|db| {
+        let Some(don) = db.ngo_get_donation_by_id(cid, id)? else { return Ok(None); };
+        let comp = db.get_company(cid)?;
+        let brand = db.get_company_branding(cid)?;
+        let footer = [comp.hrb_ref.as_str(), comp.registry_court.as_str(), comp.managing_director.as_str()]
+            .into_iter().filter(|v| !v.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+        let pdf = statera_store::german::pdf_ngo::render_ngo_donation_receipt_10b_pdf(
+            &statera_store::german::pdf_ngo::NgoDonationReceiptPdfSpec {
+                org_name: comp.name, org_street: comp.street, org_postal_code: comp.postal_code,
+                org_city: comp.city, org_steuernummer: comp.steuernummer, org_legal_footer: footer,
+                brand_color: brand.brand_color, receipt_number: don.receipt_number.clone(),
+                receipt_kind: don.receipt_kind, donor_name: don.donor_name, donor_email: don.donor_email,
+                amount_cents: don.amount_cents, paid_at: don.paid_at,
+                issued_date: statera_store::slice9::berlin_today_and_hhmm().0,
+                sphere: don.sphere, purpose: don.purpose,
+            },
+        );
+        Ok(Some((don.receipt_number, pdf)))
+    }) {
+        Ok(Some((rnum, pdf))) => {
+            let safe: String = rnum.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+            (StatusCode::OK, [(header::CONTENT_TYPE, "application/pdf".to_owned()), (header::CONTENT_DISPOSITION, format!("inline; filename=\"zuwendung-{safe}.pdf\""))], pdf).into_response()
+        }
+        Ok(None) => json_err(StatusCode::NOT_FOUND, format!("NGO donation #{id} not found")),
+        Err(e) => store_err_response(&e),
+    }
+}
+
+async fn api_ngo_zpp_certificate_pdf(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+) -> impl IntoResponse {
+    let cid = match guard_ngo_read(&st, &session, MOD_COURSES) { Ok(c) => c, Err(r) => return r };
+    match st.pool.read(|db| {
+        let Some(det) = db.ngo_get_zpp_packet_detail(cid, id)? else { return Ok(None); };
+        let comp = db.get_company(cid)?;
+        let brand = db.get_company_branding(cid)?;
+        let footer = [comp.hrb_ref.as_str(), comp.registry_court.as_str(), comp.managing_director.as_str()]
+            .into_iter().filter(|v| !v.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+        let pdf = statera_store::german::pdf_ngo::render_ngo_zpp_certificate_pdf(
+            &statera_store::german::pdf_ngo::NgoZppCertificatePdfSpec {
+                org_name: comp.name, org_street: comp.street, org_postal_code: comp.postal_code,
+                org_city: comp.city, org_legal_footer: footer, brand_color: brand.brand_color,
+                packet_number: det.packet.packet_number.clone(), zpp_course_id: det.packet.zpp_course_id,
+                course_title: det.course_title, teacher_name: det.teacher_name,
+                participant_name: det.packet.participant_name, participant_dob: det.participant_dob,
+                participant_address: det.participant_address, insurer_name: det.packet.insurer_name,
+                attended_units: det.packet.attended_units, total_units: det.packet.total_units,
+                paid_fee_cents: det.packet.paid_fee_cents, paid_receipt_ref: det.packet.paid_receipt_ref,
+                issued_date: statera_store::slice9::berlin_today_and_hhmm().0,
+            },
+        );
+        Ok(Some((det.packet.packet_number, pdf)))
+    }) {
+        Ok(Some((pnum, pdf))) => {
+            let safe: String = pnum.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+            (StatusCode::OK, [(header::CONTENT_TYPE, "application/pdf".to_owned()), (header::CONTENT_DISPOSITION, format!("inline; filename=\"zpp-{safe}.pdf\""))], pdf).into_response()
+        }
+        Ok(None) => json_err(StatusCode::NOT_FOUND, format!("NGO ZPP enrollment packet #{id} not found")),
+        Err(e) => store_err_response(&e),
+    }
 }
 
 async fn api_ngo_list_grants(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {

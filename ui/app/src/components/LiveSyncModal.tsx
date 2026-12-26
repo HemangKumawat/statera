@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, Laptop, Lock, RefreshCw, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Download, Laptop, Lock, QrCode, RefreshCw, Wifi, X } from 'lucide-react';
 import { getSyncSnapshot, setStrictSyncLock } from '../sync/syncGuard';
 import { getJson, humanizeEnum } from '../api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -26,8 +26,17 @@ interface SyncStatusResponse {
   lan_urls: string[];
   hostname_urls?: string[];
   passkey_origin_hint?: string;
+  lan_qr_svg?: string;
+  bind_warning?: string | null;
   pwa_installable: boolean;
   auto_sync_transport: string;
+}
+
+function safeSvgDataUri(raw?: string | null): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || !/^<(?:svg|\?xml)\b/i.test(trimmed)) return null;
+  if (/<script\b|on[a-z]+\s*=/i.test(trimmed)) return null;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -63,7 +72,22 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
     try {
       const j = await getJson<SyncStatusResponse>('/api/v3/sync/status', { signal: ac.signal });
       if (ac.signal.aborted || reqId !== statusReqRef.current) return;
-      setStatus(j);
+      let merged = j;
+      if (j.lan_qr_svg === undefined && j.bind_warning === undefined) {
+        const info = await getJson<{ lan_qr_svg?: string; bind_warning?: string | null }>(
+          '/api/v3/sync/info',
+          { signal: ac.signal }
+        ).catch(() => null);
+        if (ac.signal.aborted || reqId !== statusReqRef.current) return;
+        if (info) {
+          merged = {
+            ...j,
+            lan_qr_svg: info.lan_qr_svg ?? j.lan_qr_svg,
+            bind_warning: info.bind_warning ?? j.bind_warning,
+          };
+        }
+      }
+      setStatus(merged);
       setStatusErr('');
     } catch (e) {
       if (ac.signal.aborted || reqId !== statusReqRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
@@ -131,6 +155,7 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
   };
 
   const peerCount = Math.max(1, status?.connected_peer_count ?? 1);
+  const lanQrDataUri = safeSvgDataUri(status?.lan_qr_svg);
 
   return (
     <>
@@ -195,32 +220,67 @@ export function LiveSyncControls({ open, connected, hideTrigger = false, onClose
                 </div>
               </div>
 
+              {status?.bind_warning && (
+                <div role="status" className="consequence-strip warn" data-testid="sync-bind-warning">
+                  <AlertTriangle size={15} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+                  <span>{status.bind_warning}</span>
+                </div>
+              )}
+
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
                   Open on another computer, tablet, or team device (same LAN / Tailscale)
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {Array.from(new Set([status?.origin_url, ...(status?.hostname_urls ?? []), ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
+                <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 260px', minWidth: 0 }}>
+                    {Array.from(new Set([status?.origin_url, ...(status?.hostname_urls ?? []), ...(status?.lan_urls ?? [])].filter(Boolean) as string[])).map((url) => (
+                      <div
+                        key={url}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '8px 10px',
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface)',
+                        }}
+                      >
+                        <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{url}</code>
+                        <button type="button" className="btn btn-sm" onClick={() => void copyUrl(url)}>
+                          {copiedUrl === url ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedUrl === url ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  {lanQrDataUri && (
                     <div
-                      key={url}
                       style={{
                         display: 'flex',
+                        flexDirection: 'column',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '8px 10px',
-                        border: '1px solid var(--border)',
+                        gap: 6,
+                        padding: 10,
                         borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        background: '#ffffff',
+                        color: '#1b1a17',
+                        flexShrink: 0,
                       }}
+                      data-testid="sync-lan-qr"
                     >
-                      <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{url}</code>
-                      <button type="button" className="btn btn-sm" onClick={() => void copyUrl(url)}>
-                        {copiedUrl === url ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedUrl === url ? 'Copied' : 'Copy'}
-                      </button>
+                      <img
+                        src={lanQrDataUri}
+                        alt="Scan QR code to open Statera on phone or tablet"
+                        style={{ width: 136, height: 136, display: 'block' }}
+                      />
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700 }}>
+                        <QrCode size={11} /> Scan on Phone / Tablet
+                      </span>
                     </div>
-                  ))}
+                  )}
                 </div>
                 {status?.passkey_origin_hint && (
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 6, lineHeight: 1.45 }}>

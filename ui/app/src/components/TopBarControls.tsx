@@ -1,7 +1,9 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
-import { Moon, PenTool, Search, Sparkles, Sun } from 'lucide-react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Moon, PenTool, Search, SlidersHorizontal, Sparkles, Sun } from 'lucide-react';
 import type { AppRoute, BootstrapPayload, ThemeMode, UxMode } from '../types';
-import { type LocaleCode, SUPPORTED_LOCALES, t } from '../i18n';
+import { type LocaleCode, SUPPORTED_LOCALES, localeDir, t } from '../i18n';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { AmbientLifeline } from './AmbientLifeline';
 import { OPEN_STUDIO_EVENT, type OpenStudioDetail, type SavedOpenUiSurface } from '../openui/useOpenUiStudio';
 
@@ -57,11 +59,51 @@ export function TopBarControls({
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioSurface, setStudioSurface] = useState<SavedOpenUiSurface | null>(null);
   const [studioPrompt, setStudioPrompt] = useState<string>('');
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [prefsPos, setPrefsPos] = useState<{ top: number; insetInlineEnd: number }>({ top: 64, insetInlineEnd: 20 });
+  const prefsBtnRef = useRef<HTMLButtonElement>(null);
+  const prefsSheetRef = useRef<HTMLDivElement>(null);
+
   const studioRole = data?.session?.role;
   const canStudio = !simplifiedVolunteer && Boolean(
     studioRole === 'owner' || studioRole === 'manager' || studioRole === 'tax_advisor' || studioRole === 'betriebspruefer'
   );
   const canPinStudio = Boolean((studioRole === 'owner' || studioRole === 'manager') && (data?.session?.allowed_venues?.length ?? 0) === 0);
+
+  useEscapeKey(prefsOpen, () => setPrefsOpen(false));
+
+  useEffect(() => {
+    if (!prefsOpen) return;
+    const isRtl = localeDir(locale) === 'rtl';
+    const syncPos = () => {
+      const rect = prefsBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const sheetW = Math.min(316, window.innerWidth - 24);
+      const maxEdge = Math.max(12, window.innerWidth - sheetW - 12);
+      const endOffset = isRtl ? Math.round(rect.left) : Math.round(window.innerWidth - rect.right);
+      setPrefsPos({
+        top: Math.round(rect.bottom + 8),
+        insetInlineEnd: Math.min(maxEdge, Math.max(12, endOffset)),
+      });
+    };
+    syncPos();
+    const rafId = window.requestAnimationFrame(syncPos);
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!prefsBtnRef.current?.contains(target) && !prefsSheetRef.current?.contains(target)) {
+        setPrefsOpen(false);
+      }
+    };
+    window.addEventListener('resize', syncPos);
+    window.addEventListener('scroll', syncPos, true);
+    window.addEventListener('mousedown', onDown);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', syncPos);
+      window.removeEventListener('scroll', syncPos, true);
+      window.removeEventListener('mousedown', onDown);
+    };
+  }, [prefsOpen, locale]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,6 +112,7 @@ export function TopBarControls({
         e.preventDefault();
         setStudioSurface(null);
         setStudioPrompt('');
+        setPrefsOpen(false);
         setStudioOpen((v) => {
           if (!v) window.dispatchEvent(new CustomEvent('statera:close-cmd'));
           return !v;
@@ -83,6 +126,7 @@ export function TopBarControls({
       const prm = raw && 'prompt' in raw && typeof raw.prompt === 'string' ? raw.prompt : '';
       setStudioSurface(surf);
       setStudioPrompt(prm);
+      setPrefsOpen(false);
       window.dispatchEvent(new CustomEvent('statera:close-cmd'));
       setStudioOpen(true);
     };
@@ -117,6 +161,7 @@ export function TopBarControls({
           onClick={() => {
             setStudioSurface(null);
             setStudioPrompt('');
+            setPrefsOpen(false);
             window.dispatchEvent(new CustomEvent('statera:close-cmd'));
             setStudioOpen(true);
           }}
@@ -134,6 +179,8 @@ export function TopBarControls({
             companyId={data?.company.id ?? 1}
             canPin={canPinStudio}
             defaultVenue={selectedVenue}
+            enabledModules={data?.modules?.enabled_ids}
+            allowedRoutes={data?.modules?.allowed_routes}
             initialSurface={studioSurface}
             initialPrompt={studioPrompt}
             onClose={() => { setStudioOpen(false); setStudioSurface(null); setStudioPrompt(''); }}
@@ -147,67 +194,119 @@ export function TopBarControls({
         type="button"
         className="cmd-trigger"
         aria-label={t(locale, 'topbar.search')}
-        onClick={() => { window.dispatchEvent(new CustomEvent('statera:close-studio')); onOpenCommand(); }}
+        onClick={() => { setPrefsOpen(false); window.dispatchEvent(new CustomEvent('statera:close-studio')); onOpenCommand(); }}
       >
         <Search size={14} />
         <span>{t(locale, 'topbar.search')}</span>
         <kbd>⌘K</kbd>
       </button>
-      <div className="seg-toggle topbar-lang-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')}>
-        {SUPPORTED_LOCALES.map((loc) => (
-          <button
-            key={loc.code}
-            type="button"
-            aria-pressed={locale === loc.code}
-            className={`seg-btn ${locale === loc.code ? 'active' : ''}`}
-            onClick={() => onLocaleChange(loc.code)}
-          >
-            {loc.label}
-          </button>
-        ))}
-      </div>
-      {showInk && (
-        <button
-          type="button"
-          aria-pressed={inkOpen}
-          className={`btn btn-icon ${inkOpen ? 'btn-primary' : ''}`}
-          data-ink-fold-toggle="true"
-          onClick={onToggleInk}
-          title={t(locale, 'topbar.ink')}
-          aria-label={t(locale, 'topbar.ink')}
-        >
-          <PenTool size={15} />
-        </button>
-      )}
-      {!simplifiedVolunteer && (
-        <div className="seg-toggle topbar-mode-toggle" role="group" aria-label={t(locale, 'topbar.modeToggleTitle')} title={t(locale, 'topbar.modeToggleTitle')}>
-          <button
-            type="button"
-            aria-pressed={uxMode === 'simple'}
-            className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
-            onClick={() => onUxModeChange('simple')}
-          >
-            {t(locale, 'topbar.owner')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={uxMode === 'pro'}
-            className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
-            onClick={() => onUxModeChange('pro')}
-          >
-            {t(locale, 'topbar.pro')}
-          </button>
-        </div>
-      )}
       <button
+        ref={prefsBtnRef}
         type="button"
-        className="btn btn-icon"
-        onClick={onToggleTheme}
-        title={theme === 'chalk' ? t(locale, 'topbar.switchToObsidian') : t(locale, 'topbar.switchToChalk')}
-        aria-label={t(locale, 'topbar.toggleTheme')}
+        className={`btn btn-icon ${prefsOpen || inkOpen ? 'btn-primary' : ''}`}
+        aria-label="Workspace preferences"
+        aria-expanded={prefsOpen}
+        aria-haspopup="dialog"
+        title="Language, mode, theme & ink notes"
+        data-testid="topbar-prefs-trigger"
+        onClick={() => setPrefsOpen((v) => !v)}
       >
-        {theme === 'chalk' ? <Moon size={16} /> : <Sun size={16} />}
+        <SlidersHorizontal size={15} />
       </button>
+
+      {prefsOpen && createPortal(
+        <div
+          ref={prefsSheetRef}
+          className="prefs-popover organic-popover"
+          style={{ top: prefsPos.top, insetInlineEnd: prefsPos.insetInlineEnd }}
+          role="dialog"
+          aria-modal="false"
+          aria-label="Workspace preferences"
+          data-testid="topbar-prefs-popover"
+        >
+          <div className="prefs-row">
+            <span className="prefs-label">{t(locale, 'auth.languageLabel')}</span>
+            <div className="seg-toggle" role="group" aria-label={t(locale, 'auth.languageLabel')}>
+              {SUPPORTED_LOCALES.map((loc) => (
+                <button
+                  key={loc.code}
+                  type="button"
+                  aria-pressed={locale === loc.code}
+                  className={`seg-btn ${locale === loc.code ? 'active' : ''}`}
+                  onClick={() => onLocaleChange(loc.code)}
+                >
+                  {loc.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {!simplifiedVolunteer && (
+            <div className="prefs-row">
+              <span className="prefs-label">{t(locale, 'topbar.modeToggleTitle')}</span>
+              <div className="seg-toggle" role="group" aria-label={t(locale, 'topbar.modeToggleTitle')}>
+                <button
+                  type="button"
+                  aria-pressed={uxMode === 'simple'}
+                  className={`seg-btn ${uxMode === 'simple' ? 'active' : ''}`}
+                  onClick={() => onUxModeChange('simple')}
+                >
+                  {t(locale, 'topbar.owner')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={uxMode === 'pro'}
+                  className={`seg-btn ${uxMode === 'pro' ? 'active' : ''}`}
+                  onClick={() => onUxModeChange('pro')}
+                >
+                  {t(locale, 'topbar.pro')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="prefs-row">
+            <span className="prefs-label">{t(locale, 'topbar.toggleTheme')}</span>
+            <div className="seg-toggle" role="group" aria-label={t(locale, 'topbar.toggleTheme')}>
+              <button
+                type="button"
+                aria-pressed={theme === 'chalk'}
+                className={`seg-btn ${theme === 'chalk' ? 'active' : ''}`}
+                onClick={() => { if (theme !== 'chalk') onToggleTheme(); }}
+              >
+                <Sun size={12} style={{ marginInlineEnd: 4, verticalAlign: '-1px' }} />
+                Chalk
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === 'obsidian'}
+                className={`seg-btn ${theme === 'obsidian' ? 'active' : ''}`}
+                onClick={() => { if (theme !== 'obsidian') onToggleTheme(); }}
+              >
+                <Moon size={12} style={{ marginInlineEnd: 4, verticalAlign: '-1px' }} />
+                Obsidian
+              </button>
+            </div>
+          </div>
+
+          {showInk && (
+            <div className="prefs-row">
+              <span className="prefs-label">{t(locale, 'topbar.ink')}</span>
+              <button
+                type="button"
+                aria-pressed={inkOpen}
+                className={`btn btn-sm ${inkOpen ? 'btn-primary' : ''}`}
+                data-ink-fold-toggle="true"
+                onClick={() => { onToggleInk(); setPrefsOpen(false); }}
+              >
+                <PenTool size={13} />
+                <span>{inkOpen ? 'Hide Ink' : t(locale, 'topbar.ink')}</span>
+              </button>
+            </div>
+          )}
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

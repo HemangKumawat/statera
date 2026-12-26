@@ -1,0 +1,15 @@
+# Compatibility & integrity matrix for this Statera extension pack.
+# Update `commit_sha` and `manifest_sha256` on every tagged release:
+#   sha256sum manifest.toml
+
+schema_version = 1
+slug = "community-sample-log"
+
+[[release]]
+version = "0.1.0"
+released_at = "2026-12-26"
+min_statera_version = "0.16.0"
+max_statera_version = "0.x"
+commit_sha = "0000000000000000000000000000000000000000"
+manifest_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+changelog = "Initial starter release with sample x_sample.equipment_log custom object."

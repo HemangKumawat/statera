@@ -1,0 +1,92 @@
+publiccodeYmlVersion: "0.4"
+name: "Statera"
+url: "https://github.com/HemangKumawat/statera"
+landingURL: "https://github.com/HemangKumawat/statera"
+softwareVersion: "0.16.0"
+releaseDate: "2026-12-26"
+logo: "assets/icon.svg"
+platforms:
+  - web
+  - linux
+categories:
+  - accounting
+  - billing-and-invoicing
+  - compliance-management
+  - crm
+  - document-management
+  - donor-management
+  - erp
+  - grant-management
+  - inventory-management
+developmentStatus: "stable"
+softwareType: "standalone/web"
+intendedAudience:
+  countries:
+    - de
+    - at
+    - ch
+  scope:
+    - education
+    - research
+    - science-and-technology
+    - culture
+    - local-authorities
+    - finance-and-economic-development
+    - society
+description:
+  en:
+    localisedName: "Statera"
+    shortDescription: "Local-first, modular Rust operations platform for accounting, grants, documents, and CRM."
+    longDescription: >
+      Statera is a local-first, single-binary Rust operations platform designed for
+      organizations, nonprofits (e.V.), universities, research labs, and small businesses.
+      It combines double-entry accounting (SKR03, SKR04, SKR42, and university grant charts),
+      German statutory reporting (GoBD, DATEV EXTF, ELSTER, XRechnung, ZUGFeRD, BSI TSE POS),
+      a DSGVO-compliant CRM and calm inbox, a searchable document vault, inventory and venue
+      reservations, Passkey-only authentication, encrypted disaster-recovery backups, and
+      formal verification of core accounting invariants.
+    documentation: "https://github.com/HemangKumawat/statera#readme"
+    apiDocumentation: "https://github.com/HemangKumawat/statera#quick-start"
+    features:
+      - "Single static Rust binary with zero runtime dependencies and rootless distroless container"
+      - "Double-entry accounting with SKR03, SKR04, SKR42, and university third-party funding charts"
+      - "GoBD audit trail, DATEV EXTF, XRechnung, ZUGFeRD, ELSTER, and KassenSichV TSE support"
+      - "31 toggleable workspace modules, 15 organization profiles, and 50 signed extension packs"
+      - "Passkey-only WebAuthn authentication, TLS 1.3 transport, and self-verifying encrypted backups"
+      - "Built-in MCP server and structured REST/JSON APIs for local automation"
+  de:
+    localisedName: "Statera"
+    shortDescription: "Lokale, modulare Rust-Betriebsplattform für Buchhaltung, Drittmittel, Dokumente und CRM."
+    longDescription: >
+      Statera ist eine lokal betriebene, modulare Betriebsplattform als einzelne statische
+      Rust-Binärdatei für Organisationen, gemeinnützige Vereine (e.V.), Universitäten,
+      Forschungslabore und mittelständische Betriebe. Sie vereint doppelte Buchführung
+      (SKR03, SKR04, SKR42 sowie Hochschul-Drittmittelkontenrahmen), deutsche Compliance-Exporte
+      (GoBD, DATEV EXTF, ELSTER, XRechnung, ZUGFeRD, BSI-TSE-Kasse), DSGVO-konformes CRM,
+      Posteingang, Dokumentenarchiv, Bestands- und Raumverwaltung, Passkey-Authentifizierung,
+      verschlüsselte Backups mit automatischer Wiederherstellungsprüfung sowie formale Verifikation
+      zentraler Buchungs-Invarianten.
+    documentation: "https://github.com/HemangKumawat/statera#readme"
+    apiDocumentation: "https://github.com/HemangKumawat/statera#quick-start"
+    features:
+      - "Einzelne statische Rust-Binärdatei ohne Laufzeitabhängigkeiten und Rootless-Container"
+      - "Doppelte Buchführung mit SKR03, SKR04, SKR42 und Drittmittel-Kontenrahmen"
+      - "GoBD-Prüfpfad, DATEV EXTF, XRechnung, ZUGFeRD, ELSTER und KassenSichV-TSE"
+      - "31 zuschaltbare Module, 15 Organisationsprofile und 50 kryptografisch signierte Erweiterungen"
+      - "Passkey-Authentifizierung (WebAuthn), TLS 1.3 und selbstprüfende verschlüsselte Backups"
+      - "Integrierter MCP-Server sowie strukturierte REST- und JSON-Schnittstellen"
+legal:
+  license: "MIT OR Apache-2.0"
+  mainCopyrightOwner: "Statera Contributors"
+  repoOwner: "HemangKumawat"
+maintenance:
+  type: "community"
+  contacts:
+    - name: "Hemang Kumawat"
+localisation:
+  localisationReady: true
+  availableLanguages:
+    - en
+    - de
+    - hi
+    - ar

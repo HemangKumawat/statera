@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PanelRight } from 'lucide-react';
 import type {
   AgentAssistResponse, AppRoute, BootstrapPayload, CalmFilter, CalmMailCounts,
   CalmMailStateRow, CalmMailSummaryResponse, CalmSenderRuleRow, CalmWorkflowFlag,
@@ -44,6 +45,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
   const [aiDrafting, setAiDrafting] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [showSnippets, setShowSnippets] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [syncingMail, setSyncingMail] = useState(false);
   const [counts, setCounts] = useState<CalmMailCounts>(EMPTY_COUNTS);
   const [calmStates, setCalmStates] = useState<CalmMailStateRow[]>([]);
@@ -338,7 +340,7 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
 
       <WorkspaceGateStrip data={data} mode="inbox" />
 
-      <div className="inbox-grid">
+      <div className={`inbox-grid ${inspectorOpen ? 'inspector-open' : ''}`}>
         <InboxThreadList
           threads={threads}
           activeKey={activeKey}
@@ -372,14 +374,25 @@ export function InboxView({ data, onRefresh, onNotify, onNavigate }: Props) {
                     {activeContact.email_lower || 'No email'} · {activeContact.phone_e164 || 'No phone'}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void toggleDnd()}
-                  title="Do-Not-Disturb prevents accidental outbound emails, SMS, or WhatsApp messages to this contact"
-                >
-                  {activeContact.global_dnd ? 'Unlock DND' : 'Pause Outreach (DND)'}
-                </button>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm inbox-inspector-toggle ${inspectorOpen ? 'btn-primary' : ''}`}
+                    aria-expanded={inspectorOpen}
+                    onClick={() => setInspectorOpen((v) => !v)}
+                    data-testid="inbox-inspector-toggle"
+                  >
+                    <PanelRight size={13} /> {inspectorOpen ? 'Hide Contact' : 'Contact 360°'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void toggleDnd()}
+                    title="Do-Not-Disturb prevents accidental outbound emails, SMS, or WhatsApp messages to this contact"
+                  >
+                    {activeContact.global_dnd ? 'Unlock DND' : 'Pause Outreach (DND)'}
+                  </button>
+                </div>
               </div>
 
               <div style={{ flexShrink: 0 }}>

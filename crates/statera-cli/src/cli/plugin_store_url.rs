@@ -159,6 +159,7 @@ pub fn resolve_registry_entry_manifest_url(
     registry_url: &str,
     raw_manifest_url: &str,
 ) -> Result<String, String> {
+    const LEGACY_REGISTRY_PREFIX: &str = "https://registry.statera-os.org/cartridges/";
     if !registry_url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
         return Err("Registry base URL must use https://".to_owned());
     }
@@ -168,13 +169,17 @@ pub fn resolve_registry_entry_manifest_url(
     {
         return Err("Registry entry manifest_url contains forbidden characters".to_owned());
     }
-    let candidate = if trimmed.contains("://") || trimmed.split('/').next().unwrap_or("").contains(':') {
-        if !trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+    let effective = trimmed
+        .get(..LEGACY_REGISTRY_PREFIX.len())
+        .filter(|p| p.eq_ignore_ascii_case(LEGACY_REGISTRY_PREFIX))
+        .map_or(trimmed, |_| &trimmed[LEGACY_REGISTRY_PREFIX.len()..]);
+    let candidate = if effective.contains("://") || effective.split('/').next().unwrap_or("").contains(':') {
+        if !effective.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
             return Err("Registry entry manifest_url must use https:// or a relative path".to_owned());
         }
-        trimmed.to_owned()
+        effective.to_owned()
     } else {
-        let rel = trimmed.trim_start_matches("./").trim_start_matches('/');
+        let rel = effective.trim_start_matches("./").trim_start_matches('/');
         if rel.split('/').any(|s| s == "." || s == "..") {
             return Err("Registry entry manifest_url must not contain path traversal".to_owned());
         }
@@ -228,6 +233,20 @@ async fn fetch_url_opt_404(resolved: &str, label: &str) -> Result<Option<String>
     read_capped_utf8(resp, label).await.map(Some)
 }
 
+/// Compute the `cartridges/registry.toml` fallback URL for a GitHub shorthand
+/// (`https://raw.githubusercontent.com/<owner>/<repo>/main/registry.toml`).
+#[must_use]
+pub fn github_cartridges_registry_fallback(resolved: &str) -> Option<String> {
+    let rest = resolved.strip_prefix("https://raw.githubusercontent.com/")?;
+    let owner_repo = rest.strip_suffix("/main/registry.toml")?;
+    let (owner, repo) = owner_repo.split_once('/')?;
+    if !owner.is_empty() && !repo.is_empty() && !repo.contains('/') {
+        Some(format!("https://raw.githubusercontent.com/{owner}/{repo}/main/cartridges/registry.toml"))
+    } else {
+        None
+    }
+}
+
 /// Fetch a UTF-8 TOML document (`<= 64 KiB`) from GitHub or a public HTTPS plugin server over encrypted TLS 1.3.
 pub async fn fetch_plugin_text_from_url(
     raw_url: &str,
@@ -235,10 +254,16 @@ pub async fn fetch_plugin_text_from_url(
     label: &str,
 ) -> Result<(String, String), String> {
     let resolved = normalize_plugin_store_url(raw_url, default_file)?;
-    let text = fetch_url_opt_404(&resolved, label)
-        .await?
-        .ok_or_else(|| format!("Remote host returned HTTP 404 for {resolved}"))?;
-    Ok((resolved, text))
+    if let Some(text) = fetch_url_opt_404(&resolved, label).await? {
+        return Ok((resolved, text));
+    }
+    if default_file == "registry.toml"
+        && let Some(fallback) = github_cartridges_registry_fallback(&resolved)
+        && let Some(text) = fetch_url_opt_404(&fallback, label).await?
+    {
+        return Ok((fallback, text));
+    }
+    Err(format!("Remote host returned HTTP 404 for {resolved}"))
 }
 
 /// Download & validate an extension pack `manifest.toml` from GitHub or a self-hosted HTTPS server.

@@ -424,8 +424,9 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let master_pks = db.count_any_master_passkeys().unwrap_or(0);
             drop(db);
+            let display_host = if matches!(host.as_str(), "127.0.0.1" | "0.0.0.0" | "::1" | "::") { "localhost" } else { host.as_str() };
             println!(
-                "Statera Interactive Demo -> http://{host}:{port}  [seal_mode: {}]",
+                "Statera Interactive Demo -> http://{display_host}:{port}  [seal_mode: {}]",
                 if master_pks > 0 { "sealed (passkey-only active)" } else { "open_demo (auto-seals on first Owner passkey registration)" }
             );
             let demo_webhook_secret = statera_pqc::random_token_hex(16).unwrap_or_default();

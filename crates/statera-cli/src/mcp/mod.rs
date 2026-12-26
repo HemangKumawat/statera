@@ -18,6 +18,7 @@ mod prompt_commons_tools;
 mod reputation_tools;
 mod tools;
 mod upgrades_tools;
+mod v016_tools;
 
 pub use ops_tools::build_live_agent_manifest;
 pub use tools::mcp_post_move_payload_hash;
@@ -65,6 +66,7 @@ pub(crate) fn all_tool_definitions() -> Vec<Value> {
     list.extend(prompt_commons_tools::prompt_commons_tool_definitions());
     list.extend(upgrades_tools::upgrades_tool_definitions());
     list.extend(onboarding_defs::onboarding_tool_definitions());
+    list.extend(v016_tools::v016_tool_definitions());
     list
 }
 
@@ -104,7 +106,9 @@ fn classify_mcp_tool(tool_name: &str) -> McpToolGate {
         | "statera_intake" | "statera_bank_transactions" | "statera_bank_rail_connect"
         | "statera_vendor_bill_create" | "statera_company_letterhead_update"
         | "statera_ai_provider_configure" | "statera_check_policy" | "statera_post_move"
-        | "statera_ota_manager" | "statera_adaptive_surface" => McpToolGate::Core,
+        | "statera_ota_manager" | "statera_adaptive_surface" | "statera_bank_import_csv"
+        | "statera_bank_import_camt" | "statera_einvoice_import" | "statera_mahnung_issue"
+        | "statera_search" | "statera_openui_save" => McpToolGate::Core,
 
         // Ring-1 Inbox, Calm Mail, OpenWA & CRM Pipeline (12 tools)
         "statera_list_contacts" | "statera_list_opportunities" | "statera_convert_deal_to_order"
@@ -148,7 +152,7 @@ fn classify_mcp_tool(tool_name: &str) -> McpToolGate {
             "ngo-social-syndicator", "ngo-ads-studio", "ngo-watch-knowledge",
         ]),
         "statera_pos_status" | "statera_list_vouchers" => McpToolGate::AnyOf(&["hospitality-pos"]),
-        "statera_list_reservations" | "statera_reservations_sync" => {
+        "statera_list_reservations" | "statera_reservations_sync" | "statera_reservations_import_csv" => {
             McpToolGate::AnyOf(&["reservations-host"])
         }
         "statera_workflows" => McpToolGate::AnyOf(&["omarchy-workflows"]),
@@ -265,6 +269,9 @@ pub fn dispatch_mcp_tool_call_with_mode(
         return res;
     }
     let eff_mode = resolve_effective_mcp_fiscal_mode(db, fiscal_mode);
+    if let Some(res) = v016_tools::handle_v016_tool_call(db, cap, name, args) {
+        return res;
+    }
     if let Some(res) = onboarding_tools::handle_onboarding_tool_call(db, cap, eff_mode, name, args) {
         return res;
     }
@@ -439,7 +446,7 @@ mod tests {
     #[test]
     fn every_mcp_tool_is_explicitly_classified_and_unknown_fails_closed() {
         let defs = all_tool_definitions();
-        assert_eq!(defs.len(), 82, "expected 82 MCP tools");
+        assert_eq!(defs.len(), 89, "expected 89 MCP tools");
         for def in defs {
             let name = def.get("name").and_then(Value::as_str).unwrap_or("");
             assert_ne!(

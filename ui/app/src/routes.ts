@@ -70,11 +70,11 @@ export function resolveRouteMeta(
   data: BootstrapPayload | null,
   locale: LocaleCode = 'en'
 ): { title: string; subtitle: string } {
+  const custom = data?.modules?.route_labels?.[route];
   if (locale !== 'en') {
-    return { title: t(locale, `nav.${route}`), subtitle: t(locale, `sub.${route}`) };
+    return { title: custom || t(locale, `nav.${route}`), subtitle: t(locale, `sub.${route}`) };
   }
   const base = ROUTE_TITLES[route];
-  const custom = data?.modules?.route_labels?.[route];
   return custom ? { title: custom, subtitle: base.subtitle } : base;
 }
 
@@ -106,7 +106,7 @@ export function buildNavGroups(
   const allowed = data?.modules?.allowed_routes;
   const labels = data?.modules?.route_labels ?? {};
   const lbl = (route: AppRoute, fallback: string) =>
-    locale !== 'en' ? t(locale, `nav.${route}`) : (labels[route] ?? fallback);
+    labels[route] ?? (locale !== 'en' ? t(locale, `nav.${route}`) : fallback);
   const keep = (arr: NavItemSpec[]) => (!allowed ? arr : arr.filter((i) => allowed.includes(i.route)));
 
   if (simplifiedVolunteer) {
@@ -143,10 +143,13 @@ export function buildNavGroups(
       { route: 'inbox', label: lbl('inbox', 'Inbox'), Icon: Inbox, badge: data?.kpis.inbox_count },
       { route: 'decisions', label: lbl('decisions', 'Decision Inbox'), Icon: ShieldCheck },
       { route: 'meetings', label: lbl('meetings', 'Meetings'), Icon: Mic },
+      { route: 'pipeline', label: lbl('pipeline', 'Pipeline Deals'), Icon: Briefcase, badge: data?.opportunities.filter((o) => o.status === 'open').length },
       { route: 'banquet', label: lbl('banquet', 'Banquet & Calendar'), Icon: CalendarDays, badge: data?.kpis.active_bookings_count },
       { route: 'pos', label: lbl('pos', 'POS & Floor'), Icon: UtensilsCrossed },
       { route: 'accounting', label: lbl('accounting', 'Accounting & Bank'), Icon: CreditCard, badge: data?.kpis.unmatched_bank_count },
       { route: 'documents', label: lbl('documents', 'Documents'), Icon: FileText, badge: data?.documents.length },
+      { route: 'contacts', label: lbl('contacts', 'Contacts'), Icon: Users, badge: data?.contacts.length },
+      { route: 'sign', label: lbl('sign', 'E-Sign Contracts'), Icon: FileSignature, badge: data?.kpis.pending_sign_count },
       { route: 'support', label: lbl('support', 'AI Support'), Icon: Headphones },
       { route: 'projects', label: lbl('projects', 'Projects'), Icon: CheckSquare, badge: data?.kpis.open_tasks_count },
       { route: 'marketing', label: lbl('marketing', 'Marketing & Social'), Icon: Megaphone },

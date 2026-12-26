@@ -1,0 +1,23 @@
+[variables]
+main_domain = "${domain}"
+webhook_secret = "${password:64}"
+
+[config]
+mounts = []
+
+[[config.domains]]
+serviceName = "statera"
+port = 8080
+host = "${main_domain}"
+
+[config.env]
+TZ = "Europe/Berlin"
+STATERA_FISCAL_MODE = "de_prod"
+STATERA_PROFILE = "minimal-books"
+STATERA_COMPANY = "My Company GmbH"
+STATERA_COUNTRY = "DE"
+STATERA_OWNER_EMAIL = "owner@statera.local"
+STATERA_PUBLIC_URL = "https://${main_domain}"
+STATERA_ALLOWED_ORIGINS = "https://${main_domain}"
+STATERA_TRUSTED_PROXY_IPS = "172.16.0.0/12,10.0.0.0/8,127.0.0.1"
+STATERA_WEBHOOK_SECRET = "${webhook_secret}"

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Renderer } from '@openuidev/react-lang';
 import { Bookmark, Code2, Download, LayoutDashboard, Mic, MicOff, PanelLeft, Send, Sparkles, Trash2, X } from 'lucide-react';
 import type { AppRoute } from '../types';
 import { downloadWithRole, postJson } from '../api';
+import { assertSyncWritable } from '../sync/syncGuard';
 import { stateraOpenUiLibrary } from '../openui/stateraLibrary';
 import {
   OpenUiFormExecutorContext,
@@ -20,6 +21,8 @@ interface Props {
   companyId: number;
   canPin?: boolean;
   defaultVenue?: string;
+  enabledModules?: string[];
+  allowedRoutes?: string[];
   initialSurface?: SavedOpenUiSurface | null;
   initialPrompt?: string;
   onClose: () => void;
@@ -27,15 +30,6 @@ interface Props {
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
-
-const STARTERS = [
-  'How is business today?',
-  'Build an event pricing calculator',
-  'Build a shift tip-pool splitter',
-  'Help me set up Gmail, Microsoft 365 and TSE',
-  'Show GoBD documents & tax advisor view',
-  'Build a daily opening & closing checklist',
-];
 
 type SpeechRecLike = {
   lang: string;
@@ -49,16 +43,8 @@ type SpeechRecLike = {
 };
 
 export function GenerativeStudioDrawer({
-  open,
-  companyId,
-  canPin = true,
-  defaultVenue,
-  initialSurface,
-  initialPrompt,
-  onClose,
-  onNavigate,
-  onRefresh,
-  onNotify,
+  open, companyId, canPin = true, defaultVenue, enabledModules, allowedRoutes,
+  initialSurface, initialPrompt, onClose, onNavigate, onRefresh, onNotify,
 }: Props) {
   const [prompt, setPrompt] = useState('');
   const [title, setTitle] = useState('');
@@ -72,6 +58,28 @@ export function GenerativeStudioDrawer({
   const hydratedOpenRef = useRef<string | null>(null);
   const streamCtrlRef = useRef<AbortController | null>(null);
   const streamGenRef = useRef(0);
+  const speechRecRef = useRef<SpeechRecLike | null>(null);
+
+  const starters = useMemo(() => {
+    const hasMod = (id: string) => Boolean(enabledModules?.includes(id));
+    const canRoute = (r: string) => !allowedRoutes || allowedRoutes.includes(r);
+    const list: string[] = ['How is business today?'];
+    if (hasMod('banquet-events') || canRoute('banquet')) list.push('Build an event pricing calculator');
+    if (hasMod('hospitality-pos') || canRoute('pos')) list.push('Build a shift tip-pool splitter');
+    if (hasMod('science-lab') || canRoute('science')) list.push('Build a lab safety & instrument checklist');
+    if (hasMod('ngo-funds-grants') || canRoute('ngo')) list.push('Show NGO funds, grants & courses summary');
+    if (hasMod('inbox-crm') && hasMod('hospitality-pos')) list.push('Help me set up Gmail, Microsoft 365 and TSE');
+    else if (hasMod('inbox-crm')) list.push('Help me connect Gmail or Microsoft 365 mailbox');
+    if (canRoute('documents') || canRoute('accounting')) list.push('Show GoBD documents & tax advisor view');
+    if (canRoute('projects')) list.push(hasMod('hospitality-pos') ? 'Build a daily opening & closing checklist' : 'Build a daily team checklist');
+    return list;
+  }, [enabledModules, allowedRoutes]);
+
+  const stopVoice = useCallback(() => {
+    try { speechRecRef.current?.stop(); } catch { /* ignore stop race */ }
+    speechRecRef.current = null;
+    setListening(false);
+  }, []);
 
   const cancelStream = useCallback(() => {
     streamGenRef.current += 1;
@@ -79,8 +87,8 @@ export function GenerativeStudioDrawer({
     streamCtrlRef.current = null;
   }, []);
 
-  useEffect(() => () => cancelStream(), [cancelStream]);
-  useEffect(() => { if (!open) cancelStream(); }, [open, companyId, cancelStream]);
+  useEffect(() => () => { cancelStream(); stopVoice(); }, [cancelStream, stopVoice]);
+  useEffect(() => { if (!open) { cancelStream(); stopVoice(); } }, [open, companyId, cancelStream, stopVoice]);
 
   const { surfaces: saved, pinSurface, togglePin, removeSurface } = useSavedOpenUiSurfaces(open && canPin, companyId, 0);
 
@@ -96,6 +104,7 @@ export function GenerativeStudioDrawer({
     setActiveId(null);
     setCode('');
     try {
+      assertSyncWritable();
       const spec = stateraOpenUiLibrary.prompt({ additionalRules: ['Keep layouts compact and calm.'] });
       const resp = await fetch('/api/v3/ai/generative-ui/stream', {
         method: 'POST',
@@ -207,6 +216,19 @@ export function GenerativeStudioDrawer({
   const pinCurrent = async (pinOverview: boolean, pinSidebar: boolean) => {
     if (!code || !title) return;
     try {
+      const existing =
+        (activeId ? saved.find((s) => s.id === activeId) : undefined) ??
+        saved.find((s) => s.title === title && s.openui_code === code);
+      if (existing) {
+        await togglePin(existing.id, {
+          title,
+          pin_overview: pinOverview ? true : existing.pin_overview,
+          pin_sidebar: pinSidebar ? true : existing.pin_sidebar,
+        });
+        setActiveId(existing.id);
+        onNotify(`Updated pinned '${title}'`);
+        return;
+      }
       const created = await pinSurface({ title, prompt, openui_code: code, pin_overview: pinOverview, pin_sidebar: pinSidebar });
       if (created) setActiveId(created.id);
       const where = pinOverview && pinSidebar ? 'Overview & Sidebar' : pinOverview ? 'Overview Dashboard' : 'Sidebar';
@@ -236,28 +258,30 @@ export function GenerativeStudioDrawer({
   };
 
   const toggleVoice = () => {
+    if (listening || speechRecRef.current) {
+      stopVoice();
+      return;
+    }
     const win = window as unknown as { SpeechRecognition?: new () => SpeechRecLike; webkitSpeechRecognition?: new () => SpeechRecLike };
     const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Ctor) {
       onNotify('Voice input is not available in this browser; type your request above.', true);
       return;
     }
-    if (listening) {
-      setListening(false);
-      return;
-    }
     const rec = new Ctor();
     rec.lang = document.documentElement.lang || 'de-DE';
     rec.interimResults = false;
     rec.maxAlternatives = 1;
+    speechRecRef.current = rec;
     setListening(true);
     rec.onresult = (ev) => {
       const spoken = ev.results?.[0]?.[0]?.transcript?.trim() ?? '';
+      speechRecRef.current = null;
       setListening(false);
       if (spoken) void runPrompt(spoken);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+    rec.onerror = () => { speechRecRef.current = null; setListening(false); };
+    rec.onend = () => { speechRecRef.current = null; setListening(false); };
     rec.start();
   };
 
@@ -341,7 +365,7 @@ export function GenerativeStudioDrawer({
                 autoFocus
                 style={{ flex: '1 1 220px' }}
                 aria-label="Ask Statera or build a mini-tool"
-                placeholder="Ask anything or describe a mini-tool (e.g. 'Shift tip-pool splitter', 'Daily HACCP log')"
+                placeholder={enabledModules?.includes('hospitality-pos') ? "Ask anything or describe a mini-tool (e.g. 'Shift tip-pool splitter', 'Daily checklist')" : "Ask anything or describe a mini-tool (e.g. 'Weekly summary', 'Daily checklist')"}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 data-testid="openui-prompt-input"
@@ -362,7 +386,7 @@ export function GenerativeStudioDrawer({
             </form>
 
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {STARTERS.map((s) => (
+              {starters.map((s) => (
                 <button key={s} type="button" className="btn btn-sm" disabled={busy} onClick={() => void runPrompt(s)}>
                   {s}
                 </button>
@@ -458,12 +482,7 @@ export function GenerativeStudioDrawer({
         </div>
       </div>
 
-      <MailboxSetupModal
-        open={mailboxOpen}
-        onClose={() => setMailboxOpen(false)}
-        onRefresh={onRefresh}
-        onNotify={onNotify}
-      />
+              <MailboxSetupModal open={mailboxOpen} onClose={() => setMailboxOpen(false)} onRefresh={onRefresh} onNotify={onNotify} />
     </>,
     document.body,
   );

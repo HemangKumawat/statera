@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Statera — Transparent 1-Command Installer for Omarchy / Arch / Ubuntu Linux
-# Builds the embedded UI + single Rust binary (if not prebuilt), initializes a
-# local data directory under ~/.local/share/statera, installs a systemd --user
-# service listening on 127.0.0.1:8432, and runs `statera doctor` to prove health.
+# Installs the prebuilt static Rust binary (default: HemangKumawat/statera v0.16.0 with
+# SHA256SUMS / signed OTA manifest verification, local dist/statera, or source build),
+# initializes a local data directory under ~/.local/share/statera, installs a systemd --user
+# service listening on 127.0.0.1:8432 (gracefully skipping on headless servers without a
+# user bus), and runs `statera doctor` to prove health.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,6 +23,18 @@ PORT="$((10#${PORT}))"
 DEMO_MODE="${STATERA_DEMO:-0}"
 ENV_FILE="${DATA_DIR}/statera.env"
 UNIT_DIR="${HOME}/.config/systemd/user"
+STATERA_REPO="${STATERA_REPO:-HemangKumawat/statera}"
+STATERA_VERSION="${STATERA_VERSION:-0.16.0}"
+
+case "$(uname -m)" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *)
+    echo "ERROR: Unsupported architecture '$(uname -m)' (expected x86_64 or aarch64)" >&2
+    exit 1
+    ;;
+esac
+
 ENV_FISCAL_MODE=""
 UNIT_FISCAL_MODE=""
 if [ -f "${ENV_FILE}" ]; then
@@ -62,11 +76,21 @@ chmod 0700 "${DATA_DIR}"
 INIT_IN_PROGRESS=0
 UPGRADE_BACKUP=""
 MANIFEST_TMP=""
+SUMS_TMP=""
 INSTALL_SUCCESS=0
+ENROLL_PATH=""
+
+has_systemd_user_bus() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
 cleanup_on_exit() {
   rm -f "${BIN_DIR}/statera.tmp"
   if [ -n "${MANIFEST_TMP}" ]; then
     rm -f "${MANIFEST_TMP}"
+  fi
+  if [ -n "${SUMS_TMP}" ]; then
+    rm -f "${SUMS_TMP}"
   fi
   if [ "${INSTALL_SUCCESS}" != "1" ]; then
     if [ "${INIT_IN_PROGRESS}" = "1" ]; then
@@ -76,7 +100,7 @@ cleanup_on_exit() {
     if [ -n "${UPGRADE_BACKUP}" ] && [ -x "${UPGRADE_BACKUP}" ]; then
       echo "==> Upgrade failed; rolling back to previous verified binary ${UPGRADE_BACKUP}..." >&2
       mv -f "${UPGRADE_BACKUP}" "${BIN_DIR}/statera"
-      if command -v systemctl >/dev/null 2>&1; then
+      if has_systemd_user_bus; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
         systemctl --user start statera.service >/dev/null 2>&1 || true
       fi
@@ -87,7 +111,7 @@ cleanup_on_exit() {
 }
 trap cleanup_on_exit EXIT
 
-if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet statera.service 2>/dev/null; then
+if has_systemd_user_bus && systemctl --user is-active --quiet statera.service 2>/dev/null; then
   echo "==> Stopping running statera.service before upgrade/check..."
   systemctl --user stop statera.service
 fi
@@ -97,18 +121,31 @@ if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
     UPGRADE_BACKUP="${BIN_DIR}/statera.prev.$$"
     cp -p "${BIN_DIR}/statera" "${UPGRADE_BACKUP}"
   fi
+  ASSET_NAME="statera-linux-${ARCH}"
+  RELEASE_TAG="v${STATERA_VERSION#v}"
+  RELEASE_BASE="https://github.com/${STATERA_REPO}/releases/download/${RELEASE_TAG}"
+
   if [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && [ -x "${REPO_ROOT}/dist/statera" ]; then
     echo "==> Installing prebuilt static Statera binary from dist/statera..."
     install -m 0755 "${REPO_ROOT}/dist/statera" "${BIN_DIR}/statera.tmp"
     mv -f "${BIN_DIR}/statera.tmp" "${BIN_DIR}/statera"
-  elif [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1 && [ -n "${STATERA_RELEASE_URL:-}" ]; then
-    echo "==> Downloading prebuilt static Statera release binary (HTTPS TLS >= 1.2)..."
-    curl --proto '=https' --tlsv1.2 -fsSL "${STATERA_RELEASE_URL}" -o "${BIN_DIR}/statera.tmp"
+  elif [ "${STATERA_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+    CUSTOM_RELEASE=0
+    if [ -n "${STATERA_RELEASE_URL:-}" ]; then
+      DOWNLOAD_URL="${STATERA_RELEASE_URL}"
+      CUSTOM_RELEASE=1
+    else
+      DOWNLOAD_URL="${RELEASE_BASE}/${ASSET_NAME}"
+    fi
+    echo "==> Downloading prebuilt static Statera binary (${DOWNLOAD_URL}, HTTPS TLS >= 1.2)..."
+    curl --proto '=https' --tlsv1.2 -fsSL "${DOWNLOAD_URL}" -o "${BIN_DIR}/statera.tmp"
+
     if [ -n "${STATERA_RELEASE_SHA256:-}" ]; then
-      echo "${STATERA_RELEASE_SHA256}  ${BIN_DIR}/statera.tmp" | sha256sum -c -
-    elif [ -n "${STATERA_RELEASE_MANIFEST_URL:-}" ] && [ -x "${BIN_DIR}/statera" ]; then
+      printf '%s  %s\n' "${STATERA_RELEASE_SHA256}" "${BIN_DIR}/statera.tmp" | sha256sum -c -
+    elif [ -x "${BIN_DIR}/statera" ] && { [ -n "${STATERA_RELEASE_MANIFEST_URL:-}" ] || [ "${CUSTOM_RELEASE}" = "0" ]; }; then
+      MANIFEST_URL="${STATERA_RELEASE_MANIFEST_URL:-${RELEASE_BASE}/ota-manifest.json}"
       MANIFEST_TMP="$(mktemp "${DATA_DIR}/ota-manifest.XXXXXX.json")"
-      curl --proto '=https' --tlsv1.2 -fsSL "${STATERA_RELEASE_MANIFEST_URL}" -o "${MANIFEST_TMP}"
+      curl --proto '=https' --tlsv1.2 -fsSL "${MANIFEST_URL}" -o "${MANIFEST_TMP}"
       MIN_SEQ="${STATERA_MIN_SEQ:-}"
       if [ -z "${MIN_SEQ}" ]; then
         CUR_VER="$("${BIN_DIR}/statera" --version 2>/dev/null | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)"
@@ -117,14 +154,26 @@ if [ ! -x "${BIN_DIR}/statera" ] || [ "${STATERA_REBUILD:-0}" = "1" ]; then
           exit 1
         fi
         IFS=. read -r MAJ MIN PAT <<< "${CUR_VER}"
-        MIN_SEQ="$(( 10#${MAJ} * 1000000 + 10#${MIN} * 10000 + 10#${PAT} * 100 ))"
+        # Matches compiled_release_seq(): ((maj*1000 + min)*1000 + pat)*10000 + 5000
+        MIN_SEQ="$(( ((10#${MAJ} * 1000 + 10#${MIN}) * 1000 + 10#${PAT}) * 10000 + 5000 ))"
       elif ! printf '%s' "${MIN_SEQ}" | grep -Eq '^[0-9]+$'; then
         echo "ERROR: Invalid STATERA_MIN_SEQ '${MIN_SEQ}'" >&2
         exit 1
       fi
-      "${BIN_DIR}/statera" ota verify-manifest --manifest "${MANIFEST_TMP}" --binary "${BIN_DIR}/statera.tmp" --min-seq "${MIN_SEQ}" >/dev/null
+      "${BIN_DIR}/statera" ota verify-manifest --manifest "${MANIFEST_TMP}" --arch "${ARCH}" --binary "${BIN_DIR}/statera.tmp" --min-seq "${MIN_SEQ}" >/dev/null
+    elif [ "${CUSTOM_RELEASE}" = "0" ] || [ -n "${STATERA_RELEASE_SUMS_URL:-}" ]; then
+      SUMS_URL="${STATERA_RELEASE_SUMS_URL:-${RELEASE_BASE}/SHA256SUMS}"
+      SUMS_TMP="$(mktemp "${DATA_DIR}/SHA256SUMS.XXXXXX")"
+      echo "==> Verifying binary digest against ${SUMS_URL}..."
+      curl --proto '=https' --tlsv1.2 -fsSL "${SUMS_URL}" -o "${SUMS_TMP}"
+      EXPECTED_SHA="$(awk -v f="${ASSET_NAME}" '$2 == f || $2 == ("*" f) || $2 == ("./" f) { print $1; exit }' "${SUMS_TMP}")"
+      if ! printf '%s' "${EXPECTED_SHA}" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+        echo "ERROR: Missing valid SHA-256 entry for '${ASSET_NAME}' in ${SUMS_URL}" >&2
+        exit 1
+      fi
+      printf '%s  %s\n' "${EXPECTED_SHA}" "${BIN_DIR}/statera.tmp" | sha256sum -c -
     else
-      echo "ERROR: Fresh STATERA_RELEASE_URL installs require STATERA_RELEASE_SHA256 (ota verify-manifest requires an already-installed trusted ${BIN_DIR}/statera)" >&2
+      echo "ERROR: Custom STATERA_RELEASE_URL requires STATERA_RELEASE_SHA256, STATERA_RELEASE_SUMS_URL, or STATERA_RELEASE_MANIFEST_URL (on upgrade)." >&2
       exit 1
     fi
     chmod 0755 "${BIN_DIR}/statera.tmp"
@@ -162,8 +211,9 @@ if [ ! -f "${DB_PATH}" ]; then
     esac
     "${BIN_DIR}/statera" --db "${DB_PATH}" init --name "${STATERA_COMPANY:-My Company GmbH}" --country "${STATERA_COUNTRY:-DE}" --preset "${STATERA_PRESET:-${CHART_PRESET}}"
     "${BIN_DIR}/statera" --db "${DB_PATH}" module profile "${PROFILE}"
-    echo "==> Production Passkey-Only Mode: enroll your first Owner Passkey via http://localhost:${PORT}/enroll/<token> below:"
-    "${BIN_DIR}/statera" --db "${DB_PATH}" auth invite --email "${STATERA_OWNER_EMAIL:-owner@statera.local}" --name "Owner" --role owner
+    INVITE_JSON="$("${BIN_DIR}/statera" --db "${DB_PATH}" auth invite --email "${STATERA_OWNER_EMAIL:-owner@statera.local}" --name "Owner" --role owner)"
+    printf '%s\n' "${INVITE_JSON}"
+    ENROLL_PATH="$(printf '%s\n' "${INVITE_JSON}" | sed -n 's/.*"enroll_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
   fi
   INIT_IN_PROGRESS=0
 fi
@@ -204,7 +254,8 @@ RestartSec=3
 WantedBy=default.target
 EOF
 
-if command -v systemctl >/dev/null 2>&1; then
+SERVICE_STARTED=0
+if has_systemd_user_bus; then
   systemctl --user daemon-reload
   systemctl --user enable statera.service
   systemctl --user restart statera.service
@@ -220,10 +271,34 @@ if command -v systemctl >/dev/null 2>&1; then
     echo "ERROR: Statera did not pass /up healthcheck on port ${PORT} within 20s" >&2
     exit 1
   fi
+  SERVICE_STARTED=1
+else
+  echo "==> Notice: systemd --user bus is unavailable (headless session/container)."
+  echo "    Installed unit file at ${UNIT_DIR}/statera.service without rolling back the verified binary."
 fi
 
 INSTALL_SUCCESS=1
 echo ""
-echo "✓ Statera is ready at http://localhost:${PORT}"
+if [ "${SERVICE_STARTED}" = "1" ]; then
+  echo "✓ Statera is ready at http://localhost:${PORT}"
+else
+  echo "✓ Statera installed at ${BIN_DIR}/statera (start manually or enable user lingering):"
+  echo "    set -a && . \"${ENV_FILE}\" && set +a && \"${BIN_DIR}/statera\" --db \"${DB_PATH}\" serve --host 127.0.0.1 --port ${PORT} --fiscal-mode ${FISCAL_MODE}"
+fi
 echo "  (Use localhost rather than 127.0.0.1 so browser Passkey/WebAuthn works natively.)"
 echo "  Open Settings → Setup & Backups to finish company profile, mailbox & backups."
+
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    echo ""
+    echo "  NOTE: ${BIN_DIR} is not currently in your PATH. Add it to your shell profile:"
+    echo "    export PATH=\"${BIN_DIR}:\${PATH}\""
+    ;;
+esac
+
+if [ -n "${ENROLL_PATH}" ]; then
+  echo ""
+  echo "  Owner Passkey Enrollment (open once in your browser):"
+  echo "    http://localhost:${PORT}${ENROLL_PATH}"
+fi

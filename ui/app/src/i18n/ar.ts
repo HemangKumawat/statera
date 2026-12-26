@@ -38,7 +38,7 @@ export const AR_MESSAGES: Record<MessageKey, string> = {
   'navGroup.hospitalityGrowth': 'الضيافة والنمو',
   'navGroup.peopleGrowth': 'الفريق والنمو',
   'sidebar.diagnostics': 'التشخيص',
-  'sidebar.readyToWire': 'جاهز للإعداد',
+  'sidebar.readyToWire': 'المزيد من الأدوات',
   'sidebar.allVenues': 'جميع المواقع ({count})',
   'sidebar.allLocations': 'جميع الفروع ({count})',
   'sidebar.workspace': 'مساحة العمل',

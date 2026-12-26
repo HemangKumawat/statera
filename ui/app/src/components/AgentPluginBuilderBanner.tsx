@@ -3,11 +3,12 @@ import type { AppRoute } from '../types';
 
 interface Props {
   isOwner: boolean;
+  canUpgrades?: boolean;
   onNavigate: (route: AppRoute) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function AgentPluginBuilderBanner({ isOwner, onNavigate, onNotify }: Props) {
+export function AgentPluginBuilderBanner({ isOwner, canUpgrades = true, onNavigate, onNotify }: Props) {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://statera.example.org';
 
   const starterPrompt = [
@@ -51,9 +52,11 @@ export function AgentPluginBuilderBanner({ isOwner, onNavigate, onNotify }: Prop
         <a href="/llms.txt" target="_blank" rel="noreferrer" className="btn btn-sm">
           <ExternalLink size={13} /> Agent /llms.txt
         </a>
-        <button type="button" className="btn btn-sm" onClick={() => onNavigate('upgrades')}>
-          <GitPullRequest size={13} /> Push Private Repo Upgrade
-        </button>
+        {canUpgrades && (
+          <button type="button" className="btn btn-sm" onClick={() => onNavigate('upgrades')}>
+            <GitPullRequest size={13} /> Push Private Repo Upgrade
+          </button>
+        )}
       </div>
     </section>
   );

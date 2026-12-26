@@ -24,7 +24,7 @@ jobs:
 
       - name: Enforce <= 500 LOC per source & gate file (.rs/.ts/.tsx/.css/.mjs)
         run: |
-          bad=$(find crates ui/app/src ui/rune/src ui/app/scripts -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' -o -name '*.mjs' \) -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print $1, $2 }')
+          bad=$(find crates ui/app/src ui/app/scripts scripts -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' -o -name '*.mjs' \) -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print $1, $2 }')
           if [ -n "$bad" ]; then
             echo "ERROR: files exceeding 500 LOC:"
             echo "$bad"
@@ -46,6 +46,9 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/app/package-lock.json
+
+      - name: Verify Version & Repository Sync Across Packaging & Deploy Manifests
+        run: node scripts/check_version_sync.mjs
 
       - name: Build, Typecheck & Verify i18n + Honesty Gate on Embedded UI
         working-directory: ui/app

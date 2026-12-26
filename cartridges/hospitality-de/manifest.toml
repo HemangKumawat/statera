@@ -1,6 +1,6 @@
 id = "hospitality-de"
 name = "German Multi-Venue Hospitality & Banquet"
-version = "0.12.0"
+version = "0.16.0"
 license = "MIT OR Apache-2.0"
 ring = 2
 provides_model = "x_hospitality.venue_pack"

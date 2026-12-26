@@ -49,6 +49,8 @@ pub struct UploadCartridgeBody {
     pub signature_hex: Option<String>,
     #[serde(default)]
     pub apply_profile: bool,
+    #[serde(default, alias = "allow_unsigned")]
+    pub allow_community_unsigned: bool,
 }
 
 /// Upload and install a local `.toml` Ring-2 cartridge pack (validates `ring == 2`, `x_*` models,
@@ -83,10 +85,10 @@ pub async fn api_v3_upload_cartridge_toml(
         }
         None => false,
     };
-    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd && !sig_ok {
+    if st.fiscal_mode == statera_store::slice9::FiscalMode::DeProd && !sig_ok && !b.allow_community_unsigned {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Production uploads require a valid pinned signature_hex",
+            "Production uploads require a valid pinned signature_hex (or explicit Owner allow_community_unsigned opt-in for pure-declarative x_* packs)",
         );
     }
     if b.apply_profile && !sig_ok {
@@ -95,22 +97,10 @@ pub async fn api_v3_upload_cartridge_toml(
             "apply_profile requires a valid pinned signature_hex",
         );
     }
-    if !sig_ok {
-        let clean_slug = parsed.slug.trim().to_ascii_lowercase();
-        let reg_all = statera_core::cartridge_registry::parse_registry_toml(
-            statera_core::cartridge_registry::BUNDLED_REGISTRY_TOML,
-        );
-        let shadows_slug = statera_core::modules::find_builtin_cartridge(&clean_slug).is_some()
-            || statera_core::cartridge_registry::find_registry_entry(&reg_all, &clean_slug).is_some();
-        let shadows_model = std::iter::once(parsed.provides_model.as_str())
-            .chain(parsed.custom_objects.iter().map(String::as_str))
-            .any(|m| statera_core::cartridge_registry::is_official_reserved_model(m, &reg_all));
-        if shadows_slug || shadows_model {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                format!("Unsigned cartridge upload cannot shadow official cartridge slug or model ('{clean_slug}')"),
-            );
-        }
+    if !sig_ok
+        && let Err(msg) = statera_core::cartridge_registry::validate_unsigned_community_manifest(&b.manifest_toml, &parsed)
+    {
+        return json_err(StatusCode::FORBIDDEN, msg);
     }
     let cid = session.active_company_id;
     let prof_opt = b.apply_profile.then_some(parsed.profile.as_deref()).flatten();

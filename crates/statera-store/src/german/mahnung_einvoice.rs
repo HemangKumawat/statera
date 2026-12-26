@@ -40,6 +40,7 @@ pub struct IssueMahnungSpec {
     #[serde(default)] pub interest_bps: Option<u64>,
     #[serde(default)] pub overdue_days: Option<u64>,
     #[serde(default)] pub due_days: Option<u64>,
+    #[serde(default)] pub is_b2b: Option<bool>,
     #[serde(default)] pub buyer_email: String,
     #[serde(default)] pub note: String,
 }
@@ -254,12 +255,32 @@ impl StateraDb {
         if principal == 0 {
             return Err(StoreError::Conflict(format!("sales order {} has no remaining unpaid balance", order.reference)));
         }
+        let prev_stage_i: i64 = self.conn_ref().query_row(
+            "SELECT COALESCE(MAX(stage), 0) FROM mahnung_log WHERE company_id = ?1 AND order_id = ?2",
+            params![to_i64(company_id)?, to_i64(order_id)?],
+            |r| r.get(0),
+        )?;
+        let prev_stage = u8::try_from(prev_stage_i.clamp(0, 3)).unwrap_or(0);
+        if spec.stage != prev_stage.saturating_add(1) {
+            return Err(StoreError::Conflict(format!(
+                "Mahnung stages must advance monotonically (order {} is at stage {prev_stage}; next allowed stage is {})",
+                order.reference, prev_stage.saturating_add(1)
+            )));
+        }
         let comp = self.get_company(company_id)?;
         let branding = self.get_company_branding(company_id)?;
         let default_fee = match spec.stage { 1 => 0_u64, 2 => 500_u64, _ => 1000_u64 };
         let fee_minor = spec.fee_minor.unwrap_or(default_fee).min(50_000);
         let overdue_days = spec.overdue_days.unwrap_or(0).min(3650);
-        let interest_bps = spec.interest_bps.unwrap_or(if spec.stage >= 2 && overdue_days > 0 { 900 } else { 0 }).min(2500);
+        // § 288 BGB default interest: Basiszinssatz (1.27% = 127 bps) + 9% B2B (1027 bps) or + 5% B2C (627 bps).
+        let basiszinssatz_bps: u64 = 127;
+        let is_b2b = spec.is_b2b.unwrap_or_else(|| !order.buyer_vat.trim().is_empty());
+        let default_interest_bps = if spec.stage >= 2 && overdue_days > 0 {
+            basiszinssatz_bps + if is_b2b { 900 } else { 500 }
+        } else {
+            0
+        };
+        let interest_bps = spec.interest_bps.unwrap_or(default_interest_bps).min(2500);
         let interest_minor = if overdue_days > 0 && interest_bps > 0 {
             u64::try_from((u128::from(principal) * u128::from(interest_bps) * u128::from(overdue_days)) / 3_650_000).unwrap_or(0)
         } else { 0 };
@@ -309,14 +330,52 @@ impl StateraDb {
                 "Sehr geehrte Damen und Herren,\n\nfür Ihre Rechnung {} bitten wir um Ausgleich des Gesamtbetrags von {} € bis zum {}.\n\nPDF-Archiv: {}\n\nMit freundlichen Grüßen\n{}",
                 order.reference, format_eur(total_due_minor), due_date, archived.document.canonical_filename, comp.name
             );
-            let payload_json = serde_json::json!({ "body": body, "doc_vault_id": doc_id, "order_id": order_id, "stage": spec.stage }).to_string();
-            let idem_key = format!("mahnung-{company_id}-{order_id}-s{}-{}", spec.stage, Utc::now().timestamp_nanos_opt().unwrap_or(0));
+            let payload_json = serde_json::json!({
+                "body": body,
+                "doc_vault_id": doc_id,
+                "attachment_doc_id": doc_id,
+                "order_id": order_id,
+                "stage": spec.stage
+            }).to_string();
+            let idem_key = format!("mahnung:{order_id}:stage:{}", spec.stage);
             db.conn_ref().execute(
                 "INSERT INTO outbox_jobs (company_id, channel, destination, subject, payload_json, idempotency_key, status, next_attempt_at, created_at)
                  VALUES (?1, 'email', ?2, ?3, ?4, ?5, 'draft', ?6, ?6)",
                 params![to_i64(company_id)?, recipient, subject, payload_json, idem_key, now],
             )?;
             let outbox_id = to_u64(db.conn_ref().last_insert_rowid())?;
+            let dunning_total = fee_minor.saturating_add(interest_minor);
+            if spec.stage >= 2 && dunning_total > 0 {
+                let ca = db.chart_accounts(company_id)?;
+                db.conn_ref().execute(
+                    "INSERT OR IGNORE INTO accounts (company_id, code, name_en, name_de, kind)
+                     VALUES (?1, ?2, 'Dunning Fees & Default Interest', 'Mahngebuehren und Verzugszinsen', 'income')",
+                    params![to_i64(company_id)?, to_i64(ca.dunning_income)?],
+                )?;
+                let mut gl_lines = vec![statera_core::ledger::JournalLine {
+                    company_id, account_id: ca.ar, debit: dunning_total, credit: 0,
+                    label: format!("Mahnung S{} {} (Mahngebuehr + Verzugszinsen)", spec.stage, order.reference),
+                }];
+                if fee_minor > 0 {
+                    gl_lines.push(statera_core::ledger::JournalLine {
+                        company_id, account_id: ca.dunning_income, debit: 0, credit: fee_minor,
+                        label: format!("Mahngebuehr S{} {}", spec.stage, order.reference),
+                    });
+                }
+                if interest_minor > 0 {
+                    gl_lines.push(statera_core::ledger::JournalLine {
+                        company_id, account_id: ca.dunning_income, debit: 0, credit: interest_minor,
+                        label: format!("Verzugszinsen § 288 BGB S{} {}", spec.stage, order.reference),
+                    });
+                }
+                let mv = statera_core::ledger::JournalMove {
+                    id: 0, company_id, period_id: crate::slice2::current_period_id(),
+                    state: statera_core::ledger::MoveState::Draft,
+                    reference: format!("MAHN-S{}-{}", spec.stage, order.reference),
+                    lines: gl_lines,
+                };
+                let _ = db.post_journal_move(&format!("mahnung:gl:{company_id}:{order_id}:stage:{}", spec.stage), &mv)?;
+            }
             db.conn_ref().execute(
                 "INSERT INTO mahnung_log (company_id, order_id, stage, principal_minor, fee_minor, interest_minor, total_due_minor, due_date, doc_vault_id, outbox_id, actor_email, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",

@@ -6,7 +6,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      placeholder: e.g. Linux x86_64, Arch / Ubuntu 24.04, Rust 1.85 / Python 3.12, commit or release tag
+      placeholder: e.g. Linux x86_64, Arch / Ubuntu 24.04, Rust 1.89+ / Python 3.12, commit or release tag
     validations:
       required: true
 
