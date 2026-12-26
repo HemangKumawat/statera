@@ -1,20 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Download,
-  ExternalLink,
-  FileSpreadsheet,
-  FileText,
-  Folder,
-  Lock,
-  Pencil,
-  Receipt,
-  Save,
-  Search,
-  ShieldCheck,
-  UploadCloud,
-} from 'lucide-react';
+import { Download, ExternalLink, FileSpreadsheet, FileText, Folder, Lock, Pencil, Receipt, Save, Search, ShieldCheck, UploadCloud } from 'lucide-react';
 import type { BootstrapPayload, DocVaultRow } from '../types';
-import { fetchDocDetail, fmtEur, parseEurToMinor, postJson, uploadDocumentFile } from '../api';
+import { downloadWithRole, fetchDocDetail, fmtEur, parseEurToMinor, postJson, uploadDocumentFile } from '../api';
 import { IntakeQueuePanel } from '../components/IntakeQueuePanel';
 
 interface Props {
@@ -202,9 +189,18 @@ export function DocumentsView({ data, focusId, onClearFocus, onRefresh, onNotify
 
         {data.session?.role !== 'ai_agent' && (
           <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
-            <a className="btn btn-sm" style={{ width: '100%' }} href="/api/v2/export/gobd-bundle.json">
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ width: '100%' }}
+              onClick={() =>
+                void downloadWithRole('/api/v2/export/gobd-bundle.json', 'statera-gobd-bundle.json').catch((err) =>
+                  onNotify(err instanceof Error ? err.message : String(err), true)
+                )
+              }
+            >
               <Download size={13} /> Steuerberater GoBD Export
-            </a>
+            </button>
           </div>
         )}
       </div>

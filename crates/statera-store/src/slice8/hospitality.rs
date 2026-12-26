@@ -273,8 +273,9 @@ impl StateraDb {
                 let rev_acc = match v_bps { 700 => ca.rev7, 1900 => ca.rev19, _ => ca.rev0 };
                 let tip_alloc = if v_bps == 0 { tip_minor.min(net_rel) } else { 0 };
                 let rev_alloc = net_rel.saturating_sub(tip_alloc);
+                let vch_acc = db.voucher_issued_liability_account(company_id, &clean_code, ca.voucher_liability);
                 if net_rel > 0 {
-                    lines.push(JournalLine { company_id, account_id: ca.voucher_liability, debit: net_rel, credit: 0, label: format!("Redeem Einzweckgutschein {clean_code} ({})", venue_name.trim()) });
+                    lines.push(JournalLine { company_id, account_id: vch_acc, debit: net_rel, credit: 0, label: format!("Redeem Einzweckgutschein {clean_code} ({})", venue_name.trim()) });
                 }
                 if rev_alloc > 0 {
                     lines.push(JournalLine { company_id, account_id: rev_acc, debit: 0, credit: rev_alloc, label: format!("Einzweckgutschein Release § 3 Abs. 14 UStG ({})", venue_name.trim()) });
@@ -286,7 +287,8 @@ impl StateraDb {
             } else {
                 let target_year = i32::try_from(if period_id >= 10_000_000 { period_id / 10_000 } else { period_id / 100 }).ok().filter(|&y| (1970..=2200).contains(&y));
                 let is_ku = db.check_kleinunternehmer_for_sale_in_year(company_id, target_year, food_7_minor.saturating_add(drink_19_minor).saturating_add(exempt_0_minor))?;
-                lines.push(JournalLine { company_id, account_id: ca.voucher_liability, debit: redeem_minor, credit: 0, label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()) });
+                let vch_acc = db.voucher_issued_liability_account(company_id, &clean_code, ca.voucher_liability);
+                lines.push(JournalLine { company_id, account_id: vch_acc, debit: redeem_minor, credit: 0, label: format!("Redeem Voucher {clean_code} ({})", venue_name.trim()) });
                 if is_ku {
                     let tot_items = food_7_minor.saturating_add(drink_19_minor).saturating_add(exempt_0_minor);
                     if tot_items > 0 {

@@ -27,9 +27,14 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v3/auth/totp/enroll", post(api_v3_enroll_totp))
         .route("/api/v3/auth/totp/confirm", post(api_v3_confirm_totp))
         .route("/api/v3/search", get(super::global_search::api_v3_global_search))
+        .route("/api/v3/export/contacts.xlsx", get(super::xlsx_api::api_v3_export_contacts_xlsx))
+        .route("/api/v3/import/contacts.xlsx", post(super::xlsx_api::api_v3_import_contacts_xlsx).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
+        .route("/api/v3/export/accounting.xlsx", get(super::xlsx_api::api_v3_export_accounting_xlsx))
+        .route("/api/v3/export/banquet.xlsx", get(super::xlsx_api::api_v3_export_banquet_xlsx))
+        .route("/api/v3/export/inventory.xlsx", get(super::xlsx_api::api_v3_export_inventory_xlsx))
         .route("/api/v3/ai/generative-ui", post(super::generative_ui_api::api_v3_generative_ui))
         .route("/api/v3/ai/generative-ui/saved", get(super::generative_ui_api::api_v3_list_saved_surfaces).post(super::generative_ui_api::api_v3_save_surface))
-        .route("/api/v3/ai/generative-ui/saved/{id}", axum::routing::delete(super::generative_ui_api::api_v3_delete_saved_surface))
+        .route("/api/v3/ai/generative-ui/saved/{id}", axum::routing::delete(super::generative_ui_api::api_v3_delete_saved_surface).patch(super::generative_ui_api::api_v3_patch_saved_surface))
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +51,7 @@ struct LetterheadBody {
     #[serde(default)] beraternummer: Option<String>,
     #[serde(default)] mandantennummer: Option<String>,
     #[serde(default)] steuernummer: Option<String>,
+    #[serde(default)] voucher_liability_account: Option<u64>,
 }
 
 async fn api_v3_update_letterhead(
@@ -79,6 +85,9 @@ async fn api_v3_update_letterhead(
                 &pick(b.managing_director.as_deref(), &cur.managing_director),
                 &pick(b.registry_court.as_deref(), &cur.registry_court),
             )?;
+            if let Some(vch_acct) = b.voucher_liability_account {
+                db.update_company_voucher_liability_account(cid, vch_acct)?;
+            }
             let updated = db.update_company_tax_ids(
                 cid,
                 &pick(b.beraternummer.as_deref(), &cur.beraternummer),

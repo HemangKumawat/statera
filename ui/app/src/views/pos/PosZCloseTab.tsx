@@ -147,7 +147,6 @@ export function PosZCloseTab({ data, onRefresh, onNotify }: Props) {
         tss_id: regTssId.trim() || `tss-${regCode.trim().toLowerCase()}`,
         client_id: regClientId.trim() || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `client-${regCode.trim().toLowerCase()}`),
         config_json: JSON.stringify(cfg),
-        active: true,
       });
       setRegApiKey('');
       setRegApiSecret('');

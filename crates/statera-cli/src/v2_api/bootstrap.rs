@@ -212,6 +212,7 @@ pub async fn api_v2_bootstrap(
             "street": comp.street, "postal_code": comp.postal_code, "phone": comp.phone, "email": comp.email,
             "hrb_ref": comp.hrb_ref, "managing_director": comp.managing_director, "registry_court": comp.registry_court,
             "beraternummer": comp.beraternummer, "mandantennummer": comp.mandantennummer, "steuernummer": comp.steuernummer,
+            "voucher_liability_account": comp.voucher_liability_account,
             "bic": std::env::var("STATERA_COMPANY_BIC").unwrap_or_default(),
             "totp_enrolled": totp_enrolled,
         }));

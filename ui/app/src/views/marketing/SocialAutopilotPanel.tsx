@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, MessageSquareWarning, Send, ShieldCheck, SlidersHorizontal, Upload } from 'lucide-react';
-import { getJson, humanizeEnum, postJson } from '../../api';
+import { getJson, humanizeEnum, postJson, uploadBinaryWithGuard } from '../../api';
 import { ReorderableSectionGrid, type ReorderableBox } from '../../components/ReorderableSectionGrid';
 import { SocialBridgeConnectForm } from './SocialBridgeConnectForm';
 
 interface SocialChannel {
-  id: number;
-  venue_name: string;
-  platform: string;
-  handle: string;
-  provider: string;
-  status: string;
-  missing_reason: string;
-  followers_count: number | null;
-  last_posted_at: string;
-  stale_48h: boolean;
+  id: number; venue_name: string; platform: string; handle: string; provider: string;
+  status: string; missing_reason: string; followers_count: number | null; last_posted_at: string; stale_48h: boolean;
 }
 
 interface SocialPost {
@@ -359,9 +351,8 @@ export function SocialAutopilotPanel({ venues, isHospitality = false, reorganise
               if (!f) return;
               setUploadingMedia(true);
               try {
-                const r = await fetch('/api/v3/social-autopilot/media', { method: 'POST', credentials: 'same-origin', body: await f.arrayBuffer() });
-                const j = await r.json() as { ok?: boolean; media_url?: string; error?: string };
-                if (!r.ok || !j.media_url) throw new Error(j.error || `Upload failed (${r.status})`);
+                const j = await uploadBinaryWithGuard<{ media_url?: string }>('/api/v3/social-autopilot/media', await f.arrayBuffer());
+                if (!j.media_url) throw new Error('Upload failed: no media URL returned');
                 setMediaRef(j.media_url);
                 if (!imageAlt.trim()) setImageAlt(f.name.replace(/\.[^.]+$/, ''));
                 onNotify(`Uploaded image '${f.name}'`);

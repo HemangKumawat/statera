@@ -431,7 +431,8 @@ impl StateraDb {
             ));
         }
         let dates = self.journal_move_booking_dates(company_id)?;
-        Ok(crate::german::render_datev_extf_csv_with_meta_year(&name, berater, mandant, &moves, skr, &dates, eff_year))
+        let duo_meta = self.journal_move_duo_meta(company_id)?;
+        Ok(crate::german::datev_duo::render_datev_extf_csv_with_duo(&name, berater, mandant, &moves, skr, &dates, &duo_meta, eff_year))
     }
 
     pub fn register_security_passkey(

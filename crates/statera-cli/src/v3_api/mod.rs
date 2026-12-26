@@ -17,7 +17,7 @@ pub mod crm;
 pub mod decision_inbox_api;
 pub mod delivery_api;
 pub mod delivery_ops_api;
-pub mod forge_api; pub mod fiskaly_provision; pub mod generative_ui_api; pub mod global_search; pub mod social_media_api;
+pub mod forge_api; pub mod fiskaly_provision; pub mod generative_ui_api; pub mod global_search; pub mod social_media_api; pub mod xlsx_api;
 pub mod gutschein_api;
 pub mod intake_api;
 pub mod mail_media_api;

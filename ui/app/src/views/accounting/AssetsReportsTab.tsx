@@ -282,6 +282,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               {fmtEur(mv.total_debit_minor)} = {fmtEur(mv.total_credit_minor)}
             </span>
           </div>
+          <div className="table-wrap">
           <table className="data-table">
             <tbody>
               {mv.lines.map((l, idx) => (
@@ -298,6 +299,7 @@ export function AssetsReportsTab({ mode, data, onRefresh, onNotify }: Props) {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       ))}
     </div>

@@ -346,7 +346,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               <button type="button" className="btn btn-sm" onClick={() => setShowNewShift(false)}>Close</button>
             </div>
             <form onSubmit={handleCreateShift} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label">Employee (or Open Shift)</label>
                   <select className="select" aria-label="Employee or open shift" value={empId} onChange={(e) => setEmpId(e.target.value)}>
@@ -365,7 +365,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 10 }}>
+              <div className="form-grid-4">
                 <div>
                   <label className="field-label">Role</label>
                   <input className="input" aria-label="Shift role" value={role} onChange={(e) => setRole(e.target.value)} />
@@ -402,7 +402,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
               <button type="button" className="btn btn-sm" onClick={() => setShowNewEmp(false)}>Close</button>
             </div>
             <form onSubmit={handleAddEmployee} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div>
                   <label htmlFor="new-emp-name" className="field-label">Full name</label>
                   <input id="new-emp-name" className="input" required value={newEmpName} onChange={(e) => setNewEmpName(e.target.value)} />
@@ -412,7 +412,7 @@ export function TeamView({ data, selectedVenue, onRefresh, onNotify }: Props) {
                   <input id="new-emp-role" className="input" required value={newEmpRole} onChange={(e) => setNewEmpRole(e.target.value)} />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.2fr 90px', gap: 10 }}>
+              <div className="form-grid-3">
                 <div>
                   <label className="field-label">{isHospitality ? 'Venue' : 'Location'}</label>
                   <select className="select" aria-label={isHospitality ? 'Staff venue' : 'Staff location'} value={newEmpVenue} onChange={(e) => setNewEmpVenue(e.target.value)}>

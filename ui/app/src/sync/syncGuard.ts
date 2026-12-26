@@ -22,9 +22,9 @@ export class SyncOfflineError extends Error {
 
 function readStrictPref(): boolean {
   try {
-    return typeof localStorage === 'undefined' || localStorage.getItem(STRICT_STORAGE_KEY) !== '0';
+    return typeof localStorage !== 'undefined' && localStorage.getItem(STRICT_STORAGE_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -39,6 +39,13 @@ const listeners = new Set<() => void>();
 
 function emitSnapshot(next: Partial<SyncGuardSnapshot>): void {
   currentSnapshot = { ...currentSnapshot, ...next };
+  if (typeof document !== 'undefined' && document.body) {
+    if (currentSnapshot.state !== 'online') {
+      document.body.dataset.syncLocked = 'true';
+    } else {
+      delete document.body.dataset.syncLocked;
+    }
+  }
   for (const fn of listeners) fn();
 }
 
@@ -100,21 +107,32 @@ export async function probeServerUp(timeoutMs = 3000): Promise<boolean> {
   }
 }
 
+let inFlightProbe: Promise<boolean> | null = null;
+
 /** Verify whether an SSE drop or browser offline event reflects a real unreachable server. */
 export async function verifyConnectionOrLock(): Promise<boolean> {
-  if (currentSnapshot.state === 'online') {
-    emitSnapshot({ state: 'reconnecting' });
+  if (inFlightProbe) return inFlightProbe;
+  const run = (async () => {
+    if (currentSnapshot.state === 'online') {
+      emitSnapshot({ state: 'reconnecting' });
+    }
+    const up = await probeServerUp(3000);
+    if (up) {
+      markSyncAlive();
+      return true;
+    }
+    emitSnapshot({
+      state: 'offline',
+      retryCount: currentSnapshot.retryCount + 1,
+    });
+    return false;
+  })();
+  inFlightProbe = run;
+  try {
+    return await run;
+  } finally {
+    inFlightProbe = null;
   }
-  const up = await probeServerUp(3000);
-  if (up) {
-    markSyncAlive();
-    return true;
-  }
-  emitSnapshot({
-    state: 'offline',
-    retryCount: currentSnapshot.retryCount + 1,
-  });
-  return false;
 }
 
 export function useSyncGuard(signedIn: boolean, onRecovered: () => void): {
@@ -153,6 +171,13 @@ export function useSyncGuard(signedIn: boolean, onRecovered: () => void): {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
     };
+  }, [signedIn]);
+
+  // Reset any stale offline lock indicator when signed out
+  useEffect(() => {
+    if (!signedIn && currentSnapshot.state !== 'online') {
+      emitSnapshot({ state: 'online', retryCount: 0 });
+    }
   }, [signedIn]);
 
   // Auto-probe server every 3s while offline/reconnecting until recovered

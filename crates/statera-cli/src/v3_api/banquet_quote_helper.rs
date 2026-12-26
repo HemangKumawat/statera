@@ -5,7 +5,7 @@ use statera_core::idempotency::InvoiceLine;
 use statera_store::db::CompanyRow;
 use statera_store::german::DeInvoiceExtended;
 
-pub(crate) fn parse_template_invoice_lines(lines_json: &str, guests: u64) -> Vec<InvoiceLine> {
+pub(crate) fn parse_template_invoice_lines_with_qty(lines_json: &str, guests: u64) -> Vec<(InvoiceLine, u64)> {
     let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(lines_json) else {
         return Vec::new();
     };
@@ -44,15 +44,18 @@ pub(crate) fn parse_template_invoice_lines(lines_json: &str, guests: u64) -> Vec
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1900);
         if net_minor > 0 {
-            out.push(InvoiceLine {
-                description: if per_guest {
-                    format!("{desc} ({qty} Gäste)")
-                } else {
-                    desc.to_owned()
+            out.push((
+                InvoiceLine {
+                    description: if per_guest {
+                        format!("{desc} ({qty} Gäste)")
+                    } else {
+                        desc.to_owned()
+                    },
+                    net_minor,
+                    rate_bps,
                 },
-                net_minor,
-                rate_bps,
-            });
+                qty,
+            ));
         }
     }
     out

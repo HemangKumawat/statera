@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Briefcase, CalendarDays, CheckSquare, Clock, CreditCard, FileSignature, FileText,
   Headphones, HeartHandshake, Inbox, LayoutDashboard, Megaphone, Mic, Microscope, Package,
@@ -21,7 +22,8 @@ interface TantivyHit {
 }
 
 function mapSearchTab(tab: string): AppRoute {
-  if (tab === 'docs') return 'documents';
+  if (tab === 'docs' || tab === 'documents') return 'documents';
+  if (tab === 'contacts') return 'contacts';
   if (tab === 'inbox') return 'inbox';
   if (tab === 'banquet') return 'banquet';
   if (tab === 'support') return 'support';
@@ -139,7 +141,7 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t(locale, 'cmd.dialogLabel')}>
       <button type="button" className="modal-scrim" aria-label={t(locale, 'cmd.closeBackdrop')} onClick={onClose} tabIndex={-1} />
       <div className="modal-card" style={{ maxWidth: 600 }}>
@@ -182,7 +184,7 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
         <div style={{ padding: 10, maxHeight: 460, overflowY: 'auto' }}>
           {ftHits.length > 0 && (
             <div style={{ marginBottom: 10 }} data-testid="tantivy-search-hits">
-              <div className="nav-group-label">Full-Text Search (BM25 · Fuzzy)</div>
+              <div className="nav-group-label">Workspace Search</div>
               {ftHits.map((h) => (
                 <button
                   key={`${h.kind}-${h.id}`}
@@ -334,6 +336,7 @@ export function CommandPalette({ open, onClose, data, locale = 'en', allowedRout
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

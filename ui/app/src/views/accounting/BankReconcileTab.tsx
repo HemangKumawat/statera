@@ -143,7 +143,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
   };
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 0.85fr)', gap: 16 }}>
+    <div className="split-60-40">
       <div className="card">
         <div className="card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -314,7 +314,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                 value={sepaCreditor}
                 onChange={(e) => setSepaCreditor(e.target.value)}
               />
-              <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 8 }}>
+              <div className="form-grid-2">
                 <label style={{ display: 'block' }}>
                   <span className="field-label">Creditor IBAN</span>
                   <input className="input mono" required placeholder="DE89 3704 0044 0532 0130 00" value={sepaIban} onChange={(e) => setSepaIban(e.target.value)} />
@@ -324,7 +324,7 @@ export function BankReconcileTab({ data, onRefresh, onNotify, onOpenCamt }: Prop
                   <input className="input num" required placeholder="0.00" value={sepaEur} onChange={(e) => setSepaEur(e.target.value)} />
                 </label>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+              <div className="form-grid-2">
                 <label style={{ display: 'block' }}>
                   <span className="field-label">Creditor City (EPC Structured Address)</span>
                   <input className="input" required placeholder="Berlin" value={sepaTown} onChange={(e) => setSepaTown(e.target.value)} />

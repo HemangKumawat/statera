@@ -86,8 +86,8 @@ pub fn build_steuerberater_signoff_zip_scoped(
 
     let chart_label = match comp.preset.trim().to_ascii_lowercase().as_str() {
         "de_skr04" | "skr04" => "DATEV SKR04 (Abschlussgliederungsprinzip)",
-        "de_skr42" | "skr42" | "ngo_skr42" => "DATEV SKR42 (Gemeinnuetzige Vereine / NGO 4-Sphaeren)",
-        "de_uni_drittmittel" | "uni_drittmittel" => "Universitaet / Lehrstuhl Drittmittel-Kostenstellen",
+        "de_skr42" | "skr42" | "ngo_skr42" => "DATEV SKR42 (Gemeinnützige Vereine / NGO 4-Sphären)",
+        "de_uni_drittmittel" | "uni_drittmittel" => "Universität / Lehrstuhl Drittmittel-Kostenstellen",
         _ => "DATEV SKR03 (Prozessgliederungsprinzip)",
     };
     let cover_lines = vec![
@@ -96,10 +96,10 @@ pub fn build_steuerberater_signoff_zip_scoped(
         format!("Aktiver Kontenrahmen: {chart_label} [{}]", comp.preset),
         format!("Export-Zeitpunkt (UTC): {}", Utc::now().to_rfc3339()),
         "------------------------------------------------------------------------".to_owned(),
-        "Formale & Kryptografische Pruefung:".to_owned(),
+        "Formale & Kryptografische Prüfung:".to_owned(),
         format!(
-            "Buchhaltung balanciert (Soll == Haben): {} ({} Buchungen, Soll {}.{:02} EUR / Haben {}.{:02} EUR)",
-            if verify.ok { "JA (100% VERIFIZIERT)" } else { "PRUEFEN" },
+            "Buchhaltung balanciert (Soll == Haben): {} ({} Buchungen, Soll {}.{:02} € / Haben {}.{:02} €)",
+            if verify.ok { "JA (100% VERIFIZIERT)" } else { "PRÜFEN" },
             verify.posted_moves_checked,
             verify.total_debit_minor / 100,
             verify.total_debit_minor % 100,
@@ -107,24 +107,24 @@ pub fn build_steuerberater_signoff_zip_scoped(
             verify.total_credit_minor % 100
         ),
         format!(
-            "Kryptografische Audit-Kette (GoBD Unveraenderbarkeit): {} Glieder geprueft",
+            "Kryptografische Audit-Kette (GoBD Unveränderbarkeit): {} Glieder geprüft",
             verify.audit_entries_verified
         ),
         format!(
-            "DATEV EXTF v700 Vorpruefung: BESTANDEN ({datev_rows} Buchungszeilen)"
+            "DATEV EXTF v700 Vorprüfung: BESTANDEN ({datev_rows} Buchungszeilen)"
         ),
         "------------------------------------------------------------------------".to_owned(),
         "Steuerberater-Freigabe-Checkliste (vor Produktiv-Umstellung):".to_owned(),
-        "- [ ] Kontenrahmen je Gesellschaft bestaetigt (SKR03 / SKR04 / SKR42, Sachkontenlaenge 4)".to_owned(),
-        "- [ ] Beraternummer & Mandantennummer je Rechtstraeger hinterlegt".to_owned(),
-        "- [ ] Umsatzsteuerliche Organschaft (§ 2 Abs. 2 Nr. 2 UStG) geklaert".to_owned(),
+        "- [ ] Kontenrahmen je Gesellschaft bestätigt (SKR03 / SKR04 / SKR42, Sachkontenlänge 4)".to_owned(),
+        "- [ ] Beraternummer & Mandantennummer je Rechtsträger hinterlegt".to_owned(),
+        "- [ ] Umsatzsteuerliche Organschaft (§ 2 Abs. 2 Nr. 2 UStG) geklärt".to_owned(),
         "- [ ] 02_DATEV_EXTF_Buchungsstapel.csv Probeimport in DATEV Rechnungswesen fehlerfrei".to_owned(),
-        "- [ ] 05_GoBD_Z3_IDEA.zip & 04_ELSTER_UStVA.xml stimmen auf den Cent mit Schattenmonat ueberein".to_owned(),
+        "- [ ] 05_GoBD_Z3_IDEA.zip & 04_ELSTER_UStVA.xml stimmen auf den Cent mit Schattenmonat überein".to_owned(),
         String::new(),
         "Datum / Unterschrift Steuerberater: ________________________________________".to_owned(),
     ];
     let cover_pdf = render_simple_pdf(
-        &format!("STEUERBERATER PRUEF- & FREIGABEPROTOKOLL — {}", comp.name),
+        &format!("STEUERBERATER PRÜF- & FREIGABEPROTOKOLL — {}", comp.name),
         &cover_lines,
     );
 

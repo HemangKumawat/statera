@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, BookOpen, Building2, Download, FileSpreadsheet, Landmark, Plus, QrCode, Trash2, TrendingUp } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { fmtEur, parseEurToMinor, postJson } from '../api';
+import { downloadWithRole, fmtEur, parseEurToMinor, postJson } from '../api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { BankReconcileTab } from './accounting/BankReconcileTab';
 import { BankDriversTab } from './accounting/BankDriversTab';
@@ -200,15 +200,18 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
           )}
           {data.session?.role !== 'ai_agent' && (
             <>
-              <a className="btn btn-sm" href="/api/v3/tax/steuerberater-pack.zip">
+              <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v3/export/accounting.xlsx', 'statera-accounting.xlsx').catch((err) => onNotify(String(err), true))}>
+                <FileSpreadsheet size={13} /> Excel (.xlsx)
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v3/tax/steuerberater-pack.zip', 'steuerberater-pack.zip').catch((err) => onNotify(String(err), true))}>
                 <Download size={13} /> Steuerberater Pack
-              </a>
-              <a className="btn btn-sm" href="/api/v1/export/datev.csv">
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v1/export/datev.csv', 'datev-extf.csv').catch((err) => onNotify(String(err), true))}>
                 <Download size={13} /> DATEV EXTF
-              </a>
-              <a className="btn btn-sm" href="/api/v2/export/gobd-bundle.json">
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v2/export/gobd-bundle.json', 'gobd-bundle.json').catch((err) => onNotify(String(err), true))}>
                 <Download size={13} /> GoBD Bundle
-              </a>
+              </button>
             </>
           )}
           {Boolean(data.capabilities?.mutate_ledger) && (
@@ -262,7 +265,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
               <button type="button" className="btn btn-sm" onClick={() => setShowNewOrder(false)}>Close</button>
             </div>
             <form onSubmit={handleCreateMultiLineOrder} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr 1fr', gap: 10 }}>
+              <div className="form-grid-3">
                 <div>
                   <label className="field-label">Reference</label>
                   <input className="input mono" aria-label="Order reference" required value={ordRef} onChange={(e) => setOrdRef(e.target.value)} />
@@ -277,7 +280,8 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="table-wrap" tabIndex={0} role="region" aria-label="Invoice line items">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 640 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 2.6fr) 60px 92px 84px 62px 96px 32px', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)', padding: '0 2px' }}>
                   <span>Line Description</span>
                   <span>Qty</span>
@@ -374,6 +378,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                 >
                   <Plus size={12} /> Add Line Item
                 </button>
+                </div>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
@@ -403,7 +408,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
               <button type="button" className="btn btn-sm" onClick={() => setShowNewBill(false)}>Close</button>
             </div>
             <form onSubmit={handleCreateVendorBill} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label">Bill Reference</label>
                   <input className="input mono" aria-label="Vendor bill reference" required value={billRef} onChange={(e) => setBillRef(e.target.value)} />
@@ -413,7 +418,7 @@ export function AccountingView({ data, onRefresh, onNotify }: Props) {
                   <input className="input" required aria-label="Supplier name" placeholder={isHospitality ? 'e.g. Wholesale Foods GmbH' : 'e.g. Acme Supplies GmbH'} value={billSupplier} onChange={(e) => setBillSupplier(e.target.value)} />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: 10 }}>
+              <div className="form-grid-3">
                 <div>
                   <label className="field-label">{isHospitality ? 'Venue' : 'Location'}</label>
                   <select className="select" aria-label={isHospitality ? 'Bill venue' : 'Bill location'} value={billVenue} onChange={(e) => setBillVenue(e.target.value)}>

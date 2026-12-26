@@ -232,7 +232,7 @@ export function NgoView({ enabledModules, fiscalMode, onNotify }: { enabledModul
                 );
               })}
               {d.grants.length > 0 && (
-                <form style={{ ...grd('1.2fr 1fr 86px 1fr auto'), paddingTop: 8, borderTop: '1px solid var(--border)' }} onSubmit={onSub(async () => {
+                <form className="form-grid-3" style={{ paddingTop: 8, borderTop: '1px solid var(--border)', alignItems: 'center' }} onSubmit={onSub(async () => {
                   await ngo.spendGrant(f.spendGrantId, { spend_sphere: f.spendSphere, amount_cents: parseEurToMinor(f.spendEur), description: f.spendDesc.trim() });
                   setF('spendDesc', ''); return `Grant #${f.spendGrantId} sphere spend booked`;
                 })}>
@@ -252,7 +252,7 @@ export function NgoView({ enabledModules, fiscalMode, onNotify }: { enabledModul
 
           <div className="card card-pad col-5" style={COL}>
             <h3 className="card-title">Ehrenamt / Übungsleiter Stipend Caps (§ 3 Nr. 26/26a)</h3>
-            <form style={grd('1fr 1fr 84px auto')} onSubmit={onSub(async () => {
+            <form className="form-grid-2" style={{ alignItems: 'center' }} onSubmit={onSub(async () => {
               const r = await ngo.createStipend({ volunteer_name: f.stipName.trim(), kind: f.stipKind, tax_year: new Date().getFullYear(), amount_cents: parseEurToMinor(f.stipEur) });
               setF('stipName', ''); return `Stipend logged (YTD ${fmtEur(r.item.ytd_after_cents)})`;
             })}>
@@ -385,7 +385,7 @@ export function NgoView({ enabledModules, fiscalMode, onNotify }: { enabledModul
           </div>
 
           <TableCard span="col-12" title={`Outreach Funnel: Schools, Hospitals, Prisons, Companies & Clubs (${d.outreach.length})`} cols={['Organization', 'Segment', 'City', 'Contact', 'Stage', 'DSGVO']} top={
-            <form className="card-pad" style={{ ...grd('1.3fr 130px 110px 1fr auto auto'), borderBottom: '1px solid var(--border)', alignItems: 'center' }} onSubmit={onSub(async () => {
+            <form className="card-pad form-grid-3" style={{ borderBottom: '1px solid var(--border)', alignItems: 'center' }} onSubmit={onSub(async () => {
               await ngo.createOutreach({ name: f.orgName.trim(), category: f.orgCat, city: f.orgCity.trim(), contact_name: f.orgContact.trim(), dsgvo_opt_in: f.orgOptIn, stage: 'outreach' });
               setForm((p) => ({ ...p, orgName: '', orgContact: '', orgOptIn: false })); return 'Outreach organization saved';
             })}>

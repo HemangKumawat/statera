@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { BootstrapPayload } from '../../types';
-import { postJson } from '../../api';
+import { postJson, uploadBinaryWithGuard } from '../../api';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 
 interface Props {
@@ -61,7 +61,9 @@ export function ContactModals({
       setLoserId(alt.id);
     }
   }, [data.contacts, survivorId, loserId]);
-  const [importMode, setImportMode] = useState<'csv' | 'crm_json'>('csv');
+  const [importMode, setImportMode] = useState<'xlsx' | 'csv' | 'crm_json'>('xlsx');
+  const [xlsxFile, setXlsxFile] = useState<File | null>(null);
+  const [importing, setImporting] = useState(false);
   useEscapeKey(showNew || showMerge || showImport, () => {
     if (showNew) onCloseNew();
     if (showMerge) onCloseMerge();
@@ -109,8 +111,18 @@ export function ContactModals({
 
   const handleImport = async (e: React.FormEvent) => {
     e.preventDefault();
+    setImporting(true);
     try {
-      if (importMode === 'csv') {
+      if (importMode === 'xlsx') {
+        if (!xlsxFile) throw new Error('Choose an Excel (.xlsx) file first');
+        const j = await uploadBinaryWithGuard<{ ok?: boolean; imported?: number; skipped?: number }>(
+          '/api/v3/import/contacts.xlsx',
+          await xlsxFile.arrayBuffer(),
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        setXlsxFile(null);
+        onNotify(`Imported ${j.imported ?? 0} contacts from Excel${j.skipped ? ` (${j.skipped} skipped)` : ''}`);
+      } else if (importMode === 'csv') {
         const res = await postJson<{ imported?: number }>('/api/v2/contacts/import-csv', { csv_text: importText });
         onNotify(`Imported ${res.imported ?? 0} contacts from CSV`);
       } else {
@@ -126,7 +138,9 @@ export function ContactModals({
       onCloseImport();
       await onRefresh();
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -145,7 +159,7 @@ export function ContactModals({
                 <label className="field-label">Full name</label>
                 <input className="input" aria-label="Full name" required value={name} onChange={(e) => setName(e.target.value)} />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-grid-2">
                 <div>
                   <label className="field-label">Email</label>
                   <input className="input" aria-label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -155,7 +169,7 @@ export function ContactModals({
                   <input className="input" aria-label="Phone E.164" placeholder="+49151..." value={phone} onChange={(e) => setPhone(e.target.value)} />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+              <div className="form-grid-3">
                 <div>
                   <label className="field-label">{isHospitality ? 'Venue' : 'Location'}</label>
                   <select className="select" aria-label={isHospitality ? 'Venue' : 'Location'} value={venue} onChange={(e) => setVenue(e.target.value)}>
@@ -232,13 +246,16 @@ export function ContactModals({
           <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onCloseImport} tabIndex={-1} />
           <div className="modal-card" style={{ maxWidth: 620 }}>
             <div className="card-head">
-              <h3 className="card-title">Import Contacts (CSV or CRM Export JSON)</h3>
+              <h3 className="card-title">Import Contacts (Excel .xlsx, CSV, or CRM JSON)</h3>
               <button type="button" className="btn btn-sm" onClick={onCloseImport}>Close</button>
             </div>
             <form onSubmit={handleImport} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="seg-toggle" role="group" aria-label="Import format" style={{ width: 'fit-content' }}>
+              <div className="seg-toggle" role="group" aria-label="Import format" style={{ width: 'fit-content', flexWrap: 'wrap' }}>
+                <button type="button" aria-pressed={importMode === 'xlsx'} className={`seg-btn ${importMode === 'xlsx' ? 'active' : ''}`} onClick={() => setImportMode('xlsx')}>
+                  Excel (.xlsx)
+                </button>
                 <button type="button" aria-pressed={importMode === 'csv'} className={`seg-btn ${importMode === 'csv' ? 'active' : ''}`} onClick={() => setImportMode('csv')}>
-                  CSV (name,email,phone,venue)
+                  CSV
                 </button>
                 <button
                   type="button"
@@ -265,17 +282,38 @@ export function ContactModals({
                   CRM Export JSON (v2)
                 </button>
               </div>
-              <textarea
-                className="textarea mono"
-                aria-label="CRM import JSON payload"
-                style={{ minHeight: 180 }}
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                required
-              />
+              {importMode === 'xlsx' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <label htmlFor="contacts-xlsx-file" className="field-label">
+                    Choose an Excel workbook (.xlsx) with columns like Name, E-Mail, Telefon, Quelle
+                  </label>
+                  <input
+                    id="contacts-xlsx-file"
+                    type="file"
+                    accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    className="input"
+                    required
+                    onChange={(e) => setXlsxFile(e.target.files?.[0] ?? null)}
+                  />
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                    Matches German &amp; English column headers automatically and protects cells from spreadsheet formula injection.
+                  </div>
+                </div>
+              ) : (
+                <textarea
+                  className="textarea mono"
+                  aria-label="Contact import text payload"
+                  style={{ minHeight: 180 }}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  required
+                />
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={onCloseImport}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Import Now</button>
+                <button type="submit" className="btn btn-primary" disabled={importing || (importMode === 'xlsx' && !xlsxFile)}>
+                  {importing ? 'Importing…' : 'Import Now'}
+                </button>
               </div>
             </form>
           </div>

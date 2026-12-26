@@ -88,13 +88,14 @@ impl StateraDb {
             .query_row(
                 "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
                         street, postal_code, phone, email, hrb_ref, managing_director, registry_court,
-                        COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, '')
+                        COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, ''), COALESCE(voucher_liability_account, 0)
                  FROM companies WHERE id = ?1",
                 params![to_i64(company_id)?],
                 |r| {
                     let id: i64 = r.get(0)?;
                     let mode_s: String = r.get(8)?;
                     let own: i64 = r.get(9)?;
+                    let vch: i64 = r.get(20)?;
                     Ok(CompanyRow {
                         id: u64::try_from(id).unwrap_or(0),
                         name: r.get(1)?, country: r.get(2)?, preset: r.get(3)?, legal_form: r.get(4)?,
@@ -104,6 +105,7 @@ impl StateraDb {
                         street: r.get(10)?, postal_code: r.get(11)?, phone: r.get(12)?, email: r.get(13)?,
                         hrb_ref: r.get(14)?, managing_director: r.get(15)?, registry_court: r.get(16)?,
                         beraternummer: r.get(17)?, mandantennummer: r.get(18)?, steuernummer: r.get(19)?,
+                        voucher_liability_account: u64::try_from(vch.max(0)).unwrap_or(0),
                     })
                 },
             )
@@ -115,7 +117,7 @@ impl StateraDb {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, country, preset, legal_form, vat_id, iban, city, consolidation_mode, ownership_bps,
                     street, postal_code, phone, email, hrb_ref, managing_director, registry_court,
-                    COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, '')
+                    COALESCE(beraternummer, ''), COALESCE(mandantennummer, ''), COALESCE(steuernummer, ''), COALESCE(voucher_liability_account, 0)
              FROM companies ORDER BY id ASC",
         )?;
         let rows = stmt
@@ -123,6 +125,7 @@ impl StateraDb {
                 let id: i64 = r.get(0)?;
                 let mode_s: String = r.get(8)?;
                 let own: i64 = r.get(9)?;
+                let vch: i64 = r.get(20)?;
                 Ok(CompanyRow {
                     id: u64::try_from(id).unwrap_or(0),
                     name: r.get(1)?, country: r.get(2)?, preset: r.get(3)?, legal_form: r.get(4)?,
@@ -132,6 +135,7 @@ impl StateraDb {
                     street: r.get(10)?, postal_code: r.get(11)?, phone: r.get(12)?, email: r.get(13)?,
                     hrb_ref: r.get(14)?, managing_director: r.get(15)?, registry_court: r.get(16)?,
                     beraternummer: r.get(17)?, mandantennummer: r.get(18)?, steuernummer: r.get(19)?,
+                    voucher_liability_account: u64::try_from(vch.max(0)).unwrap_or(0),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -141,31 +145,12 @@ impl StateraDb {
     /// Update German § 35a `GmbHG` letterhead metadata on a company (street, postal, contact, HRB, GF).
     #[expect(clippy::too_many_arguments, reason = "German § 35a GmbHG statutory letterhead columns")]
     pub fn update_company_letterhead(
-        &mut self,
-        company_id: CompanyId,
-        street: &str,
-        postal_code: &str,
-        phone: &str,
-        email: &str,
-        hrb_ref: &str,
-        managing_director: &str,
-        registry_court: &str,
+        &mut self, company_id: CompanyId, street: &str, postal_code: &str, phone: &str,
+        email: &str, hrb_ref: &str, managing_director: &str, registry_court: &str,
     ) -> Result<CompanyRow, StoreError> {
         self.conn.execute(
-            "UPDATE companies
-             SET street = ?1, postal_code = ?2, phone = ?3, email = ?4,
-                 hrb_ref = ?5, managing_director = ?6, registry_court = ?7
-             WHERE id = ?8",
-            params![
-                street.trim(),
-                postal_code.trim(),
-                phone.trim(),
-                email.trim(),
-                hrb_ref.trim(),
-                managing_director.trim(),
-                registry_court.trim(),
-                to_i64(company_id)?,
-            ],
+            "UPDATE companies SET street = ?1, postal_code = ?2, phone = ?3, email = ?4, hrb_ref = ?5, managing_director = ?6, registry_court = ?7 WHERE id = ?8",
+            params![street.trim(), postal_code.trim(), phone.trim(), email.trim(), hrb_ref.trim(), managing_director.trim(), registry_court.trim(), to_i64(company_id)?],
         )?;
         self.get_company(company_id)
     }

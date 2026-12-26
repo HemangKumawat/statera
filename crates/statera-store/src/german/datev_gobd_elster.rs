@@ -8,7 +8,7 @@ use std::io::{Cursor, Write as _};
 
 use serde::{Deserialize, Serialize};
 use statera_core::ledger::{JournalMove, MoveState};
-use statera_core::{AccountId, CompanyId, MinorUnits};
+use statera_core::{CompanyId, MinorUnits};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -80,14 +80,10 @@ pub fn render_datev_extf_csv_with_meta<S: std::hash::BuildHasher>(
     render_datev_extf_csv_with_meta_year(company_name, beraternummer, mandantennummer, moves, skr_code, booking_dates, None)
 }
 
-fn csv_cell(s: &str) -> String {
+pub(crate) fn csv_cell(s: &str) -> String {
     let cleaned = s.replace([';', '\r', '\n'], " ");
     let trimmed = cleaned.trim();
     if trimmed.starts_with(['=', '+', '-', '@', '\t']) { format!("'{trimmed}") } else { trimmed.to_owned() }
-}
-
-fn datev_text_cell(s: &str, max_chars: usize) -> String {
-    csv_cell(s).replace('"', "'").chars().take(max_chars).collect()
 }
 
 pub fn render_datev_extf_csv_with_meta_year<S: std::hash::BuildHasher>(
@@ -99,85 +95,10 @@ pub fn render_datev_extf_csv_with_meta_year<S: std::hash::BuildHasher>(
     booking_dates: &std::collections::HashMap<u64, String, S>,
     explicit_year: Option<u32>,
 ) -> String {
-    let berlin = crate::slice9::berlin_now();
-    let now_ts = berlin.format("%Y%m%d%H%M%S000");
-    let year = berlin.format("%Y");
-    let clean_name = datev_text_cell(company_name, 30);
-    let skr = match skr_code.trim() { "04" => "04", "42" => "42", _ => "03" };
-    let mut out = String::new();
-    let clean_berater = if !beraternummer.is_empty() && beraternummer.chars().all(|c| c.is_ascii_digit()) { beraternummer } else { "10001" };
-    let clean_mandant = if !mandantennummer.is_empty() && mandantennummer.chars().all(|c| c.is_ascii_digit()) { mandantennummer } else { "10001" };
-    let derived_year_u = explicit_year.map(u64::from).or_else(|| {
-        moves.iter().filter(|m| m.state == MoveState::Posted && m.period_id >= 200_001)
-            .map(|m| if m.period_id >= 10_000_000 { m.period_id / 10_000 } else { m.period_id / 100 })
-            .max()
-    });
-    let derived_year = derived_year_u.map_or_else(|| year.to_string(), |y| y.to_string());
-    // EXTF v700 header (31 fields): Field 26 = Reserviert (MUST be empty), Field 27 = Sachkontenrahmen ("03"/"04"/"42"), Field 31 = Anwendungsinformation.
-    let _ = writeln!(out, "\"EXTF\";700;21;\"Buchungsstapel\";13;{now_ts};;\"ST\";\"Statera\";\"\";{clean_berater};{clean_mandant};{derived_year}0101;4;{derived_year}0101;{derived_year}1231;\"{clean_name}\";\"ST\";1;0;0;\"EUR\";;;;;\"{skr}\";;;;\"Statera\"");
-    out.push_str("Umsatz (ohne Soll/Haben-Kz);Soll/Haben-Kennzeichen;WKZ Umsatz;Kurs;Basis-Umsatz;WKZ Basis-Umsatz;Konto;Gegenkonto (ohne BU-Schluessel);BU-Schluessel;Belegdatum;Belegfeld 1;Belegfeld 2;Skonto;Buchungstext\n");
-    for mv in moves.iter().filter(|m| {
-        if m.state != MoveState::Posted { return false; }
-        if let Some(ey) = explicit_year && m.period_id >= 200_001 {
-            let my = if m.period_id >= 10_000_000 { m.period_id / 10_000 } else { m.period_id / 100 };
-            return my == u64::from(ey);
-        }
-        true
-    }) {
-        let belegdatum = booking_dates
-            .get(&mv.id)
-            .and_then(|d| {
-                let parts: Vec<&str> = d.trim().split('-').collect();
-                let mm = parts.get(1).copied()?;
-                let dd: String = parts.get(2)?.chars().take(2).collect();
-                (parts.len() == 3 && mm.len() == 2 && mm.bytes().all(|b| b.is_ascii_digit())
-                    && dd.len() == 2 && dd.bytes().all(|b| b.is_ascii_digit()))
-                    .then(|| format!("{dd}{mm}"))
-            })
-            .unwrap_or_else(|| {
-                if mv.period_id >= 10_000_000 {
-                    let mm = ((mv.period_id / 100) % 100).clamp(1, 12);
-                    let dd = (mv.period_id % 100).clamp(1, 31);
-                    format!("{dd:02}{mm:02}")
-                } else {
-                    format!("01{:02}", (mv.period_id % 100).clamp(1, 12))
-                }
-            });
-        // Statera books every VAT line explicitly in double-entry; suppress DATEV Automatik-Konten
-        // with BU=40 (Aufhebung der Automatik) on both explicit-VAT and 0%/§ 19 UStG moves so DATEV
-        // never double-extracts VAT or invents 19% Vorsteuer on Kleinunternehmer/0% vendor bills.
-        let debits: Vec<_> = mv.lines.iter().filter(|l| l.debit > 0).collect();
-        let credits: Vec<_> = mv.lines.iter().filter(|l| l.credit > 0).collect();
-        let anchor_single_debit = debits.len() == 1 && !credits.iter().any(|c| c.account_id == debits[0].account_id);
-        let anchor_single_credit = credits.len() == 1 && !debits.iter().any(|d| d.account_id == credits[0].account_id);
-        let (anchor_acc, paired_lines): (AccountId, Vec<(&statera_core::ledger::JournalLine, &str)>) = if anchor_single_debit {
-            (debits[0].account_id, credits.into_iter().map(|l| (l, "H")).collect())
-        } else if anchor_single_credit {
-            (credits[0].account_id, debits.into_iter().map(|l| (l, "S")).collect())
-        } else {
-            let preferred_transit: AccountId = if skr == "03" { 1590 } else { 1370 };
-            let clearing = [preferred_transit, 1591, 1371, 9998, 9999]
-                .into_iter()
-                .find(|c| !mv.lines.iter().any(|l| l.account_id == *c))
-                .unwrap_or(9999);
-            (clearing, mv.lines.iter().map(|l| (l, if l.debit > 0 { "S" } else { "H" })).collect())
-        };
-        let is_auto = |acc: AccountId| matches!(
-            (skr, acc),
-            ("03", 8400 | 8736 | 8300 | 8731 | 3400 | 3300 | 3123 | 3125)
-                | ("04" | "42", 4400 | 4736 | 4300 | 4731 | 5400 | 5300 | 5923 | 5925)
-                | ("42", 4610)
-        );
-        for (line, sh) in paired_lines {
-            let amt = if line.debit > 0 { line.debit } else { line.credit };
-            if amt == 0 { continue; }
-            let bu_key = if is_auto(line.account_id) || is_auto(anchor_acc) { "40" } else { "" };
-            let clean_ref = datev_text_cell(&mv.reference, 36);
-            let clean_lbl = datev_text_cell(&line.label, 60);
-            let _ = writeln!(out, "{},{:02};{sh};EUR;;;;{};{};{bu_key};{belegdatum};\"{clean_ref}\";;;\"{clean_lbl}\"", amt / 100, amt % 100, line.account_id, anchor_acc);
-        }
-    }
-    out
+    let empty_duo: std::collections::HashMap<u64, crate::german::datev_duo::DatevDuoMeta> = std::collections::HashMap::new();
+    crate::german::datev_duo::render_datev_extf_csv_with_duo(
+        company_name, beraternummer, mandantennummer, moves, skr_code, booking_dates, &empty_duo, explicit_year,
+    )
 }
 
 /// Strict `DATEV EXTF v700` format-spec linter returning `Ok(row_count)` or descriptive errors.

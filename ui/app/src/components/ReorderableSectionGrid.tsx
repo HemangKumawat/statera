@@ -16,9 +16,10 @@ interface Props {
   scopeKey: string;
   boxes: ReorderableBox[];
   reorganiseMode?: boolean;
+  onNotify?: (msg: string, isError?: boolean) => void;
 }
 
-export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false }: Props) {
+export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false, onNotify }: Props) {
   const defaultOrder = boxes.map((b) => b.id);
   const uiScope = useSyncExternalStore(subscribeUiStorageScope, getUiStorageScope, getUiStorageScope);
   const storageKey = `statera_card_order:${uiScope}:${scopeKey}`;
@@ -77,9 +78,13 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
           setOrder(ord);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!ac.signal.aborted && err instanceof Error && err.name !== 'AbortError') {
+          onNotify?.(`Could not load saved section order: ${err.message}`, true);
+        }
+      });
     return () => { ac.abort(); };
-  }, [scopeKey, syncRev, uiScope]);
+  }, [scopeKey, syncRev, uiScope, onNotify]);
 
   const persistOrder = useCallback(
     (next: string[]) => {
@@ -94,10 +99,12 @@ export function ReorderableSectionGrid({ scopeKey, boxes, reorganiseMode = false
         putJson(`/api/v3/ui/surfaces/cards_${encodeURIComponent(scopeKey)}`, {
           scope: 'user',
           surface: { order: next },
-        }).catch(() => {});
+        }).catch((err) => {
+          onNotify?.(`Could not save section order: ${err instanceof Error ? err.message : String(err)}`, true);
+        });
       }, 400);
     },
-    [scopeKey, storageKey]
+    [scopeKey, storageKey, onNotify]
   );
 
   // Merge saved order with any newly added boxes

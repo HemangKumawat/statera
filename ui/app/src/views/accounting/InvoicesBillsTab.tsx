@@ -221,6 +221,7 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
               </div>
 
               {previewLines.length > 0 && (
+                <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -241,9 +242,10 @@ export function InvoicesBillsTab({ mode, data, onRefresh, onNotify, onOpenNewBil
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 18, alignItems: 'center' }}>
+              <div className="form-grid-2" style={{ alignItems: 'center' }}>
                 <div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Rechnungsempfänger</div>
                   <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>{previewOrder.buyer_name}</div>

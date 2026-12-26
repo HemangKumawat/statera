@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { createLibrary, defineComponent, useTriggerAction } from '@openuidev/react-lang';
 import { z } from 'zod/v4';
 import { ArrowRight, Calculator, CheckSquare, Sparkles, Square } from 'lucide-react';
+import { FilterableTable, MiniKanban, ProgressRing, SplitCalculator } from './stateraExtraComponents';
+import { OpenUiFormExecutorContext } from './useOpenUiStudio';
 
 const HeroBanner = defineComponent({
   name: 'HeroBanner',
@@ -211,24 +213,45 @@ const QuickActionForm = defineComponent({
   }),
   component: ({ props }) => {
     const [vals, setVals] = useState<Record<string, string>>({});
-    const [sent, setSent] = useState(false);
+    const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+    const [errText, setErrText] = useState('');
     const triggerAction = useTriggerAction();
+    const formExec = useContext(OpenUiFormExecutorContext);
+    const fieldList = props.fields && props.fields.length > 0 ? props.fields : ['Title'];
     return (
-      <form onSubmit={(e) => {
+      <form onSubmit={async (e) => {
         e.preventDefault();
-        void triggerAction(props.title, props.actionKind, { type: props.actionKind, params: vals });
-        setSent(true);
-        setVals({});
+        setStatus('saving');
+        setErrText('');
+        const orderedValues = fieldList.map((f) => (vals[f] ?? '').trim());
+        try {
+          if (formExec) {
+            await formExec({ type: props.actionKind, params: vals, orderedValues, humanFriendlyMessage: props.title });
+          } else {
+            triggerAction(props.title, props.actionKind, { type: props.actionKind, params: vals });
+          }
+          setStatus('saved');
+          setVals({});
+        } catch (err) {
+          setStatus('error');
+          setErrText(err instanceof Error ? err.message : String(err));
+        }
       }} style={{ padding: 14, borderRadius: 'var(--radius-md)', background: 'var(--surface)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <strong style={{ fontSize: 13.5 }}>{props.title}</strong>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
-          {(props.fields ?? ['Title']).map((f) => (
-            <input key={f} className="input" aria-label={f} placeholder={f} value={vals[f] ?? ''} onChange={(e) => { setSent(false); setVals((p) => ({ ...p, [f]: e.target.value })); }} required={f === (props.fields?.[0] ?? 'Title')} />
+        <div className="form-grid-2">
+          {fieldList.map((f, idx) => (
+            <label key={f} style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12 }}>
+              <span style={{ color: 'var(--ink-muted)', fontWeight: 600 }}>{f}</span>
+              <input className="input" aria-label={f} placeholder={f} value={vals[f] ?? ''} onChange={(e) => { setStatus('idle'); setVals((p) => ({ ...p, [f]: e.target.value })); }} required={idx === 0} />
+            </label>
           ))}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button type="submit" className="btn btn-sm btn-primary">{props.submitLabel}</button>
-          {sent && <span style={{ fontSize: 12, color: 'var(--ok)' }}>Saved to workspace</span>}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button type="submit" className="btn btn-sm btn-primary" disabled={status === 'saving'}>
+            {status === 'saving' ? 'Saving…' : props.submitLabel}
+          </button>
+          {status === 'saved' && <span style={{ fontSize: 12, color: 'var(--ok)' }}>Saved to workspace</span>}
+          {status === 'error' && <span style={{ fontSize: 12, color: 'var(--danger)' }}>{errText || 'Could not save entry'}</span>}
         </div>
       </form>
     );
@@ -294,5 +317,9 @@ const Surface = defineComponent({
 
 export const stateraOpenUiLibrary = createLibrary({
   root: 'Surface',
-  components: [Surface, SectionGrid, HeroBanner, MetricTile, BarChart, DataTable, EventCalculator, Checklist, QuickActionForm, ActionStrip, Callout],
+  components: [
+    Surface, SectionGrid, HeroBanner, MetricTile, BarChart, DataTable,
+    EventCalculator, Checklist, QuickActionForm, ActionStrip, Callout,
+    ProgressRing, FilterableTable, SplitCalculator, MiniKanban,
+  ],
 });

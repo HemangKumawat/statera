@@ -348,10 +348,15 @@ export interface CompanyEntity {
   city: string;
   street?: string;
   postal_code?: string;
+  phone?: string;
+  email?: string;
   hrb_ref?: string;
+  managing_director?: string;
+  registry_court?: string;
   beraternummer?: string;
   mandantennummer?: string;
   steuernummer?: string;
+  voucher_liability_account?: number;
   consolidation_mode?: string;
   ownership_bps?: number;
 }

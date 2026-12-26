@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Package, Plus, ShoppingCart } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, FileSpreadsheet, Package, Plus, ShoppingCart } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
-import { fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../api';
+import { downloadWithRole, fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface Props {
@@ -129,7 +129,10 @@ export function InventoryView({ data, onRefresh, onNotify }: Props) {
             <Package size={16} style={{ color: 'var(--brand)' }} />
             <h3 className="card-title">Stock Levels &amp; FIFO Valuation Layers</h3>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v3/export/inventory.xlsx', 'statera-inventory.xlsx').catch((err) => onNotify(String(err), true))}>
+              <FileSpreadsheet size={13} /> Excel (.xlsx)
+            </button>
             <button type="button" className="btn btn-sm" onClick={() => setShowNewPo(true)}>
               <ShoppingCart size={13} /> New Purchase Order
             </button>

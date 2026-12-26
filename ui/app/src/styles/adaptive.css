@@ -9,8 +9,6 @@
   max-width: min(100%, 3440px);
   min-width: 0;
   overflow-x: clip;
-  container-type: inline-size;
-  container-name: workspace;
   padding: clamp(14px, 1.6vw, 28px);
 }
 
@@ -22,8 +20,9 @@
   grid-template-columns: 276px minmax(0, 1fr);
 }
 
-/* Container-aware expansion of core multi-pane workspaces on wide/ultrawide screens */
-@container workspace (min-width: 1520px) {
+/* Viewport-aware expansion of core multi-pane workspaces on wide/ultrawide screens
+   (avoids container-type on .workspace so fixed modals/drawers never trap inside stacking context) */
+@media (min-width: 1780px) {
   .pos-layout {
     grid-template-columns: minmax(0, 1.65fr) 460px;
     gap: 20px;
@@ -43,7 +42,7 @@
   }
 }
 
-@container workspace (min-width: 2150px) {
+@media (min-width: 2410px) {
   .pos-layout {
     grid-template-columns: minmax(0, 1.9fr) 520px;
     gap: 24px;
@@ -292,7 +291,7 @@
 
 .blackbox-fab {
   position: fixed;
-  z-index: 82;
+  z-index: 50;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -343,9 +342,9 @@
 
 .blackbox-hud {
   position: fixed;
-  z-index: 84;
+  z-index: 52;
   width: min(440px, calc(100vw - 24px));
-  max-height: min(82vh, 680px);
+  max-height: min(82dvh, 680px);
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -385,7 +384,7 @@
   }
   .topbar-title {
     font-size: 14px;
-    max-width: 104px;
+    max-width: 148px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -410,6 +409,10 @@
   .bento-toolbar {
     padding: 8px 10px;
   }
+  .bento-tile-body {
+    height: auto;
+    overflow-y: visible;
+  }
   .toast {
     inset-inline: 12px;
     bottom: 20px;
@@ -429,7 +432,7 @@
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 58px;
-  z-index: 25;
+  z-index: 45;
 }
 
 .sync-lock-banner.offline {
@@ -449,6 +452,7 @@
   color: var(--warn);
 }
 
+body[data-sync-locked='true'] .modal-card form button[type='submit'],
 .workspace[data-sync-locked='true'] form button[type='submit'],
 .workspace[data-sync-locked='true'] .btn-primary,
 .workspace[data-sync-locked='true'] .btn-danger,
@@ -466,7 +470,7 @@
 .sync-strict-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 95;
+  z-index: 100;
   background: rgba(10, 12, 16, 0.78);
   backdrop-filter: blur(4px);
   display: grid;
