@@ -12,7 +12,7 @@
 
 ## Warum Statera für den deutschen Mittelstand, Vereine & Hochschulen?
 
-| Eigenschaft | Überprüfbarer Stand (`v0.16.0`) |
+| Eigenschaft | Überprüfbarer Stand (`v0.17.0`) |
 |---|---|
 | **Kein Abo pro Arbeitsplatz** | Dual lizenziert (`MIT OR Apache-2.0`), 0 €/Nutzer, keine Cloud-Pflicht, kein Vendor-Lock-in |
 | **Technisch auf GoBD & DATEV ausgelegt** | Festgeschriebene Buchungen unveränderbar (Storno nur über Gegenbuchung), 38-Spalten `DATEV EXTF v700` DUO (`Beleglink` + `KOST1`/`KOST2`), `GoBD Z3` IDEA-ZIP (`gdpdu-01-08-2002.dtd`) |
@@ -53,11 +53,11 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Das offizielle Multi-Arch-Image liegt unter `ghcr.io/hemangkumawat/statera:0.16.0` (`linux/amd64` und `linux/arm64`). Ausführliche Beispiele für Caddy, Nginx, Traefik, Tailscale Serve und verschlüsselte Wiederherstellungstests stehen in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
+Das offizielle Multi-Arch-Image liegt unter `ghcr.io/hemangkumawat/statera:0.17.0` (`linux/amd64` und `linux/arm64`). Ausführliche Beispiele für Caddy, Nginx, Traefik, Tailscale Serve und verschlüsselte Wiederherstellungstests stehen in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ---
 
-## Ehrliche Funktionsübersicht (Status `v0.16.0`)
+## Ehrliche Funktionsübersicht (Status `v0.17.0`)
 
 - **Sofort produktiv im Kern & in den Modulen:** Doppelte Buchführung (`SKR03`/`SKR04`/`SKR42`/`Drittmittel`), 38-Spalten `DATEV EXTF v700` DUO, `GoBD Z3`, `XRechnung 3.0.2` / `ZUGFeRD 2.3`, 3-stufiges DIN-5008-Mahnwesen + GiroCode-QR, Fiskaly Cloud TSE v2, POS/KDS/Tischreservierungen/Gutscheine, ruhiges E-Mail-Postfach + Gmail/Microsoft-365-OAuth2, Meeting-CRM, Excel-`.xlsx`- & CSV-Import/Export, OpenUI Studio, 82-Tool-MCP-Server und verschlüsselte Backups mit automatischer Wiederherstellungsprüfung (`--verify-restore`).
 - **Optionale lokale Sidecar-Brücken:** Lokale deutsche FinTS/HBCI/SEPA-Bankanbindung über `deploy/bridges/aqbanking_bridge.py` (`aqbanking-cli`/Hibiscus), ELSTER-ERiC-Direktversand über `deploy/bridges/eric_sidecar.py` (der XML-Export für *Mein ELSTER* funktioniert auch komplett ohne Sidecar), externe Social-Scheduler-Brücke sowie Tailscale-Remote-Desk-Erkennung.

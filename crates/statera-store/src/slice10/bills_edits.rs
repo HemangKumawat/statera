@@ -300,6 +300,7 @@ impl StateraDb {
             "anfrage" | "enquiry" | "inquiry" => "anfrage",
             "option" => "option",
             "bestaetigt" | "bestätigt" | "confirmed" => "bestaetigt",
+            "abgeschlossen" | "completed" | "done" | "archived" => "abgeschlossen",
             "storniert" | "cancelled" | "canceled" => "storniert",
             other => {
                 return Err(StoreError::Integrity(format!("unknown banquet state '{other}'")));

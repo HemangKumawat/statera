@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Fingerprint, KeyRound, QrCode, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { CalendarClock, Copy, Fingerprint, KeyRound, QrCode, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import type { BootstrapPayload } from '../types';
 import { getJson, humanizeEnum, postJson } from '../api';
 import { requestPasskeyStepupToken } from '../webauthn';
@@ -25,7 +25,10 @@ interface StaffAccount {
   passkey_count: number;
   passkeys: PasskeyCred[];
   pending_invite_expires_at?: string | null;
+  access_expires_at?: string;
 }
+
+const TODAY_ISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
 
 interface InviteResult {
   enroll_url: string;
@@ -94,6 +97,9 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
     }
   }, [visibleRoles, role]);
   const [venueLock, setVenueLock] = useState('');
+  const [accessExpiresAt, setAccessExpiresAt] = useState('');
+  const [editingExpiryEmail, setEditingExpiryEmail] = useState<string | null>(null);
+  const [expiryDraft, setExpiryDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [lastInvite, setLastInvite] = useState<InviteResult | null>(null);
 
@@ -147,10 +153,12 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
         role,
         allowed_venues: venueLock ? [venueLock] : [],
         ttl_hours: 48,
+        ...(accessExpiresAt.trim() ? { access_expires_at: accessExpiresAt.trim() } : {}),
       });
       setLastInvite(res);
       setEmail('');
       setDisplayName('');
+      setAccessExpiresAt('');
       onNotify(`Passkey QR invite ready for ${res.invite.display_name} (${humanizeEnum(res.invite.role)})`);
       await loadStaff();
     } catch (err) {
@@ -164,6 +172,24 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
     try {
       await postJson(`/api/v3/auth/passkeys/${credId}/revoke`, {});
       onNotify(`Revoked passkey '${label}' & terminated active sessions`);
+      await loadStaff();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSaveExpiry = async (targetEmail: string, nextExpiry: string) => {
+    try {
+      await postJson('/api/v3/auth/staff/expiry', {
+        email: targetEmail,
+        access_expires_at: nextExpiry.trim(),
+      });
+      setEditingExpiryEmail(null);
+      onNotify(
+        nextExpiry.trim()
+          ? `Access expiry set to ${nextExpiry.trim()} for ${targetEmail}`
+          : `Cleared temporary access expiry for ${targetEmail}`
+      );
       await loadStaff();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -256,6 +282,17 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                 </select>
               </div>
             </div>
+            <div>
+              <label htmlFor="staff-access-expires" className="field-label">Temporary Access Expires (optional)</label>
+              <input
+                id="staff-access-expires"
+                type="date"
+                className="input num"
+                aria-label="Temporary access expires date"
+                value={accessExpiresAt}
+                onChange={(e) => setAccessExpiresAt(e.target.value)}
+              />
+            </div>
             <div style={{ fontSize: 12, color: 'var(--ink-muted)', padding: '7px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--surface-2)' }}>
               {selectedRoleDesc}
             </div>
@@ -337,6 +374,17 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                     <td>
                       <div style={{ fontWeight: 700 }}>{acc.display_name}</div>
                       <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{acc.email}</div>
+                      {acc.access_expires_at && (
+                        <span
+                          className={`badge ${acc.access_expires_at.slice(0, 10) < TODAY_ISO ? 'badge-danger' : 'badge-warn'} num`}
+                          style={{ marginTop: 4, fontSize: 10.5 }}
+                        >
+                          <CalendarClock size={10} />{' '}
+                          {acc.access_expires_at.slice(0, 10) < TODAY_ISO
+                            ? `Expired ${acc.access_expires_at.slice(0, 10)}`
+                            : `Expires ${acc.access_expires_at.slice(0, 10)}`}
+                        </span>
+                      )}
                     </td>
                     <td><span className="badge badge-info">{humanizeEnum(acc.role)}</span></td>
                     <td style={{ fontSize: 12 }}>
@@ -373,18 +421,65 @@ export function StaffPasskeyPanel({ data, activeRole = 'owner', onNotify }: Prop
                     </td>
                     <td>
                       {(isOwner || FLOOR_ROLES.has(acc.role)) && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setEmail(acc.email);
-                            setDisplayName(acc.display_name);
-                            setRole(acc.role);
-                            setVenueLock(acc.allowed_venues[0] ?? '');
-                          }}
-                        >
-                          <QrCode size={12} /> Re-Invite
-                        </button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                setEmail(acc.email);
+                                setDisplayName(acc.display_name);
+                                setRole(acc.role);
+                                setVenueLock(acc.allowed_venues[0] ?? '');
+                                setAccessExpiresAt((acc.access_expires_at ?? '').slice(0, 10));
+                              }}
+                            >
+                              <QrCode size={12} /> Re-Invite
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                if (editingExpiryEmail === acc.email) {
+                                  setEditingExpiryEmail(null);
+                                } else {
+                                  setEditingExpiryEmail(acc.email);
+                                  setExpiryDraft((acc.access_expires_at ?? '').slice(0, 10));
+                                }
+                              }}
+                            >
+                              <CalendarClock size={12} /> Expiry
+                            </button>
+                          </div>
+                          {editingExpiryEmail === acc.email && (
+                            <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <input
+                                type="date"
+                                className="input num"
+                                style={{ width: 136, padding: '3px 6px', fontSize: 11.5 }}
+                                aria-label={`Access expiry date for ${acc.display_name}`}
+                                value={expiryDraft}
+                                onChange={(e) => setExpiryDraft(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                onClick={() => void handleSaveExpiry(acc.email, expiryDraft)}
+                              >
+                                Save
+                              </button>
+                              {acc.access_expires_at && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => void handleSaveExpiry(acc.email, '')}
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </td>
                   </tr>

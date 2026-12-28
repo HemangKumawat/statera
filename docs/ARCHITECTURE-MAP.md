@@ -1,4 +1,4 @@
-# Statera Architecture Map (`v0.16.0`)
+# Statera Architecture Map (`v0.17.0`)
 
 ## Workspace Crates (`#![forbid(unsafe_code)]`, all files <= 500 LOC)
 - `crates/statera-core/` — Pure, IO-free business kernels (double-entry ledger, EN 16931 VAT conservation, FIFO/AVCO inventory, German tax & statutory rules, passkey auto-seal, policy-enforced role access, module graph, WASM capability verifier, workflow evaluator, and spec-synthesized verified kernels).
@@ -17,7 +17,7 @@
 - `proof/` — 55 verified proof modules, 527 machine-checked theorems, zero unproven axioms (`bash proof/check.sh`), plus a 594-vector live differential verification suite (including all 442 role×action×step-up combinations).
 
 ## Deployment, Static Site & Companion Bridges
-- `Dockerfile` — Rootless multi-arch (`linux/amd64` + `linux/arm64`) `FROM scratch` container (`1000:1000`, static `age v1.4.0`, zero CVEs, published to `ghcr.io/hemangkumawat/statera:0.16.0`).
+- `Dockerfile` — Rootless multi-arch (`linux/amd64` + `linux/arm64`) `FROM scratch` container (`1000:1000`, static `age v1.4.0`, zero CVEs, published to `ghcr.io/hemangkumawat/statera:0.17.0`).
 - `deploy/omarchy/` & `deploy/once/` — Native Linux installer, Podman Quadlet, and Compose manifests.
 - `deploy/bridges/` — Optional loopback-only (`127.0.0.1`, HMAC-SHA256 authenticated) local bridges for German AqBanking/Hibiscus (`deploy/bridges/aqbanking_bridge.py`) and ELSTER ERiC (`deploy/bridges/eric_sidecar.py`).
 - `website/` & `docs/` — Bilingual zero-bloat static landing site and German Steuerberater/Verein/University compliance pack deployed via `.github/workflows/deploy-docs.yml`.

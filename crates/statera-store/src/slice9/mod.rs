@@ -1,5 +1,12 @@
 //! Slice S9 Persistence: Unified ERP + CRM Operational Engine.
 
+pub(crate) mod banquet_reports;
+pub(crate) mod banquet_v17;
+pub use banquet_reports::{BanquetSearchFilter, KitchenPrepEntry, KitchenPrepReport};
+pub use banquet_v17::{
+    BanquetExtendedMeta, UpdateBanquetExtended, default_banquet_deadlines,
+    evaluate_portal_clawback_warning, evaluate_seating_capacity_warning,
+};
 pub(crate) mod chatter_banquet;
 pub use chatter_banquet::banquet_rooms_conflict;
 mod contacts_bank;
@@ -105,6 +112,8 @@ pub struct BanquetBookingRow {
     pub option_expires_at: String,
     pub notes: String,
     pub created_at: String,
+    #[serde(flatten)]
+    pub ext: BanquetExtendedMeta,
 }
 
 #[derive(Debug, Clone, Deserialize)]

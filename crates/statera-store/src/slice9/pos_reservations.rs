@@ -251,11 +251,13 @@ impl StateraDb {
                 r.get::<_, String>(17)?,
             ))
         })?;
+        let mut ext_map = super::banquet_v17::load_banquet_ext_map(self.conn_ref(), None)?;
         let mut out = Vec::new();
         for row in rows {
             let (id, cid, vn, rn, title, contact_id, opp_id, cn, et, g, of, ou, es, ee, st, exp, notes, ca) = row?;
+            let bid = to_u64(id)?;
             out.push(BanquetBookingRow {
-                id: to_u64(id)?,
+                id: bid,
                 company_id: to_u64(cid)?,
                 venue_name: vn,
                 room_name: rn,
@@ -273,6 +275,7 @@ impl StateraDb {
                 option_expires_at: exp,
                 notes,
                 created_at: ca,
+                ext: ext_map.remove(&bid).unwrap_or_default(),
             });
         }
         Ok(out)

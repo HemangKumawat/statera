@@ -256,3 +256,35 @@ pub async fn api_v3_export_contacts_csv(
     )
         .into_response()
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ContactLeitwegBody {
+    #[serde(default)]
+    pub leitweg_id: String,
+}
+
+/// `POST /api/v3/crm/contacts/{id}/leitweg` — set or clear German B2G `XRechnung` `Leitweg-ID` (`BT-10`).
+pub async fn api_v3_set_contact_leitweg(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    AxumPath(id): AxumPath<u64>,
+    Json(b): Json<ContactLeitwegBody>,
+) -> impl IntoResponse {
+    if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
+    if let Err(resp) = deny_venue_scoped(&session, "company CRM contacts") { return resp; }
+    let cid = session.active_company_id;
+    match st.pool.write(|db| {
+        db.set_crm_contact_leitweg_id(cid, id, &b.leitweg_id)?;
+        db.get_crm_contact(id)
+    }) {
+        Ok(contact) => {
+            st.emit_for(cid, "contacts", &format!("Updated Leitweg-ID for contact #{id}"));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "contact": contact, "leitweg_id": contact.leitweg_id })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}

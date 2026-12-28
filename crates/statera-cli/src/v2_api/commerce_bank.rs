@@ -55,6 +55,10 @@ pub struct OrderCreateBody {
     pub unit_net_minor: u64,
     #[serde(default = "default_vat19")]
     pub vat_rate_bps: u64,
+    #[serde(default)]
+    pub leitweg_id: Option<String>,
+    #[serde(default)]
+    pub venue_name: Option<String>,
 }
 
 fn default_one() -> u64 {
@@ -73,7 +77,7 @@ pub async fn api_v2_create_order(
     if let Err(resp) = deny_venue_scoped(&session, "company sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        db.create_sales_order(&NewSalesOrder {
+        let mut ord = db.create_sales_order(&NewSalesOrder {
             company_id: cid,
             reference: b.reference.trim(),
             buyer_name: b.buyer_name.trim(),
@@ -82,7 +86,12 @@ pub async fn api_v2_create_order(
             qty: b.qty.max(1),
             unit_net_minor: b.unit_net_minor,
             vat_rate_bps: b.vat_rate_bps,
-        })
+        })?;
+        if b.venue_name.is_some() || b.leitweg_id.is_some() {
+            db.set_sales_order_scope(cid, ord.id, b.venue_name.as_deref(), b.leitweg_id.as_deref(), None)?;
+            ord = db.get_sales_order(ord.id)?;
+        }
+        Ok(ord)
     }) {
         Ok(ord) => {
             st.emit_for(cid, "accounting", &format!("Created order {}", ord.reference));

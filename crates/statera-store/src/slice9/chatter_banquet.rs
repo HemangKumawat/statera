@@ -13,12 +13,13 @@ fn is_blocking_banquet_state(s: &str) -> bool {
 
 fn normalize_banquet_state(s: &str) -> Result<&'static str, StoreError> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "anfrage" | "enquiry" => Ok("anfrage"),
+        "anfrage" | "enquiry" | "inquiry" => Ok("anfrage"),
         "option" => Ok("option"),
         "bestaetigt" | "bestätigt" | "confirmed" => Ok("bestaetigt"),
-        "storniert" | "cancelled" => Ok("storniert"),
+        "abgeschlossen" | "completed" | "done" | "archived" => Ok("abgeschlossen"),
+        "storniert" | "cancelled" | "canceled" => Ok("storniert"),
         other => Err(StoreError::Integrity(format!(
-            "Invalid banquet booking state '{other}' (use anfrage, option, bestaetigt, storniert)"
+            "Invalid banquet booking state '{other}' (use anfrage, option, bestaetigt, abgeschlossen, storniert)"
         ))),
     }
 }
@@ -200,12 +201,13 @@ pub(crate) fn find_banquet_room_conflict(
             r.get::<_, String>(6)?,
         ))
     })?;
+    let blocks_map = super::banquet_v17::load_venue_blocks_map(tx, venue_name)?;
     for row in rows {
         let (id, owner_co, existing_room, ctitle, cfrom, cuntil, cstate) = row?;
         if exclude_booking_id == Some(id) {
             continue;
         }
-        if banquet_rooms_conflict(room_name, &existing_room) {
+        if super::banquet_v17::banquet_rooms_conflict_with_map(room_name, &existing_room, &blocks_map) {
             return Ok(Some((owner_co, ctitle, cfrom, cuntil, cstate)));
         }
     }
@@ -279,6 +281,7 @@ impl StateraDb {
             spec.event_type.as_str()
         };
         let option_expires_at = spec.option_expires_at.trim().to_owned();
+        let (def_cancel, def_headcount) = super::banquet_v17::default_banquet_deadlines(&occ_from);
         let id = self.run_atomic_tx("create_banquet_booking", |db| {
             if is_blocking_banquet_state(state)
                 && let Some((owner_co, ctitle, cfrom, cuntil, cstate)) = find_banquet_room_conflict(
@@ -298,8 +301,9 @@ impl StateraDb {
             db.conn_ref().execute(
                 "INSERT INTO banquet_bookings
                  (company_id, shared_space_key, venue_name, room_name, title, contact_id, opportunity_id, contact_name,
-                  event_type, guests, occ_from, occ_until, event_start, event_end, state, option_expires_at, notes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                  event_type, guests, occ_from, occ_until, event_start, event_end, state, option_expires_at, notes,
+                  cancel_free_until, headcount_deadline, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     to_i64(company_id)?,
                     space_key,
@@ -318,6 +322,8 @@ impl StateraDb {
                     state,
                     option_expires_at,
                     spec.notes,
+                    def_cancel,
+                    def_headcount,
                     now
                 ],
             )?;
@@ -348,6 +354,12 @@ impl StateraDb {
             option_expires_at,
             notes: spec.notes.clone(),
             created_at: now,
+            ext: super::BanquetExtendedMeta {
+                deposit_pct_bps: 1500,
+                cancel_free_until: def_cancel,
+                headcount_deadline: def_headcount,
+                ..super::BanquetExtendedMeta::default()
+            },
         })
     }
 
@@ -433,6 +445,7 @@ impl StateraDb {
                 r.get::<_, String>(16)?,
             ))
         })?;
+        let mut ext_map = super::banquet_v17::load_banquet_ext_map(self.conn_ref(), Some(company_id))?;
         let mut out = Vec::new();
         for item in rows {
             let (
@@ -440,8 +453,9 @@ impl StateraDb {
                 event_type, guests, occ_from, occ_until, event_start, event_end, state,
                 option_expires_at, notes, created_at,
             ) = item?;
+            let bid = to_u64(id)?;
             out.push(BanquetBookingRow {
-                id: to_u64(id)?,
+                id: bid,
                 company_id,
                 venue_name,
                 room_name,
@@ -459,6 +473,7 @@ impl StateraDb {
                 option_expires_at,
                 notes,
                 created_at,
+                ext: ext_map.remove(&bid).unwrap_or_default(),
             });
         }
         Ok(out)

@@ -31,7 +31,7 @@ fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StoreEr
     Ok(cols.iter().any(|c| c == col))
 }
 
-fn add_column_if_missing(
+pub(super) fn add_column_if_missing(
     conn: &Connection,
     table: &str,
     col: &str,

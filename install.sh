@@ -2,7 +2,7 @@
 # Statera — Standalone Zero-Clone Installer for Linux (amd64 & arm64)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sh -s -- --version 0.16.0
+#   curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sh -s -- --version 0.17.0
 #   curl -fsSL https://raw.githubusercontent.com/HemangKumawat/statera/main/install.sh | sudo sh -s -- --system
 set -eu
 
@@ -29,7 +29,7 @@ main() {
         ;;
       --version)
         if [ "$#" -lt 2 ]; then
-          echo "ERROR: --version requires a value (e.g. 0.16.0)" >&2
+          echo "ERROR: --version requires a value (e.g. 0.17.0)" >&2
           exit 1
         fi
         REQ_VERSION="$2"

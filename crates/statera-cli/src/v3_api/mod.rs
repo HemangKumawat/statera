@@ -5,7 +5,7 @@ pub mod ai_probe;
 pub mod ai_runner;
 pub mod backup_onboarding_api;
 pub mod bank_drivers_api;
-pub mod banquet_docs;
+pub mod banquet_docs; pub mod banquet_v17_api; pub mod hospitality_v17_ops; pub mod menu_public_api;
 pub(crate) mod banquet_quote_helper;
 pub mod blackbox_api;
 pub mod calm_mail_api;
@@ -318,9 +318,9 @@ async fn api_v3_consolidated_tb(
 }
 
 pub fn attach_v3_public_routes(router: Router<AppState>) -> Router<AppState> {
-    gutschein_api::attach_gutschein_public_routes(
+    menu_public_api::attach_menu_public_routes(gutschein_api::attach_gutschein_public_routes(
         compliance_2027_api::attach_compliance_2027_public_routes(router),
-    )
+    ))
         .route("/book", get(crate::v2_api::serve_embeddable_spa_index))
         .route(
             "/api/v2/public/slots",

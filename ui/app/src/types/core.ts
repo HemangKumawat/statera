@@ -145,6 +145,9 @@ export interface VenueSpace {
   capacity_seated: number;
   capacity_standing: number;
   notes: string;
+  area_sqm?: number;
+  capacity_by_seating?: Record<string, number>;
+  blocks_rooms?: string[];
 }
 
 export interface MenuItem {
@@ -158,6 +161,13 @@ export interface MenuItem {
   allergens: string;
   sold_out?: boolean;
   portions_left?: number | null;
+  name_de?: string;
+  name_en?: string;
+  desc_de?: string;
+  desc_en?: string;
+  allergen_codes?: string[];
+  additive_codes?: string[];
+  dietary_tags?: string[];
 }
 
 export interface ContactAttribution {
@@ -185,8 +195,11 @@ export interface Contact {
   company_name: string;
   preferred_venue: string;
   notes: string;
+  leitweg_id?: string;
   attribution?: ContactAttribution | null;
 }
+
+export type CrmContact = Contact;
 
 export interface Opportunity {
   id: number;
@@ -241,10 +254,28 @@ export interface BanquetBooking {
   occ_until: string;
   event_start: string;
   event_end: string;
-  state: 'anfrage' | 'option' | 'bestaetigt' | 'storniert';
+  state: 'anfrage' | 'option' | 'bestaetigt' | 'abgeschlossen' | 'storniert';
   option_expires_at?: string;
   notes: string;
   created_at: string;
+  va_number?: string;
+  parent_event_id?: number | null;
+  seating_style?: string;
+  run_of_show_json?: string;
+  menu_spec_json?: string;
+  av_equipment_json?: string;
+  sales_order_id?: number | null;
+  invoice_id?: number | null;
+  deposit_pct_bps?: number;
+  deposit_minor?: number;
+  deposit_due_date?: string;
+  deposit_paid_at?: string;
+  deposit_payment_method?: string;
+  cancel_free_until?: string;
+  headcount_deadline?: string;
+  logistics_json?: string;
+  lead_portal_source?: string;
+  portal_clawback_warning?: string;
 }
 
 export interface SalesOrder {
@@ -263,6 +294,9 @@ export interface SalesOrder {
   invoice_move_id?: number | null;
   issued_at?: string;
   created_at?: string;
+  leitweg_id?: string;
+  venue_name?: string;
+  catering_series_id?: number | null;
 }
 
 export interface OrderLine {

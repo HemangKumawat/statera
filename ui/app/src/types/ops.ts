@@ -124,7 +124,11 @@ export interface DocVaultRow {
   classifier_source: string;
   ml_dsa_sig_prefix: string;
   created_at: string;
+  linked_booking_id?: number | null;
+  linked_contact_id?: number | null;
 }
+
+export type DocVaultItem = DocVaultRow;
 
 export interface SignTemplate {
   id: number;
@@ -339,6 +343,7 @@ export interface AppUser {
   role: string;
   passkey_enabled: boolean;
   active: boolean;
+  access_expires_at?: string;
 }
 
 export interface CompanyEntity {

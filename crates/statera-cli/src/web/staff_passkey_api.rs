@@ -70,6 +70,8 @@ pub struct StaffInviteBody {
     pub allowed_venues: Vec<String>,
     #[serde(default = "default_ttl_48")]
     pub ttl_hours: i64,
+    #[serde(default)]
+    pub access_expires_at: String,
 }
 
 const fn default_ttl_48() -> i64 {
@@ -128,6 +130,10 @@ pub async fn api_staff_create_invite(
         Ok(u) => u,
         Err(msg) => return json_err(StatusCode::PRECONDITION_REQUIRED, msg),
     };
+    let validated_expiry = match statera_store::auth::validate_access_expires_at(&b.access_expires_at) {
+        Ok(v) => v,
+        Err(e) => return store_err_response(&e),
+    };
     let cid = session.active_company_id;
     let actor = session.user_email;
     let caller_role = session.role;
@@ -135,7 +141,7 @@ pub async fn api_staff_create_invite(
     let caller_venues = session.allowed_venues;
     match st.pool.write(|db| {
         db.assert_can_manage_user_email(&b.email, caller_role, &caller_companies, &caller_venues)?;
-        db.create_passkey_invite(
+        let (raw_token, invite) = db.create_passkey_invite(
             cid,
             &b.email,
             &b.display_name,
@@ -144,7 +150,11 @@ pub async fn api_staff_create_invite(
             &venues,
             &actor,
             b.ttl_hours,
-        )
+        )?;
+        if !validated_expiry.is_empty() {
+            db.set_user_access_expires_at(&b.email, &validated_expiry)?;
+        }
+        Ok((raw_token, invite))
     }) {
         Ok((raw_token, invite)) => {
             let enroll_path = format!("/enroll/{raw_token}");
@@ -156,11 +166,52 @@ pub async fn api_staff_create_invite(
                 Json(json!({
                     "ok": true,
                     "invite": invite,
+                    "access_expires_at": validated_expiry,
                     "enroll_token": raw_token,
                     "enroll_path": enroll_path,
                     "enroll_url": enroll_url,
                     "qr_svg": qr_svg,
                 })),
+            )
+                .into_response()
+        }
+        Err(e) => store_err_response(&e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StaffExpiryBody {
+    pub email: String,
+    #[serde(default)]
+    pub access_expires_at: String,
+}
+
+/// `POST /api/v3/auth/staff/expiry` — set or clear automatic temporary-substitute access expiry.
+pub async fn api_staff_set_expiry(
+    State(st): State<AppState>,
+    AuthCtx(session): AuthCtx,
+    Json(b): Json<StaffExpiryBody>,
+) -> impl IntoResponse {
+    if !matches!(session.role, Role::Owner | Role::Manager) {
+        return json_err(StatusCode::FORBIDDEN, "Only Owner or Manager may update staff access expiry");
+    }
+    let email_clean = b.email.trim().to_ascii_lowercase();
+    if email_clean.is_empty() || !email_clean.contains('@') {
+        return json_err(StatusCode::BAD_REQUEST, "valid staff email required");
+    }
+    let cid = session.active_company_id;
+    let caller_role = session.role;
+    let caller_companies = session.allowed_companies;
+    let caller_venues = session.allowed_venues;
+    match st.pool.write(|db| {
+        db.assert_can_manage_user_email(&email_clean, caller_role, &caller_companies, &caller_venues)?;
+        db.set_user_access_expires_at(&email_clean, &b.access_expires_at)
+    }) {
+        Ok(access_expires_at) => {
+            st.emit_for(cid, "security", &format!("Updated access expiry for {email_clean}"));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "email": email_clean, "access_expires_at": access_expires_at })),
             )
                 .into_response()
         }

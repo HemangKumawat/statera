@@ -30,6 +30,8 @@ pub struct CrmContactRow {
     pub tags: Vec<String>,
     pub source_utm: String,
     pub vendor_id: Option<String>,
+    #[serde(default)]
+    pub leitweg_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

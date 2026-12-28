@@ -9,11 +9,14 @@ use serde::Deserialize;
 use serde_json::json;
 use statera_core::banking::{Action, PolicyDecision, eval_role_policy};
 use statera_core::idempotency::InvoiceLine;
-use statera_store::german::{DeInvoiceExtended, DeInvoiceSpec, QuoteDisplayMode, render_din5008_zugferd_pdfa3};
+use statera_store::german::{
+    BeoAudience, BeoPdfContext, DeInvoiceExtended, DeInvoiceSpec, QuoteDisplayMode,
+    render_din5008_beo_pdf, render_din5008_zugferd_pdfa3,
+};
 use statera_store::slice9::banquet_rooms_conflict;
-use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta, render_simple_pdf};
+use statera_store::slice10::{NewVendorBill, UpdateBookingFields, UpdateDocMeta};
 
-fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> Result<(), axum::response::Response> {
+pub(crate) fn enforce_banquet_read(session: &statera_store::auth::AuthenticatedSession) -> Result<(), axum::response::Response> {
     if session.role == statera_core::banking::Role::AiAgent {
         return Err(json_err(StatusCode::FORBIDDEN, "AiAgent role is excluded from banquet guest PII & feeds"));
     }
@@ -45,99 +48,78 @@ pub async fn api_v3_edit_banquet(
                 .ok_or_else(|| statera_store::db::StoreError::NotFound(format!("booking #{id}")))?;
             crate::web::auth::check_venue_store(&session, &orig.venue_name)?;
         }
-        db.update_banquet_booking(cid, id, &b)
+        let booking = db.update_banquet_booking(cid, id, &b)?;
+        let warn = crate::v3_api::banquet_v17_api::compute_capacity_warning(db, cid, &booking);
+        Ok((booking, warn))
     }) {
-        Ok(booking) => {
+        Ok((booking, capacity_warning)) => {
             st.emit_for_venue(cid, &booking.venue_name, "banquet", &format!("Updated booking #{id}"));
-            (StatusCode::OK, Json(json!({ "ok": true, "booking": booking }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "booking": booking, "capacity_warning": capacity_warning }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct BeoPdfQuery {
+    #[serde(default)] pub audience: String,
 }
 
 pub async fn api_v3_banquet_beo_pdf(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     AxumPath(id): AxumPath<u64>,
+    Query(q): Query<BeoPdfQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_banquet_read(&session) {
-        return resp;
-    }
+    if let Err(resp) = enforce_banquet_read(&session) { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
+    let audience = BeoAudience::parse(&q.audience);
     let res = st.pool.read(|db| {
+        let comp = db.get_company(cid).ok();
         let bookings = db.list_banquet_bookings(cid)?;
+        let spaces = db.list_venue_spaces(cid).unwrap_or_default();
         let tasks = if db.is_module_enabled(cid, "projects-field")? {
             db.list_project_tasks(cid)?
-        } else {
-            Vec::new()
-        };
-        Ok((bookings, tasks))
+        } else { Vec::new() };
+        let docs = db.list_docs_for_booking(cid, id).unwrap_or_default();
+        Ok((comp, bookings, spaces, tasks, docs))
     });
-    let Ok((bookings, all_tasks)) = res else {
+    let Ok((comp, bookings, spaces, all_tasks, docs)) = res else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable");
     };
-    let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
+    let Some(bk) = bookings.iter().find(|b| b.id == id).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) {
-        return resp;
-    }
-    let tasks: Vec<_> = all_tasks
-        .into_iter()
+    if let Err(resp) = enforce_venue_access(&session, &bk.venue_name) { return resp; }
+    let sub_functions: Vec<_> = bookings.into_iter().filter(|b| {
+        b.id != id && (b.ext.parent_event_id == Some(id) || (!bk.ext.va_number.is_empty() && b.ext.va_number == bk.ext.va_number))
+    }).collect();
+    let room_info = spaces.iter().find(|s| s.venue_name.eq_ignore_ascii_case(&bk.venue_name) && s.room_name.eq_ignore_ascii_case(&bk.room_name));
+    let task_tuples: Vec<(String, String, String, bool)> = all_tasks.into_iter()
         .filter(|t| t.linked_booking_id == Some(id))
-        .collect();
-    let mut lines = vec![
-        format!("Veranstaltung: {}  (#{})", bk.title, bk.id),
-        format!("Venue / Raum: {} — {}", bk.venue_name, bk.room_name),
-        format!(
-            "Ansprechpartner: {}   Event-Typ: {}   Gäste: {}",
-            bk.contact_name, bk.event_type, bk.guests
-        ),
-        format!("Status: {}", bk.state.to_ascii_uppercase()),
-        if bk.option_expires_at.trim().is_empty() {
-            "Optionsfrist: keine hinterlegt".to_owned()
-        } else {
-            format!("Option gültig bis: {}", bk.option_expires_at.trim())
-        },
-        "------------------------------------------------------------------------".to_owned(),
-        format!("Raumbelegung (Aufbau bis Abbau): {}  ->  {}", bk.occ_from, bk.occ_until),
-        format!("Event-Zeit (Gäste):              {}  ->  {}", bk.event_start, bk.event_end),
-        "------------------------------------------------------------------------".to_owned(),
-        "Ablauf, Aufbau & Küchenhinweise:".to_owned(),
-        if bk.notes.trim().is_empty() {
-            "Standard Bankett-Bestuhlung, Sektempfang, 3-Gang-Menü + Technik.".to_owned()
-        } else {
-            bk.notes.clone()
-        },
-        String::new(),
-        "Verknüpfte Checklisten / Team-Aufgaben:".to_owned(),
-    ];
-    if tasks.is_empty() {
-        lines.push("- [ ] Raumaufbau & Bestuhlung prüfen".to_owned());
-        lines.push("- [ ] Küchen-Timing & Allergene abstimmen".to_owned());
-        lines.push("- [ ] Technik, Licht & Sektempfang vorbereiten".to_owned());
-    } else {
-        for t in tasks {
-            let mark = if t.stage == "done" { "x" } else { " " };
-            lines.push(format!(
-                "- [{mark}] {} (Zuständig: {}, Fällig: {})",
-                t.title, t.assignee, t.due_date
-            ));
-        }
-    }
-    lines.push(String::new());
-    lines.push("Erstellt mit Statera — Formal verifiziertes ERP (Cross-Entity Overlap Guard)".to_owned());
-    let pdf = render_simple_pdf(&format!("BANKETT EVENT ORDER (BEO) — {}", bk.title), &lines);
+        .map(|t| (t.title, t.assignee, t.due_date, t.stage == "done")).collect();
+    let order_lines: Vec<(String, u64, u64, u64)> = if audience.show_prices()
+        && let Some(oid) = bk.ext.sales_order_id
+    {
+        st.pool.read(|db| db.list_order_lines_for_company(cid, oid)).unwrap_or_default()
+            .into_iter().map(|l| (l.description, l.qty, l.line_net_minor, l.vat_rate_bps)).collect()
+    } else { Vec::new() };
+    let linked_docs: Vec<String> = docs.into_iter().map(|d| d.canonical_filename).collect();
+    let (comp_name, comp_sub) = comp.map_or_else(
+        || ("Statera Hospitality".to_owned(), String::new()),
+        |c| (c.name, format!("{} · {} {}", c.street, c.postal_code, c.city)),
+    );
+    let pdf = render_din5008_beo_pdf(&BeoPdfContext {
+        company_name: &comp_name, company_subtitle: &comp_sub, booking: &bk,
+        sub_functions: &sub_functions, room_info, tasks: &task_tuples,
+        order_lines: &order_lines, linked_docs: &linked_docs, audience,
+    });
     (
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-beo.pdf\""),
-        ],
+        [(header::CONTENT_TYPE, "application/pdf"), (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-beo.pdf\"")],
         pdf,
-    )
-        .into_response()
+    ).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,12 +139,7 @@ pub async fn api_v3_banquet_quote_pdf(
     AxumPath(id): AxumPath<u64>,
     Query(q): Query<BanquetQuoteQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) {
-        return resp;
-    }
-    if q.order_id.is_some() && !session.allowed_venues.is_empty() {
-        return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff cannot attach company-wide sales orders to banquet quotes");
-    }
+    if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
     let cid = session.active_company_id;
     if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") { return resp; }
     let res = st.pool.read(|db| {
@@ -173,15 +150,26 @@ pub async fn api_v3_banquet_quote_pdf(
             None => None,
         };
         let order_lines = match q.order_id {
-            Some(oid) => Some(db.list_order_lines_for_company(cid, oid)?),
+            Some(oid) => {
+                let ord = db.get_sales_order(oid)?;
+                if ord.company_id != cid {
+                    return Err(statera_store::db::StoreError::NotFound(format!("sales order #{oid}")));
+                }
+                if !session.allowed_venues.is_empty() {
+                    if ord.venue_name.trim().is_empty() {
+                        return Err(statera_store::db::StoreError::Forbidden("Venue-scoped staff cannot attach unscoped company-wide sales orders to banquet quotes".to_owned()));
+                    }
+                    crate::web::auth::check_venue_store(&session, &ord.venue_name)?;
+                }
+                Some(db.list_order_lines_for_company(cid, oid)?)
+            }
             None => None,
         };
         Ok((bookings, comp, tpl, order_lines))
     });
     let (bookings, comp, tpl, order_lines) = match res {
         Ok(v) => v,
-        Err(statera_store::db::StoreError::NotFound(msg)) => return json_err(StatusCode::NOT_FOUND, msg),
-        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable"),
+        Err(e) => return store_err_response(&e),
     };
     let order_lines = order_lines.unwrap_or_default();
     let Some(bk) = bookings.into_iter().find(|b| b.id == id) else {
@@ -268,15 +256,7 @@ pub async fn api_v3_banquet_quote_pdf(
         return json_err(StatusCode::UNPROCESSABLE_ENTITY, format!("Invalid quote VAT rate: {msg}"));
     }
     let pdf = render_din5008_zugferd_pdfa3(&ext, mode);
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-quote-din5008.pdf\""),
-        ],
-        pdf,
-    )
-        .into_response()
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/pdf"), (header::CONTENT_DISPOSITION, "inline; filename=\"banquet-quote-din5008.pdf\"")], pdf).into_response()
 }
 
 pub async fn api_v3_banquet_ics_all(State(st): State<AppState>, AuthCtx(session): AuthCtx) -> impl IntoResponse {

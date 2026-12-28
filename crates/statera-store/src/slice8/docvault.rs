@@ -66,27 +66,17 @@ impl StateraDb {
         let classifier_source: String = r.get(16)?;
         let sig_hex: String = r.get(17)?;
         let created_at: String = r.get(18)?;
+        let linked_booking_id: Option<u64> = r.get::<_, Option<i64>>(19).ok().flatten().and_then(|v| u64::try_from(v).ok());
+        let linked_contact_id: Option<u64> = r.get::<_, Option<i64>>(20).ok().flatten().and_then(|v| u64::try_from(v).ok());
         Ok(DocVaultRow {
-            id: u64::try_from(id_i).unwrap_or(0),
-            company_id,
-            sha3_256,
-            original_name,
-            canonical_filename,
-            canonical_rel_path,
-            category: DocCategory::parse(&cat_s),
-            folder,
-            venue,
-            counterparty,
-            doc_date,
-            doc_ref,
+            id: u64::try_from(id_i).unwrap_or(0), company_id, sha3_256, original_name,
+            canonical_filename, canonical_rel_path, category: DocCategory::parse(&cat_s),
+            folder, venue, counterparty, doc_date, doc_ref,
             amount_minor: u64::try_from(amount_i).unwrap_or(0),
             retention_years: u32::try_from(retention_i).unwrap_or(10),
-            gobd_locked: locked_i != 0,
-            superseded_by_id: sup_i.and_then(|v| u64::try_from(v).ok()),
-            summary,
-            classifier_source,
-            ml_dsa_sig_prefix: sig_hex.chars().take(24).collect(),
-            created_at,
+            gobd_locked: locked_i != 0, superseded_by_id: sup_i.and_then(|v| u64::try_from(v).ok()),
+            summary, classifier_source, ml_dsa_sig_prefix: sig_hex.chars().take(24).collect(),
+            created_at, linked_booking_id, linked_contact_id,
         })
     }
 
@@ -248,6 +238,7 @@ impl StateraDb {
                 amount_minor: plan.amount_minor, retention_years: plan.retention_years, gobd_locked: true,
                 superseded_by_id: None, summary: plan.summary, classifier_source: source.to_owned(),
                 ml_dsa_sig_prefix: sig_hex.chars().take(24).collect(), created_at: now,
+                linked_booking_id: None, linked_contact_id: None,
             },
             written_disk_path,
         })
@@ -259,7 +250,7 @@ impl StateraDb {
                 "SELECT id, sha3_256, original_name, canonical_filename, canonical_rel_path,
                         category, folder, venue, counterparty, doc_date, doc_ref, amount_minor,
                         retention_years, gobd_locked, superseded_by_id, summary,
-                        classifier_source, ml_dsa_sig_hex, created_at
+                        classifier_source, ml_dsa_sig_hex, created_at, linked_booking_id, linked_contact_id
                  FROM doc_vault WHERE company_id = ?1 AND id = ?2",
                 params![to_i64(company_id)?, to_i64(doc_id)?],
                 |r| Self::row_to_doc(company_id, r),
@@ -273,7 +264,7 @@ impl StateraDb {
             "SELECT id, sha3_256, original_name, canonical_filename, canonical_rel_path,
                     category, folder, venue, counterparty, doc_date, doc_ref, amount_minor,
                     retention_years, gobd_locked, superseded_by_id, summary,
-                    classifier_source, ml_dsa_sig_hex, created_at
+                    classifier_source, ml_dsa_sig_hex, created_at, linked_booking_id, linked_contact_id
              FROM doc_vault WHERE company_id = ?1 ORDER BY canonical_rel_path ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
@@ -318,7 +309,7 @@ impl StateraDb {
             "SELECT d.id, d.sha3_256, d.original_name, d.canonical_filename, d.canonical_rel_path,
                     d.category, d.folder, d.venue, d.counterparty, d.doc_date, d.doc_ref, d.amount_minor,
                     d.retention_years, d.gobd_locked, d.superseded_by_id, d.summary,
-                    d.classifier_source, d.ml_dsa_sig_hex, d.created_at
+                    d.classifier_source, d.ml_dsa_sig_hex, d.created_at, d.linked_booking_id, d.linked_contact_id
              FROM doc_vault d INNER JOIN doc_vault_fts f ON f.doc_id = d.id
              WHERE d.company_id = ?1{cat_guard} AND doc_vault_fts MATCH ?2 ORDER BY rank ASC LIMIT 50"
         );
@@ -334,7 +325,7 @@ impl StateraDb {
             "SELECT d.id, d.sha3_256, d.original_name, d.canonical_filename, d.canonical_rel_path,
                     d.category, d.folder, d.venue, d.counterparty, d.doc_date, d.doc_ref, d.amount_minor,
                     d.retention_years, d.gobd_locked, d.superseded_by_id, d.summary,
-                    d.classifier_source, d.ml_dsa_sig_hex, d.created_at
+                    d.classifier_source, d.ml_dsa_sig_hex, d.created_at, d.linked_booking_id, d.linked_contact_id
              FROM doc_vault d
              WHERE d.company_id = ?1{cat_guard} AND (
                  d.original_name LIKE ?2 OR d.canonical_rel_path LIKE ?2 OR d.venue LIKE ?2

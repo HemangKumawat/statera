@@ -6,6 +6,21 @@
 //!   `Lieferando`/`Wolt`/`FoodMato`, `Event-Inc` lead parser + `L12` guard)
 //! - Batch legacy scan OCR ingestor enforcing 100% `SHA3-256` parity before any source delete!
 
+mod archive_util;
+pub mod file_parsers;
+pub mod pms_banquet_import;
+mod pms_banquet_parsers;
+mod portal_parsers;
+
+pub use file_parsers::{
+    ParsedPortalReservation, parse_bluepos_xlsx_bytes, parse_dsfinvk_bytes,
+    parse_lightspeed_daily_csv, parse_portal_payout_csv, parse_reservation_portal_email,
+};
+pub use pms_banquet_import::{
+    BanquetMigrationRecord, BanquetMigrationReport, parse_banquet_schedule_xlsx,
+    parse_pms_banquet_csv, parse_pms_banquet_json,
+};
+
 use std::fs;
 use std::path::Path;
 
@@ -21,7 +36,6 @@ use statera_pqc::sha3_256_hex;
 use crate::db::{StateraDb, StoreError, to_i64, to_u64};
 use crate::slice2::current_period_id;
 use crate::slice8::DocIngestRequest;
-use crate::slice9::NewBanquetBooking;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LightspeedDailySummary {
@@ -82,6 +96,12 @@ pub struct LegacyPmsBooking {
     pub guests: u64,
     pub occ_from: String,
     pub occ_until: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub contact_email: String,
+    #[serde(default)]
+    pub contact_phone: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,37 +366,36 @@ impl StateraDb {
         )
     }
 
-    /// Import legacy PMS (`hogatex`) archive bookings into Banquet Calendar + `GoBD` Vault.
+    /// Import legacy PMS archive bookings idempotently into Banquet Calendar,
+    /// linking CRM contacts and preserving optional historical/cancelled state.
     pub fn import_legacy_pms_archive(
         &mut self,
         company_id: CompanyId,
         bookings: &[LegacyPmsBooking],
     ) -> Result<u64, StoreError> {
-        let mut count = 0_u64;
-        for b in bookings {
-            let _ = self.create_banquet_booking(
-                company_id,
-                &NewBanquetBooking {
-                    venue_name: b.venue_name.clone(),
-                    room_name: b.room_name.clone(),
-                    title: format!("[PMS:{}] {}", b.legacy_id, b.title),
-                    contact_id: None,
-                    opportunity_id: None,
-                    contact_name: b.contact_name.clone(),
-                    event_type: "pms_archive".to_owned(),
-                    guests: b.guests,
-                    occ_from: b.occ_from.clone(),
-                    occ_until: b.occ_until.clone(),
-                    event_start: b.occ_from.clone(),
-                    event_end: b.occ_until.clone(),
-                    state: "bestaetigt".to_owned(),
-                    option_expires_at: String::new(),
-                    notes: format!("Imported from legacy PMS {}", b.legacy_id),
-                },
-            )?;
-            count += 1;
-        }
-        Ok(count)
+        let records: Vec<BanquetMigrationRecord> = bookings
+            .iter()
+            .map(|b| BanquetMigrationRecord {
+                va_number: b.legacy_id.clone(),
+                venue_name: b.venue_name.clone(),
+                room_name: b.room_name.clone(),
+                title: format!("[PMS:{}] {}", b.legacy_id, b.title),
+                contact_name: b.contact_name.clone(),
+                contact_email: b.contact_email.clone(),
+                contact_phone: b.contact_phone.clone(),
+                event_type: "pms_archive".to_owned(),
+                guests: b.guests,
+                occ_from: b.occ_from.clone(),
+                occ_until: b.occ_until.clone(),
+                event_start: b.occ_from.clone(),
+                event_end: b.occ_until.clone(),
+                state: if b.state.trim().is_empty() { "bestaetigt".to_owned() } else { b.state.clone() },
+                notes: format!("Imported from legacy PMS {}", b.legacy_id),
+                ..BanquetMigrationRecord::default()
+            })
+            .collect();
+        let report = self.migrate_banquet_events_batch(company_id, "legacy_pms", &records)?;
+        Ok(report.created.saturating_add(report.updated))
     }
 
     /// Batch legacy scan OCR ingestor enforcing strict `100%` `SHA3-256` byte-parity verification

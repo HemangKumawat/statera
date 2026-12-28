@@ -45,6 +45,12 @@ pub struct OrderRow {
     pub invoice_move_id: Option<u64>,
     #[serde(default)]
     pub kleinunternehmer_exempt: bool,
+    #[serde(default)]
+    pub leitweg_id: String,
+    #[serde(default)]
+    pub venue_name: String,
+    #[serde(default)]
+    pub catering_series_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

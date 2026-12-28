@@ -5,7 +5,9 @@
 
 mod banking;
 mod docvault;
+mod docvault_links;
 mod hospitality;
+mod hospitality_v17;
 pub mod pdf_ocr;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +19,10 @@ use statera_core::{CompanyId, MinorUnits};
 use crate::db::{StateraDb, StoreError};
 
 pub use docvault::extract_text_from_bytes;
-pub use hospitality::{PosTenderSplit, split_pos_voucher_and_tender};
+pub use hospitality_v17::{
+    BulkVenueSpaceSpec, DE_ADDITIVES_LEGEND, EU_ALLERGENS_LEGEND, ExtendedMenuItemSpec,
+    PosTenderSplit, normalize_additive_codes, normalize_allergen_codes, split_pos_voucher_and_tender,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankTxRow {
@@ -100,6 +105,12 @@ pub struct VenueSpaceRow {
     pub capacity_seated: u64,
     pub capacity_standing: u64,
     pub notes: String,
+    #[serde(default)]
+    pub area_sqm: f64,
+    #[serde(default)]
+    pub capacity_by_seating: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub blocks_rooms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +138,20 @@ pub struct MenuItemRow {
     pub sold_out: bool,
     #[serde(default)]
     pub portions_left: Option<u64>,
+    #[serde(default)]
+    pub name_de: String,
+    #[serde(default)]
+    pub name_en: String,
+    #[serde(default)]
+    pub desc_de: String,
+    #[serde(default)]
+    pub desc_en: String,
+    #[serde(default)]
+    pub allergen_codes: Vec<String>,
+    #[serde(default)]
+    pub additive_codes: Vec<String>,
+    #[serde(default)]
+    pub dietary_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +222,10 @@ pub struct DocVaultRow {
     pub classifier_source: String,
     pub ml_dsa_sig_prefix: String,
     pub created_at: String,
+    #[serde(default)]
+    pub linked_booking_id: Option<u64>,
+    #[serde(default)]
+    pub linked_contact_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,10 +2,14 @@
 //! `WebAuthn`/FIDO2 challenge-response verification, and single-use server-minted
 //! step-up tokens bound to `(user_email, action, payload_hash)`.
 
+mod access_expiry;
 mod passkey_invites;
 mod passkey_login;
 mod stepup;
 mod totp_vault;
+
+pub use access_expiry::validate_access_expires_at;
+use access_expiry::is_access_expired;
 
 pub use passkey_login::{
     AuthPolicyRow, PasskeyCredentialRow, PasskeyInviteRow, StaffAccountSummary,
@@ -48,6 +52,8 @@ pub struct AuthUserRow {
     pub default_company_id: CompanyId,
     pub passkey_enabled: bool,
     pub active: bool,
+    #[serde(default)]
+    pub access_expires_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,7 +68,7 @@ pub struct WebAuthnStepupProof {
 }
 
 pub type LoginCandidateTuple = (u64, String, String, Vec<u64>, u64, bool);
-type SessionJoinRow = (i64, String, String, i64, String, String, String, i64, i64);
+type SessionJoinRow = (i64, String, String, i64, String, String, String, i64, i64, String);
 
 impl StateraDb {
     /// Create or update an application user with an `Argon2id` password hash and allowed companies.
@@ -231,7 +237,7 @@ impl StateraDb {
         self.conn_ref()
             .query_row(
                 "SELECT id, email, display_name, role, allowed_companies_json, allowed_venues_json,
-                        default_company_id, passkey_enabled, active
+                        default_company_id, passkey_enabled, active, COALESCE(access_expires_at, '')
                  FROM app_users WHERE email = ?1",
                 params![email_norm],
                 |r| {
@@ -244,6 +250,7 @@ impl StateraDb {
                     let def_c: i64 = r.get(6)?;
                     let pk: i64 = r.get(7)?;
                     let act: i64 = r.get(8)?;
+                    let acc_exp: String = r.get(9)?;
                     let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
                     })?;
@@ -257,7 +264,7 @@ impl StateraDb {
                     Ok(AuthUserRow {
                         id: u64::try_from(id).unwrap_or(0), email: em, display_name: name, role,
                         allowed_companies, allowed_venues, default_company_id: u64::try_from(def_c).unwrap_or(1),
-                        passkey_enabled: pk != 0, active: act != 0,
+                        passkey_enabled: pk != 0, active: act != 0, access_expires_at: acc_exp,
                     })
                 },
             )
@@ -312,32 +319,18 @@ impl StateraDb {
         if active == 0 || pw_hash.is_empty() || !verify_password_argon2(password_plain, &pw_hash) {
             return Err(StoreError::Forbidden("invalid credentials".to_owned()));
         }
-        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j)
-            .map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
+        let allowed_companies: Vec<u64> = serde_json::from_str(&comps_j).map_err(|_| StoreError::Integrity("corrupt allowed_companies_json".to_owned()))?;
         let active_company_id = match requested_company_id {
             Some(cid) if allowed_companies.contains(&cid) => cid,
-            Some(_) => {
-                return Err(StoreError::Forbidden(
-                    "company not in user allowed_companies".to_owned(),
-                ));
-            }
+            Some(_) => return Err(StoreError::Forbidden("company not in user allowed_companies".to_owned())),
             None => {
                 let def = to_u64(def_c)?;
-                if !allowed_companies.contains(&def) {
-                    return Err(StoreError::Forbidden("default company not in allowed_companies".to_owned()));
-                }
+                if !allowed_companies.contains(&def) { return Err(StoreError::Forbidden("default company not in allowed_companies".to_owned())); }
                 def
             }
         };
-        let role = Role::parse(&role_s)
-            .ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
-        self.create_auth_session(
-            to_u64(uid)?,
-            &email_norm,
-            role,
-            active_company_id,
-            &allowed_companies,
-        )
+        let role = Role::parse(&role_s).ok_or_else(|| StoreError::Integrity(format!("corrupt user role '{role_s}'")))?;
+        self.create_auth_session(to_u64(uid)?, &email_norm, role, active_company_id, &allowed_companies)
     }
 
     pub(super) fn create_auth_session_in_tx(
@@ -353,6 +346,12 @@ impl StateraDb {
         let lease_dec = crate::staff_diag_store::check_staff_lease_active_conn(conn, active_company_id, user_email, role)?;
         if lease_dec != LeaseDecision::Allow {
             return Err(StoreError::Forbidden(format!("Staff access lease inactive for '{user_email}' ({lease_dec:?})")));
+        }
+        let acc_exp: Option<String> = conn
+            .query_row("SELECT COALESCE(access_expires_at, '') FROM app_users WHERE id = ?1", params![to_i64(user_id)?], |r| r.get(0))
+            .optional()?;
+        if let Some(ref ae) = acc_exp && is_access_expired(ae) {
+            return Err(StoreError::Forbidden(format!("Temporary access for '{user_email}' expired at {ae}")));
         }
         let raw_token = random_token_hex(32)?;
         let hash = sha3_256_hex(raw_token.as_bytes());
@@ -399,7 +398,7 @@ impl StateraDb {
                 "SELECT s.user_id, s.user_email, COALESCE(u.role, s.role), s.active_company_id,
                         COALESCE(u.allowed_companies_json, s.allowed_companies_json),
                         COALESCE(u.allowed_venues_json, '[]'),
-                        s.expires_at, s.revoked, COALESCE(u.active, 0)
+                        s.expires_at, s.revoked, COALESCE(u.active, 0), COALESCE(u.access_expires_at, '')
                  FROM auth_sessions s
                  LEFT JOIN app_users u ON u.id = s.user_id
                  WHERE s.session_sha3_hex = ?1",
@@ -415,14 +414,15 @@ impl StateraDb {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((uid, email, role_s, cid, comps_j, ven_j, exp, rev, active)) = row else {
+        let Some((uid, email, role_s, cid, comps_j, ven_j, exp, rev, active, acc_exp)) = row else {
             return Ok(None);
         };
-        if rev != 0 || active == 0 || exp <= now {
+        if rev != 0 || active == 0 || exp <= now || is_access_expired(&acc_exp) {
             return Ok(None);
         }
         let Some(role) = Role::parse(&role_s) else {

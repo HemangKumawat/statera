@@ -14,6 +14,8 @@ mod einvoice_cii;
 pub mod einvoice_parse; pub mod mahnung_einvoice;
 pub mod pades;
 pub mod pdf_a3_assets;
+pub mod pdf_beo;
+mod pdf_beo_canvas;
 pub mod pdf_gutschein; pub mod pdf_mahnung; pub mod pdf_ngo;
 pub mod pdf_zugferd;
 pub mod sepa_camt;
@@ -49,6 +51,10 @@ pub use einvoice_parse::{
     parse_inbound_einvoice_bytes,
 };
 pub use pades::{PadesSignSpec, render_pades_signed_pdf};
+pub use pdf_beo::{
+    BeoAudience, BeoPdfContext, render_din5008_beo_pdf, render_din5008_kitchen_prep_pdf,
+    render_public_menu_pdf,
+};
 pub use pdf_gutschein::{BrandedGutscheinPdfSpec, render_branded_gutschein_pdf};
 pub use tax_exports::{resolve_elster_hersteller_id, resolve_elster_hersteller_id_opt};
 pub use pdf_zugferd::{QuoteDisplayMode, render_din5008_zugferd_pdfa3};

@@ -63,6 +63,7 @@ pub fn handle_ledger(
             description,
             net_minor,
             rate_bps,
+            leitweg_id,
             xml_out,
         } => {
             let comp = db.get_company(1)?;
@@ -71,14 +72,30 @@ pub fn handle_ledger(
             if seller_vat.is_empty() && seller_stnr.is_empty() {
                 return Err("company VAT ID (USt-IdNr.) or Steuernummer must be configured before posting a German XRechnung invoice (§ 14 Abs. 4 Nr. 2 UStG)".into());
             }
+            let buyer_reference = leitweg_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    db.list_crm_contacts(1)
+                        .ok()?
+                        .into_iter()
+                        .find(|c| {
+                            c.name.eq_ignore_ascii_case(buyer.trim())
+                                && !c.leitweg_id.trim().is_empty()
+                        })
+                        .map(|c| c.leitweg_id.trim().to_owned())
+                })
+                .unwrap_or_else(|| number.clone());
             let spec = DeInvoiceSpec {
-                invoice_number: number.clone(),
+                invoice_number: number,
                 issue_date: statera_store::slice9::berlin_today_and_hhmm().0,
                 seller_name: comp.name,
                 seller_vat_id: seller_vat.to_owned(),
                 buyer_name: buyer,
                 buyer_vat_id: buyer_vat,
-                buyer_reference: number,
+                buyer_reference,
                 lines: vec![InvoiceLine {
                     description,
                     net_minor,

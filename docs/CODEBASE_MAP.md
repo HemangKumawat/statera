@@ -1,6 +1,6 @@
-# Statera (`v0.16.0`) — Codebase & Modules Map
+# Statera (`v0.17.0`) — Codebase & Modules Map
 
-> Verified against the Statera `v0.16.0` workspace (`HemangKumawat/statera`). Every Rust, TypeScript, CSS, and check-script file stays `<= 500` LOC (enforced in CI).
+> Verified against the Statera `v0.17.0` workspace (`HemangKumawat/statera`). Every Rust, TypeScript, CSS, and check-script file stays `<= 500` LOC (enforced in CI).
 
 ## 1. Workspace Overview
 

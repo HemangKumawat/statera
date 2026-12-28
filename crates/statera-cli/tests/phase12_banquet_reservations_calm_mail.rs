@@ -95,7 +95,7 @@ async fn phase12_banquet_reservations_modify_and_calm_mail_gobd() {
     for hdr in [&host_hdr, &kds_hdr] {
         let (pdf_st, pdf_body, _) = send_req(&app, Method::GET, &format!("/api/v2/banquet/bookings/{booking_id}/beo.pdf"), hdr, None).await;
         assert_eq!(pdf_st, StatusCode::OK);
-        assert!(pdf_body.starts_with("%PDF-1.4"));
+        assert!(pdf_body.starts_with("%PDF-1.7"));
         let (ics_st, ics_body, _) = send_req(&app, Method::GET, "/api/v2/banquet/calendar.ics", hdr, None).await;
         assert_eq!(ics_st, StatusCode::OK);
         assert!(ics_body.contains("BEGIN:VCALENDAR"));

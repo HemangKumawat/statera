@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -9,11 +10,25 @@ import {
   FileSpreadsheet,
   List,
   Plus,
+  Search,
+  ShieldAlert,
 } from 'lucide-react';
 import type { BanquetBooking, BootstrapPayload } from '../types';
 import { downloadWithRole, fmtDateTime, fmtShortDate, postJson } from '../api';
 import { BookingDetailDrawer, NewBookingModal } from './banquet/BanquetModals';
-import { useEscapeKey } from '../hooks/useEscapeKey';
+import { AddRoomModal } from './banquet/AddRoomModal';
+import { BanquetArchiveBar } from './banquet/BanquetArchiveBar';
+import {
+  type BanquetArchiveFilters,
+  DEFAULT_ARCHIVE_FILTERS,
+  TODAY_ISO,
+  buildBanquetFilterQuery,
+  findRoomForBooking,
+  formatRoomSummary,
+  getCapacityWarning,
+  matchesArchiveFilters,
+  roomsOverlapWithBlocks,
+} from './banquet/banquetHelpers';
 import { humanizeEnum } from '../humanize';
 
 export interface BanquetDraftPrefill {
@@ -32,15 +47,6 @@ interface Props {
   onClearPrefill?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
-}
-
-const TODAY_ISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
-
-function roomsOverlap(roomA: string, roomB: string): boolean {
-  const split = (s: string) => s.split(/[+&/]/).map((p) => p.trim().toLowerCase()).filter(Boolean);
-  const a = split(roomA);
-  const b = split(roomB);
-  return a.some((x) => b.includes(x));
 }
 
 function addDays(isoDate: string, days: number): string {
@@ -71,30 +77,10 @@ export function BanquetView({
     const first = data.banquet_bookings[0]?.occ_from?.slice(0, 10);
     return first || TODAY_ISO;
   });
+  const [filters, setFilters] = useState<BanquetArchiveFilters>(DEFAULT_ARCHIVE_FILTERS);
   const [selectedBooking, setSelectedBooking] = useState<BanquetBooking | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showAddRoom, setShowAddRoom] = useState(false);
-  useEscapeKey(showAddRoom, () => setShowAddRoom(false));
-  const [newRoomVenue, setNewRoomVenue] = useState(() => data.venues[0]?.venue_name ?? data.company.name);
-  const [newRoomName, setNewRoomName] = useState('');
-  const [newRoomCap, setNewRoomCap] = useState('60');
-
-  const handleAddRoom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await postJson('/api/v3/venues/spaces', {
-        venue_name: newRoomVenue.trim() || data.company.name,
-        room_name: newRoomName.trim(),
-        capacity: Number.parseInt(newRoomCap, 10) || 40,
-      });
-      setNewRoomName('');
-      setShowAddRoom(false);
-      onNotify(`Added room '${newRoomName.trim()}'`);
-      await onRefresh();
-    } catch (err) {
-      onNotify(String(err), true);
-    }
-  };
 
   const visibleVenues = useMemo(
     () => (selectedVenue === 'ALL' ? data.venues : data.venues.filter((v) => v.venue_name === selectedVenue)),
@@ -107,9 +93,7 @@ export function BanquetView({
   const canEditBanquet = Boolean(data.capabilities?.book_table ?? (data.session?.role === 'owner' || data.session?.role === 'manager'));
 
   useEffect(() => {
-    if (prefillDraft) {
-      setShowNew(true);
-    }
+    if (prefillDraft) setShowNew(true);
   }, [prefillDraft]);
 
   useEffect(() => {
@@ -122,12 +106,26 @@ export function BanquetView({
 
   const days = useMemo(() => Array.from({ length: spanDays }, (_, i) => addDays(startDate, i)), [startDate, spanDays]);
 
-  const bookings = useMemo(
+  const venueBookings = useMemo(
     () =>
       selectedVenue === 'ALL'
         ? data.banquet_bookings
         : data.banquet_bookings.filter((b) => b.venue_name === selectedVenue),
     [data.banquet_bookings, selectedVenue]
+  );
+
+  const ganttBookings = useMemo(
+    () =>
+      venueBookings.filter((b) => {
+        if (!filters.includeInactive && (b.state === 'storniert' || b.state === 'abgeschlossen')) return false;
+        return matchesArchiveFilters(b, filters, false);
+      }),
+    [venueBookings, filters]
+  );
+
+  const listBookings = useMemo(
+    () => venueBookings.filter((b) => matchesArchiveFilters(b, filters, true)),
+    [venueBookings, filters]
   );
 
   const transitionState = async (b: BanquetBooking, nextState: string) => {
@@ -146,13 +144,23 @@ export function BanquetView({
   const stateStyle = (st: string): React.CSSProperties => {
     if (st === 'bestaetigt') return { background: 'var(--ok-soft)', border: '1px solid var(--ok)', color: 'var(--ok)' };
     if (st === 'option') return { background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--warn)' };
+    if (st === 'abgeschlossen') return { background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--ink-secondary)' };
     if (st === 'storniert') return { background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--ink-muted)', textDecoration: 'line-through' };
     return { background: 'var(--info-soft)', border: '1px dashed var(--info)', color: 'var(--info)' };
   };
 
+  const stateBadgeClass = (st: string): string => {
+    if (st === 'bestaetigt') return 'badge-ok';
+    if (st === 'option') return 'badge-warn';
+    if (st === 'abgeschlossen' || st === 'storniert') return 'badge-neutral';
+    return 'badge-info';
+  };
+
+  const headerXlsxUrl = `/api/v3/export/banquet.xlsx${buildBanquetFilterQuery(filters, selectedVenue)}`;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-sm" onClick={() => setStartDate(addDays(startDate, -7))}>
             <ChevronLeft size={14} className="rtl-flip" /> Prev
@@ -173,10 +181,35 @@ export function BanquetView({
           <span className="badge badge-ok">Bestätigt</span>
           <span className="badge badge-warn">Option</span>
           <span className="badge badge-info">Anfrage</span>
+          <span className="badge badge-neutral">Abgeschlossen</span>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v3/export/banquet.xlsx', 'statera-banquet-bookings.xlsx').catch((err) => onNotify(String(err), true))}>
+          {viewMode === 'gantt' && (
+            <>
+              <div style={{ position: 'relative' }}>
+                <Search size={13} style={{ position: 'absolute', insetInlineStart: 9, top: 9, color: 'var(--ink-muted)' }} />
+                <input
+                  className="input"
+                  style={{ paddingInlineStart: 28, width: 175 }}
+                  aria-label="Quick search banquet bookings"
+                  placeholder="VA-Nr, Kunde, Titel…"
+                  value={filters.searchQuery}
+                  onChange={(e) => setFilters((f) => ({ ...f, searchQuery: e.target.value }))}
+                />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  aria-label="Show inactive or past events"
+                  checked={filters.includeInactive}
+                  onChange={(e) => setFilters((f) => ({ ...f, includeInactive: e.target.checked }))}
+                />
+                <span>Inaktive</span>
+              </label>
+            </>
+          )}
+          <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole(headerXlsxUrl, 'statera-banquet-bookings.xlsx').catch((err) => onNotify(String(err), true))}>
             <FileSpreadsheet size={13} /> Excel (.xlsx)
           </button>
           <button type="button" className="btn btn-sm" onClick={() => void downloadWithRole('/api/v2/banquet/calendar.ics', 'statera-banquet.ics').catch((err) => onNotify(String(err), true))}>
@@ -206,12 +239,23 @@ export function BanquetView({
         </div>
       </div>
 
+      {viewMode === 'list' && (
+        <BanquetArchiveBar
+          filters={filters}
+          onChange={setFilters}
+          selectedVenue={selectedVenue}
+          filteredCount={listBookings.length}
+          totalCount={venueBookings.length}
+          onNotify={onNotify}
+        />
+      )}
+
       {viewMode === 'gantt' ? (
         <div className="card" style={{ overflowX: 'auto' }}>
           <table className="data-table" style={{ minWidth: spanDays > 10 ? 1750 : 1020 }}>
             <thead>
               <tr>
-                <th style={{ width: 220, position: 'sticky', insetInlineStart: 0, zIndex: 2, background: 'var(--surface-2)' }}>
+                <th style={{ width: 240, position: 'sticky', insetInlineStart: 0, zIndex: 2, background: 'var(--surface-2)' }}>
                   Room / Hall
                 </th>
                 {days.map((d) => (
@@ -222,95 +266,87 @@ export function BanquetView({
               </tr>
             </thead>
             <tbody>
-              {visibleVenues.map((room) => (
-                <tr key={room.id}>
-                  <td style={{ position: 'sticky', insetInlineStart: 0, background: 'var(--surface)', zIndex: 1, borderInlineEnd: '1px solid var(--border)' }}>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>{room.room_name}</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                      {room.venue_name} · {room.capacity_seated > 0 ? `${room.capacity_seated} seated` : `${room.capacity_standing} standing`}
-                    </div>
-                  </td>
-                  {days.map((d) => {
-                    const dayBookings = bookings.filter((b) => {
-                      if (b.venue_name !== room.venue_name || !roomsOverlap(b.room_name, room.room_name)) return false;
-                      const fromDay = b.occ_from.slice(0, 10);
-                      const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
-                      return fromDay <= d && d <= untilDay;
-                    });
-                    return (
-                      <td
-                        key={d}
-                        style={{ padding: 5, verticalAlign: 'top', borderInlineStart: '1px solid var(--border)' }}
-                      >
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          {canEditBanquet && dayBookings.length === 0 && (
-                            <button
-                              type="button"
-                              aria-label={`Add booking for ${room.room_name} on ${d}`}
-                              style={{ width: '100%', minHeight: 36, border: '1px dashed transparent', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
-                              onClick={() => {
-                                setDraftVenue(room.venue_name);
-                                setDraftRoom(room.room_name);
-                                setDraftDate(d);
-                                setShowNew(true);
-                              }}
-                            />
-                          )}
-                          {dayBookings.map((b) => {
-                            const fromDay = b.occ_from.slice(0, 10);
-                            const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
-                            const isMulti = fromDay !== untilDay;
-                            const spanText = !isMulti
-                              ? `${b.occ_from.slice(11, 16)}–${b.occ_until.slice(11, 16)}`
-                              : d === fromDay
-                                ? `${b.occ_from.slice(11, 16)}→ (Tag 1)`
-                                : d === untilDay
-                                  ? `→${b.occ_until.slice(11, 16)} (Ende)`
-                                  : '↔ Ganztägig';
-                            const optExpired =
-                              b.state === 'option' &&
-                              Boolean(b.option_expires_at) &&
-                              b.option_expires_at! < TODAY_ISO;
-                            return (
+              {visibleVenues.map((room) => {
+                const sameVenueRooms = data.venues.filter((v) => v.venue_name === room.venue_name);
+                return (
+                  <tr key={room.id}>
+                    <td style={{ position: 'sticky', insetInlineStart: 0, background: 'var(--surface)', zIndex: 1, borderInlineEnd: '1px solid var(--border)' }}>
+                      <div style={{ fontWeight: 700, fontSize: 13 }}>{room.room_name}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                        {room.venue_name} · {formatRoomSummary(room)}
+                      </div>
+                    </td>
+                    {days.map((d) => {
+                      const dayBookings = ganttBookings.filter((b) => {
+                        if (b.venue_name !== room.venue_name || !roomsOverlapWithBlocks(b.room_name, room.room_name, sameVenueRooms)) return false;
+                        const fromDay = b.occ_from.slice(0, 10);
+                        const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
+                        return fromDay <= d && d <= untilDay;
+                      });
+                      return (
+                        <td key={d} style={{ padding: 5, verticalAlign: 'top', borderInlineStart: '1px solid var(--border)' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {canEditBanquet && dayBookings.length === 0 && (
                               <button
-                                key={b.id}
                                 type="button"
-                                title={`Setup: ${b.occ_from} – ${b.occ_until} | Event: ${b.event_start} – ${b.event_end}${b.option_expires_at ? ` | Option bis ${b.option_expires_at}` : ''}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedBooking(b);
+                                aria-label={`Add booking for ${room.room_name} on ${d}`}
+                                style={{ width: '100%', minHeight: 36, border: '1px dashed transparent', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+                                onClick={() => {
+                                  setDraftVenue(room.venue_name);
+                                  setDraftRoom(room.room_name);
+                                  setDraftDate(d);
+                                  setShowNew(true);
                                 }}
-                                style={{
-                                  ...stateStyle(b.state),
-                                  borderRadius: 6,
-                                  padding: '5px 7px',
-                                  textAlign: 'start',
-                                  cursor: 'pointer',
-                                  fontSize: 11.5,
-                                  fontWeight: 600,
-                                  lineHeight: 1.25,
-                                }}
-                              >
-                                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {b.title}
-                                </div>
-                                <div className="num" style={{ fontSize: 10.5, opacity: 0.9, marginTop: 2 }}>
-                                  {spanText} · {b.guests}p
-                                </div>
-                                {b.state === 'option' && b.option_expires_at && (
-                                  <div className="num" style={{ fontSize: 9.5, marginTop: 2, color: optExpired ? 'var(--danger)' : undefined, fontWeight: 700 }}>
-                                    {optExpired ? `⚠ Abgelaufen ${b.option_expires_at}` : `Opt bis ${b.option_expires_at}`}
+                              />
+                            )}
+                            {dayBookings.map((b) => {
+                              const fromDay = b.occ_from.slice(0, 10);
+                              const untilDay = (b.occ_until || b.occ_from).slice(0, 10);
+                              const isMulti = fromDay !== untilDay;
+                              const spanText = !isMulti
+                                ? `${b.occ_from.slice(11, 16)}–${b.occ_until.slice(11, 16)}`
+                                : d === fromDay
+                                  ? `${b.occ_from.slice(11, 16)}→ (Tag 1)`
+                                  : d === untilDay
+                                    ? `→${b.occ_until.slice(11, 16)} (Ende)`
+                                    : '↔ Ganztägig';
+                              const optExpired = b.state === 'option' && Boolean(b.option_expires_at) && b.option_expires_at! < TODAY_ISO;
+                              const bRoom = findRoomForBooking(data.venues, b.venue_name, b.room_name);
+                              const capWarn = getCapacityWarning(bRoom, b.seating_style, b.guests);
+                              return (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  title={`Setup: ${b.occ_from} – ${b.occ_until} | Event: ${b.event_start} – ${b.event_end}${capWarn ? ` | ⚠ ${capWarn}` : ''}${b.portal_clawback_warning ? ` | ⚠ ${b.portal_clawback_warning}` : ''}`}
+                                  onClick={(e) => { e.stopPropagation(); setSelectedBooking(b); }}
+                                  style={{ ...stateStyle(b.state), borderRadius: 6, padding: '5px 7px', textAlign: 'start', cursor: 'pointer', fontSize: 11.5, fontWeight: 600, lineHeight: 1.25 }}
+                                >
+                                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {b.va_number ? `[${b.va_number}] ` : ''}{b.title}
                                   </div>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
+                                  <div className="num" style={{ fontSize: 10.5, opacity: 0.9, marginTop: 2 }}>
+                                    {spanText} · {b.guests}p
+                                  </div>
+                                  {(capWarn || b.portal_clawback_warning) && (
+                                    <div style={{ fontSize: 9.5, marginTop: 2, color: 'var(--warn)', fontWeight: 700 }}>
+                                      {capWarn ? '⚠ Kapazität' : ''}{capWarn && b.portal_clawback_warning ? ' · ' : ''}{b.portal_clawback_warning ? '⚠ Portal' : ''}
+                                    </div>
+                                  )}
+                                  {b.state === 'option' && b.option_expires_at && (
+                                    <div className="num" style={{ fontSize: 9.5, marginTop: 2, color: optExpired ? 'var(--danger)' : undefined, fontWeight: 700 }}>
+                                      {optExpired ? `⚠ Abgelaufen ${b.option_expires_at}` : `Opt bis ${b.option_expires_at}`}
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -329,65 +365,78 @@ export function BanquetView({
                 </tr>
               </thead>
               <tbody>
-                {bookings.map((b) => (
-                  <tr key={b.id}>
-                    <td>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedBooking(b)}
-                        style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'start', color: 'inherit', fontWeight: 700, font: 'inherit' }}
-                      >
-                        {b.title}
-                      </button>
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{b.contact_name} · {humanizeEnum(b.event_type)}</div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{b.room_name}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{b.venue_name}</div>
-                    </td>
-                    <td className="num" style={{ fontSize: 12.5 }}>
-                      <div>{fmtDateTime(b.occ_from)} → {fmtDateTime(b.occ_until)}</div>
-                      {(b.event_start !== b.occ_from || b.event_end !== b.occ_until) && (
-                        <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                          Gäste: {b.event_start.slice(0, 10) !== b.event_end.slice(0, 10) ? `${fmtDateTime(b.event_start)} → ${fmtDateTime(b.event_end)}` : `${b.event_start.slice(11, 16)}–${b.event_end.slice(11, 16)}`}
+                {listBookings.map((b) => {
+                  const roomObj = findRoomForBooking(data.venues, b.venue_name, b.room_name);
+                  const capWarn = getCapacityWarning(roomObj, b.seating_style, b.guests);
+                  return (
+                    <tr key={b.id}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          {b.va_number && <span className="badge badge-neutral mono" style={{ fontSize: 10.5 }}>{b.va_number}</span>}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBooking(b)}
+                            style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'start', color: 'inherit', fontWeight: 700, font: 'inherit' }}
+                          >
+                            {b.title}
+                          </button>
                         </div>
-                      )}
-                    </td>
-                    <td className="num">{b.guests}</td>
-                    <td>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
-                        <span
-                          className={`badge ${
-                            b.state === 'bestaetigt'
-                              ? 'badge-ok'
-                              : b.state === 'option'
-                                ? 'badge-warn'
-                                : b.state === 'storniert'
-                                  ? 'badge-neutral'
-                                  : 'badge-info'
-                          }`}
-                        >
-                          {humanizeEnum(b.state)}
-                        </span>
-                        {b.state === 'option' && b.option_expires_at && (
-                          <span className={`badge ${b.option_expires_at < TODAY_ISO ? 'badge-danger' : 'badge-neutral'}`} style={{ fontSize: 10 }}>
-                            {b.option_expires_at < TODAY_ISO ? `Abgelaufen ${b.option_expires_at}` : `bis ${b.option_expires_at}`}
+                        <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                          {b.contact_name} · {humanizeEnum(b.event_type)}{b.seating_style ? ` · ${humanizeEnum(b.seating_style)}` : ''}
+                        </div>
+                        {b.portal_clawback_warning && (
+                          <span className="badge badge-warn" style={{ marginTop: 4, fontSize: 10.5 }} title={b.portal_clawback_warning}>
+                            <ShieldAlert size={11} /> Portal-Provisionshinweis
                           </span>
                         )}
-                      </div>
-                    </td>
-                    <td style={{ display: 'flex', gap: 6 }}>
-                      <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${b.id}/beo.pdf`} target="_blank" rel="noreferrer">
-                        <FileDown size={12} /> BEO PDF
-                      </a>
-                      {canEditBanquet && b.state !== 'bestaetigt' && b.state !== 'storniert' && (
-                        <button type="button" className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
-                          Bestätigen
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{b.room_name}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                          {b.venue_name}{roomObj ? ` · ${formatRoomSummary(roomObj)}` : ''}
+                        </div>
+                      </td>
+                      <td className="num" style={{ fontSize: 12.5 }}>
+                        <div>{fmtDateTime(b.occ_from)} → {fmtDateTime(b.occ_until)}</div>
+                        {(b.event_start !== b.occ_from || b.event_end !== b.occ_until) && (
+                          <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                            Gäste: {b.event_start.slice(0, 10) !== b.event_end.slice(0, 10) ? `${fmtDateTime(b.event_start)} → ${fmtDateTime(b.event_end)}` : `${b.event_start.slice(11, 16)}–${b.event_end.slice(11, 16)}`}
+                          </div>
+                        )}
+                      </td>
+                      <td className="num">
+                        <div>{b.guests}</div>
+                        {capWarn && (
+                          <span className="badge badge-warn" style={{ fontSize: 10, marginTop: 3 }} title={capWarn}>
+                            <AlertTriangle size={10} /> Über Kapazität
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
+                          <span className={`badge ${stateBadgeClass(b.state)}`}>
+                            {humanizeEnum(b.state)}
+                          </span>
+                          {b.state === 'option' && b.option_expires_at && (
+                            <span className={`badge ${b.option_expires_at < TODAY_ISO ? 'badge-danger' : 'badge-neutral'}`} style={{ fontSize: 10 }}>
+                              {b.option_expires_at < TODAY_ISO ? `Abgelaufen ${b.option_expires_at}` : `bis ${b.option_expires_at}`}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <a className="btn btn-sm" href={`/api/v2/banquet/bookings/${b.id}/beo.pdf`} target="_blank" rel="noreferrer">
+                          <FileDown size={12} /> BEO PDF
+                        </a>
+                        {canEditBanquet && b.state !== 'bestaetigt' && b.state !== 'storniert' && b.state !== 'abgeschlossen' && (
+                          <button type="button" className="btn btn-sm btn-ok" onClick={() => void transitionState(b, 'bestaetigt')}>
+                            Bestätigen
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -401,34 +450,18 @@ export function BanquetView({
         initialRoom={draftRoom}
         initialDate={draftDate}
         prefill={prefillDraft}
-        onClose={() => {
-          setShowNew(false);
-          onClearPrefill?.();
-        }}
+        onClose={() => { setShowNew(false); onClearPrefill?.(); }}
         onRefresh={onRefresh}
         onNotify={onNotify}
       />
 
-      {showAddRoom && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add room or hall">
-          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowAddRoom(false)} tabIndex={-1} />
-          <div className="modal-card" style={{ maxWidth: 440 }}>
-            <div className="card-head">
-              <h3 className="card-title">Add Room / Hall</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setShowAddRoom(false)}>Close</button>
-            </div>
-            <form onSubmit={(e) => void handleAddRoom(e)} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <label style={{ display: 'block' }}><span className="field-label">Location / Venue Name</span><input className="input" required value={newRoomVenue} onChange={(e) => setNewRoomVenue(e.target.value)} /></label>
-              <label style={{ display: 'block' }}><span className="field-label">Room / Hall Name</span><input className="input" required placeholder="e.g. Main Hall" value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} /></label>
-              <label style={{ display: 'block' }}><span className="field-label">Guest Capacity</span><input className="input num" type="number" min={1} value={newRoomCap} onChange={(e) => setNewRoomCap(e.target.value)} /></label>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn" onClick={() => setShowAddRoom(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Room</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddRoomModal
+        open={showAddRoom}
+        defaultVenue={data.venues[0]?.venue_name ?? data.company.name}
+        onClose={() => setShowAddRoom(false)}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
 
       <BookingDetailDrawer
         data={data}

@@ -1,7 +1,7 @@
 # Omarchy Server BBS Door & Native Package Manifest (`omarchy-server-menu`).
 id = "statera"
 name = "Statera ERP & Growth CRM"
-version = "0.16.0"
+version = "0.17.0"
 license = "MIT OR Apache-2.0"
 binary = "/usr/local/bin/statera"
 door_command = "statera door"

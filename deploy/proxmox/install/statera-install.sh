@@ -28,7 +28,7 @@ esac
 msg_info "Downloading latest Statera static binary (${ARCH})"
 RELEASE="$(curl --proto '=https' --tlsv1.2 -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | jq -r '.tag_name // empty' | sed 's/^v//')"
 if [[ -z "${RELEASE}" ]]; then
-  RELEASE="0.16.0"
+  RELEASE="0.17.0"
 fi
 BASE_URL="https://github.com/${REPO}/releases/download/v${RELEASE}"
 ASSET="statera-linux-${ARCH}"

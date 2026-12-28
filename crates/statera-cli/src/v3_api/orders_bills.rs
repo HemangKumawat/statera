@@ -22,6 +22,10 @@ pub struct MultiLineOrderBody {
     pub buyer_name: String,
     #[serde(default)]
     pub buyer_vat: String,
+    #[serde(default)]
+    pub leitweg_id: Option<String>,
+    #[serde(default)]
+    pub venue_name: Option<String>,
     pub lines: Vec<NewOrderLine>,
 }
 
@@ -34,13 +38,18 @@ pub async fn api_v3_create_multiline_order(
     if let Err(resp) = deny_venue_scoped(&session, "multi-line sales orders") { return resp; }
     let cid = session.active_company_id;
     match st.pool.write(|db| {
-        db.create_multiline_order(
+        let (mut order, lines) = db.create_multiline_order(
             cid,
             b.reference.trim(),
             b.buyer_name.trim(),
             b.buyer_vat.trim(),
             &b.lines,
-        )
+        )?;
+        if b.venue_name.is_some() || b.leitweg_id.is_some() {
+            db.set_sales_order_scope(cid, order.id, b.venue_name.as_deref(), b.leitweg_id.as_deref(), None)?;
+            order = db.get_sales_order(order.id)?;
+        }
+        Ok((order, lines))
     }) {
         Ok((order, lines)) => {
             st.emit_for(cid, "accounting", &format!("Created multi-line order {}", order.reference));

@@ -85,6 +85,18 @@ pub fn required_any_module_for_http_path(path: &str) -> Option<&'static [&'stati
     {
         return Some(&["banquet-events", "projects-field", "hospitality-pos"]);
     }
+    if path == "/api/v3/bridges/import/till-export" {
+        return Some(&["hospitality-pos", "compliance-estate"]);
+    }
+    if path == "/api/v3/bridges/import/portal-payout" {
+        return Some(&["delivery-aggregators", "hospitality-pos", "compliance-estate"]);
+    }
+    if path == "/api/v3/bridges/import/reservation-email" {
+        return Some(&["reservations-host", "banquet-events", "inbox-crm"]);
+    }
+    if path == "/api/v3/menu/items/extended" || path.starts_with("/api/v3/menu/items/") {
+        return Some(&["hospitality-pos", "delivery-aggregators", "banquet-events"]);
+    }
     if path.starts_with("/api/v3/ink/")
         || path == "/api/v3/sops"
         || path == "/api/v3/media"
@@ -137,10 +149,14 @@ pub fn required_module_for_http_path(path: &str) -> Option<&'static str> {
     }
     // Banquet & Events
     if path.starts_with("/api/v2/banquet/")
+        || path.starts_with("/api/v3/banquet/")
+        || path.starts_with("/api/v3/catering/")
         || path == "/api/v2/snapshots/hospitality"
         || path == "/api/v3/venues/spaces"
+        || path.starts_with("/api/v3/venues/spaces/")
         || path == "/api/v3/workspace/banquet_bookings"
         || path == "/api/v3/export/banquet.xlsx"
+        || path == "/api/v3/export/banquet.csv"
     {
         return Some("banquet-events");
     }
@@ -183,6 +199,7 @@ pub fn required_module_for_http_path(path: &str) -> Option<&'static str> {
         || path.starts_with("/api/v3/inbox/")
         || path == "/api/v2/contacts"
         || path.starts_with("/api/v2/contacts/")
+        || path.starts_with("/api/v3/crm/contacts/")
         || path == "/api/v3/export/contacts.xlsx"
         || path == "/api/v3/import/contacts.xlsx"
         || path == "/api/v2/opportunities"

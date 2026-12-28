@@ -65,12 +65,15 @@ pub fn build_order_invoice_extended(
     let due = chrono::NaiveDate::parse_from_str(&issue_date, "%Y-%m-%d")
         .map_or_else(|_| issue_date.clone(), |d| (d + chrono::Duration::days(14)).format("%Y-%m-%d").to_string());
     let orig_ref = ord.reference.clone();
+    let has_ord_lw = !ord.leitweg_id.trim().is_empty();
     let is_credited = db.is_sales_order_credited(company_id, ord.id)?;
     let inv_num = if is_credited { format!("GS-{orig_ref}") } else { orig_ref.clone() };
     let prepaid = if is_credited { 0 } else { db.order_down_payments_minor(company_id, &orig_ref)? };
     let base = DeInvoiceSpec {
         invoice_number: inv_num, issue_date, seller_name, seller_vat_id: seller_vat,
-        buyer_name: ord.buyer_name, buyer_vat_id: ord.buyer_vat, buyer_reference: orig_ref.clone(), lines: invoice_lines,
+        buyer_name: ord.buyer_name, buyer_vat_id: ord.buyer_vat,
+        buyer_reference: if has_ord_lw { ord.leitweg_id.trim().to_owned() } else { orig_ref.clone() },
+        lines: invoice_lines,
     };
     let (eff_base, is_ku) = if ord.invoiced {
         // GoBD Belegidentität: an already-posted invoice preserves its immutable VAT/§ 19 UStG state
@@ -98,6 +101,7 @@ pub fn build_order_invoice_extended(
         && let Some(c) = contacts.into_iter().find(|c| c.name.eq_ignore_ascii_case(&ext.base.buyer_name))
     {
         if !c.email_lower.trim().is_empty() { ext.buyer_email = c.email_lower; }
+        if !has_ord_lw && !c.leitweg_id.trim().is_empty() { c.leitweg_id.trim().clone_into(&mut ext.base.buyer_reference); }
         if let Ok(metas) = db.list_contact_metas()
             && let Some(meta) = metas.into_iter().find(|m| m.contact_id == c.id)
             && let Ok(cf) = serde_json::from_str::<serde_json::Value>(&meta.custom_fields_json)
@@ -468,15 +472,8 @@ pub async fn api_v3_set_tax_group(
     {
         return json_err(StatusCode::FORBIDDEN, "Organträger company not in user scope");
     }
-    match st
-        .pool
-        .write(|db| db.set_tax_group_parent(subsidiary_id, b.organtraeger_id))
-    {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "subsidiary_id": subsidiary_id, "organtraeger_id": b.organtraeger_id })),
-        )
-            .into_response(),
+    match st.pool.write(|db| db.set_tax_group_parent(subsidiary_id, b.organtraeger_id)) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "subsidiary_id": subsidiary_id, "organtraeger_id": b.organtraeger_id }))).into_response(),
         Err(e) => store_err_response(&e),
     }
 }

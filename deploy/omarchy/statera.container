@@ -5,7 +5,7 @@ Description=Statera — Local-First, Modular, AI-Native OS for Organizations
 After=network-online.target
 
 [Container]
-Image=ghcr.io/hemangkumawat/statera:0.16.0
+Image=ghcr.io/hemangkumawat/statera:0.17.0
 ContainerName=statera
 PublishPort=127.0.0.1:8432:8080
 Volume=%h/.local/share/statera:/storage:Z

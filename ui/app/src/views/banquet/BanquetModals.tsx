@@ -8,171 +8,14 @@ import {
   Pencil,
   Receipt,
   Save,
-  ShieldAlert,
   XCircle,
 } from 'lucide-react';
 import type { BanquetBooking, BootstrapPayload } from '../../types';
 import { fmtDateTime, fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../../api';
 import { ChatterDrawer } from '../../components/ChatterDrawer';
-import { useEscapeKey } from '../../hooks/useEscapeKey';
-import type { BanquetDraftPrefill } from '../BanquetView';
+import { BanquetFunctionDrawerExtras } from './BanquetFunctionDrawerExtras';
 
-interface NewModalProps {
-  open: boolean;
-  data: BootstrapPayload;
-  initialVenue: string;
-  initialRoom: string;
-  initialDate: string;
-  prefill?: BanquetDraftPrefill | null;
-  onClose: () => void;
-  onRefresh: () => Promise<void>;
-  onNotify: (msg: string, isError?: boolean) => void;
-}
-
-export function NewBookingModal({
-  open,
-  data,
-  initialVenue,
-  initialRoom,
-  initialDate,
-  prefill,
-  onClose,
-  onRefresh,
-  onNotify,
-}: NewModalProps) {
-  const [formVenue, setFormVenue] = useState(initialVenue);
-  const [formRoom, setFormRoom] = useState(initialRoom);
-  const [formTitle, setFormTitle] = useState('');
-  const [formContact, setFormContact] = useState('');
-  const [formType, setFormType] = useState('Hochzeit');
-  const [formGuests, setFormGuests] = useState('120');
-  const [formDate, setFormDate] = useState(initialDate);
-  const [formEndDate, setFormEndDate] = useState(initialDate);
-  const [formFrom, setFormFrom] = useState('12:00');
-  const [formUntil, setFormUntil] = useState('23:00');
-  const [formEvtStart, setFormEvtStart] = useState('14:00');
-  const [formEvtEnd, setFormEvtEnd] = useState('22:00');
-  const [formState, setFormState] = useState<'anfrage' | 'option' | 'bestaetigt'>('option');
-  const [formOptionExp, setFormOptionExp] = useState('');
-  const [formNotes, setFormNotes] = useState('');
-  useEscapeKey(open, onClose);
-
-  useEffect(() => {
-    if (open) {
-      setFormVenue(initialVenue);
-      setFormRoom(initialRoom);
-      setFormDate(initialDate);
-      setFormEndDate(initialDate);
-      if (prefill) {
-        setFormTitle(prefill.title);
-        setFormContact(prefill.contactName);
-      }
-    }
-  }, [open, initialVenue, initialRoom, initialDate, prefill]);
-
-  if (!open) return null;
-
-  const roomsForFormVenue = data.venues.filter((v) => v.venue_name === formVenue);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await postJson('/api/v2/banquet/bookings', {
-        venue_name: formVenue,
-        room_name: formRoom,
-        title: formTitle.trim(),
-        contact_id: prefill?.contactId ?? null,
-        opportunity_id: prefill?.opportunityId ?? null,
-        contact_name: formContact.trim() || 'Guest',
-        event_type: formType,
-        guests: Number.parseInt(formGuests, 10) || 40,
-        occ_from: `${formDate}T${formFrom}`,
-        occ_until: `${formEndDate}T${formUntil}`,
-        event_start: `${formDate}T${formEvtStart || formFrom}`,
-        event_end: `${formEndDate}T${formEvtEnd || formUntil}`,
-        state: formState,
-        option_expires_at: formState === 'option' ? formOptionExp : '',
-        notes: formNotes,
-      });
-      setFormTitle('');
-      setFormNotes('');
-      onClose();
-      onNotify(`Room '${formRoom}' booked (${formState})`);
-      await onRefresh();
-    } catch (err) {
-      onNotify(String(err), true);
-    }
-  };
-
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Schedule Room or Banquet Occupancy">
-      <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={onClose} tabIndex={-1} />
-      <div className="modal-card">
-        <div className="card-head">
-          <h3 className="card-title">Schedule Room / Banquet Occupancy</h3>
-          <button type="button" className="btn btn-sm" onClick={onClose}>Close</button>
-        </div>
-        <form onSubmit={handleCreate} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-          <div style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--info-soft)', color: 'var(--info)', fontSize: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
-            <ShieldAlert size={15} />
-            Cross-entity &amp; combinable-hall overlap guard active: parent/child halls (e.g. &ldquo;Main Hall + Terrace&rdquo; vs &ldquo;Main Hall&rdquo;) block conflicts atomically.
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="field-label">Venue</label>
-              <select className="select" aria-label="Booking venue" value={formVenue} onChange={(e) => { setFormVenue(e.target.value); setFormRoom(data.venues.find((x) => x.venue_name === e.target.value)?.room_name ?? ''); }}>
-                {Array.from(new Set(data.venues.map((v) => v.venue_name))).map((vn) => <option key={vn} value={vn}>{vn}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="field-label">Room / Hall</label>
-              <select className="select" aria-label="Room or hall" value={formRoom} onChange={(e) => setFormRoom(e.target.value)}>
-                {roomsForFormVenue.map((r) => <option key={r.id} value={r.room_name}>{r.room_name} ({r.capacity_seated > 0 ? `${r.capacity_seated}p` : `${r.capacity_standing} st.`})</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="form-grid-2">
-            <div><label className="field-label">Event title</label><input className="input" required aria-label="Event title" placeholder="e.g. Hochzeit Familie Weber" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} /></div>
-            <div>
-              <label className="field-label">Occasion</label>
-              <select className="select" aria-label="Event occasion" value={formType} onChange={(e) => setFormType(e.target.value)}>
-                {['Hochzeit', 'Firmenfeier', 'Tagung', 'Geburtstag', 'Jubiläum'].map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="form-grid-3">
-            <div><label className="field-label">Guest / Client name</label><input className="input" required aria-label="Name" placeholder="Name" value={formContact} onChange={(e) => setFormContact(e.target.value)} /></div>
-            <div><label className="field-label">Guests</label><input className="input num" type="number" min={1} aria-label="Guest count" value={formGuests} onChange={(e) => setFormGuests(e.target.value)} /></div>
-            <div>
-              <label className="field-label">State</label>
-              <select className="select" aria-label="Booking state" value={formState} onChange={(e) => setFormState(e.target.value as 'anfrage' | 'option' | 'bestaetigt')}>
-                <option value="anfrage">Anfrage</option>
-                <option value="option">Option (blocks)</option>
-                <option value="bestaetigt">Bestätigt</option>
-              </select>
-            </div>
-          </div>
-          <div className="form-grid-4">
-            <div><label className="field-label">Setup Date</label><input type="date" aria-label="Setup date" className="input num" value={formDate} onChange={(e) => { setFormDate(e.target.value); if (formEndDate < e.target.value) setFormEndDate(e.target.value); }} required /></div>
-            <div><label className="field-label">Setup</label><input type="time" aria-label="Setup start time" className="input num" value={formFrom} onChange={(e) => setFormFrom(e.target.value)} required /></div>
-            <div><label className="field-label">Teardown Date</label><input type="date" aria-label="Teardown date" className="input num" value={formEndDate} min={formDate} onChange={(e) => setFormEndDate(e.target.value)} required /></div>
-            <div><label className="field-label">Teardown</label><input type="time" aria-label="Teardown end time" className="input num" value={formUntil} onChange={(e) => setFormUntil(e.target.value)} required /></div>
-          </div>
-          <div className="form-grid-3">
-            <div><label className="field-label">Guests Arrive</label><input type="time" aria-label="Guests arrive time" className="input num" value={formEvtStart} onChange={(e) => setFormEvtStart(e.target.value)} /></div>
-            <div><label className="field-label">Guests Depart</label><input type="time" aria-label="Guests depart time" className="input num" value={formEvtEnd} onChange={(e) => setFormEvtEnd(e.target.value)} /></div>
-            <div><label className="field-label">Option Expires</label><input type="date" aria-label="Option expiry date" className="input num" value={formOptionExp} disabled={formState !== 'option'} onChange={(e) => setFormOptionExp(e.target.value)} /></div>
-          </div>
-          <div><label className="field-label">BEO Setup, AV &amp; Kitchen Notes</label><textarea className="textarea" rows={2} aria-label="BEO setup, AV and kitchen notes" placeholder="Bestuhlung, Sektempfang, Allergene, Technik…" value={formNotes} onChange={(e) => setFormNotes(e.target.value)} /></div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Booking</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
+export { NewBookingModal } from './NewBookingModal';
 
 interface DrawerProps {
   data: BootstrapPayload;
@@ -184,18 +27,33 @@ interface DrawerProps {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, onTransition, onRefresh, onNotify }: DrawerProps) {
+export function BookingDetailDrawer({
+  data,
+  booking,
+  onClose,
+  onUpdateBooking,
+  onTransition,
+  onRefresh,
+  onNotify,
+}: DrawerProps) {
   const [editing, setEditing] = useState(false);
-  const [edVenue, setEdVenue] = useState(''); const [edRoom, setEdRoom] = useState('');
-  const [edTitle, setEdTitle] = useState(''); const [edContact, setEdContact] = useState('');
-  const [edType, setEdType] = useState('Hochzeit'); const [edGuests, setEdGuests] = useState('80');
-  const [edDate, setEdDate] = useState(''); const [edEndDate, setEdEndDate] = useState('');
-  const [edFrom, setEdFrom] = useState('12:00'); const [edUntil, setEdUntil] = useState('23:00');
-  const [edEvtStart, setEdEvtStart] = useState('14:00'); const [edEvtEnd, setEdEvtEnd] = useState('22:00');
-  const [edState, setEdState] = useState('option'); const [edOptionExp, setEdOptionExp] = useState('');
+  const [edVenue, setEdVenue] = useState('');
+  const [edRoom, setEdRoom] = useState('');
+  const [edTitle, setEdTitle] = useState('');
+  const [edContact, setEdContact] = useState('');
+  const [edType, setEdType] = useState('Hochzeit');
+  const [edGuests, setEdGuests] = useState('80');
+  const [edDate, setEdDate] = useState('');
+  const [edEndDate, setEdEndDate] = useState('');
+  const [edFrom, setEdFrom] = useState('12:00');
+  const [edUntil, setEdUntil] = useState('23:00');
+  const [edEvtStart, setEdEvtStart] = useState('14:00');
+  const [edEvtEnd, setEdEvtEnd] = useState('22:00');
+  const [edState, setEdState] = useState('option');
+  const [edOptionExp, setEdOptionExp] = useState('');
   const [edNotes, setEdNotes] = useState('');
 
-  // 1-Click E-Sign Contract + Split-VAT Deposit / Banquet Invoice
+  // 1-Click E-Sign Contract + Split-VAT Deposit (15% default / 30% / 100%) Invoice
   const [signUrl, setSignUrl] = useState('');
   const [invoicePdfUrl, setInvoicePdfUrl] = useState('');
   const [showInvoiceBox, setShowInvoiceBox] = useState(false);
@@ -206,11 +64,15 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
     : [];
   const hasPriorDeposit = priorDepositOrders.length > 0;
   const priorDepositGross = priorDepositOrders.reduce((s, o) => s + (o.gross_total_minor ?? 0), 0);
-  const [deposit30, setDeposit30] = useState(!hasPriorDeposit);
+  const [depositMode, setDepositMode] = useState<'15' | '30' | '100'>('15');
   const [signerEmail, setSignerEmail] = useState('');
 
-  const canFinance = Boolean(data.capabilities?.mutate_ledger || data.session?.role === 'owner' || data.session?.role === 'manager');
-  const canEdit = Boolean(data.capabilities?.book_table ?? (data.session?.role === 'owner' || data.session?.role === 'manager'));
+  const canFinance = Boolean(
+    data.capabilities?.mutate_ledger || data.session?.role === 'owner' || data.session?.role === 'manager'
+  );
+  const canEdit = Boolean(
+    data.capabilities?.book_table ?? (data.session?.role === 'owner' || data.session?.role === 'manager')
+  );
   const persistedSign = booking
     ? data.sign_requests.find(
         (r) =>
@@ -219,10 +81,18 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
       )
     : undefined;
   const persistedOrder = booking
-    ? data.orders.find((o) => o.reference.startsWith(`BQ-${booking.id}-`))
+    ? data.orders.find(
+        (o) => (booking.sales_order_id && o.id === booking.sales_order_id) || o.reference.startsWith(`BQ-${booking.id}-`)
+      )
     : undefined;
   const effectiveSignUrl = signUrl || (persistedSign ? `/sign/${persistedSign.token}` : '');
-  const effectiveInvoicePdfUrl = invoicePdfUrl || (persistedOrder ? `/api/v2/orders/${persistedOrder.id}/invoice.pdf` : '');
+  const effectiveInvoicePdfUrl =
+    invoicePdfUrl ||
+    (persistedOrder
+      ? `/api/v2/orders/${persistedOrder.id}/invoice.pdf`
+      : booking?.sales_order_id
+        ? `/api/v2/orders/${booking.sales_order_id}/invoice.pdf`
+        : '');
 
   useEffect(() => {
     if (booking) {
@@ -246,16 +116,16 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
       setInvoicePdfUrl('');
       setShowInvoiceBox(false);
       const alreadyHasDeposit = data.orders.some((o) => o.reference.startsWith(`BQ-${booking.id}-ANZ-`));
-      setDeposit30(!alreadyHasDeposit);
+      setDepositMode(alreadyHasDeposit ? '100' : '15');
       const linked = data.contacts.find((c) => c.id === booking.contact_id || c.name === booking.contact_name);
       setSignerEmail(linked?.email_lower ?? '');
     }
-    // Reset drawer draft state ONLY when switching to a different booking (never on live refresh!).
+    // Reset drawer draft state ONLY when switching to a different booking.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booking?.id]);
 
   useEffect(() => {
-    setDeposit30(!hasPriorDeposit);
+    setDepositMode(hasPriorDeposit ? '100' : '15');
   }, [hasPriorDeposit]);
 
   const roomsForEdVenue = data.venues.filter((v) => v.venue_name === edVenue);
@@ -298,7 +168,7 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
         const created = await postJson<{ template?: { id: number } }>('/api/v2/sign/templates', {
           title: 'Standard Veranstaltungs- & Bankettvertrag',
           category: 'Vertrag',
-          body_markdown: `## Veranstaltungsvereinbarung\n\nZwischen ${data.company.name} und dem Auftraggeber wird die Durchführung der Veranstaltung vereinbart.\n\n- 30% Anzahlung bei Vertragsabschluss\n- Kostenfreie Stornierung bis 14 Tage vor Termin\n- Endabrechnung nach tatsächlicher Gästezahl`,
+          body_markdown: `## Veranstaltungsvereinbarung\n\nZwischen ${data.company.name} und dem Auftraggeber wird die Durchführung der Veranstaltung vereinbart.\n\n- 15% Anzahlung bei Vertragsabschluss\n- Kostenfreie Stornierung bis 1 Monat vor Termin\n- Verbindliche Gästezahl bis 14 Tage vor Termin`,
         });
         tmplId = created.template?.id;
       }
@@ -325,15 +195,17 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
     const rawFoodUnit = parseEurToMinor(foodPerGuest);
     const rawHall = parseEurToMinor(hallDrinksEur);
     const totalEstGross = Math.round(rawFoodUnit * Math.max(1, booking.guests) * 1.07 + rawHall * 1.19);
+    const isDeposit = depositMode !== '100';
+    const pctNum = depositMode === '15' ? 15 : depositMode === '30' ? 30 : 100;
     const remainingRatio =
       hasPriorDeposit && totalEstGross > 0
         ? Math.max(0, (totalEstGross - priorDepositGross) / totalEstGross)
-        : 0.7;
-    const factor = deposit30 ? 0.3 : hasPriorDeposit ? remainingRatio : 1.0;
+        : 0.85;
+    const factor = isDeposit ? pctNum / 100 : hasPriorDeposit ? remainingRatio : 1.0;
     const foodMinor = Math.round(rawFoodUnit * factor);
     const hallMinor = Math.round(rawHall * factor);
-    const prefix = deposit30
-      ? '30% Anzahlung · '
+    const prefix = isDeposit
+      ? `${pctNum}% Anzahlung · `
       : hasPriorDeposit
         ? `Schlussrechnung (abzgl. Anzahlung ${fmtEur(priorDepositGross)}) · `
         : '';
@@ -343,27 +215,39 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
     ];
     if (lines.length === 0) {
       return onNotify(
-        hasPriorDeposit && !deposit30
+        hasPriorDeposit && !isDeposit
           ? `Remaining balance is €0.00 (already covered by prior deposit ${fmtEur(priorDepositGross)})`
           : 'Enter at least one positive Food or Hall & Drinks amount',
         true
       );
     }
     try {
+      const linkedContact = data.contacts.find((c) => c.id === booking.contact_id || c.name === booking.contact_name);
       const res = await postJson<{ order?: { id: number; reference: string; gross_total_minor?: number } }>('/api/v2/orders/multiline', {
-        reference: `BQ-${booking.id}-${deposit30 ? 'ANZ' : 'FIN'}-${Date.now().toString().slice(-4)}`,
-        buyer_name: booking.contact_name || booking.title, buyer_vat: '', lines,
+        reference: `BQ-${booking.id}-${isDeposit ? 'ANZ' : 'FIN'}-${Date.now().toString().slice(-4)}`,
+        buyer_name: booking.contact_name || booking.title,
+        buyer_vat: '',
+        venue_name: booking.venue_name,
+        ...(linkedContact?.leitweg_id ? { leitweg_id: linkedContact.leitweg_id } : {}),
+        lines,
       });
       const orderId = res.order?.id;
       if (orderId) {
         await postJson(`/api/v2/orders/${orderId}/confirm`, {});
         await postJson(`/api/v2/orders/${orderId}/invoice`, {});
         setInvoicePdfUrl(`/api/v2/orders/${orderId}/invoice.pdf`);
+        const extRes = await postJson<{ booking?: BanquetBooking }>(`/api/v3/banquet/bookings/${booking.id}/extended`, {
+          sales_order_id: orderId,
+          ...(isDeposit ? { deposit_pct_bps: pctNum * 100, deposit_minor: res.order?.gross_total_minor ?? 0 } : {}),
+        }).catch(() => ({ booking: undefined }));
+        if (extRes.booking) onUpdateBooking(extRes.booking);
       }
       onNotify(`Invoice ${res.order?.reference ?? ''} confirmed & posted to ledger (${fmtEur(res.order?.gross_total_minor ?? 0)}, split 7%/19% VAT)`);
       setShowInvoiceBox(false);
       await onRefresh();
-    } catch (err) { onNotify(String(err), true); }
+    } catch (err) {
+      onNotify(String(err), true);
+    }
   };
 
   return (
@@ -423,24 +307,26 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
           )}
 
           {showInvoiceBox && canFinance && (
-            <form onSubmit={handleCreateInvoice} style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)' }}>
+            <form onSubmit={(e) => void handleCreateInvoice(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)' }}>
               <div style={{ fontWeight: 700, fontSize: 12.5 }}>Create Banquet Invoice (7% Food / 19% Hall &amp; Drinks)</div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <div><label className="field-label">Food Net / Guest (7% MwSt)</label><input aria-label="Food net per guest EUR" className="input num" value={foodPerGuest} onChange={(e) => setFoodPerGuest(e.target.value)} /></div>
                 <div><label className="field-label">Hall &amp; Drinks Net (19% MwSt)</label><input aria-label="Hall and drinks net EUR" className="input num" value={hallDrinksEur} onChange={(e) => setHallDrinksEur(e.target.value)} /></div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                <input type="checkbox" checked={deposit30} onChange={(e) => setDeposit30(e.target.checked)} />
-                {hasPriorDeposit
-                  ? `Bill 30% Deposit again (prior deposit ${fmtEur(priorDepositGross)} already billed — unchecking bills remaining balance)`
-                  : 'Bill 30% Deposit (Anzahlung) now instead of 100% final invoice'}
-              </label>
+              <div>
+                <label className="field-label">Abrechnungsart / Anzahlung</label>
+                <select className="select" aria-label="Deposit or final invoice ratio" value={depositMode} onChange={(e) => setDepositMode(e.target.value as '15' | '30' | '100')}>
+                  <option value="15">15% Anzahlung (Default)</option>
+                  <option value="30">30% Anzahlung</option>
+                  <option value="100">{hasPriorDeposit ? `Schlussrechnung (abzgl. ${fmtEur(priorDepositGross)})` : '100% Gesamtrechnung'}</option>
+                </select>
+              </div>
               <button type="submit" className="btn btn-sm btn-primary"><Receipt size={13} /> Issue GoBD Split-VAT Invoice</button>
             </form>
           )}
 
           {editing ? (
-            <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 9, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+            <form onSubmit={(e) => void handleSaveEdit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 9, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
               <div className="form-grid-2">
                 <div><label className="field-label">Venue</label><select className="select" aria-label="Edit booking venue" value={edVenue} onChange={(e) => { setEdVenue(e.target.value); setEdRoom(data.venues.find((x) => x.venue_name === e.target.value)?.room_name ?? ''); }}>{Array.from(new Set(data.venues.map((v) => v.venue_name))).map((vn) => <option key={vn} value={vn}>{vn}</option>)}</select></div>
                 <div><label className="field-label">Room</label><select className="select" aria-label="Edit booking room" value={edRoom} onChange={(e) => setEdRoom(e.target.value)}>{roomsForEdVenue.map((r) => <option key={r.id} value={r.room_name}>{r.room_name}</option>)}</select></div>
@@ -449,7 +335,16 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
               <div className="form-grid-3">
                 <div><label className="field-label">Contact</label><input aria-label="Booking contact" className="input" value={edContact} onChange={(e) => setEdContact(e.target.value)} /></div>
                 <div><label className="field-label">Guests</label><input aria-label="Edit guest count" className="input num" type="number" value={edGuests} onChange={(e) => setEdGuests(e.target.value)} /></div>
-                <div><label className="field-label">State</label><select className="select" aria-label="Edit booking state" value={edState} onChange={(e) => setEdState(e.target.value)}><option value="anfrage">Anfrage</option><option value="option">Option</option><option value="bestaetigt">Bestätigt</option><option value="storniert">Storniert</option></select></div>
+                <div>
+                  <label className="field-label">State</label>
+                  <select className="select" aria-label="Edit booking state" value={edState} onChange={(e) => setEdState(e.target.value)}>
+                    <option value="anfrage">Anfrage</option>
+                    <option value="option">Option</option>
+                    <option value="bestaetigt">Bestätigt</option>
+                    <option value="abgeschlossen">Abgeschlossen</option>
+                    <option value="storniert">Storniert</option>
+                  </select>
+                </div>
               </div>
               <div className="form-grid-4">
                 <input type="date" aria-label="Edit setup date" className="input num" value={edDate} onChange={(e) => setEdDate(e.target.value)} />
@@ -469,7 +364,7 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
             <>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
                 <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guest / Contact</div><div style={{ fontWeight: 600 }}>{booking.contact_name}</div></div>
-                <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guests &amp; Type</div><div style={{ fontWeight: 600 }}>{booking.guests}p · {booking.event_type}</div></div>
+                <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guests &amp; Type</div><div style={{ fontWeight: 600 }}>{booking.guests}p · {booking.event_type}{booking.seating_style ? ` · ${humanizeEnum(booking.seating_style)}` : ''}</div></div>
                 <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Setup → Teardown (Blocks Hall)</div><div className="num" style={{ fontWeight: 600 }}>{fmtDateTime(booking.occ_from)} → {fmtDateTime(booking.occ_until)}</div></div>
                 <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Guest Event Window</div><div className="num" style={{ fontWeight: 600 }}>{booking.event_start.slice(0, 10) !== booking.event_end.slice(0, 10) ? `${fmtDateTime(booking.event_start)} → ${fmtDateTime(booking.event_end)}` : `${booking.event_start.slice(11, 16)} – ${booking.event_end.slice(11, 16)}`}</div></div>
                 <div><div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Current State</div><span className="badge badge-info">{humanizeEnum(booking.state)}</span></div>
@@ -480,13 +375,23 @@ export function BookingDetailDrawer({ data, booking, onClose, onUpdateBooking, o
               {booking.notes && <div style={{ padding: 10, background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)', fontSize: 12.5 }}>{booking.notes}</div>}
               {canEdit && (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {booking.state !== 'option' && booking.state !== 'storniert' && <button type="button" className="btn btn-sm" onClick={() => void onTransition(booking, 'option')}>Option setzen</button>}
-                  {booking.state !== 'bestaetigt' && booking.state !== 'storniert' && <button type="button" className="btn btn-sm btn-ok" onClick={() => void onTransition(booking, 'bestaetigt')}><CheckCircle2 size={14} /> Bestätigen</button>}
+                  {booking.state !== 'option' && booking.state !== 'storniert' && booking.state !== 'abgeschlossen' && <button type="button" className="btn btn-sm" onClick={() => void onTransition(booking, 'option')}>Option setzen</button>}
+                  {booking.state !== 'bestaetigt' && booking.state !== 'storniert' && booking.state !== 'abgeschlossen' && <button type="button" className="btn btn-sm btn-ok" onClick={() => void onTransition(booking, 'bestaetigt')}><CheckCircle2 size={14} /> Bestätigen</button>}
+                  {booking.state === 'bestaetigt' && <button type="button" className="btn btn-sm" onClick={() => void onTransition(booking, 'abgeschlossen')}><CheckCircle2 size={14} /> Abschließen</button>}
                   {booking.state !== 'storniert' && <button type="button" className="btn btn-sm" onClick={() => void onTransition(booking, 'storniert')}><XCircle size={14} /> Stornieren</button>}
                 </div>
               )}
             </>
           )}
+
+          <BanquetFunctionDrawerExtras
+            data={data}
+            booking={booking}
+            canEdit={canEdit}
+            onUpdateBooking={onUpdateBooking}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+          />
         </div>
       )}
     </ChatterDrawer>
