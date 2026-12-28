@@ -7,17 +7,17 @@
 
   outputs = { self, nixpkgs }:
     let
-      version = "0.16.0";
+      version = "0.17.0";
       repoSlug = "HemangKumawat/statera";
       supportedSystems = {
         x86_64-linux = {
           arch = "amd64";
-          # Update after v0.16.0 release tag using SHA256SUMS (`nix hash convert --hash-algo sha256 <hex>`)
+          # Update after v0.17.0 release tag using SHA256SUMS (`nix hash convert --hash-algo sha256 <hex>`)
           hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         };
         aarch64-linux = {
           arch = "arm64";
-          # Update after v0.16.0 release tag using SHA256SUMS (`nix hash convert --hash-algo sha256 <hex>`)
+          # Update after v0.17.0 release tag using SHA256SUMS (`nix hash convert --hash-algo sha256 <hex>`)
           hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         };
       };

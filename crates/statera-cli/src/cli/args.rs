@@ -355,12 +355,25 @@ pub enum CartridgesAction {
 pub enum MigrateAction {
     /// Migrate accounting core books or inventory valuation layers from a legacy ERP export bundle
     ErpBundle {
-        #[arg(long, default_value = "core-books")]
-        scope: String,
-        #[arg(long)]
-        bundle: PathBuf,
-        #[arg(long)]
-        filestore: Option<PathBuf>,
+        #[arg(long, default_value = "core-books")] scope: String,
+        #[arg(long)] bundle: PathBuf,
+        #[arg(long)] filestore: Option<PathBuf>,
+    },
+    /// Idempotently migrate historical & future banquet events from legacy PMS JSON/CSV or Excel schedules
+    BanquetEvents {
+        #[arg(long)] file: PathBuf,
+        #[arg(long, default_value_t = 1)] company: u64,
+        #[arg(long, default_value = "auto")] format: String,
+        #[arg(long, default_value = "")] venue: String,
+        #[arg(long, default_value = "pms_banquet")] source_model: String,
+    },
+    /// Import legacy POS/till Z-reports or delivery portal payout files into balanced GL entries
+    TillExport {
+        #[arg(long)] kind: String,
+        #[arg(long)] file: PathBuf,
+        #[arg(long, default_value_t = 1)] company: u64,
+        #[arg(long, default_value = "")] venue: String,
+        #[arg(long, default_value = "")] portal: String,
     },
 }
 
@@ -395,6 +408,8 @@ pub enum LedgerAction {
         net_minor: u64,
         #[arg(long, default_value_t = 1900)]
         rate_bps: u64,
+        #[arg(long)]
+        leitweg_id: Option<String>,
         #[arg(long)]
         xml_out: Option<PathBuf>,
     },

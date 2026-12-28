@@ -163,11 +163,12 @@ impl StateraDb {
             tags: String,
             utm: String,
             vid: Option<String>,
+            leitweg: String,
         }
         let row: Option<RawContact> = self
             .conn_ref()
             .query_row(
-                "SELECT company_id, name, email_lower, phone_e164, global_dnd, email_dnd, sms_dnd, whatsapp_dnd, tags_json, source_utm, vendor_id
+                "SELECT company_id, name, email_lower, phone_e164, global_dnd, email_dnd, sms_dnd, whatsapp_dnd, tags_json, source_utm, vendor_id, COALESCE(leitweg_id, '')
                  FROM crm_contacts WHERE id = ?1",
                 params![to_i64(contact_id)?],
                 |r| {
@@ -183,6 +184,7 @@ impl StateraDb {
                         tags: r.get(8)?,
                         utm: r.get(9)?,
                         vid: r.get(10)?,
+                        leitweg: r.get(11)?,
                     })
                 },
             )
@@ -202,7 +204,25 @@ impl StateraDb {
             tags,
             source_utm: raw.utm,
             vendor_id: raw.vid,
+            leitweg_id: raw.leitweg,
         })
+    }
+
+    /// Persist a German B2G `XRechnung` `Leitweg-ID` (`BT-10` `BuyerReference`) on a CRM contact.
+    pub fn set_crm_contact_leitweg_id(
+        &self,
+        company_id: CompanyId,
+        contact_id: u64,
+        leitweg_id: &str,
+    ) -> Result<(), StoreError> {
+        let n = self.conn_ref().execute(
+            "UPDATE crm_contacts SET leitweg_id = ?1 WHERE company_id = ?2 AND id = ?3",
+            params![leitweg_id.trim(), to_i64(company_id)?, to_i64(contact_id)?],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("crm contact #{contact_id}")));
+        }
+        Ok(())
     }
 
     pub fn list_crm_contacts(&self, company_id: CompanyId) -> Result<Vec<CrmContactRow>, StoreError> {

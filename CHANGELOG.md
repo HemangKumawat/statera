@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.17.0] - 2026-12-28
+
+### Added
+- **Multi-Venue Hospitality Group & Banquet Parity (`schema v33`):**
+  - **Lossless Banquet Events Migrator (`statera migrate banquet-events` + `POST /api/v3/banquet/import`):** Idempotent `(company_id, source_model, source_id)` importer for legacy PMS JSON/CSV exports and `.xlsx` event schedules linking contacts, multi-room `va_number` groups, deposits, deadlines, and historical (`abgeschlossen`) / cancelled (`storniert`) records.
+  - **Multi-Room / Multi-Day Sub-Functions (`Unterveranstaltungen`):** Parent/child event grouping (`parent_event_id`, `va_number`), `POST /api/v3/banquet/bookings/{id}/sub-functions`, `GET /api/v3/banquet/bookings/{id}/group`, and explicit `blocks_rooms` parent/child combo overlap protection across legal entities.
+  - **Magazine-Grade DIN 5008 BEO PDFs & Kitchen Prep Sheet (`Küchen-Sammelliste`):** Role-specific BEO variants (`?audience=customer|kitchen|service|av`) stripping all € pricing for kitchen/service/AV staff, structured `Bestuhlung`/`Ablaufplan`/menu/AV/logistics fields, plus aggregated `GET /api/v3/banquet/kitchen-prep` & `kitchen-prep.pdf` combining banquet events and restaurant reservations.
+  - **Contract Lifecycle, 1-Click Clone, Recurring Catering `Sammelrechnung` & B2G `Leitweg-ID` (`BT-10`):** Persisted `sales_order_id`/`invoice_id` FKs, 15% `Anzahlung` tracking, auto-computed `Stornofrist` (-1 month) and `Meldefrist` (-14 days), `POST /api/v3/banquet/bookings/{id}/clone`, variable-headcount `catering_series` + monthly `Sammelrechnung` (skipping cancelled deliveries), and dedicated `leitweg_id` wired into `XRechnung 3.0.2` `BT-10`.
+  - **Archive Search, Room Capacity Matrix & Direct Document Linking:** Multi-year `Von–Bis` archive search, `"Inaktive / vergangene VAs anzeigen"` toggle, filtered `.xlsx` & `.csv` exports, room `m²` + per-seating capacity matrix with live non-blocking over-capacity warnings, and direct `doc_vault` attachment linking inside Banquet bookings & CRM contacts.
+  - **Venue-Scoped Managers & Temporary Substitutes:** Optional `sales_orders.venue_name` scoping for venue-locked Banquet Quote PDFs, venue-scoped `InkOverlay` annotations, and automatic `app_users.access_expires_at` expiry for temporary substitutes.
+  - **Native Till/POS/Portal File Parsers & Single-Source Bilingual Menu Feed:** Direct file parsers (`statera migrate till-export` + `POST /api/v3/bridges/import/{bluepos,lightspeed,portal-payout,reservation-email}`) with portal commission-clawback warnings, plus structured `DE`/`EN` menus with 14 EU allergens (`A–N`), 15 German LMZDV additives (`1–15`), and public `GET /api/public/menu/{venue}` (JSON, QR HTML, and printable PDF).
+- **Hardware & Edge Bridges (PR #55):** Standalone ESC/POS + ZVT POS hardware bridge, Frigate/UniFi/FRITZ!Box/KVM edge ops bridge, Science Lab RO-Crate 1.1 watcher, and 1-command migration CLI scripts.
+
+### Fixed
+- **Release Packaging (`release-container.yml`):** Render `packaging/nfpm.yaml` placeholders (`STATERA_VERSION`, `STATERA_ARCH`, `STATERA_BIN`) per target architecture before invoking `nfpm` so `.deb`, `.rpm`, `.pkg.tar.zst`, and `.apk` packages build reliably on every tagged release.
+
+---
+
 ## [0.16.0] - 2026-12-26
 
 ### Added

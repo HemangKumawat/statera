@@ -330,6 +330,12 @@ pub fn run_migrate_cli(db_path: &Path, action: MigrateAction) -> Result<(), Box<
                 return Err(format!("unsupported scope '{scope}' (supported: core-books, valuation)").into());
             }
         }
+        MigrateAction::BanquetEvents { file, company, format, venue, source_model } => {
+            super::migrate_hospitality_cli::run_migrate_banquet_events(db_path, company, &file, &format, &venue, &source_model)?;
+        }
+        MigrateAction::TillExport { kind, file, company, venue, portal } => {
+            super::migrate_hospitality_cli::run_migrate_till_export(db_path, company, &kind, &file, &venue, &portal)?;
+        }
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ pub mod dr_stage;
 pub mod growth_ops;
 pub mod intake_cli;
 pub mod ledger_ops;
+pub mod migrate_hospitality_cli;
 pub mod oracle;
 pub mod ota_cli;
 pub mod plugin_store_url;

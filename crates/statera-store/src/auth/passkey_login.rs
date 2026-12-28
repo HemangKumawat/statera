@@ -64,6 +64,8 @@ pub struct StaffAccountSummary {
     pub passkey_count: usize,
     pub passkeys: Vec<PasskeyCredentialRow>,
     pub pending_invite_expires_at: Option<String>,
+    #[serde(default)]
+    pub access_expires_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

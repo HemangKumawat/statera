@@ -17,6 +17,7 @@ import type { BootstrapPayload, Contact } from '../types';
 import { downloadWithRole, humanizeEnum, postJson } from '../api';
 import { ChatterDrawer } from '../components/ChatterDrawer';
 import { ContactModals } from './contacts/ContactModals';
+import { ContactDrawerExtras } from './contacts/ContactDrawerExtras';
 
 interface Props {
   data: BootstrapPayload;
@@ -230,6 +231,7 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                       </button>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                         {c.segment}{c.company_name ? ` · ${c.company_name}` : ''}
+                        {c.leitweg_id && <span className="badge badge-info mono" style={{ marginInlineStart: 6, fontSize: 10 }}>BT-10: {c.leitweg_id}</span>}
                       </div>
                     </td>
                     <td>
@@ -409,6 +411,13 @@ export function ContactsView({ data, focusId, onClearFocus, onRefresh, onNotify 
                 </div>
               )
             )}
+            <ContactDrawerExtras
+              contact={selected}
+              fallbackDocs={data.documents ?? []}
+              onUpdatedContact={setSelected}
+              onRefresh={onRefresh}
+              onNotify={onNotify}
+            />
           </div>
         )}
       </ChatterDrawer>

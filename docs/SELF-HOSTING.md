@@ -1,8 +1,8 @@
-# Self-Hosting Statera in Production (`v0.16.0`)
+# Self-Hosting Statera in Production (`v0.17.0`)
 
 This guide takes you from a blank Linux host to a hardened, HTTPS-enabled, automatically backed-up Statera deployment in under 10 minutes.
 
-- **Official Multi-Arch Image:** `ghcr.io/hemangkumawat/statera:0.16.0` (`linux/amd64` + `linux/arm64`)
+- **Official Multi-Arch Image:** `ghcr.io/hemangkumawat/statera:0.17.0` (`linux/amd64` + `linux/arm64`)
 - **Container Posture:** `FROM scratch` (zero OS packages, zero shell, 0 CVEs), non-root `UID/GID 1000:1000`, `read_only: true`, `cap_drop: ALL`, `no-new-privileges:true`.
 - **Default Storage:** Embedded SQLite WAL at `/storage/statera.db` (single portable directory).
 
@@ -31,7 +31,7 @@ Generate strong secrets first (store the backup recovery key offline, **never** 
 openssl rand -hex 32
 
 # 2. Generate a hybrid backup keypair using the age-keygen binary inside the image
-docker run --rm --entrypoint /usr/bin/age-keygen ghcr.io/hemangkumawat/statera:0.16.0 > ~/statera-backup.key
+docker run --rm --entrypoint /usr/bin/age-keygen ghcr.io/hemangkumawat/statera:0.17.0 > ~/statera-backup.key
 chmod 0600 ~/statera-backup.key
 # Copy the `# public key: age1...` line into STATERA_BACKUP_RECIPIENT below, then store ~/statera-backup.key offline!
 ```
@@ -39,7 +39,7 @@ chmod 0600 ~/statera-backup.key
 Create `.env` (`chmod 0600 .env`):
 
 ```dotenv
-STATERA_IMAGE=ghcr.io/hemangkumawat/statera:0.16.0
+STATERA_IMAGE=ghcr.io/hemangkumawat/statera:0.17.0
 TZ=Europe/Berlin
 STATERA_COMPANY=Muster GmbH
 STATERA_COUNTRY=DE
@@ -66,7 +66,7 @@ Production `docker-compose.yml`:
 ```yaml
 services:
   statera:
-    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}
+    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.17.0}
     container_name: statera
     user: "1000:1000"
     restart: unless-stopped
@@ -217,7 +217,7 @@ statera --db /srv/statera/storage/statera.db backup \
 docker run --rm --user 1000:1000 \
   -v /srv/statera/storage:/storage:ro \
   -v /srv/statera/backups:/backups \
-  ghcr.io/hemangkumawat/statera:0.16.0 \
+  ghcr.io/hemangkumawat/statera:0.17.0 \
   --db /storage/statera.db backup \
   --out /backups/statera-$(date +%F).age \
   --recipient "age1replacewithyourpublickey..."
@@ -243,6 +243,6 @@ rm -f /tmp/statera-drill.db*
 ## 7. Safe Upgrades
 
 1. Take an encrypted backup with `--verify-restore` before pulling a new tag.
-2. Pull the pinned version tag (`ghcr.io/hemangkumawat/statera:0.16.0` — never `:latest` in production).
+2. Pull the pinned version tag (`ghcr.io/hemangkumawat/statera:0.17.0` — never `:latest` in production).
 3. Restart the container (`docker compose up -d`) — Statera applies monotonic forward schema migrations automatically.
 4. Run `statera --db /storage/statera.db doctor` and `verify --json` after restart.

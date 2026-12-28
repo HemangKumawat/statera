@@ -4,7 +4,7 @@ name: "Statera"
 tagline: "Local-first, modular, AI-native operating system for organizations"
 icon: https://raw.githubusercontent.com/HemangKumawat/statera/main/assets/icon.png
 category: finance
-version: "0.16.0"
+version: "0.17.0"
 port: 8432
 web:
   service: web

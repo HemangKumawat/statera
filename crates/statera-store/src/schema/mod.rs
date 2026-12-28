@@ -34,6 +34,7 @@ mod tables_phase25_prompt_commons;
 mod tables_phase26_upgrades;
 mod tables_phase29_email_ux;
 mod tables_phase32_v015;
+mod tables_phase33_hospitality_group;
 mod tables_reputation;
 mod tables_support;
 
@@ -43,7 +44,7 @@ use rusqlite::Connection;
 
 use crate::db::StoreError;
 
-const LATEST_SCHEMA_VERSION: i64 = 32;
+const LATEST_SCHEMA_VERSION: i64 = 33;
 
 /// Initialize canonical schema and run any pending versioned migrations once atomically.
 pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<(), StoreError> {
@@ -97,8 +98,10 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
         conn.execute_batch(tables_phase26_upgrades::PHASE26_UPGRADES_SCHEMA_SQL)?;
         conn.execute_batch(tables_phase29_email_ux::PHASE29_EMAIL_UX_SCHEMA_SQL)?;
         conn.execute_batch(tables_phase32_v015::PHASE32_V015_SCHEMA_SQL)?;
+        conn.execute_batch(tables_phase33_hospitality_group::PHASE33_HOSPITALITY_GROUP_SCHEMA_SQL)?;
         migrations::ensure_canonical_columns(conn)?;
         tables_phase32_v015::ensure_v015_columns(conn)?;
+        tables_phase33_hospitality_group::ensure_v017_columns(conn)?;
         for (v, n) in [
             (1, "canonical_unified_schema_phase0"),
             (2, "phase1_transports_dag_fiscal_rails"),
@@ -132,6 +135,7 @@ pub(crate) fn migrate_all(conn: &Connection, key_path: Option<&Path>) -> Result<
             (30, "real_omarchy_steuerberater_dates_and_atomic_migrations"),
             (31, "gobd_audit_keys_pos_receipts_tse_triggers"),
             (32, "einvoice_auto_draft_mahnung_and_branding"),
+            (33, "hospitality_group_banquet_beo_catering_b2g_menu_parity"),
         ] {
             migrations::record_migration(conn, v, n)?;
         }

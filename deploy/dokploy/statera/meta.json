@@ -1,7 +1,7 @@
 {
   "id": "statera",
   "name": "Statera",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Local-first, modular, AI-native Rust operations platform unifying double-entry accounting (GoBD/DATEV/ELSTER/XRechnung), CRM, calm inbox, document vault, POS, reservations, Passkey-only authentication, and encrypted backups in one zero-CVE distroless container.",
   "logo": "logo.svg",
   "links": {

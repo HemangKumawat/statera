@@ -136,51 +136,52 @@ impl StateraDb {
         Ok(())
     }
 
-    pub fn get_sales_order(&self, order_id: u64) -> Result<OrderRow, StoreError> {
-        struct RawOrder {
-            cid: i64,
-            reference: String,
-            buyer_name: String,
-            buyer_vat: String,
-            pid: i64,
-            qty: i64,
-            unit_net: i64,
-            vat_bps: i64,
-            gross: i64,
-            state: String,
-            delivered: i64,
-            invoiced: i64,
-            inv_mid: Option<i64>,
-            ku_exempt: i64,
+    /// Bind optional `venue_name` (venue-scoped isolation), B2G `leitweg_id` (`BT-10`),
+    /// and/or `catering_series_id` onto a company's sales order.
+    pub fn set_sales_order_scope(
+        &self,
+        company_id: CompanyId,
+        order_id: u64,
+        venue_name: Option<&str>,
+        leitweg_id: Option<&str>,
+        catering_series_id: Option<u64>,
+    ) -> Result<(), StoreError> {
+        let n = self.conn_ref().execute(
+            "UPDATE sales_orders
+             SET venue_name = COALESCE(?1, venue_name),
+                 leitweg_id = COALESCE(?2, leitweg_id),
+                 catering_series_id = COALESCE(?3, catering_series_id)
+             WHERE company_id = ?4 AND id = ?5",
+            params![
+                venue_name.map(|s| s.trim().to_owned()),
+                leitweg_id.map(|s| s.trim().to_owned()),
+                catering_series_id.map(to_i64).transpose()?,
+                to_i64(company_id)?,
+                to_i64(order_id)?,
+            ],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("sales order #{order_id}")));
         }
-        let row: Option<RawOrder> = self
-            .conn_ref()
-            .query_row(
-                "SELECT company_id, reference, buyer_name, buyer_vat, product_id, qty, unit_net_minor,
-                        vat_rate_bps, gross_total_minor, state, delivered, invoiced, invoice_move_id,
-                        COALESCE(kleinunternehmer_exempt, 0)
-                 FROM sales_orders WHERE id = ?1",
-                params![to_i64(order_id)?],
-                |r| {
-                    Ok(RawOrder {
-                        cid: r.get(0)?,
-                        reference: r.get(1)?,
-                        buyer_name: r.get(2)?,
-                        buyer_vat: r.get(3)?,
-                        pid: r.get(4)?,
-                        qty: r.get(5)?,
-                        unit_net: r.get(6)?,
-                        vat_bps: r.get(7)?,
-                        gross: r.get(8)?,
-                        state: r.get(9)?,
-                        delivered: r.get(10)?,
-                        invoiced: r.get(11)?,
-                        inv_mid: r.get(12)?,
-                        ku_exempt: r.get(13)?,
-                    })
-                },
-            )
-            .optional()?;
+        Ok(())
+    }
+
+    pub fn get_sales_order(&self, order_id: u64) -> Result<OrderRow, StoreError> {
+        struct RawOrder { cid: i64, reference: String, buyer_name: String, buyer_vat: String, pid: i64, qty: i64, unit_net: i64, vat_bps: i64, gross: i64, state: String, delivered: i64, invoiced: i64, inv_mid: Option<i64>, ku_exempt: i64, leitweg: String, venue: String, series_id: Option<i64> }
+        let row: Option<RawOrder> = self.conn_ref().query_row(
+            "SELECT company_id, reference, buyer_name, buyer_vat, product_id, qty, unit_net_minor,
+                    vat_rate_bps, gross_total_minor, state, delivered, invoiced, invoice_move_id,
+                    COALESCE(kleinunternehmer_exempt, 0), COALESCE(leitweg_id, ''),
+                    COALESCE(venue_name, ''), catering_series_id
+             FROM sales_orders WHERE id = ?1",
+            params![to_i64(order_id)?],
+            |r| Ok(RawOrder {
+                cid: r.get(0)?, reference: r.get(1)?, buyer_name: r.get(2)?, buyer_vat: r.get(3)?,
+                pid: r.get(4)?, qty: r.get(5)?, unit_net: r.get(6)?, vat_bps: r.get(7)?, gross: r.get(8)?,
+                state: r.get(9)?, delivered: r.get(10)?, invoiced: r.get(11)?, inv_mid: r.get(12)?,
+                ku_exempt: r.get(13)?, leitweg: r.get(14)?, venue: r.get(15)?, series_id: r.get(16)?,
+            }),
+        ).optional()?;
         let raw = row.ok_or_else(|| StoreError::NotFound(format!("sales order #{order_id}")))?;
         let state = match raw.state.as_str() {
             "sent" => OrderState::Sent,
@@ -189,21 +190,13 @@ impl StateraDb {
             _ => OrderState::Draft,
         };
         Ok(OrderRow {
-            id: order_id,
-            company_id: to_u64(raw.cid)?,
-            reference: raw.reference,
-            buyer_name: raw.buyer_name,
-            buyer_vat: raw.buyer_vat,
-            product_id: to_u64(raw.pid)?,
-            qty: to_u64(raw.qty)?,
-            unit_net_minor: to_u64(raw.unit_net)?,
-            vat_rate_bps: to_u64(raw.vat_bps)?,
-            gross_total_minor: to_u64(raw.gross)?,
-            state,
-            delivered: raw.delivered != 0,
-            invoiced: raw.invoiced != 0,
-            invoice_move_id: raw.inv_mid.map(to_u64).transpose()?,
-            kleinunternehmer_exempt: raw.ku_exempt != 0,
+            id: order_id, company_id: to_u64(raw.cid)?, reference: raw.reference, buyer_name: raw.buyer_name,
+            buyer_vat: raw.buyer_vat, product_id: to_u64(raw.pid)?, qty: to_u64(raw.qty)?,
+            unit_net_minor: to_u64(raw.unit_net)?, vat_rate_bps: to_u64(raw.vat_bps)?,
+            gross_total_minor: to_u64(raw.gross)?, state, delivered: raw.delivered != 0,
+            invoiced: raw.invoiced != 0, invoice_move_id: raw.inv_mid.map(to_u64).transpose()?,
+            kleinunternehmer_exempt: raw.ku_exempt != 0, leitweg_id: raw.leitweg,
+            venue_name: raw.venue, catering_series_id: raw.series_id.map(to_u64).transpose()?,
         })
     }
 

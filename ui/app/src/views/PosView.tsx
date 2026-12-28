@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bike, CalendarCheck2, ChefHat, Gift, Plus, Printer, Receipt, ShieldAlert, ShieldCheck, Users, UtensilsCrossed } from 'lucide-react';
+import { Bike, CalendarCheck2, ChefHat, ExternalLink, FileDown, Gift, Plus, Printer, Receipt, ShieldAlert, ShieldCheck, Users, UtensilsCrossed } from 'lucide-react';
 import type { BootstrapPayload, MenuItem, PosCheckItem, PosTable } from '../types';
-import { fmtEur, humanizeEnum, parseEurToMinor, postJson } from '../api';
+import { fmtEur, humanizeEnum, postJson } from '../api';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { PosAddMenuModal } from './pos/PosAddMenuModal';
 import { PosAddTableModal } from './pos/PosAddTableModal';
 import { PosCheckPane, type TseReceiptInfo } from './pos/PosCheckPane';
 import { PosDeliveryTab } from './pos/PosDeliveryTab';
@@ -79,19 +80,11 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
   const [kds86Query, setKds86Query] = useState('');
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [showAddTable, setShowAddTable] = useState(false);
-
-  const [mVenue, setMVenue] = useState(venueOptions[0]);
-  useEffect(() => {
-    if (venueOptions.length > 0 && !venueOptions.includes(mVenue)) setMVenue(venueOptions[0]);
-  }, [venueOptions, mVenue]);
-  const [mCat, setMCat] = useState('Hauptgang');
-  const [mName, setMName] = useState('');
-  const [mPrice, setMPrice] = useState('24.90');
-  const [mDining, setMDining] = useState<'dine_in' | 'takeaway'>('takeaway');
   const [tseReceipt, setTseReceipt] = useState<TseReceiptInfo | null>(null);
-  useEscapeKey(showAddMenu || Boolean(tseReceipt), () => { setShowAddMenu(false); setTseReceipt(null); });
+  useEscapeKey(Boolean(tseReceipt), () => { setTseReceipt(null); });
 
   const activeMenuVenue = activeTable?.venue_name || (selectedVenue !== 'ALL' ? selectedVenue : '');
+  const publicMenuVenue = activeMenuVenue || venueOptions[0] || 'Main Venue';
   const venueMenu = useMemo(
     () => (activeMenuVenue ? data.menu_items.filter((m) => !m.venue_name || m.venue_name === 'ALL' || m.venue_name === activeMenuVenue) : data.menu_items),
     [data.menu_items, activeMenuVenue]
@@ -147,25 +140,6 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
     setSelectedItemIdx((cur) => (cur.includes(idx) ? cur.filter((x) => x !== idx) : [...cur, idx]));
   };
 
-  const handleAddMenu = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await postJson('/api/v2/menu', {
-        venue_name: mVenue,
-        category: mCat.trim(),
-        name: mName.trim(),
-        price_minor: parseEurToMinor(mPrice),
-        dining_mode: mDining,
-      });
-      setMName('');
-      setShowAddMenu(false);
-      onNotify(`Added menu item '${mName.trim()}'`);
-      await onRefresh();
-    } catch (err) {
-      onNotify(String(err), true);
-    }
-  };
-
   const openKdsCount = (data.kitchen_tickets ?? []).filter((k) => k.status !== 'served' && k.status !== 'closed').length;
   const isProdFiscal = (data.fiscal_mode ?? 'de_prod') === 'de_prod';
 
@@ -204,8 +178,28 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
             </button>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span className="badge badge-info">{humanizeEnum(role)}</span>
+          {hasPosMod && (
+            <>
+              <a
+                className="btn btn-sm"
+                href={`/api/public/menu/${encodeURIComponent(publicMenuVenue)}?format=html&lang=de`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <ExternalLink size={12} /> Menu HTML
+              </a>
+              <a
+                className="btn btn-sm"
+                href={`/api/public/menu/${encodeURIComponent(publicMenuVenue)}?format=pdf&lang=de`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <FileDown size={12} /> Menu PDF
+              </a>
+            </>
+          )}
           {canEditMenu && (
             <>
               <button type="button" className="btn btn-sm" onClick={() => setShowAddTable(true)}><Plus size={13} /> Add Table</button>
@@ -432,32 +426,13 @@ export function PosView({ data, selectedVenue, initialTab, onRefresh, onNotify }
         )}
       </div>
 
-      {showAddMenu && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add Dish or Beverage to POS Menu">
-          <button type="button" className="modal-scrim" aria-label="Close dialog" onClick={() => setShowAddMenu(false)} tabIndex={-1} />
-          <div className="modal-card">
-            <div className="card-head">
-              <h3 className="card-title">Add Dish / Beverage to POS Menu</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setShowAddMenu(false)}>Close</button>
-            </div>
-            <form onSubmit={handleAddMenu} className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div><label className="field-label">Venue</label><select className="select" aria-label="Menu item venue" value={mVenue} onChange={(e) => setMVenue(e.target.value)}>{venueOptions.map((vn) => <option key={vn} value={vn}>{vn}</option>)}</select></div>
-                <div><label className="field-label">Category</label><input className="input" aria-label="Menu item category" required value={mCat} onChange={(e) => setMCat(e.target.value)} /></div>
-              </div>
-              <div><label className="field-label">Dish / Drink Name</label><input className="input" required aria-label="Dish or drink name" placeholder="e.g. Zanderfilet auf Rieslingsauce" value={mName} onChange={(e) => setMName(e.target.value)} /></div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div><label className="field-label">Gross Price (EUR)</label><input className="input num" aria-label="Gross price EUR" required value={mPrice} onChange={(e) => setMPrice(e.target.value)} /></div>
-                <div><label className="field-label">German VAT Tier (§ 12 Abs. 2 Nr. 15 UStG)</label><select className="select" aria-label="German VAT tier" value={mDining} onChange={(e) => setMDining(e.target.value as 'dine_in' | 'takeaway')}><option value="takeaway">Food (7% MwSt: Dine-In &amp; Takeaway)</option><option value="dine_in">Beverages / Standard (19% MwSt)</option></select></div>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn" onClick={() => setShowAddMenu(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Menu Item</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <PosAddMenuModal
+        open={showAddMenu}
+        venueOptions={venueOptions}
+        onClose={() => setShowAddMenu(false)}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
 
       {tseReceipt && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Fiscal Receipt">

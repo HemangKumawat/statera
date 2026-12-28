@@ -262,7 +262,9 @@ function WorkspaceApp() {
   const simplifiedVolunteer = isChapterProfile && (session?.role !== 'owner' || volunteerPreview);
   const rawAllowedRoutes = data?.modules?.allowed_routes;
   const enabledIds = data?.modules?.enabled_ids ?? [];
-  const canUseInkRole = (session?.role === 'owner' || session?.role === 'manager') && (session?.allowed_venues?.length ?? 0) === 0;
+  const isVenueScoped = (session?.allowed_venues?.length ?? 0) > 0;
+  const activeInkVenue = selectedVenue !== 'ALL' ? selectedVenue : (session?.allowed_venues?.[0] || '');
+  const canUseInkRole = session?.role === 'owner' || session?.role === 'manager';
   const hasInkModule = canUseInkRole && ['projects-field', 'banquet-events', 'ngo-social-syndicator', 'growth-automation'].some((m) =>
     enabledIds.includes(m)
   );
@@ -475,7 +477,7 @@ function WorkspaceApp() {
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       {hasInkModule && (
         <InkOverlay
-          scopeKey={`workspace:c${session.active_company_id}:${route}:${selectedVenue}`}
+          scopeKey={isVenueScoped ? `venue:${activeInkVenue}:${route}` : `route:${route}`}
           open={inkOpen} locale={locale} onClose={() => setInkOpen(false)}
           onSaved={(n) => notify(t(locale, 'ink.saved', { count: n }))}
         />

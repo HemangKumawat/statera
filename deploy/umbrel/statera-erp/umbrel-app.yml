@@ -2,7 +2,7 @@ manifestVersion: 1.1
 id: statera-erp
 category: finance
 name: Statera
-version: "0.16.0"
+version: "0.17.0"
 tagline: Local-first modular Rust ERP, accounting, CRM, and document vault
 description: >-
   Statera is a local-first, single-binary Rust operations platform for organizations,
@@ -24,7 +24,7 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Release 0.16.0 adds zero-config first-boot secret generation, standalone installers,
+  Release 0.17.0 adds zero-config first-boot secret generation, standalone installers,
   multi-arch distroless containers (amd64 & arm64), Linux packages, and signed OTA updates.
 submitter: HemangKumawat
 submission: https://github.com/HemangKumawat/statera

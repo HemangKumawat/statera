@@ -15,31 +15,10 @@ use crate::slice8::{
 };
 
 impl StateraDb {
-    pub fn add_venue_space(
-        &mut self,
-        company_id: CompanyId,
-        venue_name: &str,
-        room_name: &str,
-        capacity_seated: u64,
-        capacity_standing: u64,
-        notes: &str,
-    ) -> Result<VenueSpaceRow, StoreError> {
+    pub fn add_venue_space(&mut self, company_id: CompanyId, venue_name: &str, room_name: &str, capacity_seated: u64, capacity_standing: u64, notes: &str) -> Result<VenueSpaceRow, StoreError> {
         self.conn_ref().execute(
-            "INSERT INTO hospitality_venues
-             (company_id, venue_name, room_name, capacity_seated, capacity_standing, notes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(company_id, venue_name, room_name) DO UPDATE SET
-               capacity_seated = excluded.capacity_seated,
-               capacity_standing = excluded.capacity_standing,
-               notes = excluded.notes",
-            params![
-                to_i64(company_id)?,
-                venue_name.trim(),
-                room_name.trim(),
-                to_i64(capacity_seated)?,
-                to_i64(capacity_standing)?,
-                notes.trim()
-            ],
+            "INSERT INTO hospitality_venues (company_id, venue_name, room_name, capacity_seated, capacity_standing, notes) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(company_id, venue_name, room_name) DO UPDATE SET capacity_seated = excluded.capacity_seated, capacity_standing = excluded.capacity_standing, notes = excluded.notes",
+            params![to_i64(company_id)?, venue_name.trim(), room_name.trim(), to_i64(capacity_seated)?, to_i64(capacity_standing)?, notes.trim()],
         )?;
         let id: i64 = self.conn_ref().query_row(
             "SELECT id FROM hospitality_venues WHERE company_id = ?1 AND venue_name = ?2 AND room_name = ?3",
@@ -47,27 +26,30 @@ impl StateraDb {
             |r| r.get(0),
         )?;
         Ok(VenueSpaceRow {
-            id: to_u64(id)?,
-            company_id,
-            venue_name: venue_name.trim().to_owned(),
-            room_name: room_name.trim().to_owned(),
-            capacity_seated,
-            capacity_standing,
-            notes: notes.trim().to_owned(),
+            id: to_u64(id)?, company_id, venue_name: venue_name.trim().to_owned(), room_name: room_name.trim().to_owned(),
+            capacity_seated, capacity_standing, notes: notes.trim().to_owned(),
+            area_sqm: 0.0, capacity_by_seating: std::collections::BTreeMap::new(), blocks_rooms: Vec::new(),
         })
     }
 
     pub fn list_venue_spaces(&self, company_id: CompanyId) -> Result<Vec<VenueSpaceRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, venue_name, room_name, capacity_seated, capacity_standing, notes FROM hospitality_venues WHERE company_id = ?1 ORDER BY venue_name ASC, id ASC",
+            "SELECT id, venue_name, room_name, capacity_seated, capacity_standing, notes,
+                    COALESCE(area_sqm, 0.0), COALESCE(capacity_by_seating_json, '{}'), COALESCE(blocks_rooms_json, '[]')
+             FROM hospitality_venues WHERE company_id = ?1 ORDER BY venue_name ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, f64>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, venue_name, room_name, seated, standing, notes) = item?;
-            out.push(VenueSpaceRow { id: to_u64(id)?, company_id, venue_name, room_name, capacity_seated: to_u64(seated)?, capacity_standing: to_u64(standing)?, notes });
+            let (id, venue_name, room_name, seated, standing, notes, area_sqm, caps_j, blocks_j) = item?;
+            out.push(VenueSpaceRow {
+                id: to_u64(id)?, company_id, venue_name, room_name, capacity_seated: to_u64(seated)?,
+                capacity_standing: to_u64(standing)?, notes, area_sqm,
+                capacity_by_seating: serde_json::from_str(&caps_j).unwrap_or_default(),
+                blocks_rooms: serde_json::from_str(&blocks_j).unwrap_or_default(),
+            });
         }
         Ok(out)
     }
@@ -77,32 +59,53 @@ impl StateraDb {
         let (rp, _) = self.active_statutory_rulepack(company_id)?;
         let kind = MenuItemTaxKind::parse_from_category(&format!("{} {}", item.category, item.name));
         let vat_bps = hospitality_vat_bps_with_rulepack(&rp, &today, kind, item.dining_mode);
+        let al_codes = crate::slice8::normalize_allergen_codes(std::slice::from_ref(&item.allergens));
+        let al_json = serde_json::to_string(&al_codes)?;
+        let nm = item.name.trim();
         self.conn_ref().execute(
-            "INSERT INTO hospitality_menu_items (company_id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![to_i64(company_id)?, item.venue_name.trim(), item.category.trim(), item.name.trim(), to_i64(item.price_minor)?, item.dining_mode.as_str(), i64::from(vat_bps), item.allergens.trim()],
+            "INSERT INTO hospitality_menu_items (company_id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens, name_de, name_en, allergen_codes_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+            params![to_i64(company_id)?, item.venue_name.trim(), item.category.trim(), nm, to_i64(item.price_minor)?, item.dining_mode.as_str(), i64::from(vat_bps), item.allergens.trim(), nm, al_json],
         )?;
         let id = to_u64(self.conn_ref().last_insert_rowid())?;
         Ok(MenuItemRow {
             id, company_id, venue_name: item.venue_name.trim().to_owned(), category: item.category.trim().to_owned(),
-            name: item.name.trim().to_owned(), price_minor: item.price_minor, dining_mode: item.dining_mode,
+            name: nm.to_owned(), price_minor: item.price_minor, dining_mode: item.dining_mode,
             vat_bps, allergens: item.allergens.trim().to_owned(), sold_out: false, portions_left: None,
+            name_de: nm.to_owned(), name_en: nm.to_owned(), desc_de: String::new(), desc_en: String::new(),
+            allergen_codes: al_codes, additive_codes: Vec::new(), dietary_tags: Vec::new(),
         })
     }
 
     pub fn list_menu_items(&self, company_id: CompanyId) -> Result<Vec<MenuItemRow>, StoreError> {
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens, sold_out, portions_left FROM hospitality_menu_items WHERE company_id = ?1 ORDER BY venue_name ASC, category ASC, id ASC",
+            "SELECT id, venue_name, category, name, price_minor, dining_mode, vat_bps, allergens, sold_out, portions_left,
+                    COALESCE(name_de,''), COALESCE(name_en,''), COALESCE(desc_de,''), COALESCE(desc_en,''),
+                    COALESCE(allergen_codes_json,'[]'), COALESCE(additive_codes_json,'[]'), COALESCE(dietary_tags_json,'[]')
+             FROM hospitality_menu_items WHERE company_id = ?1 ORDER BY venue_name ASC, category ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![to_i64(company_id)?], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, String>(7)?, r.get::<_, i64>(8)?, r.get::<_, Option<i64>>(9)?))
+            Ok((
+                r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?, r.get::<_, Option<i64>>(9)?,
+                (r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?, r.get::<_, String>(13)?, r.get::<_, String>(14)?, r.get::<_, String>(15)?, r.get::<_, String>(16)?),
+            ))
         })?;
         let mut out = Vec::new();
         for item in rows {
-            let (id, venue_name, category, name, price_minor, mode_s, vat_i, allergens, so, pl) = item?;
+            let (id, venue_name, category, name, price_minor, mode_s, vat_i, allergens, so, pl, (nde, nen, dde, den, allergens_j, additives_j, dietary_j)) = item?;
+            let mut allergen_codes: Vec<String> = serde_json::from_str(&allergens_j).unwrap_or_default();
+            if allergen_codes.is_empty() && !allergens.trim().is_empty() { allergen_codes = crate::slice8::normalize_allergen_codes(std::slice::from_ref(&allergens)); }
             out.push(MenuItemRow {
-                id: to_u64(id)?, company_id, venue_name, category, name, price_minor: to_u64(price_minor)?,
+                id: to_u64(id)?, company_id, venue_name, category,
+                name_de: if nde.is_empty() { name.clone() } else { nde },
+                name_en: if nen.is_empty() { name.clone() } else { nen },
+                name, price_minor: to_u64(price_minor)?,
                 dining_mode: DiningMode::parse(&mode_s), vat_bps: u32::try_from(vat_i).unwrap_or(1900),
                 allergens, sold_out: so != 0, portions_left: pl.and_then(|v| u64::try_from(v).ok()),
+                desc_de: dde, desc_en: den, allergen_codes,
+                additive_codes: serde_json::from_str(&additives_j).unwrap_or_default(),
+                dietary_tags: serde_json::from_str(&dietary_j).unwrap_or_default(),
             });
         }
         Ok(out)
@@ -475,26 +478,4 @@ impl StateraDb {
             Ok(())
         })
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PosTenderSplit { pub v_0: u64, pub v_7: u64, pub v_19: u64, pub v_tip: u64, pub pay_0: u64, pub pay_7: u64, pub pay_19: u64, pub pay_tip: u64 }
-
-/// Exact cent-conserving split of 0%/7%/19% VAT items + tax-free tip (`§ 3 Nr. 51 EStG`) between voucher and cash/card.
-pub fn split_pos_voucher_and_tender(raw_0: u64, raw_7: u64, raw_19: u64, tip_minor: u64, voucher_redeem: u64) -> PosTenderSplit {
-    let raw_items = raw_0.saturating_add(raw_7).saturating_add(raw_19);
-    let (v_items, v_tip) = (voucher_redeem.min(raw_items), voucher_redeem.saturating_sub(voucher_redeem.min(raw_items)).min(tip_minor));
-    let (v_0, v_7, v_19) = if v_items == 0 || raw_items == 0 { (0, 0, 0) } else if v_items == raw_items { (raw_0, raw_7, raw_19) } else {
-        let (tot, vi) = (u128::from(raw_items), u128::from(v_items));
-        let a0 = u64::try_from((u128::from(raw_0) * vi + tot / 2) / tot).unwrap_or(0).min(raw_0).min(v_items);
-        let rem1 = v_items.saturating_sub(a0);
-        let a7 = u64::try_from((u128::from(raw_7) * vi + tot / 2) / tot).unwrap_or(0).min(raw_7).min(rem1);
-        let rem2 = rem1.saturating_sub(a7);
-        let a19 = rem2.min(raw_19);
-        let overflow = rem2.saturating_sub(a19);
-        let add7 = overflow.min(raw_7.saturating_sub(a7));
-        let add0 = overflow.saturating_sub(add7).min(raw_0.saturating_sub(a0));
-        (a0 + add0, a7 + add7, a19)
-    };
-    PosTenderSplit { v_0, v_7, v_19, v_tip, pay_0: raw_0.saturating_sub(v_0), pay_7: raw_7.saturating_sub(v_7), pay_19: raw_19.saturating_sub(v_19), pay_tip: tip_minor.saturating_sub(v_tip) }
 }

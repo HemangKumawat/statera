@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Statera — Transparent 1-Command Installer for Omarchy / Arch / Ubuntu Linux
-# Installs the prebuilt static Rust binary (default: HemangKumawat/statera v0.16.0 with
+# Installs the prebuilt static Rust binary (default: HemangKumawat/statera v0.17.0 with
 # SHA256SUMS / signed OTA manifest verification, local dist/statera, or source build),
 # initializes a local data directory under ~/.local/share/statera, installs a systemd --user
 # service listening on 127.0.0.1:8432 (gracefully skipping on headless servers without a
@@ -24,7 +24,7 @@ DEMO_MODE="${STATERA_DEMO:-0}"
 ENV_FILE="${DATA_DIR}/statera.env"
 UNIT_DIR="${HOME}/.config/systemd/user"
 STATERA_REPO="${STATERA_REPO:-HemangKumawat/statera}"
-STATERA_VERSION="${STATERA_VERSION:-0.16.0}"
+STATERA_VERSION="${STATERA_VERSION:-0.17.0}"
 
 case "$(uname -m)" in
   x86_64|amd64) ARCH="amd64" ;;

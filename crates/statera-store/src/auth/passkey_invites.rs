@@ -355,28 +355,19 @@ impl StateraDb {
         &self,
         company_id: CompanyId,
     ) -> Result<Vec<StaffAccountSummary>, StoreError> {
+        type StaffUserTuple = (i64, String, String, String, String, String, i64, String);
         let mut stmt = self.conn_ref().prepare(
-            "SELECT id, email, display_name, role, allowed_companies_json, allowed_venues_json, active
+            "SELECT id, email, display_name, role, allowed_companies_json, allowed_venues_json, active, COALESCE(access_expires_at, '')
              FROM app_users ORDER BY id ASC",
         )?;
-        let users: Vec<(i64, String, String, String, String, String, i64)> = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })?
+        let users: Vec<StaffUserTuple> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
         let now_s = Utc::now().to_rfc3339();
         let mut out = Vec::new();
-        for (id, email, dn, role_s, comps_j, ven_j, active) in users {
+        for (id, email, dn, role_s, comps_j, ven_j, active, acc_exp) in users {
             let comps: Vec<u64> = serde_json::from_str(&comps_j)
                 .map_err(|_| StoreError::Integrity(format!("corrupt allowed_companies_json for '{email}'")))?;
             if !comps.contains(&company_id) {
@@ -428,6 +419,7 @@ impl StateraDb {
                 passkey_count: active_pk_count,
                 passkeys: pks,
                 pending_invite_expires_at: pending_exp,
+                access_expires_at: acc_exp,
             });
         }
         Ok(out)

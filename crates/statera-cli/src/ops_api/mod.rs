@@ -19,13 +19,41 @@ use statera_store::ops::HulyImportItem;
 use crate::web::AppState;
 use crate::web::auth::{AuthCtx, deny_venue_scoped, enforce_cedar, enforce_venue_access, json_err, store_err_response};
 
+fn enforce_ink_scope(
+    st: &AppState,
+    session: &statera_store::auth::AuthenticatedSession,
+    scope: &str,
+) -> Result<(), axum::response::Response> {
+    if session.allowed_venues.is_empty() {
+        return Ok(());
+    }
+    if let Some(rest) = scope.strip_prefix("venue:") {
+        let venue = rest.split(':').next().unwrap_or("").trim();
+        return enforce_venue_access(session, venue);
+    }
+    if let Some(rest) = scope.strip_prefix("booking:") {
+        let Ok(bid) = rest.split(':').next().unwrap_or("").trim().parse::<u64>() else {
+            return Err(json_err(StatusCode::FORBIDDEN, "Invalid booking ink scope"));
+        };
+        let cid = session.active_company_id;
+        return match st.pool.read(|db| {
+            Ok(db.list_banquet_bookings(cid)?.into_iter().find(|b| b.id == bid).map(|b| b.venue_name))
+        }) {
+            Ok(Some(venue_name)) => enforce_venue_access(session, &venue_name),
+            Ok(None) => Err(json_err(StatusCode::FORBIDDEN, "Booking not found in allowed venue scope")),
+            Err(e) => Err(store_err_response(&e)),
+        };
+    }
+    deny_venue_scoped(session, "company ink canvas annotations")
+}
+
 pub async fn api_v3_get_ink(
     State(st): State<AppState>,
     AuthCtx(session): AuthCtx,
     AxumPath(scope): AxumPath<String>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ExportPii, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "company ink canvas annotations") { return resp; }
+    if let Err(resp) = enforce_ink_scope(&st, &session, &scope) { return resp; }
     let cid = session.active_company_id;
     match st.pool.read(|db| db.get_ink_annotation(cid, &scope)) {
         Ok(ann) => (StatusCode::OK, Json(json!({ "ok": true, "annotation": ann }))).into_response(),
@@ -45,7 +73,7 @@ pub async fn api_v3_save_ink(
     Json(b): Json<SaveInkBody>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::EditCrm, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "company ink canvas annotations") { return resp; }
+    if let Err(resp) = enforce_ink_scope(&st, &session, &scope) { return resp; }
     let cid = session.active_company_id;
     let email = session.user_email;
     match st

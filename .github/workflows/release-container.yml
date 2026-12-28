@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. 0.16.0)"
+        description: "Image tag (e.g. 0.17.0)"
         required: true
-        default: "0.16.0"
+        default: "0.17.0"
 
 permissions: {}
 
@@ -383,15 +383,28 @@ jobs:
             rm -f "${STAGE_DIR}/statera" "${STAGE_DIR}/LICENSE" "${STAGE_DIR}/LICENSE-MIT" "${STAGE_DIR}/LICENSE-APACHE"
             rmdir "${STAGE_DIR}"
 
+            NFPM_CFG="/tmp/nfpm-${ARCH}.yaml"
+            STATERA_VERSION="${VER}" \
+            STATERA_ARCH="${ARCH}" \
+            STATERA_BIN="${OTA_DIR}/statera-linux-${ARCH}" \
+            python3 - "${NFPM_CFG}" <<'PY'
+            import os, pathlib, sys
+            src = pathlib.Path("packaging/nfpm.yaml").read_text(encoding="utf-8")
+            for k in ("STATERA_VERSION", "STATERA_ARCH", "STATERA_BIN"):
+                val = os.environ[k]
+                src = src.replace("${" + k + "}", val)
+            if "${STATERA_" in src:
+                sys.exit("Unresolved STATERA_* placeholder in rendered nfpm.yaml")
+            pathlib.Path(sys.argv[1]).write_text(src, encoding="utf-8")
+            PY
+
             for PKG_FMT in deb rpm archlinux apk; do
-              STATERA_VERSION="${VER}" \
-              STATERA_ARCH="${ARCH}" \
-              STATERA_BIN="${OTA_DIR}/statera-linux-${ARCH}" \
               /tmp/nfpm package \
-                --config packaging/nfpm.yaml \
+                --config "${NFPM_CFG}" \
                 --packager "${PKG_FMT}" \
                 --target "${OTA_DIR}/"
             done
+            rm -f "${NFPM_CFG}"
           done
           rm -f /tmp/nfpm
 

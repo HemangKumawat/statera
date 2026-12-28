@@ -52,9 +52,9 @@ async fn phase13_universal_bridges_and_modularity() {
 
     let (beo_st, beo_body, _) = send_req(&app, Method::GET, &format!("/api/v2/banquet/bookings/{bk_id}/beo.pdf"), &owner_hdr, None).await;
     assert_eq!(beo_st, StatusCode::OK);
-    assert!(beo_body.starts_with("%PDF-1.4"), "BEO must be valid PDF 1.4");
-    assert!(beo_body.contains("/BaseFont /Helvetica-Bold"), "BEO must use branded DIN 5008 bold hierarchy");
-    assert!(beo_body.contains("STATERA DIN 5008"), "BEO must carry DIN 5008 header");
+    assert!(beo_body.starts_with("%PDF-1.7"), "BEO must be valid DIN 5008 PDF 1.7");
+    assert!(beo_body.contains("/BaseFont /AAAAAA+LiberationSans"), "BEO must embed LiberationSans TrueType font");
+    assert!(beo_body.contains("Statera DIN 5008 BEO Engine"), "BEO must carry DIN 5008 producer metadata");
 
     for mode in ["itemized", "grouped", "lump_sum"] {
         let (q_st, q_body, _) = send_req(

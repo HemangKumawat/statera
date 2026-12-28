@@ -4,6 +4,7 @@
 
 mod bills_edits;
 mod campaigns_forms;
+mod catering_sammelrechnung;
 mod kds_sign;
 mod orders;
 mod pos_split_tasks;
@@ -16,6 +17,10 @@ use statera_core::{CompanyId, MinorUnits};
 
 use crate::db::{StateraDb, StoreError};
 
+pub use catering_sammelrechnung::{
+    CateringDeliveryRow, CateringSeriesRow, NewCateringDelivery, NewCateringSeries,
+    SammelrechnungResult,
+};
 pub use render::render_simple_pdf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

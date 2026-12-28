@@ -1,7 +1,7 @@
 # ONCE-compatible rootless Compose stack for Statera (digest-pinned after each signed GHCR release).
 services:
   statera:
-    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}
+    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.17.0}
     user: "1000:1000"
     restart: unless-stopped
     read_only: true

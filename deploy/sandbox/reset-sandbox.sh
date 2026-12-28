@@ -33,7 +33,7 @@ build_golden_snapshot() {
     /usr/local/bin/statera --db "${GOLDEN_DIR}/statera.db" seed-demo >/dev/null
     /usr/local/bin/statera --db "${GOLDEN_DIR}/statera.db" module profile "${PROFILE}" >/dev/null
   else
-    IMAGE="${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}"
+    IMAGE="${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.17.0}"
     docker run --rm --user 1000:1000 --read-only --cap-drop ALL \
       --security-opt no-new-privileges:true \
       -v "${GOLDEN_DIR}:/storage" \

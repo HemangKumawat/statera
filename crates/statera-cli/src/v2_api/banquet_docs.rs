@@ -37,10 +37,14 @@ pub async fn api_v2_create_banquet(
     if let Err(resp) = enforce_module_enabled(&st, cid, "banquet-events") {
         return resp;
     }
-    match st.pool.write(|db| db.create_banquet_booking(cid, &b)) {
-        Ok(row) => {
+    match st.pool.write(|db| {
+        let row = db.create_banquet_booking(cid, &b)?;
+        let warn = crate::v3_api::banquet_v17_api::compute_capacity_warning(db, cid, &row);
+        Ok((row, warn))
+    }) {
+        Ok((row, capacity_warning)) => {
             st.emit_for_venue(cid, &row.venue_name, "banquet", &format!("Created booking #{}", row.id));
-            (StatusCode::OK, Json(json!({ "ok": true, "booking": row }))).into_response()
+            (StatusCode::OK, Json(json!({ "ok": true, "booking": row, "capacity_warning": capacity_warning }))).into_response()
         }
         Err(e) => store_err_response(&e),
     }
@@ -132,6 +136,8 @@ pub struct DocUploadQuery {
     #[serde(default)] pub doc_date: Option<String>,
     #[serde(default)] pub doc_ref: Option<String>,
     #[serde(default)] pub summary: Option<String>,
+    #[serde(default)] pub linked_booking_id: Option<u64>,
+    #[serde(default)] pub linked_contact_id: Option<u64>,
 }
 
 fn default_upload_name() -> String {
@@ -145,7 +151,15 @@ pub async fn api_v2_upload_doc(
     body: Bytes,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::MutateLedger, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault upload") { return resp; }
+    let venue_scoped_upload = !session.allowed_venues.is_empty();
+    if venue_scoped_upload
+        && (!matches!(session.role, Role::Owner | Role::Manager)
+            || q.linked_booking_id.is_none()
+            || q.linked_contact_id.is_some())
+        && let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault upload")
+    {
+        return resp;
+    }
     if body.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "Uploaded file is empty");
     }
@@ -191,9 +205,26 @@ pub async fn api_v2_upload_doc(
         hint,
         classifier_source: "builtin-v2-upload".to_owned(),
     };
-    let pre_parsed_einvoice = statera_store::german::einvoice_parse::parse_inbound_einvoice_bytes(&req.raw_bytes).ok();
+    let pre_parsed_einvoice = if venue_scoped_upload {
+        None
+    } else {
+        statera_store::german::einvoice_parse::parse_inbound_einvoice_bytes(&req.raw_bytes).ok()
+    };
+    let booking_link = q.linked_booking_id;
+    let contact_link = q.linked_contact_id;
     match st.pool.write(|db| {
-        let res = db.ingest_and_autosort_document(cid, Some(&vault_root), &req)?;
+        if venue_scoped_upload && let Some(bid) = booking_link {
+            let bk = db
+                .list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|x| x.id == bid)
+                .ok_or_else(|| statera_store::db::StoreError::Forbidden("Booking not in allowed venue scope".to_owned()))?;
+            crate::web::auth::check_venue_store(&session, &bk.venue_name)?;
+        }
+        let mut res = db.ingest_and_autosort_document(cid, Some(&vault_root), &req)?;
+        if booking_link.is_some() || contact_link.is_some() {
+            res.document = db.link_doc_vault_relations(cid, res.document.id, booking_link, contact_link)?;
+        }
         let einvoice_auto = match pre_parsed_einvoice.as_ref() {
             Some(p) => db.try_autocreate_einvoice_vendor_bill_parsed(cid, Some(res.document.id), p, &res.document.venue)?,
             None => None,
@@ -283,13 +314,47 @@ pub async fn api_v2_serve_doc_file(
     AxumPath(id): AxumPath<u64>,
 ) -> impl IntoResponse {
     if let Err(resp) = enforce_cedar(&session, Action::ReadLedger, false) { return resp; }
-    if let Err(resp) = deny_venue_scoped(&session, "GoBD Document Vault binary download") { return resp; }
     if session.role == statera_core::banking::Role::AiAgent {
         return json_err(StatusCode::FORBIDDEN, "Raw GoBD document file download requires a human ledger role");
     }
     let cid = session.active_company_id;
-    let Ok(Some((doc, _extracted_text))) = st.pool.read(|db| db.get_doc_with_text(cid, id)) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let lookup = st.pool.read(|db| {
+        let Some((doc, _extracted_text)) = db.get_doc_with_text(cid, id)? else {
+            return Ok(None);
+        };
+        let booking_venue = if let Some(bid) = doc.linked_booking_id {
+            db.list_banquet_bookings(cid)?
+                .into_iter()
+                .find(|b| b.id == bid)
+                .map(|b| b.venue_name)
+        } else {
+            None
+        };
+        Ok(Some((doc, booking_venue)))
+    });
+    let doc = match lookup {
+        Ok(Some((doc, booking_venue))) => {
+            if !session.allowed_venues.is_empty() {
+                let allowed_mgr = matches!(session.role, Role::Owner | Role::Manager);
+                let venue_ok = booking_venue
+                    .as_deref()
+                    .is_some_and(|vn| crate::web::auth::check_venue_store(&session, vn).is_ok());
+                if !allowed_mgr || !venue_ok {
+                    return json_err(
+                        StatusCode::FORBIDDEN,
+                        "Venue-scoped staff may only download documents linked to a booking in their allowed venue",
+                    );
+                }
+            }
+            doc
+        }
+        Ok(None) => {
+            if !session.allowed_venues.is_empty() {
+                return json_err(StatusCode::FORBIDDEN, "Venue-scoped staff cannot access company-wide GoBD Document Vault binaries");
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Err(e) => return store_err_response(&e),
     };
     if matches!(
         session.role,

@@ -16,7 +16,8 @@ use statera_store::slice9::FiscalMode;
 use crate::web::AppState;
 use crate::web::auth::{format_session_cookie, json_err, store_err_response};
 use crate::web::staff_passkey_api::{
-    api_revoke_passkey, api_staff_create_invite, api_staff_list, api_update_auth_policy,
+    api_revoke_passkey, api_staff_create_invite, api_staff_list, api_staff_set_expiry,
+    api_update_auth_policy,
 };
 
 use crate::web::origin_security::{
@@ -395,6 +396,7 @@ pub fn attach_passkey_protected_routes(router: Router<AppState>) -> Router<AppSt
     router
         .route("/api/v3/auth/staff", get(api_staff_list))
         .route("/api/v3/auth/staff/invite", post(api_staff_create_invite))
+        .route("/api/v3/auth/staff/expiry", post(api_staff_set_expiry))
         .route("/api/v3/auth/passkeys/{id}/revoke", post(api_revoke_passkey))
         .route("/api/v3/auth/policy", post(api_update_auth_policy))
 }

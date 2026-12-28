@@ -31,11 +31,16 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v3/import/contacts.xlsx", post(super::xlsx_api::api_v3_import_contacts_xlsx).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/api/v3/export/accounting.xlsx", get(super::xlsx_api::api_v3_export_accounting_xlsx))
         .route("/api/v3/export/banquet.xlsx", get(super::xlsx_api::api_v3_export_banquet_xlsx))
+        .route("/api/v3/export/banquet.csv", get(super::xlsx_api::api_v3_export_banquet_csv))
         .route("/api/v3/export/inventory.xlsx", get(super::xlsx_api::api_v3_export_inventory_xlsx))
+        .route("/api/v3/crm/contacts/{id}/leitweg", post(super::crm::api_v3_set_contact_leitweg))
         .route("/api/v3/ai/generative-ui", post(super::generative_ui_api::api_v3_generative_ui))
         .route("/api/v3/ai/generative-ui/saved", get(super::generative_ui_api::api_v3_list_saved_surfaces).post(super::generative_ui_api::api_v3_save_surface))
         .route("/api/v3/ai/generative-ui/saved/{id}", axum::routing::delete(super::generative_ui_api::api_v3_delete_saved_surface).patch(super::generative_ui_api::api_v3_patch_saved_surface))
         .merge(super::mahnung_einvoice_api::router())
+        .merge(super::banquet_v17_api::router())
+        .merge(super::hospitality_v17_ops::router())
+        .merge(super::menu_public_api::protected_router())
 }
 
 #[derive(Debug, Deserialize)]

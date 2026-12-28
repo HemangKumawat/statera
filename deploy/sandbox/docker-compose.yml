@@ -3,7 +3,7 @@
 # Zero docker.sock mounts — the sandbox container runs rootless, read-only, with all Linux capabilities dropped.
 services:
   statera-sandbox:
-    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}
+    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.17.0}
     restart: unless-stopped
     user: "1000:1000"
     read_only: true

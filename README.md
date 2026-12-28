@@ -12,10 +12,10 @@ Built on one engineering principle: **an organization is a set of conservation l
 
 ## Footprint & Verified Architecture
 
-| Dimension | Measured Fact (`v0.16.0`) |
+| Dimension | Measured Fact (`v0.17.0`) |
 |---|---|
 | **Single Binary** | ~40 MB stripped static Rust binary (`#![forbid(unsafe_code)]`, 0 Clippy warnings, every source file `<= 500` LOC) |
-| **Container Image** | `ghcr.io/hemangkumawat/statera:0.16.0` — rootless `1000:1000`, `FROM scratch` multi-arch (`linux/amd64` + `linux/arm64`), 0 CVEs (Trivy gated before push) |
+| **Container Image** | `ghcr.io/hemangkumawat/statera:0.17.0` — rootless `1000:1000`, `FROM scratch` multi-arch (`linux/amd64` + `linux/arm64`), 0 CVEs (Trivy gated before push) |
 | **Formal Proofs** | **527 machine-checked theorems** across **55 proof modules** (`bash proof/check.sh`, 0 unproven axioms, 594 live differential test vectors) |
 | **Storage** | Embedded SQLite WAL (single portable file, encrypted self-verifying backups) + optional PostgreSQL 16+ `SERIALIZABLE` parity (`--features postgres`) |
 | **Workspace Modularity** | **1 always-on Core Spine** + **30 toggleable workspace modules** + **15 organization profiles** + **50 signed extension packs** |
@@ -52,7 +52,7 @@ docker run -d --name statera \
   -e STATERA_COMPANY="Muster GmbH" \
   -e STATERA_COUNTRY="DE" \
   -e STATERA_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
-  ghcr.io/hemangkumawat/statera:0.16.0
+  ghcr.io/hemangkumawat/statera:0.17.0
 ```
 See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) for Caddy, Nginx, Traefik, Tailscale Serve LAN passkeys, UID `1000:1000` bind mounts, and automated encrypted `--verify-restore` drills.
 

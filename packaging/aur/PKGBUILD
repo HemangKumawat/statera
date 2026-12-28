@@ -1,6 +1,6 @@
 # Maintainer: Hemang Kumawat <https://github.com/HemangKumawat/statera>
 pkgname=statera-bin
-pkgver=0.16.0
+pkgver=0.17.0
 pkgrel=1
 pkgdesc="Local-first, modular, AI-native Rust operations platform (accounting, CRM, documents, POS)"
 arch=('x86_64' 'aarch64')
@@ -12,7 +12,7 @@ options=('!strip')
 
 source_x86_64=("statera-v${pkgver}-linux-amd64.tar.gz::https://github.com/HemangKumawat/statera/releases/download/v${pkgver}/statera-v${pkgver}-linux-amd64.tar.gz")
 source_aarch64=("statera-v${pkgver}-linux-arm64.tar.gz::https://github.com/HemangKumawat/statera/releases/download/v${pkgver}/statera-v${pkgver}-linux-arm64.tar.gz")
-# Populate with published SHA-256 values from the v0.16.0 GitHub Release SHA256SUMS before AUR upload
+# Populate with published SHA-256 values from the v0.17.0 GitHub Release SHA256SUMS before AUR upload
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
