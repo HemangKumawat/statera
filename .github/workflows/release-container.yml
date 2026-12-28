@@ -387,16 +387,7 @@ jobs:
             STATERA_VERSION="${VER}" \
             STATERA_ARCH="${ARCH}" \
             STATERA_BIN="${OTA_DIR}/statera-linux-${ARCH}" \
-            python3 - "${NFPM_CFG}" <<'PY'
-            import os, pathlib, sys
-            src = pathlib.Path("packaging/nfpm.yaml").read_text(encoding="utf-8")
-            for k in ("STATERA_VERSION", "STATERA_ARCH", "STATERA_BIN"):
-                val = os.environ[k]
-                src = src.replace("${" + k + "}", val)
-            if "${STATERA_" in src:
-                sys.exit("Unresolved STATERA_* placeholder in rendered nfpm.yaml")
-            pathlib.Path(sys.argv[1]).write_text(src, encoding="utf-8")
-            PY
+            python3 -c 'import os, pathlib, sys; s = pathlib.Path("packaging/nfpm.yaml").read_text(encoding="utf-8"); s = s.replace("${STATERA_VERSION}", os.environ["STATERA_VERSION"]).replace("${STATERA_ARCH}", os.environ["STATERA_ARCH"]).replace("${STATERA_BIN}", os.environ["STATERA_BIN"]); assert "${STATERA_" not in s, "unresolved STATERA_* placeholder"; pathlib.Path(sys.argv[1]).write_text(s, encoding="utf-8")' "${NFPM_CFG}"
 
             for PKG_FMT in deb rpm archlinux apk; do
               /tmp/nfpm package \
