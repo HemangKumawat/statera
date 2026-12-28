@@ -383,7 +383,7 @@ jobs:
             rm -f "${STAGE_DIR}/statera" "${STAGE_DIR}/LICENSE" "${STAGE_DIR}/LICENSE-MIT" "${STAGE_DIR}/LICENSE-APACHE"
             rmdir "${STAGE_DIR}"
 
-            NFPM_CFG="/tmp/nfpm-${ARCH}.yaml"
+            NFPM_CFG="./.nfpm-${ARCH}.rendered.yaml"
             STATERA_VERSION="${VER}" \
             STATERA_ARCH="${ARCH}" \
             STATERA_BIN="${OTA_DIR}/statera-linux-${ARCH}" \
