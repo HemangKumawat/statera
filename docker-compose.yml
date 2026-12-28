@@ -3,7 +3,7 @@
 # Open http://localhost:8432 (check `docker compose logs statera` for the first-boot /enroll/<token> link)
 services:
   statera:
-    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.16.0}
+    image: ${STATERA_IMAGE:-ghcr.io/hemangkumawat/statera:0.17.0}
     restart: unless-stopped
     user: "1000:1000"
     read_only: true

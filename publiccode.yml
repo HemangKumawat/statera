@@ -2,8 +2,8 @@ publiccodeYmlVersion: "0.4"
 name: "Statera"
 url: "https://github.com/HemangKumawat/statera"
 landingURL: "https://github.com/HemangKumawat/statera"
-softwareVersion: "0.16.0"
-releaseDate: "2026-12-26"
+softwareVersion: "0.17.0"
+releaseDate: "2026-12-28"
 logo: "assets/icon.svg"
 platforms:
   - web
